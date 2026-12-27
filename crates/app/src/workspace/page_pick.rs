@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, Context, Image, ImageFormat, SharedString, Window};
+use gpui::{App, Context, Image, ImageFormat, Window};
 use trunkr_core::drop_path_quote::{PasteTarget, PathPasteRefusal};
 use trunkr_core::layout::{self, PaneId};
 use trunkr_core::pasted_images::{ImagePasteRefusal, save_pasted_image};
@@ -13,6 +13,7 @@ use trunkr_core::sftp::visible_name;
 
 use super::Workspace;
 use super::send::Put;
+use crate::browser_pane::PickAgent;
 use crate::pane::file_paste::image_destination;
 
 const NO_PICTURE: &str = "Picture not copied";
@@ -27,7 +28,7 @@ impl Workspace {
         &self,
         browser: PaneId,
         cx: &App,
-    ) -> (Vec<(PaneId, SharedString)>, Option<PaneId>) {
+    ) -> (Vec<PickAgent>, Option<PaneId>) {
         let Some(tab) = self.tab_index_of_pane(browser) else { return Default::default() };
         let agents = match self.place_of_tab(tab) {
             Some(place) => self.agents_in(&place, cx),
@@ -38,7 +39,9 @@ impl Workspace {
         };
         let near = |id: PaneId| (self.tab_index_of_pane(id) == Some(tab), self.activated.when(id));
         let first = agents.iter().copied().rev().max_by_key(|id| near(*id));
-        let named = |id: PaneId| (id, visible_name(&self.pane_label(id, cx)).into());
+        let named = |id: PaneId| {
+            (id, visible_name(&self.pane_label(id, cx)).into(), self.pane_mark(id, cx))
+        };
         (agents.into_iter().map(named).collect(), first)
     }
 

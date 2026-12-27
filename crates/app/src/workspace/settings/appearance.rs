@@ -232,7 +232,7 @@ fn cat_row(cx: &App) -> AnyElement {
         let turn = move |_: &mut Window, cx: &mut App| {
             set_setting(cx, title_cat::SOUND_KEY, json!(!sounds))
         };
-        vec![MenuItem::item("Cat sounds", turn).current(sounds)]
+        vec![MenuItem::item("Cat sounds", turn).icon(crate::icons::SOUND).current(sounds)]
     };
     icheck("set-cat", on, |on, _, cx| set_setting(cx, title_cat::KEY, json!(on)))
         .beside(on.then(|| more("set-cat-more", sounds)))

@@ -933,41 +933,45 @@ impl Column {
         let mut items = Vec::new();
         if !many && is_dir_like(&e) {
             let e2 = e.clone();
-            items.push(MenuItem::item(
-                "Open",
-                act(Box::new(move |c, w, cx| c.open_entry(&e2, w, cx))),
-            ));
+            items.push(
+                MenuItem::item("Open", act(Box::new(move |c, w, cx| c.open_entry(&e2, w, cx))))
+                    .icon(icons::FOLDER),
+            );
         } else if !many && (e.kind == Kind::File || e.link_to == Some(LinkTo::File)) {
             let e2 = e.clone();
-            items.push(MenuItem::item(
-                "Edit",
-                act(Box::new(move |c, w, cx| c.open_entry(&e2, w, cx))),
-            ));
+            items.push(
+                MenuItem::item("Edit", act(Box::new(move |c, w, cx| c.open_entry(&e2, w, cx))))
+                    .icon(icons::FILE),
+            );
         }
         if let Some(other) = other.flatten() {
             let label = format!("Copy to {other}");
-            items.push(MenuItem::item(label, act(Box::new(|c, w, cx| c.copy_to_other(w, cx)))));
+            let copy = MenuItem::item(label, act(Box::new(|c, w, cx| c.copy_to_other(w, cx))));
+            items.push(copy.icon(icons::FORWARD));
         }
         if !many {
             items.push(MenuItem::Separator);
             let e2 = e.clone();
-            items.push(MenuItem::item(
-                "Rename…",
-                act(Box::new(move |c, w, cx| c.rename(&e2, w, cx))),
-            ));
+            items.push(
+                MenuItem::item("Rename…", act(Box::new(move |c, w, cx| c.rename(&e2, w, cx))))
+                    .icon(icons::PENCIL),
+            );
             if can_chmod(&e) {
                 let e3 = e.clone();
-                items.push(MenuItem::item(
-                    "Permissions…",
-                    act(Box::new(move |c, w, cx| c.chmod(&e3, w, cx))),
-                ));
+                items.push(
+                    MenuItem::item(
+                        "Permissions…",
+                        act(Box::new(move |c, w, cx| c.chmod(&e3, w, cx))),
+                    )
+                    .icon(icons::LOCK),
+                );
             }
         }
         let label = if many { "Copy paths" } else { "Copy path" };
-        items.push(MenuItem::item(
-            label,
-            act(Box::new(|c, _, cx| c.copy_paths(c.selected_paths(), cx))),
-        ));
+        items.push(
+            MenuItem::item(label, act(Box::new(|c, _, cx| c.copy_paths(c.selected_paths(), cx))))
+                .icon(icons::COPY),
+        );
         items.push(MenuItem::Separator);
         // It asks first.
         let label = if many {
@@ -975,7 +979,8 @@ impl Column {
         } else {
             "Delete\u{2026}".into()
         };
-        items.push(MenuItem::item(label, act(Box::new(|c, w, cx| c.delete(w, cx)))).danger());
+        let delete = MenuItem::item(label, act(Box::new(|c, w, cx| c.delete(w, cx))));
+        items.push(delete.icon(icons::TRASH).danger());
         open_menu(window, cx, MenuFamily::Context, at, items);
     }
 
@@ -994,9 +999,11 @@ impl Column {
         };
         let receive = self.can_receive();
         let mut folder =
-            MenuItem::item("New folder…", act(Box::new(|c, w, cx| c.new_item(true, w, cx))));
+            MenuItem::item("New folder…", act(Box::new(|c, w, cx| c.new_item(true, w, cx))))
+                .icon(icons::FOLDER_NEW);
         let mut file =
-            MenuItem::item("New file…", act(Box::new(|c, w, cx| c.new_item(false, w, cx))));
+            MenuItem::item("New file…", act(Box::new(|c, w, cx| c.new_item(false, w, cx))))
+                .icon(icons::FILE);
         if !receive {
             folder = folder.disabled();
             file = file.disabled();
@@ -1006,13 +1013,15 @@ impl Column {
             file,
             folder,
             MenuItem::Separator,
-            MenuItem::item("Refresh", act(Box::new(|c, _, cx| c.refresh(cx)))),
+            MenuItem::item("Refresh", act(Box::new(|c, _, cx| c.refresh(cx)))).icon(icons::RELOAD),
             MenuItem::item("Show hidden files", act(Box::new(|c, _, cx| c.toggle_hidden(cx))))
+                .icon(icons::EYE)
                 .current(self.hidden),
             MenuItem::item(
                 "Copy folder path",
                 act(Box::new(|c, _, cx| c.copy_paths(vec![c.path.clone()], cx))),
-            ),
+            )
+            .icon(icons::COPY),
         ];
         open_menu(window, cx, MenuFamily::Context, at, items);
     }
@@ -1036,14 +1045,16 @@ impl Column {
                 let _ = this.update(cx, |c, cx| c.show_hosts(cx));
             }
         };
-        let mut items =
-            vec![MenuItem::item("Local files", local), MenuItem::item("Choose a server…", hosts)];
+        let mut items = vec![
+            MenuItem::item("Local files", local).icon(icons::DEVICES),
+            MenuItem::item("Choose a server…", hosts).icon(icons::SERVER),
+        ];
         if self.place.as_ref().is_some_and(|p| p.session.is_some()) {
             let disconnect = move |_: &mut Window, cx: &mut App| {
                 let _ = this.update(cx, |c, cx| c.show_hosts(cx));
             };
             items.push(MenuItem::Separator);
-            items.push(MenuItem::item("Disconnect", disconnect));
+            items.push(MenuItem::item("Disconnect", disconnect).icon(icons::PLUG));
         }
         trunkr_ui::open_dropdown(window, cx, MenuFamily::Floating, at, items);
     }

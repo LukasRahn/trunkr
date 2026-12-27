@@ -26,6 +26,7 @@ use trunkr_ui::{
 };
 
 use super::{Cat, card, icheck, more, page_failed, section};
+use crate::icons;
 use crate::port_forward::picture::{self, Picture, status_colour, status_text};
 use crate::port_forward::{OpenPortForwards, PortForwards, Status, forwards, id_of};
 use crate::workspace::Workspace;
@@ -1056,6 +1057,7 @@ fn quick_menu(ws: WeakEntity<Workspace>, cx: &App) -> Vec<MenuItem> {
                 PortForwards::switch_on(&id, cx);
             }
         })
+        .icon(icons::NAV_FORWARDS)
         .current(on);
         // As in the list: a forward that cannot run has no switch, unless it runs.
         let item = if parsed.is_err() && !on { item.disabled() } else { item };
@@ -1071,9 +1073,10 @@ fn quick_menu(ws: WeakEntity<Workspace>, cx: &App) -> Vec<MenuItem> {
         });
     }
     items.push(MenuItem::Separator);
-    items.push(MenuItem::item("Edit forwards\u{2026}", move |window, cx| {
+    let edit = MenuItem::item("Edit forwards\u{2026}", move |window, cx| {
         let _ = ws.update(cx, |ws, cx| ws.open_forwards_page(window, cx));
-    }));
+    });
+    items.push(edit.icon(icons::PENCIL));
     items
 }
 
@@ -1150,11 +1153,12 @@ impl Workspace {
     pub(crate) fn forwards_item(&self, cx: &mut Context<Self>) -> MenuItem {
         let (ws, name) = (cx.weak_entity(), "Port forwards");
         if !forwards(cx).is_empty() {
-            return MenuItem::submenu(name, quick_menu(ws, cx));
+            return MenuItem::submenu(name, quick_menu(ws, cx)).icon(icons::NAV_FORWARDS);
         }
         MenuItem::item(name, move |window, cx| {
             let _ = ws.update(cx, |ws, cx| ws.open_forwards_page(window, cx));
         })
+        .icon(icons::NAV_FORWARDS)
     }
 
     /// The port forward being edited, while that is not saved.
@@ -1352,7 +1356,8 @@ mod tests {
             .iter()
             .filter_map(|i| match i {
                 MenuItem::Item { label, right, dot, current, tip, .. } => {
-                    Some((label.to_string(), right.clone(), dot.is_some(), *current, tip.clone()))
+                    let on = *current == Some(true);
+                    Some((label.to_string(), right.clone(), dot.is_some(), on, tip.clone()))
                 }
                 _ => None,
             })

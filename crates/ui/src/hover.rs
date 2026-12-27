@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Div, ElementId, Entity, MouseButton, Stateful, StatefulInteractiveElement, Svg,
-    Transformation, Window, div, prelude::*, px, radians,
+    Transformation, Window, prelude::*, radians,
 };
 use trunkr_core::chrome::Rgba;
 use trunkr_core::motion::{Curve, Tween};
@@ -180,43 +180,6 @@ impl RenderOnce for Hovering {
             .when_some(look.fg, |el, (from, to)| el.text_color(hsla(between(from, to, a))))
             .when_some(look.border, |el, (from, to)| el.border_color(hsla(between(from, to, a))))
             .map(|d| fade.track(d))
-    }
-}
-
-/// `el` (with the id `id`, a square of `side` px, no `on_hover` of its own) grown by `scale`
-/// about its centre under the pointer, eased; the row around it keeps its place. The menu's
-/// colour swatches (`transform: scale(1.15)`).
-///
-/// gpui has no transform, so the element really grows: centred in a box that stays `side` px
-/// square, out of which it hangs, and nothing measures it (#219). It used to keep its place with
-/// a negative margin, which taffy counts wrong when it sizes a parent to its content (the margin
-/// goes in as a negative flex fraction times the element's size): a grown swatch made its menu
-/// 35 px narrower. A menu pushed in from the window's right edge then jumped 35 px away from the
-/// pointer, the swatch shrank, the menu came back under it, and so on every frame.
-#[derive(IntoElement)]
-pub struct Grow {
-    id: ElementId,
-    el: Stateful<Div>,
-    side: f32,
-    scale: f32,
-}
-
-pub fn grow(id: impl Into<ElementId>, el: Stateful<Div>, side: f32, scale: f32) -> Grow {
-    Grow { id: id.into(), el, side, scale }
-}
-
-impl RenderOnce for Grow {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let fade = HoverFade::new(&self.id, window, cx);
-        let size = self.side * (1.0 + (self.scale - 1.0) * fade.amount(window, cx));
-        // Larger than its box, it hangs out of it evenly on every side.
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(self.side))
-            .child(self.el.flex_none().size(px(size)).map(|d| fade.track(d)))
     }
 }
 

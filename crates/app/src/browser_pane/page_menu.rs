@@ -28,6 +28,22 @@ pub(super) fn label(act: PageAct) -> (&'static str, &'static str) {
     }
 }
 
+fn glyph(act: PageAct) -> &'static [u8] {
+    match act {
+        PageAct::Back => icons::BACK,
+        PageAct::Forward => icons::FORWARD,
+        PageAct::Reload => icons::RELOAD,
+        PageAct::Undo => icons::DISCARD,
+        PageAct::Redo => icons::REDO,
+        PageAct::Cut => icons::CUT,
+        PageAct::Copy => icons::COPY,
+        PageAct::Paste => icons::PASTE,
+        PageAct::SelectAll => icons::SELECT_ALL,
+        PageAct::CopyPicture => icons::IMAGE,
+        PageAct::Inspect => icons::CODE,
+    }
+}
+
 /// Puts `text` on the clipboard and says so.
 fn copy(text: String, window: &Window, cx: &mut App) {
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
@@ -70,7 +86,7 @@ impl BrowserPane {
                     _ => enabled,
                 };
                 let ((label, key), pick) = (label(act), menu.pick.clone());
-                let item = MenuItem::item(label, move |_, _| pick(command));
+                let item = MenuItem::item(label, move |_, _| pick(command)).icon(glyph(act));
                 let item = if key.is_empty() { item } else { item.right(key) };
                 if enabled { item } else { item.disabled() }
             };
@@ -79,7 +95,7 @@ impl BrowserPane {
         let mut picture = engines(&[PageAct::CopyPicture]);
         if let Some(url) = menu.picture.as_deref().and_then(allowed_url) {
             let pick = move |window: &mut Window, cx: &mut App| copy(url.clone(), window, cx);
-            picture.push(MenuItem::item("Copy image address", pick));
+            picture.push(MenuItem::item("Copy image address", pick).icon(icons::COPY));
         }
         groups.push(picture);
         groups.push(engines(&[PageAct::Undo, PageAct::Redo]));
@@ -105,16 +121,19 @@ impl BrowserPane {
             let (this, to) = (cx.entity().downgrade(), url.clone());
             let tab = MenuItem::item("Open link in new tab", move |_, cx| {
                 let _ = this.update(cx, |this, cx| this.open_in_tab(&to, false, cx));
-            });
+            })
+            .icon(icons::TABS);
             let browser = MenuItem::item("Open link in your browser", move |_, cx| {
                 crate::pane::open_link(&url, cx);
-            });
+            })
+            .icon(icons::OUTSIDE);
             for item in [tab, browser] {
                 items.push(if leads { item } else { item.disabled() });
             }
         }
         let link = link.to_owned();
-        items.push(MenuItem::item("Copy link", move |window, cx| copy(link.clone(), window, cx)));
+        let copy = move |window: &mut Window, cx: &mut App| copy(link.clone(), window, cx);
+        items.push(MenuItem::item("Copy link", copy).icon(icons::COPY));
         items
     }
 }

@@ -4,11 +4,13 @@
 
 use std::sync::{Arc, LazyLock};
 
-use gpui::{AnyElement, Div, Image, ImageFormat, SharedString, Svg, div, img, prelude::*, px, svg};
-use trunkr_core::chrome::{ChromeTheme, Rgba};
+use gpui::{
+    AnyElement, App, Div, Image, ImageFormat, SharedString, Svg, div, img, prelude::*, px, svg,
+};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::contrast::relative_luminance;
 use trunkr_core::palette::Rgb;
-use trunkr_ui::hsla;
+use trunkr_ui::{MenuItem, hsla};
 
 macro_rules! line_icon {
     ($($shape:literal),*) => {
@@ -121,6 +123,25 @@ pub fn agent_mark(id: &str, size: f32, colour: Rgba) -> AnyElement {
         .into_any_element()
 }
 
+/// The colour of the agent `id`'s mark, where that has one, as it reads on the raised ground of `t`
+/// (a menu, a picker, a row): Claude Code's orange, Gemini's blue. A mark in black and white, and
+/// the letters of an agent without one, take the text's.
+pub fn agent_colour(id: &str, t: &ChromeTheme) -> Rgba {
+    let own = match id {
+        "claude" => Rgba::hex(0xd97757),
+        "gemini" => Rgba::hex(0x7aa7f0),
+        "qwen-code" => Rgba::hex(0x8f7bf0),
+        _ => return t.text,
+    };
+    own.visible_on(t.bg_elev)
+}
+
+/// The mark of the agent `id` in its own colour, as a menu's row leads with it.
+pub fn agent_lead(id: &'static str, cx: &App) -> impl Fn() -> AnyElement + 'static {
+    let colour = agent_colour(id, trunkr_ui::chrome(cx));
+    move || agent_mark(id, tokens::ICON, colour)
+}
+
 /// What the rows and headers show a pane as: one of the icons here, or its agent by its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneMark {
@@ -133,6 +154,22 @@ impl PaneMark {
         match self {
             PaneMark::Icon(data) => icon(data, size).text_color(hsla(colour)).into_any_element(),
             PaneMark::Agent(id) => agent_mark(id, size, colour),
+        }
+    }
+
+    /// [`Self::draw`] with an agent in its own colour, and an icon in `colour`.
+    pub fn draw_own(self, size: f32, colour: Rgba, t: &ChromeTheme) -> AnyElement {
+        match self {
+            PaneMark::Icon(_) => self.draw(size, colour),
+            PaneMark::Agent(id) => self.draw(size, agent_colour(id, t)),
+        }
+    }
+
+    /// `item` with this before its label.
+    pub fn lead(self, item: MenuItem, cx: &App) -> MenuItem {
+        match self {
+            PaneMark::Icon(data) => item.icon(data),
+            PaneMark::Agent(id) => item.lead(agent_lead(id, cx)),
         }
     }
 }
@@ -500,6 +537,160 @@ pub fn provider_logo(provider: &str, t: &ChromeTheme) -> AnyElement {
         None => div().into_any_element(),
     }
 }
+
+// Menus: what a row does.
+/// Two sheets: copy, or a second one of it.
+pub const COPY: &[u8] = line_icon!(
+    r#"<rect x="9" y="9" width="11" height="11" rx="2"/>"#,
+    r#"<path d="M5.5 15A1.5 1.5 0 0 1 4 13.5V6a2 2 0 0 1 2-2h7.5A1.5 1.5 0 0 1 15 5.5"/>"#
+);
+/// A clipboard: paste.
+pub const PASTE: &[u8] = line_icon!(
+    r#"<path d="M9 5H7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/>"#,
+    r#"<rect x="9" y="3" width="6" height="4" rx="1"/>"#
+);
+/// Scissors.
+pub const CUT: &[u8] = line_icon!(
+    r#"<circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/>"#,
+    r#"<path d="M8.2 8.4 20 17M8.2 15.6 20 7"/>"#
+);
+/// The mirror of [`DISCARD`]: do it again.
+pub const REDO: &[u8] =
+    line_icon!(r#"<path d="m15 14 5-5-5-5"/>"#, r#"<path d="M20 9H10a5.5 5.5 0 0 0 0 11h3"/>"#);
+/// A dashed frame round everything.
+pub const SELECT_ALL: &[u8] = line_icon!(
+    r#"<rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3.2 3.2"/>"#,
+    r#"<path d="M9 9h6v6H9Z"/>"#
+);
+/// A picture with a hill and a sun.
+pub const IMAGE: &[u8] = line_icon!(
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.4"/>"#,
+    r#"<path d="m4 18 5.5-5 3.5 3 3-2.5 4.5 4"/>"#
+);
+/// Angle brackets: look into a page.
+pub const CODE: &[u8] = line_icon!(r#"<path d="m8 7-5 5 5 5"/>"#, r#"<path d="m16 7 5 5-5 5"/>"#);
+pub const ZOOM_IN: &[u8] = line_icon!(
+    r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4.3-4.3"/>"#,
+    r#"<path d="M11 8v6M8 11h6"/>"#
+);
+pub const ZOOM_OUT: &[u8] = line_icon!(
+    r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4.3-4.3"/>"#,
+    r#"<path d="M8 11h6"/>"#
+);
+/// A frame with an equals sign: as large as it is.
+pub const ZOOM_NONE: &[u8] = line_icon!(
+    r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4.3-4.3"/>"#,
+    r#"<path d="M8.4 9.6h5.2M8.4 12.4h5.2"/>"#
+);
+pub const PAUSE: &[u8] = line_icon!(r#"<path d="M9 6v12M15 6v12"/>"#);
+/// A bin: gone for good.
+pub const TRASH: &[u8] = line_icon!(
+    r#"<path d="M4.5 7h15M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2"/>"#,
+    r#"<path d="m6.8 7 .8 12a1 1 0 0 0 1 1h6.8a1 1 0 0 0 1-1l.8-12"/>"#
+);
+/// A person: an account.
+pub const PERSON: &[u8] = line_icon!(
+    r#"<circle cx="12" cy="8" r="4"/>"#,
+    r#"<path d="M4.5 20c.8-4 3.9-6 7.5-6s6.7 2 7.5 6"/>"#
+);
+/// A person and a plus: a new account.
+pub const PERSON_NEW: &[u8] = line_icon!(
+    r#"<circle cx="10" cy="8" r="4"/>"#,
+    r#"<path d="M3 20c.7-4 3.6-6 7-6 1.6 0 3 .4 4.2 1.2M18 14v6M15 17h6"/>"#
+);
+/// An arrow into a door, and one out of it.
+pub const SIGN_IN: &[u8] = line_icon!(
+    r#"<path d="M14 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4"/>"#,
+    r#"<path d="M4 12h10M10.5 8.5 14 12l-3.5 3.5"/>"#
+);
+pub const SIGN_OUT: &[u8] = line_icon!(
+    r#"<path d="M10 4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4"/>"#,
+    r#"<path d="M10 12h10M16.5 8.5 20 12l-3.5 3.5"/>"#
+);
+/// A clock whose hand runs back: an earlier one.
+pub const EARLIER: &[u8] = line_icon!(
+    r#"<path d="M4 4v4.5h4.5"/><path d="M4.4 8.5A8.2 8.2 0 1 1 3.8 13"/>"#,
+    r#"<path d="M12 8v4.5l3 1.8"/>"#
+);
+/// An arrow down to a line: brought here.
+pub const FETCH: &[u8] =
+    line_icon!(r#"<path d="M12 4v11M7 10.5l5 5 5-5"/>"#, r#"<path d="M5 20h14"/>"#);
+/// A triangle: runs it.
+pub const PLAY: &[u8] = line_icon!(r#"<path d="M7.5 5v14l11-7Z"/>"#);
+/// A socket's power sign: on or off.
+pub const POWER: &[u8] =
+    line_icon!(r#"<path d="M12 4v8"/>"#, r#"<path d="M7 7a7.5 7.5 0 1 0 10 0"/>"#);
+/// A speaker with a wave.
+pub const SOUND: &[u8] = line_icon!(
+    r#"<path d="M4 9h4l5-4v14l-5-4H4Z"/>"#,
+    r#"<path d="M16.5 9.2a4 4 0 0 1 0 5.6M19 6.7a7.5 7.5 0 0 1 0 10.6"/>"#
+);
+/// A crescent: a nap.
+pub const MOON: &[u8] = line_icon!(r#"<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10Z"/>"#);
+/// An eye struck out: hide it.
+pub const HIDE: &[u8] = line_icon!(
+    r#"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/>"#,
+    r#"<path d="m4.5 19.5 15-15"/>"#
+);
+/// What an agent thinks with: its model.
+pub const MODEL: &[u8] = line_icon!(
+    r#"<circle cx="12" cy="12" r="4"/>"#,
+    r#"<path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21"/>"#
+);
+/// Panes as wide as each other.
+pub const EVEN: &[u8] = line_icon!(
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/>"#,
+    r#"<path d="M9 4v16M15 4v16"/>"#
+);
+/// Two arrows round: turned the other way.
+pub const TURN: &[u8] = line_icon!(
+    r#"<path d="M19.5 10a8 8 0 0 0-14.3-2.5L4 9M4 4.5V9h4.5"/>"#,
+    r#"<path d="M4.5 14a8 8 0 0 0 14.3 2.5L20 15M20 19.5V15h-4.5"/>"#
+);
+/// An arrow back into its frame.
+pub const BRING_BACK: &[u8] = line_icon!(
+    r#"<path d="M20 4l-9 9M11 6.5V13h6.5"/>"#,
+    r#"<path d="M20 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4"/>"#
+);
+/// A tab with others behind it.
+pub const TABS: &[u8] =
+    line_icon!(r#"<rect x="3" y="8" width="18" height="12" rx="2"/>"#, r#"<path d="M6 4.5h12"/>"#);
+/// A bug: something is wrong with the app.
+pub const BUG: &[u8] = line_icon!(
+    r#"<rect x="7.5" y="8" width="9" height="12" rx="4.5"/><path d="M9.5 8a2.5 2.5 0 0 1 5 0"/>"#,
+    r#"<path d="M7.5 12H4M20 12h-3.5M7.5 16.5 4.5 18.5M16.5 16.5l3 2M7.5 9.5 5 7.5M16.5 9.5 19 7.5"/>"#
+);
+
+/// A picture of a split, for a menu's row of them: thinner lines than an icon's, as it is larger.
+macro_rules! split_art {
+    ($($shape:literal),*) => {
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">"#,
+            $($shape,)*
+            "</svg>"
+        )
+        .as_bytes()
+    };
+}
+/// The pane in two, the new half filled: right of it, and under it.
+pub const ART_RIGHT: &[u8] = split_art!(
+    r#"<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M12 4v16"/>"#,
+    r#"<path d="M14 6h3.7a1.3 1.3 0 0 1 1.3 1.3v9.4a1.3 1.3 0 0 1-1.3 1.3H14Z" fill="black" fill-opacity="0.45" stroke="none"/>"#
+);
+pub const ART_DOWN: &[u8] = split_art!(
+    r#"<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 12h18"/>"#,
+    r#"<path d="M5 14h14v2.7a1.3 1.3 0 0 1-1.3 1.3H6.3A1.3 1.3 0 0 1 5 16.7Z" fill="black" fill-opacity="0.45" stroke="none"/>"#
+);
+/// A globe, as thin.
+pub const ART_BROWSER: &[u8] = split_art!(
+    r#"<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/>"#,
+    r#"<path d="M12 3.5a13.5 13.5 0 0 1 0 17 13.5 13.5 0 0 1 0-17Z"/>"#
+);
+/// A window in front of another.
+pub const ART_WINDOW: &[u8] = split_art!(
+    r#"<rect x="3" y="8.5" width="12.5" height="11" rx="2"/>"#,
+    r#"<path d="M8.5 8.5V6.5a2 2 0 0 1 2-2H19a2 2 0 0 1 2 2V13a2 2 0 0 1-2 2h-3.5"/>"#
+);
 
 /// Whether the window asked gpui's image store for this provider's logo: a picture in its own
 /// colours, not a one-colour mask. That it decodes is `every_provider_has_a_logo_that_draws`.

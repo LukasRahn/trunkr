@@ -39,6 +39,7 @@ use trunkr_ui::MenuItem;
 
 use crate::account::AuthHook;
 use crate::config::AppConfig;
+use crate::icons;
 
 /// The config fields a sync carries; every other one stays this device's. The workspaces' Abouts
 /// (#1091) go with the workspaces' area.
@@ -577,7 +578,8 @@ pub fn memory_switch(key: Option<&str>, cx: &App) -> Option<MenuItem> {
     let account = crate::account::state(cx);
     let signed_out = account.status == AuthStatus::LoggedOut;
     let off = |why: &'static str| {
-        Some(MenuItem::item(copy::MEMORY_SWITCH, |_, _| {}).disabled().tip(why))
+        let row = MenuItem::item(copy::MEMORY_SWITCH, |_, _| {});
+        Some(row.icon(icons::NOTE).disabled().tip(why))
     };
     if let Some(why) = copy::memory_switch_block(&sync.state, signed_out, sync.keystore) {
         return off(why);
@@ -587,7 +589,7 @@ pub fn memory_switch(key: Option<&str>, cx: &App) -> Option<MenuItem> {
     let on = memory_switched(config, email, sync.state.memory.as_ref(), key);
     let key = key.to_owned();
     let item = MenuItem::item(copy::MEMORY_SWITCH, move |_, cx| set_memory_switch(cx, &key, !on));
-    Some(item.current(on).tip(copy::MEMORY_SWITCH_TIP))
+    Some(item.icon(icons::NOTE).current(on).tip(copy::MEMORY_SWITCH_TIP))
 }
 
 /// Switches the bucket `key`'s memory sync for the signed-in account, on this device only
@@ -835,7 +837,7 @@ pub(crate) mod tests {
             panic!("the menu has no \"Sync Claude memory\"")
         };
         let click = move |cx: &mut VisualTestContext| cx.update(|window, cx| on_select(window, cx));
-        (!disabled, current, tip.map(|t| t.to_string()).unwrap_or_default(), click)
+        (!disabled, current == Some(true), tip.map(|t| t.to_string()).unwrap_or_default(), click)
     }
 
     fn notes_rev(vault: &Arc<StdMutex<Vault>>) -> Option<u64> {

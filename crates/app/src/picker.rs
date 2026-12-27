@@ -331,10 +331,15 @@ impl Picker {
         if let Target::Pane { id, .. } = &entry.target
             && let Some(&(mark, state)) = self.marks.get(id)
         {
-            row = row.lead(mark.draw(14.0, t.text_faint));
+            row = row.lead(mark.draw_own(tokens::ICON, t.text_dim, &t));
             if let Some(state) = state {
                 row = row.end(crate::workspace::state_mark(state, t.bg_elev, 7.0, &t));
             }
+        }
+        if let Target::NewAgent { id } = &entry.target
+            && let Some(def) = trunkr_core::agents::find(id)
+        {
+            row = row.lead(icons::agent_lead(def.id, cx)());
         }
         // Both lines are cut off with …: the tooltip has the whole of it.
         let row = div()

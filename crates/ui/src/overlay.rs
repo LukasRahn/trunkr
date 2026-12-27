@@ -399,11 +399,12 @@ impl OverlayHost {
         cx.notify();
     }
 
-    /// The pointer came over a row of the open menu, or of its submenu (`nested`), or left it: the
-    /// mark goes with it. A row under a pointer that rests while keys are pressed is not left.
+    /// The pointer came over a row of the open menu, or of its submenu (`nested`), or left it (a
+    /// picture of a row of them: `tile`): the mark goes with it. A row under a pointer that rests while keys are pressed is not left.
     pub(crate) fn menu_pointed(
         &mut self,
         row: usize,
+        tile: usize,
         nested: bool,
         over: bool,
         window: &Window,
@@ -411,7 +412,7 @@ impl OverlayHost {
     ) {
         if let Some(menu) = &mut self.menu
             && (over || !window.last_input_was_keyboard())
-            && menu.point(row, nested, over)
+            && menu.point(row, tile, nested, over)
         {
             cx.notify();
         }

@@ -4,10 +4,12 @@
 //! anything, here or behind it. It moves no focus for that (`OverlayHost::intercept_keys`), so what
 //! had the keyboard before has it again.
 //!
-//! Every menu follows one grammar (#575): a check mark in a left gutter for the current choice or a
-//! switch that is on (the gutter is there as soon as any row can carry one), the label, then a right
-//! column for a shortcut, the current value or a short state. A row with a chevron at its end opens
-//! its list beside the menu (a submenu); which one is open follows `trunkr_core::submenu`.
+//! Every menu follows one grammar (#575): the icon of what the row is about (the labels stand in one
+//! column as soon as any row has one), the label, then a right column for a shortcut, the current
+//! value or a short state, and at the very end a check mark for the current choice or a switch that
+//! is on. A row with a chevron at its end opens its list beside the menu (a submenu); which one is
+//! open follows `trunkr_core::submenu`. A menu about one thing can begin with that thing
+//! ([`MenuItem::title`]) and with a row of pictures ([`MenuItem::Tiles`]).
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -28,7 +30,7 @@ use crate::popup::{Place, Popup};
 use gpui::AnimationExt;
 
 use crate::icons::{CHECK, CLOSE, RIGHT, icon};
-use crate::{MarkShape, ScrollArea, Tip, chrome, grow, hsla, shadow, ui_font};
+use crate::{MarkShape, ScrollArea, Tip, chrome, cut_text, hsla, shadow, ui_font};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuFamily {
@@ -48,6 +50,14 @@ pub enum MenuFamily {
 /// or a host.
 const MIN_W: f32 = 184.0;
 const MAX_W: f32 = 320.0;
+/// The least of a menu with a row of pictures: four of them side by side.
+const MIN_W_TILES: f32 = 288.0;
+/// A row's icon, and the air after it.
+const ICON: f32 = tokens::ICON;
+const ICON_GAP: f32 = 10.0;
+/// The tile a title's mark stands on, and the picture of a [`Tile`].
+const TITLE_TILE: f32 = 36.0;
+const TILE_ART: f32 = 26.0;
 /// The widest the labels of a [`MenuFamily::List`] get before what stands after them.
 const LABEL_MAX: f32 = 150.0;
 /// The check mark, the arrow of a submenu and the ×.
@@ -73,10 +83,9 @@ pub enum MenuItem {
         disabled: bool,
         /// Not a choice, but not greyed out either: the current row that cannot be picked again.
         inert: bool,
-        /// The current choice, or a switch that is on: ✓ in the gutter.
-        current: bool,
-        /// A choice or a switch (`current` was set, true or false): the menu keeps a gutter.
-        checkable: bool,
+        /// Whether it is the current choice, or a switch that is on: ✓ at the right end. `None` for
+        /// what is neither a choice nor a switch.
+        current: Option<bool>,
         /// A state's mark before the label (#752): a coloured dot, or another shape.
         dot: Option<(MarkShape, Rgba)>,
         /// What the row is about, as an icon before the label; the state's mark then stands at the
@@ -93,13 +102,21 @@ pub enum MenuItem {
     /// A row that opens a list beside the menu.
     Submenu {
         label: SharedString,
+        lead: Option<Lead>,
         right: Option<SharedString>,
-        current: bool,
-        checkable: bool,
+        current: Option<bool>,
         /// What a click on the row itself does, or Enter; without it that opens the list.
         on_select: Option<OnSelect>,
         content: SubmenuContent,
     },
+    /// What the menu is about, over its rows: a large mark on a tile, its name and a faint line.
+    Title {
+        art: Lead,
+        name: SharedString,
+        under: Option<SharedString>,
+    },
+    /// A row of pictures, each a choice; Left and Right go along it.
+    Tiles(Vec<Tile>),
     /// A bold line that is not a choice.
     Head(SharedString),
     /// A faint small line.
@@ -107,18 +124,41 @@ pub enum MenuItem {
     /// A section caption over a group of items: a note in capitals, semibold.
     Caption(SharedString),
     Separator,
-    /// A row of colour dots and a last "no colour" one (the pane header menu's): a click picks that
-    /// colour (`None` for the last), then closes the menu.
-    Swatches {
-        colours: Vec<Rgba>,
-        on_pick: OnPick,
-    },
 }
 
-pub type OnPick = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
+/// What stands before a row's label.
+#[derive(Clone)]
+pub enum Lead {
+    /// A line icon, in the row's own colours.
+    Icon(&'static [u8]),
+    /// What draws itself: an agent's mark in its colour, a project's tile.
+    Drawn(Rc<dyn Fn() -> AnyElement>),
+}
 
-/// Draws a row's icon.
-pub type Lead = Rc<dyn Fn() -> AnyElement>;
+/// A choice shown as a picture over its name.
+#[derive(Clone)]
+pub struct Tile {
+    art: &'static [u8],
+    label: SharedString,
+    tip: SharedString,
+    on_select: OnSelect,
+}
+
+impl Tile {
+    /// `tip` says on hover what the short `label` cannot, with the shortcut.
+    pub fn new(
+        art: &'static [u8],
+        label: impl Into<SharedString>,
+        tip: impl Into<SharedString>,
+        on_select: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Tile { art, label: label.into(), tip: tip.into(), on_select: Rc::new(on_select) }
+    }
+
+    pub fn label(&self) -> &SharedString {
+        &self.label
+    }
+}
 
 /// What a submenu lists: its rows, or that they are still coming or could not be had.
 pub(crate) enum SubState {
@@ -155,12 +195,10 @@ impl SubmenuHandle {
 }
 
 impl MenuItem {
-    /// The colour row: `on_pick` gets the index into `colours`, or `None` for "no colour".
-    pub fn swatches(
-        colours: Vec<Rgba>,
-        on_pick: impl Fn(Option<usize>, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        MenuItem::Swatches { colours, on_pick: Rc::new(on_pick) }
+    /// What the menu is about; `art` draws its mark, about 22 px large. [`Self::under`] adds the
+    /// faint line.
+    pub fn title(name: impl Into<SharedString>, art: impl Fn() -> AnyElement + 'static) -> Self {
+        MenuItem::Title { art: Lead::Drawn(Rc::new(art)), name: name.into(), under: None }
     }
 
     /// A row whose list opens beside the menu.
@@ -180,9 +218,9 @@ impl MenuItem {
     fn submenu_with(label: impl Into<SharedString>, state: SubState) -> Self {
         MenuItem::Submenu {
             label: label.into(),
+            lead: None,
             right: None,
-            current: false,
-            checkable: false,
+            current: None,
             on_select: None,
             content: SubmenuContent(Rc::new(RefCell::new(state))),
         }
@@ -201,8 +239,7 @@ impl MenuItem {
             danger: false,
             disabled: false,
             inert: false,
-            current: false,
-            checkable: false,
+            current: None,
             dot: None,
             lead: None,
             under: None,
@@ -277,11 +314,8 @@ impl MenuItem {
 
     /// Marks the row a choice or a switch, `is` whether it is the current one or on (✓).
     pub fn current(mut self, is: bool) -> Self {
-        if let MenuItem::Item { current, checkable, .. }
-        | MenuItem::Submenu { current, checkable, .. } = &mut self
-        {
-            *current = is;
-            *checkable = true;
+        if let MenuItem::Item { current, .. } | MenuItem::Submenu { current, .. } = &mut self {
+            *current = Some(is);
         }
         self
     }
@@ -298,17 +332,34 @@ impl MenuItem {
         self
     }
 
-    /// The icon of what the row is about, before its label.
-    pub fn lead(mut self, icon: impl Fn() -> AnyElement + 'static) -> Self {
-        if let MenuItem::Item { lead, .. } = &mut self {
-            *lead = Some(Rc::new(icon));
+    /// The line icon of what the row is about or does, before its label.
+    pub fn icon(self, data: &'static [u8]) -> Self {
+        self.with_lead(Lead::Icon(data))
+    }
+
+    /// As [`Self::icon`], for what has colours of its own: `icon` draws it, 16 px at most.
+    pub fn lead(self, icon: impl Fn() -> AnyElement + 'static) -> Self {
+        self.with_lead(Lead::Drawn(Rc::new(icon)))
+    }
+
+    fn with_lead(mut self, icon: Lead) -> Self {
+        if let MenuItem::Item { lead, .. } | MenuItem::Submenu { lead, .. } = &mut self {
+            *lead = Some(icon);
         }
         self
     }
 
-    /// A second line under the label. Both are cut with "…" where the menu ends.
+    /// Whether something stands before its label.
+    pub fn has_lead(&self) -> bool {
+        matches!(
+            self,
+            MenuItem::Item { lead: Some(_), .. } | MenuItem::Submenu { lead: Some(_), .. }
+        )
+    }
+
+    /// A second line under the label, or a title's name. Both are cut with "…" where the menu ends.
     pub fn under(mut self, text: impl Into<SharedString>) -> Self {
-        if let MenuItem::Item { under, .. } = &mut self {
+        if let MenuItem::Item { under, .. } | MenuItem::Title { under, .. } = &mut self {
             *under = Some(text.into());
         }
         self
@@ -321,13 +372,6 @@ impl MenuItem {
         self
     }
 
-    fn checkable(&self) -> bool {
-        matches!(
-            self,
-            MenuItem::Item { checkable: true, .. } | MenuItem::Submenu { checkable: true, .. }
-        )
-    }
-
     pub(crate) fn opens_submenu(&self) -> bool {
         matches!(self, MenuItem::Submenu { .. })
     }
@@ -337,8 +381,22 @@ impl MenuItem {
         match self {
             MenuItem::Item { disabled, inert, .. } => !disabled && !inert,
             MenuItem::Submenu { .. } => !nested,
-            MenuItem::Swatches { .. } => true,
+            MenuItem::Tiles(tiles) => !tiles.is_empty(),
             _ => false,
+        }
+    }
+
+    /// What a typed letter finds in it, each with its place in the row.
+    fn names(&self, nested: bool) -> Vec<(usize, SharedString)> {
+        match self {
+            _ if !self.markable(nested) => Vec::new(),
+            MenuItem::Item { label, .. } | MenuItem::Submenu { label, .. } => {
+                vec![(0, label.clone())]
+            }
+            MenuItem::Tiles(tiles) => {
+                tiles.iter().map(|tile| tile.label.clone()).enumerate().collect()
+            }
+            _ => Vec::new(),
         }
     }
 }
@@ -383,8 +441,8 @@ pub(crate) struct MenuState {
     mark: Option<usize>,
     /// The same in the open submenu, while the pointer or the keys are in that.
     sub_mark: Option<usize>,
-    /// The marked dot of a marked row of colours; one past them is "no colour".
-    swatch: usize,
+    /// The marked picture of a marked row of them.
+    tile: usize,
     typed: TypeAhead,
 }
 
@@ -405,7 +463,7 @@ impl MenuState {
             timer: None,
             mark: None,
             sub_mark: None,
-            swatch: 0,
+            tile: 0,
             typed: TypeAhead::new(),
         }
     }
@@ -424,19 +482,20 @@ impl MenuState {
         }
     }
 
-    /// The pointer came over a row or left it. Whether the mark moved.
-    pub(crate) fn point(&mut self, row: usize, nested: bool, over: bool) -> bool {
-        let before = (self.mark, self.sub_mark);
+    /// The pointer came over a row or left it, or picture `tile` of a row of them. Whether the mark
+    /// moved.
+    pub(crate) fn point(&mut self, row: usize, tile: usize, nested: bool, over: bool) -> bool {
+        let before = (self.mark, self.sub_mark, self.tile);
         let mark = if nested { &mut self.sub_mark } else { &mut self.mark };
         if over {
-            (*mark, self.swatch) = (Some(row), 0);
-        } else if *mark == Some(row) {
+            (*mark, self.tile) = (Some(row), tile);
+        } else if *mark == Some(row) && self.tile == tile {
             *mark = None;
         }
         if over && !nested {
             self.sub_mark = None;
         }
-        before != (self.mark, self.sub_mark)
+        before != (self.mark, self.sub_mark, self.tile)
     }
 
     /// The keys go into the submenu that just opened, to its first row.
@@ -463,6 +522,7 @@ impl MenuState {
         if m.control || m.alt || m.platform || m.function {
             return MenuKey::Done;
         }
+        let mut tile = 0;
         let to = match (k.key.as_str(), on) {
             ("escape", _) if !nested => return MenuKey::Close,
             ("escape" | "left", _) if nested => {
@@ -470,10 +530,9 @@ impl MenuState {
                 self.hover.close();
                 return MenuKey::Done;
             }
-            (key @ ("left" | "right"), Some(MenuItem::Swatches { colours, .. })) => {
-                let dots = colours.len() + 1;
-                let step = if key == "left" { dots - 1 } else { 1 };
-                self.swatch = (self.swatch + step) % dots;
+            (key @ ("left" | "right"), Some(MenuItem::Tiles(tiles))) => {
+                let step = if key == "left" { tiles.len() - 1 } else { 1 };
+                self.tile = (self.tile + step) % tiles.len();
                 return MenuKey::Done;
             }
             ("left", _) => {
@@ -489,31 +548,35 @@ impl MenuState {
             ("enter" | "space", Some(MenuItem::Item { on_select, .. })) => {
                 return MenuKey::Choose(on_select.clone());
             }
-            ("enter" | "space", Some(MenuItem::Swatches { colours, on_pick })) => {
-                let pick = (self.swatch < colours.len()).then_some(self.swatch);
-                let on_pick = on_pick.clone();
-                return MenuKey::Choose(Rc::new(move |window, cx| on_pick(pick, window, cx)));
+            ("enter" | "space", Some(MenuItem::Tiles(tiles))) => {
+                let tile = tiles.get(self.tile);
+                return tile.map_or(MenuKey::Done, |t| MenuKey::Choose(t.on_select.clone()));
             }
             ("down", _) => next_row(&items, nested, at, true),
             ("up", _) => next_row(&items, nested, at, false),
             ("home", _) => next_row(&items, nested, None, true),
             ("end", _) => next_row(&items, nested, None, false),
             _ => {
-                let label = |item: &MenuItem| match item {
-                    MenuItem::Item { label, .. } | MenuItem::Submenu { label, .. }
-                        if item.markable(nested) =>
-                    {
-                        label.to_string()
-                    }
-                    _ => String::new(),
-                };
-                let labels: Vec<String> = items.iter().map(label).collect();
-                let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-                crate::typeahead_char(k).and_then(|c| self.typed.key(c, now, &labels, at))
+                let names: Vec<(usize, usize, SharedString)> = items
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, item)| {
+                        item.names(nested).into_iter().map(move |(tile, name)| (i, tile, name))
+                    })
+                    .collect();
+                let labels: Vec<&str> = names.iter().map(|(_, _, name)| name.as_ref()).collect();
+                let here =
+                    names.iter().position(|&(i, tile, _)| (Some(i), tile) == (at, self.tile));
+                let found =
+                    crate::typeahead_char(k).and_then(|c| self.typed.key(c, now, &labels, here));
+                found.and_then(|n| names.get(n)).map(|&(i, n, _)| {
+                    tile = n;
+                    i
+                })
             }
         };
         if let Some(to) = to {
-            self.swatch = 0;
+            self.tile = tile;
             if nested {
                 self.sub_mark = Some(to);
                 self.sub_scroll.scroll_to_item(to);
@@ -670,7 +733,8 @@ struct Look {
     wide: bool,
     list: bool,
     hover_bg: Rgba,
-    gutter: bool,
+    /// A row has an icon: every label keeps the room of one before it.
+    icons: bool,
     /// The width of the label column, while rows have their sentence in a column (`about`).
     label_col: Option<Pixels>,
     /// "menu" or "submenu": the rows' ids and debug selectors.
@@ -704,17 +768,6 @@ impl Look {
     /// Whether a long row goes on in the next line instead of ending in "…".
     fn wraps(&self) -> bool {
         self.wide || self.list
-    }
-
-    /// Left padding of a row's content: room for the gutter when the box has one.
-    fn inset(&self) -> f32 {
-        if self.gutter { self.edge() + tokens::MENU_GUTTER } else { self.edge() }
-    }
-
-    /// What is left of a row before its first column. The gutter is air itself, so it begins nearer
-    /// to the edge than a label.
-    fn edge(&self) -> f32 {
-        if self.gutter { tokens::SPACE_SM } else { tokens::MENU_ITEM_PAD_X }
     }
 }
 
@@ -812,11 +865,43 @@ fn two_lines(
     Tip::new(id, tip, text).flex_1().min_w(px(0.0)).into_any_element()
 }
 
-/// A row's shell: gutter (✓ when `current`), then `body`, then the right column.
+/// What stands before a row's label: its icon, or in a menu of icons the room of one, with the
+/// state's mark in it of a row that has no icon.
+fn before_label(
+    look: Look,
+    lead: Option<&Lead>,
+    mark: Option<gpui::Div>,
+    colour: Hsla,
+    faded: bool,
+) -> Option<gpui::Div> {
+    if !look.icons {
+        return mark.map(|mark| mark.mr(px(8.0)));
+    }
+    let art = lead.map(|lead| match lead {
+        Lead::Icon(data) => icon(data, ICON).text_color(colour).into_any_element(),
+        Lead::Drawn(draw) => div().when(faded, |d| d.opacity(0.5)).child(draw()).into_any_element(),
+    });
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(ICON))
+            // In a list of several lines it stands beside the first.
+            .when(look.list, |d| d.h(px(ROW_LINE)))
+            .mr(px(ICON_GAP))
+            .children(art)
+            .children(mark),
+    )
+}
+
+/// A row's shell: `body`, then the right column, ✓ for the current one of its choices (`None` for a
+/// row that is none), and the arrow of a submenu.
 fn row_shell(
     look: Look,
     i: usize,
-    current: bool,
+    current: Option<bool>,
     body: impl IntoElement,
     right: Option<&SharedString>,
     chevron: bool,
@@ -832,23 +917,8 @@ fn row_shell(
         .map(|d| if look.list { d.items_start() } else { d.items_center() })
         .min_h(px(tokens::MENU_ROW_H))
         .py(px(tokens::MENU_ITEM_PAD_Y))
-        .pl(px(look.edge()))
-        .pr(px(tokens::MENU_ITEM_PAD_X))
+        .px(px(tokens::MENU_ITEM_PAD_X))
         .rounded(crate::rpx(tokens::MENU_ITEM_RADIUS))
-        .when(look.gutter, |d| {
-            d.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .h(px(ROW_LINE))
-                    .w(px(tokens::MENU_GUTTER))
-                    .when(current, |d| {
-                        d.debug_selector(move || format!("{prefix}-check-{i}"))
-                            .child(icon(CHECK, SMALL_ICON).text_color(hsla(t.text)))
-                    }),
-            )
-        })
         .child(body)
         .when_some(right.cloned(), |d, right| {
             d.child(
@@ -863,6 +933,22 @@ fn row_shell(
                     .child(right),
             )
         })
+        // Its room is every choice's, so what stands before it lines up.
+        .when_some(current, |d, current| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(ROW_LINE))
+                    .w(px(SMALL_ICON))
+                    .ml(px(tokens::SPACE_SM))
+                    .when(current, |d| {
+                        d.debug_selector(move || format!("{prefix}-check-{i}"))
+                            .child(icon(CHECK, SMALL_ICON).text_color(hsla(t.text)))
+                    }),
+            )
+        })
         .when(chevron, |d| {
             d.child(
                 icon(RIGHT, SMALL_ICON)
@@ -872,6 +958,94 @@ fn row_shell(
                     .text_color(hsla(t.text_faint)),
             )
         })
+}
+
+/// What the menu is about: its mark on a tile, its name, and a faint line.
+fn title(look: Look, art: &Lead, name: &SharedString, under: Option<&SharedString>) -> AnyElement {
+    let t = look.t;
+    let prefix = look.prefix;
+    let art = match art {
+        Lead::Icon(data) => icon(data, 20.0).text_color(hsla(t.text)).into_any_element(),
+        Lead::Drawn(draw) => draw(),
+    };
+    let tile = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(TITLE_TILE))
+        .rounded(crate::rpx(tokens::RADIUS_SM))
+        .bg(hsla(t.button()))
+        .child(art);
+    let name = cut_text("menu-title-name", name.clone())
+        .text_size(px(tokens::UI_FONT_MD))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hsla(t.text));
+    let under = under.map(|under| {
+        cut_text("menu-title-under", under.clone())
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_faint))
+    });
+    div()
+        .debug_selector(move || format!("{prefix}-title"))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(ICON_GAP))
+        .px(px(tokens::SPACE_SM))
+        .py(px(tokens::SPACE_SM))
+        .child(tile)
+        .child(div().flex().flex_col().flex_1().min_w(px(0.0)).child(name).children(under))
+        .into_any_element()
+}
+
+/// The pictures of row `i` side by side; `marked` is the one the pointer or the keys are at.
+fn tiles(look: Look, i: usize, tiles: &[Tile], marked: Option<usize>, nested: bool) -> AnyElement {
+    let t = look.t;
+    let prefix = look.prefix;
+    let tile = |(n, tile): (usize, &Tile)| {
+        let lit = marked == Some(n);
+        let colour = if lit { t.text } else { t.text_dim };
+        let on_select = tile.on_select.clone();
+        let face = div()
+            .id(ElementId::NamedInteger(format!("{prefix}-tile-{i}").into(), n as u64))
+            .debug_selector(move || format!("{prefix}-tile-{n}"))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(2.0))
+            .pt(px(tokens::SPACE_SM))
+            .pb(px(tokens::MENU_ITEM_PAD_Y))
+            .rounded(crate::rpx(tokens::RADIUS_SM))
+            .bg(hsla(if lit { t.button_hover() } else { t.button() }))
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(colour))
+            .cursor_pointer()
+            .on_hover(move |over, window, cx| {
+                with_host(window, cx, |h, window, cx| {
+                    h.menu_pointed(i, n, nested, *over, window, cx);
+                    if *over && !nested {
+                        h.menu_over_row(i, window, cx);
+                    }
+                });
+            })
+            .on_click(move |_, window, cx| {
+                close(window, cx);
+                on_select(window, cx);
+            })
+            .child(icon(tile.art, TILE_ART).text_color(hsla(colour)))
+            .child(tile.label.clone());
+        let tip = ElementId::NamedInteger(format!("{prefix}-tile-tip-{i}").into(), n as u64);
+        Tip::new(tip, tile.tip.clone(), face).above().flex_1().min_w(px(0.0))
+    };
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(tokens::SPACE_XS))
+        .px(px(2.0))
+        .pb(px(2.0))
+        .children(tiles.iter().enumerate().map(tile))
+        .into_any_element()
 }
 
 /// Records where an element was drawn, for what opens beside it.
@@ -888,7 +1062,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
     let in_submenu = !nested && menu.sub_mark.is_some();
     let over_row = move |hovered: &bool, window: &mut Window, cx: &mut App| {
         with_host(window, cx, |h, window, cx| {
-            h.menu_pointed(i, nested, *hovered, window, cx);
+            h.menu_pointed(i, 0, nested, *hovered, window, cx);
             if *hovered && !nested {
                 h.menu_over_row(i, window, cx);
             }
@@ -904,7 +1078,6 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
             disabled,
             inert,
             current,
-            checkable: _,
             dot,
             lead,
             under,
@@ -928,6 +1101,8 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
                 div().flex().flex_none().items_center().h(px(ROW_LINE)).child(mark)
             });
             let (before, after) = if lead.is_some() { (None, mark) } else { (mark, None) };
+            let lit = marked && !in_submenu && enabled;
+            let art = if lit || *disabled || *danger { colour } else { t.text_dim };
             let text = match under {
                 Some(under) => two_lines(look, i, label, under, tip.clone()),
                 None => {
@@ -940,11 +1115,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
                 .flex_1()
                 .min_w(px(0.0))
                 .map(|d| if look.list { d.items_start() } else { d.items_center() })
-                .children(before.map(|mark| mark.mr(px(8.0))))
-                .children(lead.as_ref().map(|icon| {
-                    let icon = div().flex().flex_none().items_center().child(icon());
-                    icon.h(px(ROW_LINE)).mr(px(10.0))
-                }))
+                .children(before_label(look, lead.as_ref(), before, hsla(art), *disabled))
                 .child(text)
                 .children(after.map(|mark| mark.ml(px(tokens::MENU_RIGHT_GAP))));
             let hover_bg = look.hover_bg;
@@ -977,26 +1148,30 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
                 .text_color(hsla(colour))
                 .on_hover(over_row)
                 .when(enabled, |d| {
-                    d.cursor_pointer()
-                        .when(marked && !in_submenu, |d| d.bg(hsla(hover_bg)))
-                        .on_click(move |_, window, cx| {
+                    d.cursor_pointer().when(lit, |d| d.bg(hsla(hover_bg))).on_click(
+                        move |_, window, cx| {
                             close(window, cx);
                             on_select(window, cx);
-                        })
+                        },
+                    )
                 })
                 .into_any_element()
         }
-        MenuItem::Submenu { label, right, current, on_select, .. } => {
+        MenuItem::Submenu { label, lead, right, current, on_select, .. } => {
             let open = !nested && menu.hover.open() == Some(i);
+            let lit = open || marked && !in_submenu && !nested;
+            let art = hsla(if lit { t.text } else { t.text_dim });
             let body = div()
                 .flex()
                 .flex_1()
                 .min_w(px(0.0))
+                .items_center()
+                .children(before_label(look, lead.as_ref(), None, art, false))
                 .child(label_text(look, i, label, None, None, None));
             let hover_bg = look.hover_bg;
             let shell = row_shell(look, i, *current, body, right.as_ref(), true)
                 .text_color(hsla(t.text))
-                .when(open || marked && !in_submenu && !nested, |d| d.bg(hsla(hover_bg)));
+                .when(lit, |d| d.bg(hsla(hover_bg)));
             // One level only: a submenu inside a submenu is a row that opens nothing.
             if nested {
                 return shell.into_any_element();
@@ -1019,18 +1194,18 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
                 }))
                 .into_any_element()
         }
+        MenuItem::Title { art, name, under } => title(look, art, name, under.as_ref()),
+        MenuItem::Tiles(all) => tiles(look, i, all, marked.then_some(menu.tile), nested),
         MenuItem::Head(text) => div()
             .py(px(tokens::MENU_ITEM_PAD_Y))
-            .pl(px(look.inset()))
-            .pr(px(tokens::MENU_ITEM_PAD_X))
+            .px(px(tokens::MENU_ITEM_PAD_X))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text))
             .child(text.clone())
             .into_any_element(),
         MenuItem::Note(text) => div()
             .pt(px(tokens::SPACE_SM))
-            .pl(px(look.inset()))
-            .pr(px(tokens::MENU_ITEM_PAD_X))
+            .px(px(tokens::MENU_ITEM_PAD_X))
             .pb(px(tokens::SPACE_XS))
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_faint))
@@ -1038,63 +1213,13 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
             .into_any_element(),
         MenuItem::Caption(text) => div()
             .pt(px(tokens::SPACE_SM))
-            .pl(px(look.inset()))
-            .pr(px(tokens::MENU_ITEM_PAD_X))
+            .px(px(tokens::MENU_ITEM_PAD_X))
             .pb(px(tokens::SPACE_XS))
             .text_size(px(tokens::UI_FONT_XS))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text_faint))
             .child(text.clone())
             .into_any_element(),
-        MenuItem::Swatches { colours, on_pick } => {
-            // 18 px dots, a border round each; the × on a plain one is "no colour".
-            let swatch = |key: usize, pick: Option<usize>, on_pick: &OnPick| {
-                let on_pick = on_pick.clone();
-                let ringed = marked && menu.swatch == pick.unwrap_or(colours.len());
-                div()
-                    .id(("swatch", key))
-                    .debug_selector(move || match pick {
-                        Some(n) => format!("menu-swatch-{n}"),
-                        None => "menu-swatch-none".into(),
-                    })
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(18.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(hsla(t.border))
-                    .cursor_pointer()
-                    .when(ringed, |d| d.relative().child(crate::focus_ring(9.0, 1.0, &t)))
-                    .on_click(move |_, window, cx| {
-                        close(window, cx);
-                        on_pick(pick, window, cx);
-                    })
-            };
-            div()
-                .flex()
-                .flex_none()
-                .gap(px(tokens::SPACE_SM))
-                .py(px(tokens::MENU_ITEM_PAD_Y))
-                .pl(px(look.inset()))
-                .pr(px(tokens::MENU_ITEM_PAD_X))
-                // `transform: scale(1.15)` under the pointer, eased.
-                .children(colours.iter().enumerate().map(|(n, c)| {
-                    let key = i * 64 + n;
-                    let dot = swatch(key, Some(n), on_pick).bg(hsla(*c));
-                    grow(("swatch", key), dot, 18.0, 1.15).into_any_element()
-                }))
-                .child(grow(
-                    ("swatch", i * 64 + 63),
-                    swatch(i * 64 + 63, None, on_pick)
-                        .bg(hsla(t.bg_active))
-                        .child(icon(CLOSE, 12.0).text_color(hsla(t.text_dim))),
-                    18.0,
-                    1.15,
-                ))
-                .into_any_element()
-        }
         MenuItem::Separator => div()
             .flex_none()
             .h(px(1.0))
@@ -1105,8 +1230,8 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
     }
 }
 
-/// The box a menu or a submenu is drawn in.
-fn menu_box(look: Look, window: &Window) -> gpui::Div {
+/// The box a menu or a submenu is drawn in, `min_w` wide at least.
+fn menu_box(look: Look, min_w: f32, window: &Window) -> gpui::Div {
     let t = look.t;
     let view = window.viewport_size();
     // The window's height less 8 px of room, 4 px of padding and the border at each end.
@@ -1120,14 +1245,14 @@ fn menu_box(look: Look, window: &Window) -> gpui::Div {
         .relative()
         .flex()
         .flex_col()
-        .min_w(px(MIN_W))
+        .min_w(px(min_w).min(max_w))
         .max_w(max_w)
         .max_h(max_h)
         .p(px(tokens::MENU_PAD))
         .bg(hsla(t.bg_elev))
         .border(crate::line())
         .border_color(hsla(t.border))
-        .rounded(crate::rpx(tokens::RADIUS_SM))
+        .rounded(crate::rpx(tokens::RADIUS_MD))
         .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
         .font_family(ui_font())
         .text_size(px(tokens::UI_FONT_SM))
@@ -1159,7 +1284,7 @@ fn render_submenu(menu: &MenuState, look: Look, window: &Window) -> Option<AnyEl
         SubState::Ready(items) => {
             // No column for sentences here: no submenu lists any (`about` reads as `meta`).
             let look = Look {
-                gutter: items.iter().any(MenuItem::checkable),
+                icons: items.iter().any(MenuItem::has_lead),
                 label_col: None,
                 prefix: "submenu",
                 ..look
@@ -1174,7 +1299,7 @@ fn render_submenu(menu: &MenuState, look: Look, window: &Window) -> Option<AnyEl
     Some(
         Popup::new(place)
             .child(
-                menu_box(look, window)
+                menu_box(look, MIN_W, window)
                     .id("submenu")
                     .debug_selector(|| "submenu".into())
                     .on_hover(|hovered, window, cx| {
@@ -1198,13 +1323,15 @@ pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement 
         wide: menu.family == MenuFamily::Wide,
         list,
         hover_bg: t.hover_on(t.bg_elev),
-        gutter: menu.items.iter().any(MenuItem::checkable),
+        icons: menu.items.iter().any(MenuItem::has_lead),
         label_col: label_col(&menu.items, window)
             .map(|w| if list { w.min(px(LABEL_MAX)) } else { w }),
         prefix: "menu",
     };
     let rows: Vec<AnyElement> =
         menu.items.iter().enumerate().map(|(i, item)| row(look, i, item, menu, false)).collect();
+    let pictures = menu.items.iter().any(|item| matches!(item, MenuItem::Tiles(_)));
+    let min_w = if pictures { MIN_W_TILES } else { MIN_W };
     let submenu = render_submenu(menu, look, window);
     // Its box is gone with it: a press there is outside the menu again.
     if submenu.is_none() {
@@ -1242,7 +1369,7 @@ pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement 
     .left_0()
     .size_full();
     let main = Popup::new(menu.place).child(
-        menu_box(look, window)
+        menu_box(look, min_w, window)
             .id(ElementId::Name(id.clone()))
             .debug_selector(|| "menu".into())
             .on_mouse_down_out(move |e, window, cx| {

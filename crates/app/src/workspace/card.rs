@@ -5,18 +5,17 @@ use gpui::{
     ExternalPaths, FontWeight, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful,
     StyleRefinement, WeakEntity, Window, canvas, div, point, prelude::*, px, relative, size,
 };
-use serde_json::Value;
 use trunkr_core::chrome::{BACKDROP, ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameMetrics;
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{self, Dir, PaneId, Rect};
 use trunkr_core::pane_drop::{DropZone, accepts_drop, drop_target_for};
-use trunkr_core::pane_names::{SESSION_COLORS, session_rgba};
 use trunkr_core::picker::label_from_cwd;
+use trunkr_core::sftp::visible_name;
 use trunkr_core::tree::{self, Edge};
 use trunkr_git::status::tag_text;
-use trunkr_ui::{MenuFamily, MenuItem, Tip, chrome, hsla, open_dropdown};
+use trunkr_ui::{MenuFamily, MenuItem, Tile, Tip, chrome, hsla, open_dropdown};
 
 use super::hints::HintKind;
 use super::pulse::mark_room;
@@ -37,6 +36,8 @@ const HEADER_PAD: f32 = 8.0;
 /// A header's icon, and the room between it and the name.
 const HEADER_ICON: f32 = 14.0;
 const ICON_GAP: f32 = 6.0;
+/// The mark on the title of a pane's menu.
+const TITLE_MARK: f32 = 22.0;
 /// The header's group: its buttons show while the pointer is on it.
 const HEADER: &str = "pane-header";
 
@@ -66,8 +67,7 @@ impl CardLook {
 
 impl Workspace {
     /// A pane as a card: the header on top, the terminal under it, one brighter line around it
-    /// while it is the active pane (#754: never its session colour, which shows on the header's
-    /// icon only).
+    /// while it is the active pane (#754).
     pub(super) fn render_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         if self.is_browser(id) {
             return self.render_browser_card(id, cx);
@@ -199,8 +199,6 @@ impl Workspace {
         // is the active pane's alone.
         let blink = self.blink_color_of(id, cx).filter(|_| !swap_target);
         let asking = self.question_of(id).is_some();
-        // The active pane shows by its frame alone, whatever its session colour (#754): that stays
-        // on its header's icon.
         let border = if swap_target {
             t.ring()
         } else if let Some(colour) = blink {
@@ -390,41 +388,15 @@ impl Workspace {
         2.0 * side + BUTTON_GAP + maximize
     }
 
-    /// What a header says after its name: how many prompts wait in the queue, which a click lists,
-    /// and the pane's hint, with a × where it can be stopped. Not beside the field a name is typed
-    /// in.
+    /// What a header says after its name: the pane's hint, with a × where it can be stopped.
     pub(super) fn header_notes(
         &self,
         id: PaneId,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let queued = self.queued_said(id).filter(|_| !self.renames(id)).map(|(n, what)| {
-            let says = div()
-                .id(("pane-queued", id))
-                .debug_selector(move || format!("pane-queued-{id}"))
-                .flex_none()
-                .ml(px(8.0))
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_dim))
-                .cursor_pointer()
-                .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    this.open_queue(id, event.position(), window, cx)
-                }))
-                .child(format!("{n} queued"));
-            Tip::new(("pane-queued-tip", id), what, says).flex_none()
-        });
-        let hint = self.hint_of(id);
-        let stops = hint.as_ref().is_some_and(|(_, kind)| *kind == HintKind::Handoff);
-        if queued.is_none() && hint.is_none() {
-            return None;
-        }
-        let stop = stops.then(|| {
+        let hint = self.hint_of(id)?;
+        let stop = (hint.1 == HintKind::Handoff).then(|| {
             let cross = icon(icons::CLOSE, 11.0).text_color(hsla(t.text_dim));
             let button = div()
                 .id(("pane-hint-stop", id))
@@ -443,9 +415,10 @@ impl Workspace {
                 .child(cross);
             Tip::new(("pane-hint-stop-tip", id), "Stop: open no new chat", button).flex_none()
         });
-        let notes = div().flex().items_center().min_w(px(0.0)).children(queued);
-        Some(notes.children(hint.map(|hint| render_hint(id, hint, t))).children(stop))
+        let notes = div().flex().items_center().min_w(px(0.0));
+        Some(notes.child(render_hint(id, hint, t)).children(stop))
     }
+
     /// The header's buttons, left of the state's mark: ⋯, which opens the menu a right-click on the
     /// header opens; maximize, where the tab has other panes, which stays while the pane hides them,
     /// with how many; close. In a box with the header's own ground, over the name where that is long.
@@ -539,9 +512,8 @@ impl Workspace {
         }
     }
 
-    /// The icon, in the pane's own colour when it has one, and the name: the inline field while it
-    /// is being renamed, else `title`, which a double-click on a terminal's renames. Resting on
-    /// them says what the header leaves out. While the header's buttons show, which they always do
+    /// The icon and the name: the inline field while it is being renamed, else `title`, which a
+    /// double-click on a terminal's renames. Resting on them says what the header leaves out. While the header's buttons show, which they always do
     /// on a maximized pane, the name is cut before them: they and the mark take `buttons` px of the
     /// header's end.
     fn render_name(
@@ -553,7 +525,7 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = header_icon(kind, self.session_colour(id), t);
+        let row = header_icon(kind, t);
         if let Some(Rename { field, .. }) = self.renaming.as_ref().filter(|_| self.renames(id)) {
             // Room for a long name, less where the header has none.
             let field = div()
@@ -602,14 +574,6 @@ impl Workspace {
         })
     }
 
-    /// `pane`'s session colour, if it has one this app can draw.
-    pub(super) fn session_colour(&self, pane: PaneId) -> Option<Rgba> {
-        self.tabs
-            .color_of(pane)
-            .or_else(|| self.detached_leaf(pane)?.get("color").and_then(Value::as_str))
-            .and_then(session_rgba)
-    }
-
     /// The menu key, Shift+F10: the menu of the pane with the keyboard, where its button is. In a
     /// list it is the list's own key.
     pub(super) fn open_pane_menu(
@@ -633,8 +597,7 @@ impl Workspace {
         self.note_header_menu(self.active, cx);
     }
 
-    /// The pane's menu, under its More button or at a right-click on its header
-    /// (`showColorMenu`).
+    /// The pane's menu, under its More button or at a right-click on its header.
     pub(super) fn open_header_menu(
         &mut self,
         pane: PaneId,
@@ -655,8 +618,9 @@ impl Workspace {
         self.redraw_header(pane, cx);
     }
 
-    /// The pane's menu (#578): the pane itself, its agent, its checkout, what restarts its terminal,
-    /// then Close. A row that could not do anything here is left out. The shortcuts are the live
+    /// The pane's menu (#578): what pane it is, the ways to split it as pictures, then the pane
+    /// itself, its agent, its checkout, what restarts its terminal, and Close. What could not do
+    /// anything here is left out. The shortcuts are the live
     /// ones: the press that opened the menu made this pane the active one they act on.
     pub(super) fn header_menu_items(
         &self,
@@ -731,73 +695,64 @@ impl Workspace {
             Some(c) => item.right(c),
             None => item,
         };
-        // The swatches and what they store, side by side, so a click stores the colour it shows.
-        let (hexes, colours): (Vec<&'static str>, Vec<Rgba>) =
-            SESSION_COLORS.iter().filter_map(|c| Some((*c, session_rgba(c)?))).unzip();
-        let pick = {
-            let this = this.clone();
-            move |index: Option<usize>, _: &mut Window, cx: &mut gpui::App| {
-                let colour = index.and_then(|i| hexes.get(i).copied());
-                let _ = this.update(cx, |ws, cx| {
-                    ws.edit_leaf(pane, |tabs| tabs.set_color(pane, colour));
-                    cx.notify();
-                });
-            }
-        };
-        let mut items = Vec::new();
-        // What it waits for, while it has ended.
-        if let Some(label) = self.starts_again(pane) {
-            let again = on(|ws, pane, _, window, cx| ws.start_again(pane, window, cx));
-            items.extend([MenuItem::item(label, again), MenuItem::Separator]);
-        }
         // A pane in its own window sits in no tab: it has no tab to lay out, and is out already.
         // Its header there takes no name either, only its row here does.
         let detached = self.detached.panes.contains_key(&pane);
-        if detached {
-            items.push(MenuItem::item(
-                "Bring back to the tab",
-                on(|ws, pane, _, _, cx| ws.bring_back(pane, cx)),
-            ));
-        }
-        // A browser pane's title is the page's, and only a terminal tears off into a window of its
-        // own.
         let terminal = self.panes.contains_key(&pane);
+        let mut items = vec![self.menu_title(pane, cx)];
+        if !detached {
+            let right = lay(|ws, window, cx| ws.split(Dir::Row, window, cx));
+            let down = lay(|ws, window, cx| ws.split(Dir::Column, window, cx));
+            let tip = |text, action| chords.labeled(text, action);
+            let mut tiles = vec![
+                Tile::new(
+                    icons::ART_RIGHT,
+                    "Right",
+                    tip("Split right", KeyAction::SplitRow),
+                    right,
+                ),
+                Tile::new(icons::ART_DOWN, "Down", tip("Split down", KeyAction::SplitCol), down),
+            ];
+            if Flags::this_build().browser_pane {
+                let browser = lay(|ws, window, cx| ws.split_browser(&SplitBrowser, window, cx));
+                let tip = "A web page beside this pane";
+                tiles.push(Tile::new(icons::ART_BROWSER, "Browser", tip, browser));
+            }
+            // A terminal's, and a block's that has a window of its own (#940): a browser pane has
+            // none.
+            let block = self.block_of(pane);
+            if terminal || block.is_some_and(|block| super::block_pane::stays(block).is_none()) {
+                let out = on(|ws, pane, at, window, cx| ws.tear_off(pane, at, window, cx));
+                tiles.push(Tile::new(icons::ART_WINDOW, "Window", "Move to a new window", out));
+            }
+            items.push(MenuItem::Tiles(tiles));
+        }
+        items.push(MenuItem::Separator);
+        // What it waits for, while it has ended.
+        if let Some(label) = self.starts_again(pane) {
+            let again = on(|ws, pane, _, window, cx| ws.start_again(pane, window, cx));
+            items.push(MenuItem::item(label, again).icon(icons::RELOAD));
+        }
+        if detached {
+            let back = on(|ws, pane, _, _, cx| ws.bring_back(pane, cx));
+            items.push(MenuItem::item("Bring back to the tab", back).icon(icons::BRING_BACK));
+        }
+        // A browser pane's title is the page's.
         if terminal && (in_row || !detached) {
             let this = this.clone();
             let in_its_row = move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = this.update(cx, |ws, cx| ws.rename_in_row(pane, window, cx));
             };
-            items.push(match in_row {
+            let rename = match in_row {
                 true => MenuItem::item("Rename\u{2026}", in_its_row),
                 false => MenuItem::item(
                     "Rename\u{2026}",
                     on(|ws, pane, _, window, cx| ws.begin_rename(pane, window, cx)),
                 ),
-            });
+            };
+            items.push(rename.icon(icons::PENCIL));
         }
-        items.push(MenuItem::submenu("Colour", vec![MenuItem::swatches(colours, pick)]));
         if !detached {
-            let right =
-                MenuItem::item("Split right", lay(|ws, window, cx| ws.split(Dir::Row, window, cx)));
-            items.push(with_chord(right, KeyAction::SplitRow));
-            let down = MenuItem::item(
-                "Split down",
-                lay(|ws, window, cx| ws.split(Dir::Column, window, cx)),
-            );
-            items.push(with_chord(down, KeyAction::SplitCol));
-            if Flags::this_build().browser_pane {
-                let browser = lay(|ws, window, cx| ws.split_browser(&SplitBrowser, window, cx));
-                let tip = "A web page beside this pane";
-                items.push(MenuItem::item("Browser beside", browser).tip(tip));
-            }
-            // A terminal's, and a block's that has a window of its own (#940).
-            let block = self.block_of(pane);
-            if terminal || block.is_some_and(|block| super::block_pane::stays(block).is_none()) {
-                items.push(MenuItem::item(
-                    "Move to new window",
-                    on(|ws, pane, at, window, cx| ws.tear_off(pane, at, window, cx)),
-                ));
-            }
             let mut arrange = Vec::new();
             let tab = self.tabs.tab_of(pane).and_then(|index| self.tabs.tab(index));
             let tree = tab.map_or(self.tabs.active(), |tab| &tab.tree);
@@ -807,7 +762,7 @@ impl Workspace {
                     lay(|ws, window, cx| ws.even_panes(&EvenPanes, window, cx)),
                 )
                 .tip("Reset every divider in this tab to an even split");
-                arrange.push(with_chord(even, KeyAction::Even));
+                arrange.push(with_chord(even.icon(icons::EVEN), KeyAction::Even));
             }
             if tree::can_flip_split(tree, &layout::leaf_id(pane)) {
                 let tip = "Turn the split this pane sits in: side-by-side \u{2194} stacked";
@@ -816,21 +771,14 @@ impl Workspace {
                     lay(|ws, window, cx| ws.flip_split(&FlipSplit, window, cx)),
                 )
                 .tip(tip);
-                arrange.push(with_chord(flip, KeyAction::FlipSplit));
+                arrange.push(with_chord(flip.icon(icons::TURN), KeyAction::FlipSplit));
             }
             if !arrange.is_empty() {
-                items.push(MenuItem::submenu("Arrange", arrange));
+                items.push(MenuItem::submenu("Arrange", arrange).icon(icons::LAYOUT));
             }
         }
-        let mut section = |rows: Vec<MenuItem>| {
-            if !rows.is_empty() {
-                items.push(MenuItem::Separator);
-                items.extend(rows);
-            }
-        };
         // Its agent.
-        let mut agent: Vec<MenuItem> =
-            [self.model_item(pane, cx), self.queue_item(pane, cx)].into_iter().flatten().collect();
+        items.extend(self.model_item(pane, cx));
         if terminal && !detached {
             // The saved prompts, to put one into this pane (#355).
             let prompts = MenuItem::item(
@@ -838,40 +786,90 @@ impl Workspace {
                 on(|ws, pane, _, window, cx| ws.show_prompts(pane, window, cx)),
             )
             .tip("Put a saved prompt into this pane");
-            agent.push(with_chord(prompts, KeyAction::Prompts));
-            agent.extend(self.continue_item(pane, cx));
+            items.push(with_chord(prompts.icon(icons::PROMPT), KeyAction::Prompts));
+            items.extend(self.continue_item(pane, cx));
         }
-        section(agent);
         // Its checkout.
         let folder = self.local_folder(pane).map(|folder| {
             let this = this.clone();
-            MenuItem::item("Copy path", move |_: &mut Window, cx: &mut App| {
+            let copy = move |_: &mut Window, cx: &mut App| {
                 cx.write_to_clipboard(ClipboardItem::new_string(folder.clone()));
                 let _ = this.update(cx, |ws, cx| ws.hint(pane, "Copied", false, cx));
-            })
+            };
+            MenuItem::item("Copy path", copy).icon(icons::COPY)
         });
-        section([self.git_item(pane, cx), folder].into_iter().flatten().collect());
+        let mut rows: Vec<MenuItem> =
+            [self.git_item(pane, cx), folder].into_iter().flatten().collect();
         // What restarts the terminal, after a question that says so. An account is its agent's.
-        let mut restarts = Vec::new();
         if let Some(agent) = self.agent_of(pane, cx)
             && let Some(value) = self.account_value(pane, cx)
         {
             let label = format!("{} account", agent.name.trim_end_matches(" Code"));
             let row = self.account_menu(label, agent.id, pane, cx);
-            restarts.push(row.right(tag_text(&value)));
+            rows.push(row.lead(icons::agent_lead(agent.id, cx)).right(tag_text(&value)));
         }
         if let Some(value) = self.connection_value(pane) {
             let list = self.connection_list(pane, cx);
-            restarts.push(MenuItem::submenu("Connection", list).right(tag_text(&value)));
+            let row = MenuItem::submenu("Connection", list).icon(icons::SERVER);
+            rows.push(row.right(tag_text(&value)));
         }
-        section(restarts);
         let close = MenuItem::item(
             "Close pane",
             on(|ws, pane, _, window, cx| ws.close_pane_of(pane, window, cx)),
         );
+        let close = close.icon(icons::CLOSE).danger();
         // A torn-off window has none of the workspace's keys: there Alt+W goes to the shell.
-        section(vec![if detached { close } else { with_chord(close, KeyAction::ClosePane) }]);
+        let close = if detached { close } else { with_chord(close, KeyAction::ClosePane) };
+        for section in [rows, vec![close]] {
+            // Nothing of its own above: the line under the title is there.
+            if !section.is_empty() && !matches!(items.last(), Some(MenuItem::Separator)) {
+                items.push(MenuItem::Separator);
+            }
+            items.extend(section);
+        }
         items
+    }
+
+    /// What pane `pane` is, over its menu's rows: its mark and its name, and faint what the name
+    /// leaves out: its agent with the model and the account, else the folder it is in; a page's
+    /// address.
+    fn menu_title(&self, pane: PaneId, cx: &App) -> MenuItem {
+        let t = *chrome(cx);
+        let mark = self.pane_mark(pane, cx);
+        let name = self.pane_label(pane, cx);
+        let mut said: Vec<String> = Vec::new();
+        if let (Some(agent), Some(p)) = (self.agent_of(pane, cx), self.panes.get(&pane)) {
+            said.push(agent.name.to_owned());
+            if agent.id == trunkr_pulse::Agent::Claude.name() {
+                said.extend(p.agent.model.clone());
+            }
+            said.extend(self.account_value(pane, cx));
+        }
+        said.retain(|part| part.as_str() != name.as_ref());
+        if said.is_empty() {
+            let page = self.browser_view_of(pane).map(|page| page.read(cx).url().to_owned());
+            said.extend(
+                page.or_else(|| self.place_in(pane)).filter(|at| at.as_str() != name.as_ref()),
+            );
+        }
+        let title = MenuItem::title(name, move || mark.draw_own(TITLE_MARK, t.text, &t));
+        match said.is_empty() {
+            true => title,
+            false => title.under(said.join(" \u{b7} ")),
+        }
+    }
+
+    /// The folder terminal pane `pane` is in, as its menu says it, and on a server that one's name.
+    fn place_in(&self, pane: PaneId) -> Option<String> {
+        let p = self.panes.get(&pane)?;
+        Some(match &p.ssh_label {
+            Some(server) => match p.launch.ssh_folder.as_deref() {
+                Some(folder) => format!("{server} \u{b7} {}", visible_name(folder)),
+                None => server.clone(),
+            },
+            // The program in the pane says it, so it may hold what would draw lines of its own.
+            None => self.shown_folder(&p.git.works_in(&p.cwd).to_string_lossy()),
+        })
     }
 
     /// The folder terminal pane `pane` is in, as text: `None` on an SSH pane, whose folder is not
@@ -958,9 +956,9 @@ fn header_fill(cx: &gpui::App) -> Option<Div> {
     Some(trunkr_ui::fill_layer(fill, corners).debug_selector(|| "pane-header-fill".into()))
 }
 
-/// The left end of a pane's header: its icon, in the pane's own `colour` when it has one.
-pub(super) fn header_icon(kind: PaneMark, colour: Option<Rgba>, t: &ChromeTheme) -> Div {
-    let icon = div().flex_none().child(kind.draw(HEADER_ICON, colour.unwrap_or(t.text_faint)));
+/// The left end of a pane's header: its icon.
+pub(super) fn header_icon(kind: PaneMark, t: &ChromeTheme) -> Div {
+    let icon = div().flex_none().child(kind.draw(HEADER_ICON, t.text_faint));
     div().flex().items_center().min_w(px(0.0)).child(icon)
 }
 
@@ -1152,6 +1150,7 @@ mod tests {
     use crate::config::AppConfig;
     use crate::pane::Shell;
     use gpui::{Bounds, Entity, Modifiers, TestAppContext, VisualTestContext};
+    use serde_json::Value;
     use trunkr_core::layout::Tabs;
     use trunkr_core::own_login::OWN_LOGIN;
     use trunkr_core::shell::PaneLaunch;
@@ -1238,8 +1237,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// #754: the active pane shows by its frame alone, in the same colour when it has a session
-    /// colour; the other pane's frame is the plain border. Its session colour stays on its icon.
+    /// #754: the active pane shows by its frame alone; the other pane's is the plain border.
     #[gpui::test]
     fn the_active_pane_shows_by_its_frame_alone(cx: &mut TestAppContext) {
         let (view, cx) = two_panes(cx);
@@ -1247,9 +1245,7 @@ mod tests {
             view.update(cx, |ws, cx| {
                 let active = ws.active;
                 let other = if active == 1 { 2 } else { 1 };
-                ws.tabs.set_color(active, Some("#d98a8a"));
                 let t = *chrome(cx);
-                assert!(ws.session_colour(active).is_some(), "the colour is set");
                 assert_eq!(ws.card_look(active, &t, cx).border, t.active_frame());
                 assert_eq!(ws.card_look(other, &t, cx).border, t.border);
             })
@@ -1459,9 +1455,18 @@ mod tests {
         items.iter().filter_map(label).collect()
     }
 
+    /// The names under the pictures.
+    fn tiles(items: &[MenuItem]) -> Vec<String> {
+        let names = |i: &MenuItem| match i {
+            MenuItem::Tiles(tiles) => tiles.iter().map(|tile| tile.label().to_string()).collect(),
+            _ => Vec::new(),
+        };
+        items.iter().flat_map(names).collect()
+    }
+
     fn checked(items: &[MenuItem]) -> Vec<String> {
         let on = |i: &MenuItem| match i {
-            MenuItem::Item { label, current: true, .. } => Some(label.to_string()),
+            MenuItem::Item { label, current: Some(true), .. } => Some(label.to_string()),
             _ => None,
         };
         items.iter().filter_map(on).collect()
@@ -1582,12 +1587,10 @@ mod tests {
         let items = cx.update(|_, cx| {
             view.update(cx, |ws, cx| ws.header_menu_items(99, gpui::point(px(0.0), px(0.0)), cx))
         });
-        let mut want = vec!["Colour", "Split right", "Split down"];
-        if Flags::this_build().browser_pane {
-            want.push("Browser beside");
-        }
-        want.extend(["Arrange", "Close pane"]);
-        assert_eq!(labels(&items), want);
+        let mut want = vec!["Right", "Down"];
+        want.extend(Flags::this_build().browser_pane.then_some("Browser"));
+        assert_eq!(tiles(&items), want);
+        assert_eq!(labels(&items), ["Arrange", "Close pane"]);
     }
 
     /// #578: the pane's menu, in its order, with the live shortcuts; what a plain shell without
@@ -1598,18 +1601,18 @@ mod tests {
         let items = cx.update(|_, cx| {
             view.update(cx, |ws, cx| ws.header_menu_items(1, gpui::point(px(0.0), px(0.0)), cx))
         });
-        let mut want = vec!["Rename\u{2026}", "Colour", "Split right", "Split down"];
-        if Flags::this_build().browser_pane {
-            want.push("Browser beside");
-        }
-        want.extend([
-            "Move to new window",
+        let mut want = vec!["Right", "Down"];
+        want.extend(Flags::this_build().browser_pane.then_some("Browser"));
+        want.push("Window");
+        assert_eq!(tiles(&items), want);
+        let want = [
+            "Rename\u{2026}",
             "Arrange",
             "Prompts\u{2026}",
             "Copy path",
             "Connection",
             "Close pane",
-        ]);
+        ];
         // The shell runs in this checkout, and git may have told of it already.
         let mut shown = labels(&items);
         shown.retain(|row| *row != "Git");
@@ -1620,9 +1623,14 @@ mod tests {
                 _ => None,
             })
         };
-        assert!(right_of("Split right").is_some(), "no shortcut on Split right");
+        assert!(right_of("Prompts\u{2026}").is_some(), "no shortcut on Prompts");
         assert!(right_of("Close pane").is_some(), "no shortcut on Close pane");
         assert!(right_of("Rename\u{2026}").is_none());
+        // Every row says what it does by an icon, and the menu begins with what it is about.
+        assert!(matches!(&items[0], MenuItem::Title { under: Some(_), .. }), "no title");
+        let bare = items.iter().filter(|i| !labels(std::slice::from_ref(i)).is_empty());
+        let bare: Vec<_> = bare.filter(|i| !i.has_lead()).cloned().collect();
+        assert_eq!(labels(&bare), Vec::<String>::new(), "rows without an icon");
     }
 
     /// #674: the ⋯ button's menu hangs off it, and the button stays while the menu is open,

@@ -1310,7 +1310,8 @@ fn account_menu_items(cx: &App) -> Vec<MenuItem> {
     // Read on every open, so a rebinding shows here too (`withChord`).
     let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
     let state = crate::account::state(cx);
-    let settings = MenuItem::item("Settings", dispatch(Box::new(super::settings::OpenSettings)));
+    let settings = MenuItem::item("Settings", dispatch(Box::new(super::settings::OpenSettings)))
+        .icon(icons::GEAR);
     let settings = match bindings.chord(KeyAction::Settings) {
         Some(chord) => settings.right(chord.to_owned()),
         None => settings,
@@ -1318,19 +1319,22 @@ fn account_menu_items(cx: &App) -> Vec<MenuItem> {
     let mut help = Vec::new();
     // No notes bundled: no row that shows nothing.
     if !trunkr_core::onboarding::CHANGELOG.is_empty() {
-        help.push(MenuItem::item(
-            "What's new",
-            dispatch(Box::new(super::onboarding::ShowWhatsNew)),
-        ));
+        help.push(
+            MenuItem::item("What's new", dispatch(Box::new(super::onboarding::ShowWhatsNew)))
+                .icon(icons::BOLT),
+        );
     }
-    help.push(MenuItem::item("Report a bug", |_, cx| cx.open_url(COMMUNITY_DISCORD_URL)));
+    let bug = MenuItem::item("Report a bug", |_, cx| cx.open_url(COMMUNITY_DISCORD_URL));
+    help.push(bug.icon(icons::BUG));
     if state.status == AuthStatus::LoggedOut {
         let mut items = vec![
-            MenuItem::item("Sign in\u{2026}", dispatch(Box::new(crate::account_card::SignIn))),
+            MenuItem::item("Sign in\u{2026}", dispatch(Box::new(crate::account_card::SignIn)))
+                .icon(icons::SIGN_IN),
             MenuItem::item(
                 "Create account\u{2026}",
                 dispatch(Box::new(crate::account_card::Register)),
-            ),
+            )
+            .icon(icons::PERSON_NEW),
             MenuItem::Separator,
             settings,
             MenuItem::Separator,
@@ -1348,15 +1352,18 @@ fn account_menu_items(cx: &App) -> Vec<MenuItem> {
     // What needs you first: an unlock, a conflict; else Sync now with the last sync's time.
     let shown = crate::sync::shown(cx);
     match shown {
-        Some(SyncShown::Locked) => {
-            items.push(MenuItem::item("Unlock sync\u{2026}", crate::sync_dialogs::unlock))
-        }
-        Some(SyncShown::Conflict) => items.push(MenuItem::item(
-            "Review sync conflict",
-            dispatch(Box::new(super::settings::OpenSyncSettings)),
-        )),
+        Some(SyncShown::Locked) => items.push(
+            MenuItem::item("Unlock sync\u{2026}", crate::sync_dialogs::unlock).icon(icons::LOCK),
+        ),
+        Some(SyncShown::Conflict) => items.push(
+            MenuItem::item(
+                "Review sync conflict",
+                dispatch(Box::new(super::settings::OpenSyncSettings)),
+            )
+            .icon(icons::RELOAD),
+        ),
         Some(now) => {
-            let row = MenuItem::item("Sync now", crate::sync_dialogs::sync_now);
+            let row = MenuItem::item("Sync now", crate::sync_dialogs::sync_now).icon(icons::RELOAD);
             items.push(match now {
                 // The account offline: nothing can sync. Sync offline only means the last round did
                 // not get through, and Sync now is its retry.
@@ -1373,7 +1380,8 @@ fn account_menu_items(cx: &App) -> Vec<MenuItem> {
     // way there, not a Set up row.
     if cx.try_global::<crate::sync::SettingsSync>().is_some() {
         let row =
-            MenuItem::item("Sync settings", dispatch(Box::new(super::settings::OpenSyncSettings)));
+            MenuItem::item("Sync settings", dispatch(Box::new(super::settings::OpenSyncSettings)))
+                .icon(icons::DEVICES);
         items.push(if shown.is_none() { row.right("Off") } else { row });
     }
     items.extend([
@@ -1381,17 +1389,19 @@ fn account_menu_items(cx: &App) -> Vec<MenuItem> {
         MenuItem::item(
             "Account settings",
             dispatch(Box::new(super::settings::OpenAccountSettings)),
-        ),
+        )
+        .icon(icons::PERSON),
         settings,
     ]);
     if state.is_admin {
-        items.push(MenuItem::item("Admin", dispatch(Box::new(super::settings::OpenAdminSettings))));
+        let admin = dispatch(Box::new(super::settings::OpenAdminSettings));
+        items.push(MenuItem::item("Admin", admin).icon(icons::NAV_ADMIN));
     }
     items.push(MenuItem::Separator);
     items.extend(help);
     items.push(MenuItem::Separator);
     // One click away now, so it asks.
-    items.push(MenuItem::item("Log out\u{2026}", crate::account::ask_logout));
+    items.push(MenuItem::item("Log out\u{2026}", crate::account::ask_logout).icon(icons::SIGN_OUT));
     items
 }
 

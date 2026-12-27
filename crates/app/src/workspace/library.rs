@@ -50,7 +50,7 @@ use self::scope::Place;
 use super::Workspace;
 use crate::config::AppConfig;
 use crate::helpers::Program;
-use crate::icons::icon;
+use crate::icons::{self, icon};
 use crate::library_items::{self as lib, Lists};
 use crate::mcp_library::{self as app, McpCatalog, McpTests};
 use crate::shared_skills::{self, Copied};
@@ -532,8 +532,10 @@ impl LibraryPage {
             let _ = page.update(cx, |page, cx| page.ask_import(window, cx));
         });
         let items = vec![
-            custom.tip("A command or an address of your own"),
-            import.tip("What other apps have here: Claude Code, Codex, Cursor and more"),
+            custom.icon(icons::PLUG).tip("A command or an address of your own"),
+            import
+                .icon(icons::FETCH)
+                .tip("What other apps have here: Claude Code, Codex, Cursor and more"),
         ];
         open_dropdown(window, cx, MenuFamily::Floating, window.mouse_position(), items);
     }

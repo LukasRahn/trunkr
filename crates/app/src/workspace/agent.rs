@@ -29,6 +29,7 @@ use super::agent_place::AgentPlace;
 use super::conversation::CodexTurn;
 use super::projects::shown_folder;
 use super::send::{Delivered, Put};
+use crate::icons;
 
 /// A queued prompt in the queue menu: its first line, cut beyond this.
 const QUEUE_ITEM_CHARS: usize = 60;
@@ -267,7 +268,7 @@ impl Workspace {
         };
         let mut items: Vec<MenuItem> = MODEL_CHOICES.iter().map(choice).collect();
         items.extend([MenuItem::Separator, MenuItem::Note("For new chats too".into())]);
-        let row = MenuItem::submenu("Model", items);
+        let row = MenuItem::submenu("Model", items).icon(icons::MODEL);
         Some(match &p.agent.model {
             Some(model) => row.right(model.clone()),
             None => row,

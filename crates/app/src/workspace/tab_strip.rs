@@ -296,10 +296,10 @@ impl Workspace {
     /// rename and nothing to drag.
     fn doc_chip(&self, doc: &DocRow, t: &ChromeTheme, cx: &mut Context<Self>) -> Tip {
         let kind = doc.kind;
-        let (key, glyph) = match kind {
-            DocKind::File => (0usize, icons::FILE),
-            DocKind::Note => (1, icons::NOTE),
-            DocKind::Diff => (2, icons::BRANCH),
+        let key = match kind {
+            DocKind::File => 0usize,
+            DocKind::Note => 1,
+            DocKind::Diff => 2,
         };
         let close = row_button(("close-doc", key), icons::CLOSE, t).on_click(cx.listener(
             move |this, _: &ClickEvent, window, cx| {
@@ -319,7 +319,7 @@ impl Workspace {
                     this.close_doc(kind, window, cx);
                 }
             }))
-            .child(icon(glyph, DOC_ICON).flex_none().text_color(hsla(t.text_faint)))
+            .child(icon(doc_icon(kind), DOC_ICON).flex_none().text_color(hsla(t.text_faint)))
             .child(body(label, false, None, Some(close), None));
         // Its path.
         Tip::new(("doc-chip-tip", key), doc.info.tip.clone(), chip.w_full())
@@ -360,6 +360,7 @@ impl Workspace {
                     Box::new(move |ws, window, cx| ws.show_tab_of(first, window, cx)),
                     cx,
                 );
+                let row = self.pane_mark(first, cx).lead(row, cx);
                 match roll_up(own.iter().map(|&id| self.pane_state(id, cx))) {
                     Some(state) => {
                         let colour = trunkr_ui::chrome(cx).state(state.color());
@@ -375,6 +376,7 @@ impl Workspace {
                     Box::new(move |ws, window, cx| ws.show_doc(kind, window, cx)),
                     cx,
                 )
+                .icon(doc_icon(kind))
             }
         }
     }
@@ -417,6 +419,7 @@ impl Workspace {
                     Box::new(move |ws, window, cx| ws.edit_workspace(&edit, window, cx)),
                     cx,
                 )
+                .icon(icons::SHELL)
             }
             None => {
                 // A tab of no project is not saved in one: its folder becomes one with it.
@@ -428,7 +431,8 @@ impl Workspace {
                     label,
                     Box::new(move |ws, window, cx| ws.prompt_save_tab(pane, window, cx)),
                     cx,
-                );
+                )
+                .icon(icons::SAVED);
                 // One whose panes are all out in windows of their own has nothing to save.
                 if docked.is_empty() { save.disabled() } else { save }
             }
@@ -441,11 +445,13 @@ impl Workspace {
             ),
             Err(why) => MenuItem::item("Move to new window", |_, _| {}).disabled().tip(why),
         };
+        let window = window.icon(icons::WINDOW);
         let rename = item(
             "Rename\u{2026}",
             Box::new(move |ws, window, cx| ws.rename_in_strip(pane, window, cx)),
             cx,
-        );
+        )
+        .icon(icons::PENCIL);
         let mut items = vec![rename, save, window];
         items.extend(self.close_rows(pane, cx));
         items
@@ -465,6 +471,14 @@ impl Workspace {
             None if !self.panes.contains_key(&pane) => Err("A page stays in this window"),
             _ => Ok(pane),
         }
+    }
+}
+
+fn doc_icon(kind: DocKind) -> &'static [u8] {
+    match kind {
+        DocKind::File => icons::FILE,
+        DocKind::Note => icons::NOTE,
+        DocKind::Diff => icons::BRANCH,
     }
 }
 

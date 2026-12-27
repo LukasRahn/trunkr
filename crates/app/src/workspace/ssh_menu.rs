@@ -13,6 +13,7 @@ use trunkr_core::ssh::{
 use trunkr_ui::{MenuItem, flash_refused};
 
 use super::{OpenOnServer, SwitchPaneSsh, Workspace};
+use crate::icons;
 use crate::launch::{config_hosts, give_ssh_session};
 
 impl Workspace {
@@ -74,6 +75,7 @@ impl Workspace {
                 let label = c.name.clone();
                 let this = this.clone();
                 let (target, name, current) = (c.target, c.name, c.current);
+                let on_server = target.is_some();
                 let pick = move |window: &mut Window, cx: &mut gpui::App| {
                     // The pane's own target: nothing to switch.
                     if current {
@@ -82,7 +84,8 @@ impl Workspace {
                     let (target, name) = (target.clone(), name.clone());
                     let _ = this.update(cx, |ws, cx| ws.ask_target(pane, target, name, window, cx));
                 };
-                items.push(MenuItem::item(label, pick).current(current));
+                let icon = if on_server { icons::SERVER } else { icons::DEVICES };
+                items.push(MenuItem::item(label, pick).icon(icon).current(current));
             }
             // Too many to list (#606): the picker finds the rest.
             if more {
@@ -93,7 +96,7 @@ impl Workspace {
                     });
                 };
                 let tip = "Those from Settings and from your SSH config";
-                items.push(MenuItem::item("All servers\u{2026}", all).tip(tip));
+                items.push(MenuItem::item("All servers\u{2026}", all).icon(icons::MORE).tip(tip));
             }
         }
         // An SSH pane runs no local shell: a pick there would change nothing.
@@ -114,7 +117,7 @@ impl Workspace {
                     let kind = kind.clone();
                     let _ = this.update(cx, |ws, cx| ws.ask_shell(pane, kind, window, cx));
                 };
-                items.push(MenuItem::item(name, pick).current(current));
+                items.push(MenuItem::item(name, pick).icon(icons::SHELL).current(current));
             }
         }
         // Its files in the SFTP window: a profile or a config host, never an ad-hoc destination
@@ -134,7 +137,8 @@ impl Workspace {
             };
             let tip = "The files on this pane\u{2019}s server";
             items.push(MenuItem::Separator);
-            items.push(MenuItem::item(trunkr_core::sftp::OPEN, browse).tip(tip));
+            let browse = MenuItem::item(trunkr_core::sftp::OPEN, browse).icon(icons::TRANSFER);
+            items.push(browse.tip(tip));
         }
         items
     }
@@ -168,8 +172,8 @@ impl Workspace {
         });
     }
 
-    /// The leaf takes `kind` and the pane a fresh shell of it, in the same place, folder, name
-    /// and colour. A shell that does not start closes the pane, as an exit would.
+    /// The leaf takes `kind` and the pane a fresh shell of it, in the same place, folder and
+    /// name. A shell that does not start closes the pane, as an exit would.
     pub(super) fn switch_shell(
         &mut self,
         pane: PaneId,
@@ -231,7 +235,7 @@ impl Workspace {
         });
     }
 
-    /// The leaf takes `target` and the pane restarts on it, in the same place, name and colour. A
+    /// The leaf takes `target` and the pane restarts on it, in the same place and name. A
     /// pane that goes on (or stays on) SSH keeps its tmux session id; back to local drops it, a
     /// later pick starts a fresh one. A folder is one of the server it was on.
     pub(super) fn switch_target(
@@ -253,7 +257,7 @@ impl Workspace {
         self.restart_on(pane, launch, window, cx);
     }
 
-    /// Pane `pane` starts anew as `launch` says, in the same place, name and colour. What ran in the
+    /// Pane `pane` starts anew as `launch` says, in the same place and name. What ran in the
     /// server's folder it leaves ends.
     pub(super) fn restart_on(
         &mut self,

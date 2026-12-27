@@ -24,6 +24,7 @@ use uuid::Uuid;
 use super::agent_place::Opened;
 use super::send::{Sent, send_line};
 use super::{Message, Workspace};
+use crate::icons;
 
 /// What the new pane runs: the plain agent, for this start only.
 const AGENT_COMMAND: &str = "claude";
@@ -70,7 +71,7 @@ impl Workspace {
             MenuItem::Separator,
             MenuItem::Note("The agent writes a summary for it".into()),
         ]);
-        Some(MenuItem::submenu("Continue in a new chat", choices))
+        Some(MenuItem::submenu("Continue in a new chat", choices).icon(icons::FORWARD))
     }
 
     /// The accounts the new chat can run under: the pane's own first, then the others.
@@ -94,6 +95,7 @@ impl Workspace {
                 let (id, with) = (id.clone(), with.clone());
                 let _ = this.update(cx, |ws, cx| ws.start_handoff(pane, id, with, window, cx));
             })
+            .lead(icons::agent_lead("claude", cx))
         };
         let own = own.into_iter().map(|(id, _)| item(id, None));
         Some(own.chain(others.into_iter().map(|(id, name)| item(id, Some(name)))).collect())

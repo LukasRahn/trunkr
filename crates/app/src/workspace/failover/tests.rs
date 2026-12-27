@@ -143,7 +143,7 @@ fn accounts(view: &Entity<Workspace>, pane: PaneId, cx: &mut Cx) -> (Vec<String>
     let mut current = None;
     let names = list.iter().filter_map(|item| match item {
         MenuItem::Item { label, current: is, .. } => {
-            if *is {
+            if *is == Some(true) {
                 current = Some(label.to_string());
             }
             Some(label.to_string())

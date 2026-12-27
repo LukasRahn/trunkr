@@ -533,13 +533,14 @@ impl BrowserPane {
         };
         let mut groups: Vec<Vec<MenuItem>> = Vec::new();
         let gave_way = self.gave_way(fit).into_iter().map(|button| {
-            let item = act(button.label, button.key, button.run);
+            let item = act(button.label, button.key, button.run).icon(button.glyph);
             if button.enabled { item } else { item.disabled() }
         });
         let mut first: Vec<MenuItem> = gave_way.collect();
         if !fit.preview {
             let now = self.state.device.unwrap_or(Device::Fit).label();
-            first.push(MenuItem::submenu("Preview size", self.preview_items(cx)).right(now));
+            let sizes = MenuItem::submenu("Preview size", self.preview_items(cx));
+            first.push(sizes.icon(icons::DEVICES).right(now));
         }
         groups.push(first);
         // A page that is gone has only those: Reload brings it back.
@@ -564,15 +565,19 @@ impl BrowserPane {
     fn view_items(&self, act: MakeRow, cx: &App) -> Vec<MenuItem> {
         let zoom = self.zoom(cx);
         let mut items = vec![
-            act("Find on page", Some(PageKey::Find), |p, window, cx| p.open_find(window, cx)),
-            act("Zoom in", Some(PageKey::ZoomIn), |p, _, cx| p.step_zoom(true, cx)),
-            act("Zoom out", Some(PageKey::ZoomOut), |p, _, cx| p.step_zoom(false, cx)),
+            act("Find on page", Some(PageKey::Find), |p, window, cx| p.open_find(window, cx))
+                .icon(icons::SEARCH),
+            act("Zoom in", Some(PageKey::ZoomIn), |p, _, cx| p.step_zoom(true, cx))
+                .icon(icons::ZOOM_IN),
+            act("Zoom out", Some(PageKey::ZoomOut), |p, _, cx| p.step_zoom(false, cx))
+                .icon(icons::ZOOM_OUT),
         ];
         if zoom != 1.0 {
             let whole = act("Actual size", None, |p, _, cx| p.set_zoom(1.0, cx));
-            items.push(whole.right(percent(zoom)));
+            items.push(whole.icon(icons::ZOOM_NONE).right(percent(zoom)));
         }
-        items.push(act("Mute", None, |p, _, cx| p.toggle_mute(cx)).current(self.muted));
+        let mute = act("Mute", None, |p, _, cx| p.toggle_mute(cx));
+        items.push(mute.icon(icons::SOUND_OFF).current(self.muted));
         items
     }
 
@@ -581,23 +586,26 @@ impl BrowserPane {
         let mut items = Vec::new();
         let url = self.bar_url().to_owned();
         if !url.is_empty() {
-            items.push(act("Copy address", None, |p, window, cx| {
+            let copy = act("Copy address", None, |p, window, cx| {
                 let url = p.bar_url().to_owned();
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
                 trunkr_ui::flash(window, cx, "Copied");
-            }));
+            });
+            items.push(copy.icon(icons::COPY));
         }
         // Not for a file's page (#691): `open_link` hands over an http(s) address only.
         if !url.is_empty() && !url.starts_with("file:") {
             let open = move |_: &mut Window, cx: &mut App| crate::pane::open_link(&url, cx);
-            items.push(MenuItem::item("Open in your browser", open));
+            items.push(MenuItem::item("Open in your browser", open).icon(icons::OUTSIDE));
         }
         if !self.shown.url.is_empty() || self.front_shown().error.is_some() {
             let hard = Some(PageKey::HardReload);
-            items.push(act("Hard reload", hard, |p, window, cx| p.hard_reload(window, cx)));
+            let hard = act("Hard reload", hard, |p, window, cx| p.hard_reload(window, cx));
+            items.push(hard.icon(icons::RELOAD));
         }
         if DEV_TOOLS && !self.shown.url.is_empty() {
-            items.push(act("Developer tools", Some(PageKey::DevTools), |p, _, _| p.dev_tools()));
+            let tools = act("Developer tools", Some(PageKey::DevTools), |p, _, _| p.dev_tools());
+            items.push(tools.icon(icons::CODE));
         }
         items
     }
@@ -609,8 +617,8 @@ impl BrowserPane {
             let item = MenuItem::item(e.label(), move |_, cx| history::set_engine(e, cx));
             item.current(e == engine)
         });
-        let mut items =
-            vec![MenuItem::submenu("Search with", engines.collect()).right(engine.label())];
+        let engines = MenuItem::submenu("Search with", engines.collect());
+        let mut items = vec![engines.icon(icons::GLOBE).right(engine.label())];
         if is_feed_url(self.page_url()) {
             let follow = crate::config::setting(cx, FOLLOW_AGENT, true);
             let switch = MenuItem::item("Stop feeds with the agent", move |_, cx| {
@@ -619,7 +627,7 @@ impl BrowserPane {
             });
             let tip = "A feed stops when the agents in its tab finish, and plays on when one \
                        works again.";
-            items.push(switch.current(follow).tip(tip));
+            items.push(switch.icon(icons::PAUSE).current(follow).tip(tip));
         }
         items.extend(self.data_items(act));
         items

@@ -814,10 +814,10 @@ impl Workspace {
         let size = window.viewport_size();
         let at = gpui::point(size.width / 2.0, size.height / 2.0);
         let items = vec![
-            MenuItem::item("Copy", |_, _| {}),
-            MenuItem::item("Paste", |_, _| {}),
+            MenuItem::item("Copy", |_, _| {}).icon(crate::icons::COPY),
+            MenuItem::item("Paste", |_, _| {}).icon(crate::icons::PASTE),
             MenuItem::Separator,
-            MenuItem::item("Close pane", |_, _| {}).danger(),
+            MenuItem::item("Close pane", |_, _| {}).icon(crate::icons::CLOSE).danger(),
         ];
         open_menu(window, cx, MenuFamily::Context, at, items);
     }

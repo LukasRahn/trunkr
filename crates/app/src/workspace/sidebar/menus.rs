@@ -16,6 +16,7 @@ use trunkr_pulse::Agent;
 
 use super::projects::{RowMenu, locked};
 use super::*;
+use crate::icons::{self, agent_lead};
 use crate::servers::{self, Link, Servers};
 use crate::sftp::Host;
 use crate::workspace::accounts::room_label;
@@ -63,13 +64,23 @@ fn start_row(
     place: Option<&Place>,
     cx: &Context<Workspace>,
 ) -> MenuItem {
-    MenuItem::item(label, starts(def, account, place, cx))
+    MenuItem::item(label, starts(def, account, place, cx)).lead(agent_lead(def.id, cx))
+}
+
+/// What a row that starts `def` under account `id` (`None`: its own login) says of the plan, as far
+/// as it is known.
+fn with_room(row: MenuItem, def: &AgentDef, id: Option<&str>, cx: &App) -> MenuItem {
+    match room_label(def.id, id, None, cx) {
+        Some(left) => row.right(left),
+        None => row,
+    }
 }
 
 fn copy(label: &'static str, text: String) -> MenuItem {
     MenuItem::item(label, move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
     })
+    .icon(icons::COPY)
 }
 
 impl Workspace {
@@ -95,7 +106,7 @@ impl Workspace {
     /// The agents installed here, the default one first; without any the rows that say so.
     fn agents_here(&self, cx: &mut Context<Self>) -> Result<Vec<&'static AgentDef>, Vec<MenuItem>> {
         crate::agents::look_if_old(cx);
-        let says = |line: &'static str| MenuItem::item(line, |_, _| {}).disabled();
+        let says = |line| MenuItem::item(line, |_, _| {}).icon(icons::AGENT).disabled();
         match crate::agents::to_start(cx) {
             None => Err(vec![says("Looking for agents\u{2026}")]),
             Some(none) if none.is_empty() => {
@@ -106,11 +117,11 @@ impl Workspace {
     }
 
     fn agent_settings(&self, cx: &mut Context<Self>) -> MenuItem {
-        MenuItem::item("Agent settings", self.accounts_page(cx))
+        MenuItem::item("Agent settings", self.accounts_page(cx)).icon(icons::GEAR)
     }
 
-    /// The row that starts `def` in `place`. One with several accounts has them in a list beside it;
-    /// the row itself takes the default one, which it names.
+    /// The row that starts `def` in `place`, with what is left of its plan. One with several accounts
+    /// has them in a list beside it; the row itself takes the default one, which it names.
     fn agent_row(
         &self,
         def: &'static AgentDef,
@@ -118,13 +129,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> MenuItem {
         let accounts = self.accounts_to_start(def);
-        let Some((_, default)) = accounts.first() else {
-            return start_row(def.name, def, None, place, cx);
+        let Some((id, default)) = accounts.first() else {
+            return with_room(start_row(def.name, def, None, place, cx), def, None, cx);
         };
         let place = place.cloned();
         let start = starts(def, None, place.as_ref(), cx);
+        let own = id.is_empty();
+        let left = room_label(def.id, (!own).then_some(id), None, cx);
+        let says = match left {
+            Some(left) if own => left,
+            Some(left) => format!("{} \u{b7} {left}", tag_text(default)),
+            None => tag_text(default),
+        };
         self.accounts_list(def.name, vec![def], false, place, cx)
-            .right(tag_text(default))
+            .lead(agent_lead(def.id, cx))
+            .right(says)
             .chooses(start)
     }
 
@@ -161,19 +180,15 @@ impl Workspace {
     ) -> Vec<MenuItem> {
         let accounts = self.accounts_to_start(def);
         if accounts.is_empty() {
-            return vec![start_row(def.name, def, None, place, cx)];
+            return vec![with_room(start_row(def.name, def, None, place, cx), def, None, cx)];
         }
         let row = |(id, name): (String, String)| {
             let own = id.is_empty();
             // A name too long for the menu is whole in the tip.
             let tip = if own { own_login::which(def.name) } else { name.clone() };
-            let left = room_label(def.id, (!own).then_some(id.as_str()), None, cx);
             let label = if named { format!("{} \u{b7} {name}", def.name) } else { name };
-            let row = start_row(label, def, Some(id), place, cx).tip(tip);
-            match left {
-                Some(left) => row.right(left),
-                None => row,
-            }
+            let row = start_row(label, def, Some(id.clone()), place, cx).tip(tip);
+            with_room(row, def, (!own).then_some(&id), cx)
         };
         accounts.into_iter().map(row).collect()
     }
@@ -195,20 +210,26 @@ impl Workspace {
             let act: Act = Box::new(move |_, window, cx| {
                 let head = name.as_deref().map(|name| format!("Not found on {name}"));
                 let head = head.unwrap_or("Not found there".into());
-                let rows = others.iter().map(|(def, _)| MenuItem::item(def.name, |_, _| {}));
+                let rows = others.iter().map(|(def, _)| {
+                    MenuItem::item(def.name, |_, _| {}).lead(agent_lead(def.id, cx))
+                });
                 let rows = std::iter::once(MenuItem::Caption(head.into()))
                     .chain(rows.map(MenuItem::disabled))
                     .collect();
                 let at = window.mouse_position();
                 trunkr_ui::open_menu(window, cx, trunkr_ui::MenuFamily::Context, at, rows);
             });
-            items.push(item("Others\u{2026}", act, cx));
+            items.push(item("Others\u{2026}", act, cx).icon(icons::MORE));
         }
         items
     }
 
     /// "New agent" of a project's or a checkout's menu. `away`: its folder cannot be worked in.
     fn agent_menu(&self, place: &Place, away: bool, cx: &mut Context<Self>) -> MenuItem {
+        self.agent_menu_row(place, away, cx).icon(icons::AGENT)
+    }
+
+    fn agent_menu_row(&self, place: &Place, away: bool, cx: &mut Context<Self>) -> MenuItem {
         if away {
             return MenuItem::item("New agent", |_, _| {}).disabled();
         }
@@ -230,7 +251,7 @@ impl Workspace {
         let label = there.map_or("Terminal".to_owned(), |name| format!("Terminal on {name}"));
         let place = place.cloned();
         let act: Act = Box::new(move |ws, window, cx| ws.new_tab_in(place.clone(), window, cx));
-        item(label, act, cx)
+        item(label, act, cx).icon(icons::SHELL)
     }
 
     /// What a project's menu has of the server that is on: its connection, its files there and which
@@ -242,7 +263,7 @@ impl Workspace {
         let id = id.to_owned();
         let change: Act = Box::new(move |ws, window, cx| ws.pick_project_server(&id, window, cx));
         let Some(name) = there.name.clone() else {
-            return vec![item("Pick a server\u{2026}", change, cx)];
+            return vec![item("Pick a server\u{2026}", change, cx).icon(icons::SERVER)];
         };
         let profile = at.profile.clone();
         let link = match there.link {
@@ -259,9 +280,10 @@ impl Workspace {
             let host = Host { to, label: name.clone(), folder: Some(at.folder.clone()) };
             ws.open_sftp_to(Some(host), window, cx);
         });
-        let link = link.tip("Its terminals and agents run on either way");
-        let browse = item(trunkr_core::sftp::OPEN, browse, cx).tip("To and from this folder");
-        vec![link, browse, item("Change server\u{2026}", change, cx)]
+        let link = link.icon(icons::PLUG).tip("Its terminals and agents run on either way");
+        let browse = item(trunkr_core::sftp::OPEN, browse, cx).icon(icons::TRANSFER);
+        let browse = browse.tip("To and from this folder");
+        vec![link, browse, item("Change server\u{2026}", change, cx).icon(icons::SERVER)]
     }
 
     /// What can be opened in `place`, `None` in no project: the menu of a row's ＋ and of the
@@ -284,28 +306,28 @@ impl Workspace {
             let mut items = self.agents_on_server(place, cx);
             if items.len() > AGENTS {
                 let more = items.split_off(AGENTS - 1);
-                items.push(MenuItem::submenu("More agents", more));
+                items.push(MenuItem::submenu("More agents", more).icon(icons::MORE));
             }
             return items;
         }
         let mut agents = match self.agents_here(cx) {
             Ok(agents) => agents,
-            Err(mut none) => {
-                none.push(MenuItem::Separator);
-                return none;
-            }
+            Err(none) => return none,
         };
         let more = if agents.len() > AGENTS { agents.split_off(AGENTS - 1) } else { Vec::new() };
         let mut items: Vec<_> =
             agents.into_iter().map(|def| self.agent_row(def, place, cx)).collect();
         if !more.is_empty() {
-            items.push(self.accounts_list("More agents", more, true, place.cloned(), cx));
+            let more = self.accounts_list("More agents", more, true, place.cloned(), cx);
+            items.push(more.icon(icons::MORE));
         }
         items
     }
 
     fn start_items(&self, place: Option<Place>, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        let mut items = self.start_agent_items(place.as_ref(), cx);
+        let mut items = vec![MenuItem::Caption("New agent".into())];
+        items.extend(self.start_agent_items(place.as_ref(), cx));
+        items.push(MenuItem::Separator);
         let chord = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let terminal = self.terminal_item(place.as_ref(), cx);
         items.push(match chord.chord(KeyAction::NewTab) {
@@ -316,7 +338,7 @@ impl Workspace {
             let at = place.clone();
             let act: Act =
                 Box::new(move |ws, window, cx| ws.browser_tab_in(at.clone(), window, cx));
-            items.push(item("Browser", act, cx));
+            items.push(item("Browser", act, cx).icon(icons::GLOBE));
         }
         let at = place.clone();
         // The hosts are Ctrl+K's, which opens one where the user is.
@@ -326,18 +348,18 @@ impl Workspace {
             }
             ws.connect_server(&ConnectServer, window, cx);
         });
-        items.push(item("Connect to a server\u{2026}", act, cx));
+        items.push(item("Connect to a server\u{2026}", act, cx).icon(icons::SERVER));
         items.push(MenuItem::Separator);
         let Some(place) = place else {
             let act: Act = Box::new(|ws, window, cx| ws.new_saved_tab(None, window, cx));
-            items.push(item("New saved tab\u{2026}", act, cx));
+            items.push(item("New saved tab\u{2026}", act, cx).icon(icons::SAVED));
             return items;
         };
         items.extend(self.saved_items(&place, cx));
         let at = place.clone();
         let act: Act =
             Box::new(move |ws, window, cx| ws.new_saved_tab(Some(at.clone()), window, cx));
-        items.push(item("New saved tab\u{2026}", act, cx));
+        items.push(item("New saved tab\u{2026}", act, cx).icon(icons::SAVED));
         if let Some((spot, _)) = self.spot_of_place(&place)
             && let Some(row) = self.new_worktree_item(spot, cx)
         {
@@ -355,11 +377,11 @@ impl Workspace {
             let (name, id) = (visible_name(&saved.name), saved.id.clone());
             let label = if named { format!("Saved: {name}") } else { name };
             let act: Act = Box::new(move |ws, window, cx| ws.open_or_focus(&id, window, cx));
-            item(label, act, cx)
+            item(label, act, cx).icon(icons::SAVED)
         };
         if saved.len() > SAVED_TABS {
             let all = saved.into_iter().map(|saved| row(false, saved)).collect();
-            return vec![MenuItem::submenu("Saved tabs", all)];
+            return vec![MenuItem::submenu("Saved tabs", all).icon(icons::SAVED)];
         }
         saved.into_iter().map(|saved| row(true, saved)).collect()
     }
@@ -370,7 +392,7 @@ impl Workspace {
         let id = project.id.clone();
         self.trusted_root(&id).filter(|_| self.is_repo_in_reach(project))?;
         let act: Act = Box::new(move |ws, window, cx| ws.new_worktree(&id, window, cx));
-        Some(item("New worktree\u{2026}", act, cx))
+        Some(item("New worktree\u{2026}", act, cx).icon(icons::BRANCH))
     }
 
     pub(super) fn place_menu(&self, menu: &RowMenu, cx: &mut Context<Self>) -> Vec<MenuItem> {
@@ -401,7 +423,8 @@ impl Workspace {
             vec![self.agent_menu(&place, missing, cx), off(self.terminal_item(Some(&place), cx))];
         items.extend(self.new_worktree_item(at, cx));
         if trouble == Some(Trouble::Untrusted) {
-            items.push(item("Trust\u{2026}", on(Workspace::ask_project_trust), cx));
+            let trust = item("Trust\u{2026}", on(Workspace::ask_project_trust), cx);
+            items.push(trust.icon(icons::LOCK));
         }
         let find = if missing { "Find folder\u{2026}" } else { "Change folder\u{2026}" };
         let hide = if hidden { "Show again" } else { "Hide" };
@@ -412,18 +435,19 @@ impl Workspace {
             items.push(MenuItem::Separator);
         }
         items.extend([
-            item("Rename\u{2026}", on(Workspace::ask_rename_project), cx),
+            item("Rename\u{2026}", on(Workspace::ask_rename_project), cx).icon(icons::PENCIL),
             item(
                 hide,
                 Box::new(move |ws, window, cx| ws.hide_project(&hide_id, !hidden, window, cx)),
                 cx,
-            ),
+            )
+            .icon(if hidden { icons::EYE } else { icons::HIDE }),
         ]);
         let mut of_agents = Vec::new();
         // An agent on a server gets none of these: it runs without this app's tools.
         if there.is_none() {
-            items.push(item(find, on(Workspace::pick_project_folder), cx));
-            of_agents.extend(self.about_row(&id, cx));
+            items.push(item(find, on(Workspace::pick_project_folder), cx).icon(icons::FOLDER));
+            of_agents.extend(self.about_row(&id, cx).map(|row| row.icon(icons::FILE)));
         }
         of_agents.extend(self.library_row(&id, cx));
         if there.is_none() {
@@ -437,7 +461,8 @@ impl Workspace {
         items.push(MenuItem::Separator);
         items.extend(folder_items(&folder, missing, cx));
         items.push(MenuItem::Separator);
-        items.push(item("Remove project\u{2026}", on(Workspace::ask_remove_project), cx));
+        let remove = item("Remove project\u{2026}", on(Workspace::ask_remove_project), cx);
+        items.push(remove.icon(icons::CLOSE));
         items
     }
 
@@ -463,7 +488,8 @@ impl Workspace {
                 "Rename\u{2026}",
                 Box::new(move |ws, window, cx| ws.ask_rename_checkout(&rename, window, cx)),
                 cx,
-            ),
+            )
+            .icon(icons::PENCIL),
         ];
         items.extend(folder_items(folder, away, cx));
         if let Some(branch) = branch_name(checkout) {
@@ -476,7 +502,7 @@ impl Workspace {
             let (id, at) = (id.to_owned(), folder.to_owned());
             let act: Act =
                 Box::new(move |ws, window, cx| ws.ask_remove_worktree(&id, &at, window, cx));
-            let row = item(label, act, cx).danger();
+            let row = item(label, act, cx).icon(icons::TRASH).danger();
             let locked = checkout.locked.as_ref().map(|why| locked(why));
             let stays = match locked {
                 _ if spot.1 == 0 => Some("This is the project's own folder".to_owned()),
@@ -499,15 +525,18 @@ impl Workspace {
         let pending = self.projects.pending.iter().find(|pending| pending.key == key);
         let Some(pending) = pending else { return Vec::new() };
         if pending.failed.is_none() {
-            return vec![item("Cancel", Box::new(move |ws, _, cx| ws.cancel_pending(key, cx)), cx)];
+            let cancel = item("Cancel", Box::new(move |ws, _, cx| ws.cancel_pending(key, cx)), cx);
+            return vec![cancel.icon(icons::CLOSE)];
         }
         vec![
             item(
                 "Try again\u{2026}",
                 Box::new(move |ws, window, cx| ws.retry_pending(key, window, cx)),
                 cx,
-            ),
-            item("Remove from list", Box::new(move |ws, _, cx| ws.drop_pending(key, cx)), cx),
+            )
+            .icon(icons::RELOAD),
+            item("Remove from list", Box::new(move |ws, _, cx| ws.drop_pending(key, cx)), cx)
+                .icon(icons::CLOSE),
         ]
     }
 
@@ -519,16 +548,18 @@ impl Workspace {
         };
         let edit = EditWorkspace { id: id.to_owned() };
         vec![
-            item("Open", on(Workspace::open_or_focus), cx),
+            item("Open", on(Workspace::open_or_focus), cx).icon(icons::SAVED),
             MenuItem::Separator,
-            item("Rename\u{2026}", on(Workspace::ask_rename_saved), cx),
+            item("Rename\u{2026}", on(Workspace::ask_rename_saved), cx).icon(icons::PENCIL),
             item(
                 "Edit commands\u{2026}",
                 Box::new(move |ws, window, cx| ws.edit_workspace(&edit, window, cx)),
                 cx,
-            ),
+            )
+            .icon(icons::SHELL),
             MenuItem::Separator,
-            item("Delete saved tab\u{2026}", on(Workspace::ask_delete_saved), cx),
+            item("Delete saved tab\u{2026}", on(Workspace::ask_delete_saved), cx)
+                .icon(icons::TRASH),
         ]
     }
 
@@ -554,13 +585,14 @@ impl Workspace {
         // do nothing.
         let tab = self.tab_index_of_pane(pane).and_then(|index| self.tabs.tab(index));
         let can_save = tab.is_some_and(|tab| !panes(&tab.tree).is_empty());
-        let save = item("Save tab\u{2026}", on(Workspace::prompt_save_tab), cx);
+        let save = item("Save tab\u{2026}", on(Workspace::prompt_save_tab), cx).icon(icons::SAVED);
         let mut items = vec![
-            item("Rename\u{2026}", on(Workspace::begin_rename_tab), cx),
+            item("Rename\u{2026}", on(Workspace::begin_rename_tab), cx).icon(icons::PENCIL),
             if can_save { save } else { save.disabled() },
         ];
         if self.addable_folder(pane).is_some() {
-            items.push(item("Add as project", on(Workspace::add_as_project), cx));
+            let add = item("Add as project", on(Workspace::add_as_project), cx);
+            items.push(add.icon(icons::FOLDER_NEW));
         }
         items.extend(self.close_rows(pane, cx));
         items
@@ -574,7 +606,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
         let close: Act = Box::new(move |ws, window, cx| ws.close_tab_of(pane, window, cx));
-        let mut rows = vec![MenuItem::Separator, item("Close tab", close, cx)];
+        let close = item("Close tab", close, cx).icon(icons::CLOSE);
+        let mut rows = vec![MenuItem::Separator, close];
         rows.extend(self.reopen_item(cx));
         rows
     }
@@ -583,7 +616,7 @@ impl Workspace {
     fn reopen_item(&self, cx: &mut Context<Self>) -> Option<MenuItem> {
         let what = if self.tabs.closed_a_pane()? { "pane" } else { "tab" };
         let act: Act = Box::new(|ws, window, cx| ws.reopen_tab(&ReopenTab, window, cx));
-        let row = item(format!("Reopen closed {what}"), act, cx);
+        let row = item(format!("Reopen closed {what}"), act, cx).icon(icons::EARLIER);
         let keys = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         Some(match keys.chord(KeyAction::ReopenTab) {
             Some(chord) => row.right(chord.to_owned()),
@@ -600,13 +633,14 @@ impl Workspace {
         let project = self.projects.built.iter().find(|p| p.entries.iter().any(|e| e == id))?;
         if project.server().is_some() {
             let act: Act = Box::new(|_, _, _| ());
-            return Some(item("Library\u{2026}", act, cx).right("Not on servers").disabled());
+            let row = item("Library\u{2026}", act, cx).icon(icons::NAV_LIBRARY);
+            return Some(row.right("Not on servers").disabled());
         }
         let gets = self.project_entries(&project.entries, cx);
         let value = gets.map_or_else(|| "All".to_owned(), |n| n.to_string());
         let id = id.to_owned();
         let act: Act = Box::new(move |ws, window, cx| ws.show_project_library(&id, window, cx));
-        Some(item("Library\u{2026}", act, cx).right(value))
+        Some(item("Library\u{2026}", act, cx).icon(icons::NAV_LIBRARY).right(value))
     }
 }
 
@@ -619,7 +653,7 @@ fn folder_items(folder: &str, away: bool, cx: &Context<Workspace>) -> Vec<MenuIt
     }
     let path = folder.to_owned();
     let act: Act = Box::new(move |ws, window, cx| ws.open_in_system(path.clone(), window, cx));
-    let open = item("Open folder", act, cx);
+    let open = item("Open folder", act, cx).icon(icons::FOLDER);
     let shut = away || folder.is_empty() || is_network_path(folder);
     vec![if shut { open.disabled() } else { open }, copy("Copy path", plain)]
 }

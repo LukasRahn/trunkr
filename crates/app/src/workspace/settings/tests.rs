@@ -173,7 +173,7 @@ fn the_history_menu_restores_an_earlier_version_live(cx: &mut gpui::TestAppConte
     pick(&panel, ThemePick::File("forest".into()), cx);
     let items = cx.update(|_, cx| theme_history::history_items(cx));
     let checked: Vec<bool> =
-        items.iter().map(|i| matches!(i, MenuItem::Item { current: true, .. })).collect();
+        items.iter().map(|i| matches!(i, MenuItem::Item { current: Some(true), .. })).collect();
     assert_eq!(checked, [true, false], "the newest first, checked");
     click_row(items, 1, cx);
     assert_eq!(std::fs::read_to_string(themes.join("forest.json")).unwrap(), HISTORY_V1);
@@ -200,7 +200,7 @@ fn a_broken_theme_file_offers_its_last_good_version(cx: &mut gpui::TestAppContex
     cx.update(|_, cx| crate::theme_files::refresh(cx));
     cx.run_until_parked();
     let items = cx.update(|_, cx| theme_history::history_items(cx));
-    let one = matches!(items.as_slice(), [MenuItem::Item { current: false, .. }]);
+    let one = matches!(items.as_slice(), [MenuItem::Item { current: Some(false), .. }]);
     assert!(one, "one row, the last good version, not checked");
     click_row(items, 0, cx);
     assert_eq!(std::fs::read_to_string(themes.join("forest.json")).unwrap(), HISTORY_V1);

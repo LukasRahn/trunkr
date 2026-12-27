@@ -33,6 +33,7 @@ use super::projects::{from_disk, shown_folder};
 use super::side_panel::{GitWhere, SideTab, SideTabView};
 use crate::files_panel::OUTSIDE;
 use crate::git_panel::Wanted;
+use crate::icons;
 use crate::servers::Servers;
 
 // The tab Git with the keyboard in the commit's message (the picker's Commit), or at one of its steps.
@@ -407,7 +408,7 @@ impl Workspace {
         let open = move |window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |ws, cx| ws.open_git_panel(pane, window, cx));
         };
-        let row = MenuItem::item("Git", open);
+        let row = MenuItem::item("Git", open).icon(icons::BRANCH);
         match git.status.as_ref()? {
             GitStatus::Untrusted { root } => {
                 Some(row.tip(format!("Git is off here until you trust {}", shown_folder(root))))

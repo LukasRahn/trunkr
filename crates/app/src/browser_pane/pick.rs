@@ -25,6 +25,9 @@ const PICTURE_WAIT: Duration = Duration::from_secs(2);
 #[cfg(page)]
 const STILL: f64 = 2.0;
 
+/// An agent a picked element can go to: its pane, what the user calls it, and its mark.
+pub(crate) type PickAgent = (PaneId, SharedString, PaneMark);
+
 const CHANGED: &str = "The page changed";
 const REFUSED: &str = "This page doesn\u{2019}t allow it";
 
@@ -55,7 +58,7 @@ pub(super) struct Picker {
     count: usize,
     note: Entity<TextField>,
     /// The agents of the pane's checkout, and the one that gets it.
-    agents: Vec<(PaneId, SharedString)>,
+    agents: Vec<PickAgent>,
     to: Option<PaneId>,
 }
 
@@ -287,20 +290,16 @@ impl BrowserPane {
 
     /// The agents a picked element can go to, with what the user calls them. The one that got the
     /// last pick stays, else it is `first`.
-    pub(crate) fn set_agents(
-        &mut self,
-        agents: Vec<(PaneId, SharedString)>,
-        first: Option<PaneId>,
-    ) {
-        if !agents.iter().any(|(id, _)| Some(*id) == self.pick.to) {
+    pub(crate) fn set_agents(&mut self, agents: Vec<PickAgent>, first: Option<PaneId>) {
+        if !agents.iter().any(|(id, ..)| Some(*id) == self.pick.to) {
             self.pick.to = first;
         }
         self.pick.agents = agents;
     }
 
     /// The agent the element goes to.
-    fn pick_agent(&self) -> Option<&(PaneId, SharedString)> {
-        self.pick.agents.iter().find(|(id, _)| Some(*id) == self.pick.to)
+    fn pick_agent(&self) -> Option<&PickAgent> {
+        self.pick.agents.iter().find(|(id, ..)| Some(*id) == self.pick.to)
     }
 
     /// The text for a prompt, saying whether a picture comes with it.
@@ -312,7 +311,7 @@ impl BrowserPane {
 
     /// "Add to prompt": the workspace puts it there, and says so with [`Self::pick_is_added`].
     pub(super) fn add_to_prompt(&mut self, cx: &mut Context<Self>) {
-        let (Some(taken), Some((to, _))) = (self.pick.taken(), self.pick_agent()) else { return };
+        let (Some(taken), Some((to, ..))) = (self.pick.taken(), self.pick_agent()) else { return };
         let picture = match &taken.picture {
             Picture::There(png) => Some(png.clone()),
             _ => None,
@@ -467,12 +466,13 @@ impl BrowserPane {
             .items_center()
             .min_w(px(0.0))
             .gap(px(tokens::SPACE_XS));
-        let Some((_, name)) = self.pick_agent() else {
+        let Some((_, name, mark)) = self.pick_agent() else {
             let none = cut_text("bp-pick-nobody", "No agent in this worktree");
             return to.child(none.text_color(hsla(t.text_faint)));
         };
         let to = to
             .child(div().flex_none().text_color(hsla(t.text_faint)).child("To"))
+            .child(mark.draw_own(14.0, t.text_dim, t))
             .child(cut_text("bp-pick-agent", name.clone()));
         if self.pick.agents.len() < 2 {
             return to;
@@ -497,7 +497,7 @@ impl BrowserPane {
     }
 
     fn agent_items(&self, cx: &Context<Self>) -> Vec<MenuItem> {
-        let item = |(id, name): &(PaneId, SharedString)| {
+        let item = |(id, name, mark): &PickAgent| {
             let (this, id) = (cx.entity().downgrade(), *id);
             let pick = move |_: &mut Window, cx: &mut App| {
                 let _ = this.update(cx, |pane, cx| {
@@ -505,7 +505,7 @@ impl BrowserPane {
                     cx.notify();
                 });
             };
-            MenuItem::item(name.clone(), pick).current(self.pick.to == Some(id))
+            mark.lead(MenuItem::item(name.clone(), pick), cx).current(self.pick.to == Some(id))
         };
         self.pick.agents.iter().map(item).collect()
     }
@@ -520,6 +520,8 @@ mod tests {
 
     use super::*;
     use crate::browser_pane::tests::{Narrow, drawn_wide, narrow_pane};
+
+    const MARK: PaneMark = PaneMark::Agent("claude");
 
     /// As the page's side answers a click on a button.
     const SAVE: &str = r##"{"title":"Shop","tag":"button","role":"","name":"Save all my changes",
@@ -565,8 +567,10 @@ mod tests {
     fn the_picked_elements_strip_fits_every_pane(cx: &mut TestAppContext) {
         let (host, _, cx) = taken(cx);
         let pane = host.update(cx, |h, _| h.pane.clone());
-        let agents =
-            vec![(3, "An agent with a name too long for any strip".into()), (4, "b".into())];
+        let agents = vec![
+            (3, "An agent with a name too long for any strip".into(), MARK),
+            (4, "b".into(), MARK),
+        ];
         pane.update(cx, |p, _| p.set_agents(agents, Some(3)));
         for width in (300..=900).step_by(20) {
             drawn_wide(&host, width as f32, cx);
@@ -613,7 +617,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert!(asked.borrow().is_empty(), "nobody to give it to");
         // Of two agents, the one that got the last pick stays the choice.
-        let agents = || vec![(3, "a".into()), (4, "b".into())];
+        let agents = || vec![(3, "a".into(), MARK), (4, "b".into(), MARK)];
         pane.update(cx, |p, _| p.set_agents(agents(), Some(4)));
         pane.update(cx, |p, _| p.set_agents(agents(), Some(3)));
         cx.simulate_keystrokes("enter");

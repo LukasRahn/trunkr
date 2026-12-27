@@ -12,9 +12,11 @@ use trunkr_ui::icons;
 use trunkr_ui::{
     Button, ButtonVariant, Checkbox, Choice, ChoiceKind, DialogOptions, ForcedState, IconButton,
     IconKind, ListRow, MenuFamily, MenuItem, OverlayHost, PickerRow, Problem, ScrollArea, Select,
-    SelectEvent, Size, Switch, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome,
-    confirm, flash, flash_refused, hsla, info_tip, open_dialog, open_menu, prompt, ui_font,
+    SelectEvent, Size, Switch, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tile, Tip,
+    chrome, confirm, flash, flash_refused, hsla, info_tip, open_dialog, open_menu, prompt, ui_font,
 };
+
+use crate::icons::{self as row, PaneMark};
 
 actions!(
     gallery,
@@ -176,12 +178,12 @@ impl Gallery {
             }
         };
         let items = vec![
-            MenuItem::item("Copy", pick("Copy")),
-            MenuItem::item("Paste", pick("Paste")),
-            MenuItem::item("Rename…", pick("Rename")).dot(chrome(cx).accent),
-            MenuItem::item("Unavailable", pick("x")).disabled(),
+            MenuItem::item("Copy", pick("Copy")).icon(row::COPY),
+            MenuItem::item("Paste", pick("Paste")).icon(row::PASTE),
+            MenuItem::item("Rename…", pick("Rename")).icon(row::PENCIL).dot(chrome(cx).accent),
+            MenuItem::item("Unavailable", pick("x")).icon(row::GEAR).disabled(),
             MenuItem::Separator,
-            MenuItem::item("Close pane", pick("Close pane")).danger(),
+            MenuItem::item("Close pane", pick("Close pane")).icon(row::CLOSE).danger(),
         ];
         open_menu(window, cx, MenuFamily::Context, gpui::point(px(560.0), px(470.0)), items);
     }
@@ -206,8 +208,8 @@ impl Gallery {
         open_menu(window, cx, MenuFamily::Floating, gpui::point(px(1040.0), px(120.0)), items);
     }
 
-    /// Every row kind of the menu grammar (#575): choices with ✓, a shortcut, submenus (one
-    /// ready, one that loads, one that fails), a red row.
+    /// Every row kind of the menu grammar (#575): what the menu is about, a row of pictures, choices
+    /// with ✓, a shortcut, submenus (one ready, one that loads, one that fails), a red row.
     fn grammar_menu(window: &mut Window, cx: &mut Context<Self>) {
         let later = |answer: Result<&'static [&'static str], &'static str>| {
             move |sub: trunkr_ui::SubmenuHandle, window: &mut Window, cx: &mut gpui::App| {
@@ -219,7 +221,11 @@ impl Gallery {
                                 let rows = names
                                     .iter()
                                     .enumerate()
-                                    .map(|(n, b)| MenuItem::item(*b, |_, _| {}).current(n == 0))
+                                    .map(|(n, b)| {
+                                        MenuItem::item(*b, |_, _| {})
+                                            .icon(row::BRANCH)
+                                            .current(n == 0)
+                                    })
                                     .collect();
                                 sub.ready(rows, window, cx);
                             }
@@ -230,29 +236,43 @@ impl Gallery {
                     .detach();
             }
         };
+        let t = *chrome(cx);
+        let mark = move || PaneMark::Agent("claude").draw_own(22.0, t.text, &t);
+        let agent = || row::agent_lead("claude", cx);
         let items = vec![
-            MenuItem::Caption("Model".into()),
-            MenuItem::item("Opus", |_, _| {}).current(true),
-            MenuItem::item("Sonnet", |_, _| {}).current(false),
-            MenuItem::item("Haiku", |_, _| {}).current(false),
+            MenuItem::title("Fix the login", mark).under("Claude Code \u{b7} Opus \u{b7} Work"),
+            MenuItem::Tiles(vec![
+                Tile::new(row::ART_RIGHT, "Right", "Split right (Alt+S)", |_, _| {}),
+                Tile::new(row::ART_DOWN, "Down", "Split down (Alt+D)", |_, _| {}),
+                Tile::new(row::ART_BROWSER, "Browser", "A web page beside this pane", |_, _| {}),
+                Tile::new(row::ART_WINDOW, "Window", "Move to a new window", |_, _| {}),
+            ]),
             MenuItem::Separator,
-            MenuItem::item("Split right", |_, _| {}).right("Alt+S"),
+            MenuItem::Caption("Order".into()),
+            MenuItem::item("By name", |_, _| {}).icon(row::PENCIL).current(true),
+            MenuItem::item("By time", |_, _| {}).icon(row::EARLIER).current(false),
+            MenuItem::Separator,
+            MenuItem::item("Prompts…", |_, _| {}).icon(row::PROMPT).right("Alt+P"),
             MenuItem::submenu(
                 "Hand off",
                 vec![
-                    MenuItem::item(OWN_LOGIN, |_, _| {}).current(false),
-                    MenuItem::item("Work", |_, _| {}).current(true),
-                    MenuItem::item("Personal", |_, _| {}).current(false),
+                    MenuItem::item(OWN_LOGIN, |_, _| {}).lead(agent()).current(false),
+                    MenuItem::item("Work", |_, _| {}).lead(agent()).current(true),
+                    MenuItem::item("Personal", |_, _| {}).lead(agent()).current(false),
                 ],
-            ),
+            )
+            .icon(row::FORWARD),
             MenuItem::submenu_lazy("Switch branch", later(Ok(&["main", "feature/menus"])))
+                .icon(row::BRANCH)
                 .right("main"),
-            MenuItem::submenu_lazy("Broken list", later(Err("git: not a repository"))),
+            MenuItem::submenu_lazy("Broken list", later(Err("git: not a repository")))
+                .icon(row::BRANCH),
             MenuItem::item("run the tests and fix what fails", |_, _| {})
+                .icon(row::PROMPT)
                 .inert()
                 .removable(|_, _| {}),
             MenuItem::Separator,
-            MenuItem::item("Remove…", |_, _| {}).danger(),
+            MenuItem::item("Remove…", |_, _| {}).icon(row::TRASH).danger(),
         ];
         open_menu(window, cx, MenuFamily::Floating, gpui::point(px(760.0), px(120.0)), items);
     }
@@ -275,8 +295,8 @@ impl Gallery {
     ) {
         Self::grammar_menu(window, cx);
         if let Some(host) = trunkr_ui::OverlayHost::for_window(window, cx) {
-            // Row 6 is "Hand off".
-            host.update(cx, |h, cx| h.open_submenu(6, window, cx));
+            // Row 8 is "Hand off".
+            host.update(cx, |h, cx| h.open_submenu(8, window, cx));
         }
     }
 

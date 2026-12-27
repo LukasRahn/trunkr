@@ -54,13 +54,13 @@ pub use dialog::{
 };
 pub use drag::{AtPointer, drag_chip};
 pub use flash::{flash, flash_at, flash_by, flash_refused, flash_result};
-pub use hover::{Grow, HoverFade, HoverLook, Hovering, Turn, between, grow, hovering, turn};
+pub use hover::{HoverFade, HoverLook, Hovering, Turn, between, hovering, turn};
 pub use inline_edit::{InlineEdit, InlineEditEvent};
 pub use keys::{RowKey, go_into, list_ring, row_ring, stepping_in, tabbing_in, walk};
 pub use list::{ListRow, PickerRow};
 pub use mark::{MarkShape, mark};
 pub use menu::{
-    MenuFamily, MenuItem, OnPick, SubmenuHandle, menu_anchor, open_dropdown, open_dropdown_above,
+    MenuFamily, MenuItem, SubmenuHandle, Tile, menu_anchor, open_dropdown, open_dropdown_above,
     open_dropdown_off, open_menu,
 };
 pub use overlay::{

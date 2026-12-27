@@ -27,6 +27,7 @@ use trunkr_ui::{MenuFamily, MenuItem, Tip, hsla, motion};
 
 use super::{GUTTER, Workspace};
 use crate::config::set_setting;
+use crate::icons;
 use crate::window_chrome::TITLE_BAR_HEIGHT;
 
 /// A frame while something of her moves: about 30 a second.
@@ -278,15 +279,18 @@ impl CatView {
         let mute = if muted { "Unmute" } else { "Mute" };
         let this = cx.weak_entity();
         let items = vec![
-            MenuItem::item(mute, move |_, cx| set_setting(cx, cat::SOUND_KEY, json!(muted))),
+            MenuItem::item(mute, move |_, cx| set_setting(cx, cat::SOUND_KEY, json!(muted)))
+                .icon(if muted { icons::SOUND } else { icons::SOUND_OFF }),
             MenuItem::item("Nap for an hour", move |_, cx| {
                 let _ = this.update(cx, |view, cx| {
                     view.cat.nap(&mut view.rng);
                     view.restart(cx);
                 });
-            }),
+            })
+            .icon(icons::MOON),
             MenuItem::Separator,
-            MenuItem::item("Hide the cat", |_, cx| set_setting(cx, cat::KEY, json!(false))),
+            MenuItem::item("Hide the cat", |_, cx| set_setting(cx, cat::KEY, json!(false)))
+                .icon(icons::HIDE),
         ];
         trunkr_ui::open_dropdown(window, cx, MenuFamily::Context, at, items);
     }

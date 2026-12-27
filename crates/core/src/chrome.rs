@@ -577,15 +577,13 @@ pub mod tokens {
     pub const CTL_H_SM: f32 = 30.0;
     pub const CTL_RADIUS_SM: f32 = 6.0;
     pub const CTL_FONT_SM: f32 = 13.0;
-    pub const MENU_PAD: f32 = 4.0;
+    pub const MENU_PAD: f32 = 6.0;
     /// A menu's row of one line.
     pub const MENU_ROW_H: f32 = 30.0;
     pub const MENU_ITEM_PAD_Y: f32 = 6.0;
-    pub const MENU_ITEM_PAD_X: f32 = 12.0;
-    pub const MENU_ITEM_RADIUS: f32 = 4.0;
+    pub const MENU_ITEM_PAD_X: f32 = 10.0;
+    pub const MENU_ITEM_RADIUS: f32 = 6.0;
     pub const MENU_EDGE: f32 = 8.0;
-    /// The ✓ column before a menu row's label, when any row of the menu can carry one.
-    pub const MENU_GUTTER: f32 = 20.0;
     /// Space between a menu row's label and its right column (shortcut, value, state).
     pub const MENU_RIGHT_GAP: f32 = 16.0;
     pub const RING_WIDTH: f32 = 2.0;

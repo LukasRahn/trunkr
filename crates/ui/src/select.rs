@@ -483,7 +483,7 @@ impl Select {
                 .bg(hsla(t.bg_elev))
                 .border_1()
                 .border_color(hsla(t.border))
-                .rounded(crate::rpx(tokens::RADIUS_SM))
+                .rounded(crate::rpx(tokens::RADIUS_MD))
                 .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
                 .font_family(ui_font())
                 .text_size(px(tokens::UI_FONT_SM))

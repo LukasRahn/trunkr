@@ -1,7 +1,7 @@
 //! The overlay layer in a real gpui window (gpui's test platform: no screen, real layout, hit
 //! testing and key dispatch): what lies under a dialog, menu or open list gets no mouse, a
 //! dialog's keys stay out of the window's bindings, a focused button keeps its Enter, a tooltip
-//! goes with its element, a hovered swatch moves nothing in its menu.
+//! goes with its element, an open menu has the keyboard.
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -11,17 +11,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyView, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
-    Keystroke, Modifiers, MouseButton, Pixels, Point, SharedString, TestAppContext,
+    AnyView, App, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding,
+    KeyDownEvent, Keystroke, Modifiers, MouseButton, Pixels, Point, SharedString, TestAppContext,
     VisualTestContext, Window, actions, div, point, prelude::*, px,
 };
-use trunkr_core::chrome::Rgba;
 use trunkr_core::motion::{Mode, Motion, Speed};
 use trunkr_ui::{
     Align, Button, CardOptions, Choice, ChoiceKind, DialogOptions, GUARD, MenuFamily, MenuItem,
-    OverlayHost, QUIET, Select, Size, SubmenuHandle, TextInput, confirm, info_tip, menu_anchor,
-    motion, open_card, open_dialog, open_dropdown, open_dropdown_above, open_menu, open_work,
-    window_root,
+    OverlayHost, QUIET, Select, Size, SubmenuHandle, TextInput, Tile, confirm, info_tip,
+    menu_anchor, motion, open_card, open_dialog, open_dropdown, open_dropdown_above, open_menu,
+    open_work, window_root,
 };
 
 actions!(test_root, [CloseSomething]);
@@ -385,65 +384,6 @@ impl Watchdog {
 impl Drop for Watchdog {
     fn drop(&mut self) {
         self.0.store(true, Ordering::SeqCst);
-    }
-}
-
-/// A colour swatch grows under the pointer and moves nothing else (#219): not the other swatches,
-/// not the menu, opened where it was clicked or pushed in from the window's right edge as the ⋯
-/// menu of a torn-off pane is. A grown swatch once made the menu 35 px narrower: one opened where
-/// clicked lost its right end, one pushed in jumped away from the pointer and back every frame.
-#[gpui::test]
-fn a_hovered_swatch_moves_nothing_else_in_its_menu(cx: &mut TestAppContext) {
-    let _watchdog = Watchdog::start("a hovered swatch kept its menu drawing without end (#219)");
-    let (_, cx) = setup(cx);
-    // Nothing moves: the swatch is fully grown in the frame after the pointer comes.
-    cx.update(|_, cx| motion::set(cx, Motion { mode: Mode::Off, speed: Speed::Normal }));
-    const SWATCHES: [&str; 8] = [
-        "menu-swatch-0",
-        "menu-swatch-1",
-        "menu-swatch-2",
-        "menu-swatch-3",
-        "menu-swatch-4",
-        "menu-swatch-5",
-        "menu-swatch-6",
-        "menu-swatch-none",
-    ];
-    const HOVERED: usize = 2;
-    let look = |cx: &mut VisualTestContext| {
-        let menu = cx.debug_bounds("menu").expect("the menu is drawn");
-        (menu, SWATCHES.map(|s| cx.debug_bounds(s).expect("the swatch is drawn")))
-    };
-    for scale in [1.0, 2.0] {
-        cx.simulate_scale_factor_change(scale);
-        frame(cx);
-        let view = cx.update(|window, _| window.viewport_size());
-        let places = [
-            ("where clicked", point(px(40.0), px(60.0))),
-            ("pushed in", point(view.width - px(60.0), px(20.0))),
-        ];
-        for (place, at) in places {
-            cx.update(|window, cx| {
-                let items = vec![
-                    MenuItem::swatches(vec![Rgba::hex(0x5fa3a3); 7], |_, _, _| {}),
-                    MenuItem::Separator,
-                    MenuItem::item("Rename", |_, _| {}),
-                ];
-                open_menu(window, cx, MenuFamily::Floating, at, items);
-            });
-            frame(cx);
-            let (menu, before) = look(cx);
-            assert_eq!(menu.left() < at.x, place == "pushed in", "the menu is not {place}");
-            cx.simulate_mouse_move(before[HOVERED].center(), None, Modifiers::none());
-            frame(cx);
-            let (menu_now, now) = look(cx);
-            assert!(now[HOVERED].size.width > before[HOVERED].size.width, "no swatch grew");
-            assert_eq!(menu_now, menu, "the menu moved or changed size ({scale}x, {place})");
-            for n in (0..SWATCHES.len()).filter(|&n| n != HOVERED) {
-                assert_eq!(now[n], before[n], "swatch {n} moved ({scale}x, {place})");
-            }
-            // Off the menu, so the next one opens with nothing grown.
-            cx.simulate_mouse_move(point(px(1.0), view.height - px(1.0)), None, Modifiers::none());
-        }
     }
 }
 
@@ -1263,26 +1203,88 @@ fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Bounds<Pi
     cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"))
 }
 
+/// The labels of a menu stand in one column: at the edge in a list of plain words, behind the icons
+/// as soon as one row has one, a submenu's or a list's current choice alike. ✓ is at the right end.
 #[gpui::test]
-fn the_gutter_is_reserved_only_when_a_row_is_checkable(cx: &mut TestAppContext) {
+fn the_labels_line_up_and_the_check_is_at_the_end(cx: &mut TestAppContext) {
     let (_, cx) = setup(cx);
     let at = point(px(300.0), px(100.0));
-    open_at(cx, at, vec![MenuItem::item("Plain", |_, _| {}), MenuItem::item("Other", |_, _| {})]);
-    let menu = bounds(cx, "menu");
-    let plain = bounds(cx, "menu-label-0");
-    assert!(plain.left() - menu.left() < px(20.0), "a gutter without a checkable row");
+    let plain = |label: &'static str| MenuItem::item(label, |_, _| {});
+    let labels = |cx: &mut VisualTestContext| {
+        let left = bounds(cx, "menu").left();
+        ["menu-label-0", "menu-label-1", "menu-label-2"].map(|s| bounds(cx, s).left() - left)
+    };
     open_at(
         cx,
         at,
-        vec![MenuItem::item("Plain", |_, _| {}), MenuItem::item("Opus", |_, _| {}).current(true)],
+        vec![plain("Plain"), plain("Opus").current(true), plain("Sonnet").current(false)],
     );
+    let bare = labels(cx);
+    assert!(bare == [bare[0]; 3] && bare[0] < px(20.0), "words begin at the edge: {bare:?}");
+    let check = bounds(cx, "menu-check-1");
+    assert!(check.left() >= bounds(cx, "menu-label-1").right(), "the check is not at the end");
+    assert!(cx.debug_bounds("menu-check-2").is_none(), "a check on a row that isn't current");
+    open_at(
+        cx,
+        at,
+        vec![
+            plain("Plain"),
+            plain("Rename").icon(trunkr_ui::icons::CHECK),
+            MenuItem::submenu("More", vec![plain("Deep")]).lead(|| div().into_any_element()),
+        ],
+    );
+    let behind = labels(cx);
+    assert!(behind == [behind[0]; 3], "the labels don't line up: {behind:?}");
+    assert!(behind[0] >= bare[0] + px(20.0), "a label is under the icons: {behind:?}");
+}
+
+/// WHEN a menu has a row of pictures THEN the arrows go along it and down to the rows, a letter
+/// finds a picture as it finds a row, Enter and a click choose, and it keeps its width as the mark
+/// moves.
+#[gpui::test]
+fn a_row_of_pictures_is_reached_by_key_and_pointer(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    let ran: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let items = || {
+        let tile = |name: &'static str| {
+            let ran = ran.clone();
+            let choose = move |_: &mut Window, _: &mut App| ran.borrow_mut().push(name);
+            Tile::new(trunkr_ui::icons::CHECK, name, format!("Split {name}"), choose)
+        };
+        vec![
+            MenuItem::title("api", || div().into_any_element()).under("Claude Code"),
+            MenuItem::Tiles(vec![tile("Right"), tile("Down"), tile("Browser")]),
+            MenuItem::Separator,
+            noting(&ran, "Rename"),
+        ]
+    };
+    let at = point(px(200.0), px(100.0));
+    for (strokes, chose) in [
+        ("down enter", "Right"),
+        ("down right right enter", "Browser"),
+        ("down left enter", "Browser"),
+        ("down right down enter", "Rename"),
+        ("d enter", "Down"),
+        ("r r enter", "Rename"),
+    ] {
+        open_at(cx, at, items());
+        keys(cx, strokes);
+        assert_eq!(ran.take(), [chose], "{strokes}");
+        assert!(cx.debug_bounds("menu").is_none(), "{strokes}: the menu stayed open");
+    }
+    open_at(cx, at, items());
     let menu = bounds(cx, "menu");
-    let plain = bounds(cx, "menu-label-0");
-    let opus = bounds(cx, "menu-label-1");
-    assert_eq!(plain.left(), opus.left(), "the labels don't line up");
-    assert!(plain.left() - menu.left() >= px(28.0), "no gutter");
-    assert!(cx.debug_bounds("menu-check-1").is_some(), "no ✓ on the current row");
-    assert!(cx.debug_bounds("menu-check-0").is_none(), "a ✓ on a row that isn't current");
+    let [first, second] = ["menu-tile-0", "menu-tile-1"].map(|s| bounds(cx, s));
+    assert!(first.size == second.size && first.right() < second.left(), "{first:?} {second:?}");
+    hover(cx, "menu-tile-1");
+    hover(cx, "menu-tile-0");
+    hover(cx, "menu-tile-1");
+    assert_eq!(bounds(cx, "menu"), menu, "the menu moved under the pointer");
+    keys(cx, "enter");
+    assert_eq!(ran.take(), ["Down"], "Enter did not take the picture under the pointer");
+    open_at(cx, at, items());
+    click(cx, first.center());
+    assert_eq!(ran.take(), ["Right"]);
 }
 
 #[gpui::test]

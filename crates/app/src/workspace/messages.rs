@@ -1245,7 +1245,7 @@ impl Workspace {
             });
             let icon: PaneMark = icon;
             let item = item
-                .lead(move || icon.draw(14.0, t.text_faint))
+                .lead(move || icon.draw_own(tokens::ICON, t.text_dim, &t))
                 .mark(shape, if read { t.text_faint } else { colour })
                 .right(age(ms))
                 .tip(tip);
@@ -1283,12 +1283,13 @@ impl Workspace {
             }));
             items.push(MenuItem::Separator);
             let this = this.clone();
-            items.push(MenuItem::item("Clear", move |_, cx| {
+            let clear = MenuItem::item("Clear", move |_, cx| {
                 let _ = this.update(cx, |ws, cx| {
                     ws.messages.bell.clear();
                     cx.notify();
                 });
-            }));
+            });
+            items.push(clear.icon(icons::CLOSE));
         }
         if items.is_empty() {
             items.push(MenuItem::Note("Nothing new".into()));

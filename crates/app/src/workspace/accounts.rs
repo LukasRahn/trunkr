@@ -17,6 +17,7 @@ use trunkr_ui::MenuItem;
 use super::Workspace;
 use super::failover::{Say, Stays};
 use super::settings::Cat;
+use crate::icons;
 
 /// Said of a login account's pane in the home folder (#298).
 const HOME_SETTINGS: &str = concat!(
@@ -206,7 +207,8 @@ impl Workspace {
             };
             // A name too long for the menu ends in "\u{2026}": the tip carries it whole.
             let tip = if own { own_login::which(name_of) } else { label.clone() };
-            let item = MenuItem::item(label, pick).current(is).tip(tip);
+            let item = MenuItem::item(label, pick).lead(icons::agent_lead(agent, cx));
+            let item = item.current(is).tip(tip);
             // A full one can be picked all the same.
             items.push(match left {
                 Some(left) => item.right(left),
@@ -214,7 +216,7 @@ impl Workspace {
             });
         }
         items.push(MenuItem::Separator);
-        items.push(MenuItem::item("Agent settings", self.accounts_page(cx)));
+        items.push(MenuItem::item("Agent settings", self.accounts_page(cx)).icon(icons::GEAR));
         items
     }
 
@@ -305,7 +307,7 @@ impl Workspace {
     }
 
     /// The leaf takes `account` and the pane a fresh shell under it, in the same place, folder,
-    /// name and colour, without the conversation it was in ([`Self::move_pane`] takes that along).
+    /// and name, without the conversation it was in ([`Self::move_pane`] takes that along).
     /// A shell that does not start says why in its place.
     pub(super) fn switch_account(
         &mut self,

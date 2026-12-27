@@ -136,12 +136,14 @@ impl SettingsPanel {
             });
             let copy =
                 MenuItem::item("Duplicate", move |window, cx| duplicate_profile(&of, window, cx));
-            let mut items = vec![project.tip("A folder on this server"), copy];
+            let project = project.icon(icons::FOLDER_NEW).tip("A folder on this server");
+            let mut items = vec![project, copy.icon(icons::COPY)];
             let (panel, of) = (panel.clone(), id.clone());
             let list = MenuItem::item("Kept terminals", move |_, cx| {
                 let _ = panel.update(cx, |panel, cx| panel.toggle_ssh_sessions(&of, cx));
             });
-            items.push(list.current(kept).tip("What runs on in tmux on this server"));
+            let list = list.icon(icons::SHELL).current(kept);
+            items.push(list.tip("What runs on in tmux on this server"));
             let (of, name) = (id.clone(), name.clone());
             let remove = MenuItem::item("Remove\u{2026}", move |window, cx| {
                 let on_it = projects_on(&crate::config::list(cx, "workspaces"), &of);
@@ -153,7 +155,7 @@ impl SettingsPanel {
                     }
                 });
             });
-            items.extend([MenuItem::Separator, remove]);
+            items.extend([MenuItem::Separator, remove.icon(icons::TRASH)]);
             items
         });
         let id = ("ssh-entry", hash(text(p, "id")));
@@ -212,7 +214,7 @@ impl SettingsPanel {
                     }
                 });
             });
-            vec![duplicate, MenuItem::Separator, remove]
+            vec![duplicate.icon(icons::COPY), MenuItem::Separator, remove.icon(icons::TRASH)]
         });
         let id = ("ssh-grp-entry", hash(text(g, "id")));
         entry_row(id, text(g, "name"), group_meta(g, profiles), vec![open, edit], more, t)

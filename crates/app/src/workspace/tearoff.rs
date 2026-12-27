@@ -10,7 +10,7 @@ use gpui::{
     Point, Render, SharedString, StyleRefinement, WeakEntity, Window, WindowBounds, WindowHandle,
     WindowOptions, div, point, prelude::*, px, size,
 };
-use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_core::chrome::ChromeTheme;
 use trunkr_core::layout::{self, PaneId, TabKey, Tabs};
 use trunkr_core::tearoff::{
     DragEnd, Origin, PANE_WINDOW_MIN, origin, pane_window_bounds, should_tear_off, window_title,
@@ -75,8 +75,6 @@ pub(super) struct PaneWindow {
 /// What a torn-off pane's title bar shows of its pane, read from the workspace as it draws.
 pub(super) struct DetachedHeader {
     kind: PaneMark,
-    /// The pane's own colour, on its icon.
-    colour: Option<Rgba>,
     name: SharedString,
     /// What it says after the name.
     notes: Option<gpui::Div>,
@@ -236,12 +234,11 @@ impl PaneWindow {
     ) -> gpui::Div {
         let frame = crate::theme::frame(cx);
         let (pane, workspace) = (self.pane, self.workspace.clone());
-        let (kind, colour, notes, mark) = match shared {
-            Some(h) => (h.kind, h.colour, h.notes, h.mark),
-            None => (PaneMark::Icon(icons::SHELL), None, None, None),
+        let (kind, notes, mark) = match shared {
+            Some(h) => (h.kind, h.notes, h.mark),
+            None => (PaneMark::Icon(icons::SHELL), None, None),
         };
-        let row = header_icon(kind, colour, t)
-            .child(header_name(pane).child(cut_line(self.name.clone())));
+        let row = header_icon(kind, t).child(header_name(pane).child(cut_line(self.name.clone())));
         let named = header_named(pane, self.name.clone(), row, workspace.clone());
         let (name, notes) = name_and_hint(named, notes);
         let more = header_button(("more", pane), icons::MORE, "Menu", &frame, t)
@@ -279,7 +276,6 @@ impl Workspace {
         let frame = crate::theme::frame(cx);
         Some(DetachedHeader {
             kind: self.pane_mark(pane, cx),
-            colour: self.session_colour(pane),
             name: self.pane_label(pane, cx),
             notes: self.header_notes(pane, t, cx),
             mark: self.render_mark(pane, &frame, t, cx),
@@ -1073,14 +1069,7 @@ pub(super) mod tests {
             .filter(|(label, _)| label != "Git")
             .collect();
         // It never started here, so what starts it comes first.
-        let want = [
-            "Try again",
-            "Bring back to the tab",
-            "Colour",
-            "Copy path",
-            "Connection",
-            "Close pane",
-        ];
+        let want = ["Try again", "Bring back to the tab", "Copy path", "Connection", "Close pane"];
         let want = want.map(|row| (row.to_string(), None));
         assert_eq!(shown, want, "a torn-off pane's menu");
     }
@@ -1619,7 +1608,6 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             view.update(cx, |ws, _| {
                 ws.edit_leaf(2, |tabs| {
-                    tabs.set_color(2, Some("#d97757"));
                     tabs.set_account(2, Some("second"));
                     tabs.set_shell(2, Some("cmd"));
                 });
@@ -1630,7 +1618,6 @@ pub(super) mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| {
             let leaf = view.read(cx).tabs.leaf(2).expect("back in its tab").clone();
-            assert_eq!(leaf["color"], "#d97757");
             assert_eq!(leaf["accountId"], "second");
             assert_eq!(leaf["shell"], "cmd");
             assert_eq!(leaf["name"], "Agent");

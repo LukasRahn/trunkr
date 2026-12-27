@@ -40,7 +40,7 @@ use super::{
 };
 use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full};
 use crate::config::{AppConfig, set_setting, setting, setting_value};
-use crate::icons::agent_mark;
+use crate::icons::{self, agent_mark};
 use crate::workspace::projects::shown_folder;
 
 /// How often the page looks whether a sign-in is through.
@@ -236,7 +236,7 @@ fn account_menu(page: &WeakEntity<AgentsPage>, account: &Account) -> Vec<MenuIte
         }
     };
     let used = MenuItem::item("Use when another is full", on(AgentsPage::toggle_used));
-    let used = used.current(account.used);
+    let used = used.icon(icons::TURN).current(account.used);
     let used = if account.login { used } else { used.tip("Costs money for every token") };
     let mut items = vec![used];
     if account.id.is_none() {
@@ -245,27 +245,35 @@ fn account_menu(page: &WeakEntity<AgentsPage>, account: &Account) -> Vec<MenuIte
     // Nothing to sort with one account.
     let (first, last) = account.ends;
     if !(first && last) {
-        let up = MenuItem::item("Move up", on(|_, a, _, cx| move_account(a, true, cx)));
-        let down = MenuItem::item("Move down", on(|_, a, _, cx| move_account(a, false, cx)));
+        let up =
+            MenuItem::item("Move up", on(|_, a, _, cx| move_account(a, true, cx))).icon(icons::UP);
+        let down = MenuItem::item("Move down", on(|_, a, _, cx| move_account(a, false, cx)))
+            .icon(icons::DOWN);
         items.push(if first { up.disabled() } else { up });
         items.push(if last { down.disabled() } else { down });
     }
     if account.login {
         // The row has a button for the first time.
         if !account.signed_out {
-            items.push(MenuItem::item(
-                "Sign in again",
-                on(|page, a, _, cx| page.sign_in(a.def, a.id.clone(), a.name.clone(), true, cx)),
-            ));
+            items.push(
+                MenuItem::item(
+                    "Sign in again",
+                    on(|page, a, _, cx| {
+                        page.sign_in(a.def, a.id.clone(), a.name.clone(), true, cx)
+                    }),
+                )
+                .icon(icons::SIGN_IN),
+            );
         }
-        items.push(MenuItem::item("Open its folder", on(AgentsPage::open_folder)));
+        let folder = MenuItem::item("Open its folder", on(AgentsPage::open_folder));
+        items.push(folder.icon(icons::FOLDER));
         if account.def.home == Some(Home::Claude) {
             let copy = MenuItem::item("Copy plugins\u{2026}", on(AgentsPage::copy_plugins));
-            items.push(copy.tip("Those Claude Code has outside Trunkr"));
+            items.push(copy.icon(icons::PIECE).tip("Those Claude Code has outside Trunkr"));
         }
     }
     items.push(MenuItem::Separator);
-    items.push(MenuItem::item("Remove\u{2026}", on(AgentsPage::remove)));
+    items.push(MenuItem::item("Remove\u{2026}", on(AgentsPage::remove)).icon(icons::TRASH));
     items
 }
 
@@ -1035,7 +1043,8 @@ mod tests {
         let rows = |account: Account| -> Vec<String> {
             let item = |item: MenuItem| match item {
                 MenuItem::Item { label, current, disabled, danger, .. } => {
-                    let marks = [(current, "✓"), (disabled, "-"), (danger, "!")];
+                    let on = current == Some(true);
+                    let marks = [(on, "✓"), (disabled, "-"), (danger, "!")];
                     let marks = marks.iter().filter(|(on, _)| *on).map(|(_, mark)| *mark);
                     Some(marks.collect::<String>() + &label)
                 }

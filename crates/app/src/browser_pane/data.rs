@@ -139,13 +139,13 @@ impl BrowserPane {
             });
             let tip = "The pages of this project keep cookies and logins of their own, on this \
                        device.";
-            items.push(switch.current(own).tip(tip));
+            items.push(switch.icon(icons::FOLDER).current(own).tip(tip));
         }
         if self.store().is_some_and(Store::is_kept) {
             let clear = act("Clear browsing data\u{2026}", None, |p, window, cx| {
                 p.ask_clear(window, cx);
             });
-            items.push(clear.danger());
+            items.push(clear.icon(icons::TRASH).danger());
         }
         items
     }

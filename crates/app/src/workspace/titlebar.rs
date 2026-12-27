@@ -294,7 +294,8 @@ impl Workspace {
             trunkr_core::sftp::OPEN,
             Box::new(|ws, window, cx| ws.open_sftp(&crate::sftp::OpenSftp, window, cx)),
             cx,
-        );
+        )
+        .icon(icons::TRANSFER);
         let mut rows = vec![says(sftp, (running > 0).then(|| format!("{running} running")))];
         if Flags::this_build().port_forwards {
             let on = forwards_on(cx);
@@ -305,7 +306,8 @@ impl Workspace {
             "Prompts",
             Box::new(|ws, window, cx| ws.open_prompts(&OpenPrompts, window, cx)),
             cx,
-        );
+        )
+        .icon(icons::PROMPT);
         rows.push(says(prompts, bindings.chord(KeyAction::Prompts).map(str::to_owned)));
         rows
     }

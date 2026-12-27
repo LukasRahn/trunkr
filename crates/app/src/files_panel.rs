@@ -1129,8 +1129,8 @@ impl FilesPanel {
             None => String::new(),
         };
         let mut items = vec![
-            self.entry_item("New file…", Self::new_file, base.clone(), cx),
-            self.entry_item("New folder…", Self::new_folder, base, cx),
+            self.entry_item("New file…", Self::new_file, base.clone(), cx).icon(icons::FILE),
+            self.entry_item("New folder…", Self::new_folder, base, cx).icon(icons::FOLDER_NEW),
         ];
         if let Some((path, dir)) = row {
             items.push(MenuItem::Separator);
@@ -1142,15 +1142,16 @@ impl FilesPanel {
     /// What can be done with the entry `path` itself: on its row, and over the file while it is open.
     fn entry_items(&self, path: String, dir: bool, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let mut items = vec![
-            self.entry_item("Rename…", Self::rename_entry, path.clone(), cx),
-            self.entry_item("Copy path", Self::copy_path, path.clone(), cx),
+            self.entry_item("Rename…", Self::rename_entry, path.clone(), cx).icon(icons::PENCIL),
+            self.entry_item("Copy path", Self::copy_path, path.clone(), cx).icon(icons::COPY),
         ];
         if matches!(self.root, Some(Root::Here(_))) {
-            items.push(self.entry_item("Show in folder", Self::show_in_folder, path.clone(), cx));
+            let show = self.entry_item("Show in folder", Self::show_in_folder, path.clone(), cx);
+            items.push(show.icon(icons::FOLDER));
         }
         let remove: Op = if dir { Self::delete_folder } else { Self::delete_file };
         items.push(MenuItem::Separator);
-        items.push(self.entry_item("Delete…", remove, path, cx).danger());
+        items.push(self.entry_item("Delete…", remove, path, cx).icon(icons::TRASH).danger());
         items
     }
 

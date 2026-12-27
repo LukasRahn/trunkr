@@ -82,10 +82,11 @@ use trunkr_ui::{
     tabbing_in, ui_font,
 };
 
-use crate::icons::{self, icon};
+use crate::icons::{self, PaneMark, icon};
 
 pub use bar::bind_keys;
 pub use data::{Project, forget};
+pub(crate) use pick::PickAgent;
 
 use asks::Asking;
 use popup::Popup;

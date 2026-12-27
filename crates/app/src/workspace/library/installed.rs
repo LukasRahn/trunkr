@@ -473,7 +473,8 @@ impl LibraryPage {
                 })
             };
         let remove =
-            item("Remove\u{2026}", |page, mine, window, cx| page.ask_remove(mine, window, cx));
+            item("Remove\u{2026}", |page, mine, window, cx| page.ask_remove(mine, window, cx))
+                .icon(icons::TRASH);
         let update = match mine {
             Mine::Server(id) => server_of(id, cx).is_some_and(|s| newer(&s, cx).is_some()),
             Mine::Item(kind, id) => super::installed_of(*kind, id, cx)
@@ -482,6 +483,7 @@ impl LibraryPage {
         };
         let update = update.then(|| {
             item("Update\u{2026}", |page, mine, window, cx| page.ask_update(mine, window, cx))
+                .icon(icons::FETCH)
         });
         let act = match mine {
             Mine::Server(id) => {
@@ -495,19 +497,24 @@ impl LibraryPage {
                     item(SIGN_IN, |page, mine, window, cx| {
                         page.give(Wants::SignIn, mine, window, cx);
                     })
+                    .icon(icons::SIGN_IN)
                 });
                 let sign_out = signs.filter(|server| server.signed_in).map(|_| {
                     let id = id.clone();
                     MenuItem::item("Sign out", move |_, cx| mcp_sign_in::sign_out(cx, &id))
+                        .icon(icons::SIGN_OUT)
                 });
                 let test =
-                    item("Test", |page, mine, window, cx| page.give(Wants::Test, mine, window, cx));
+                    item("Test", |page, mine, window, cx| page.give(Wants::Test, mine, window, cx))
+                        .icon(icons::PLAY);
                 let edit = item("Edit\u{2026}", |page, mine, window, cx| {
                     page.give(Wants::Key, mine, window, cx)
-                });
+                })
+                .icon(icons::PENCIL);
                 let id = id.clone();
                 let switch = if on { "Switch off" } else { "Switch on" };
-                let switch = MenuItem::item(switch, move |_, cx| app::switch(cx, &id, !on));
+                let switch = MenuItem::item(switch, move |_, cx| app::switch(cx, &id, !on))
+                    .icon(icons::POWER);
                 let sign = sign_in.into_iter().chain(sign_out);
                 [test, edit].into_iter().chain(sign).chain([switch]).collect()
             }
