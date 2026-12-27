@@ -3,11 +3,14 @@
 //! it over while it runs ([`Workspace::settings_changed`]). Esc, the ✕, Ctrl+, again or a press
 //! beside the card closes it.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    Action, AnyElement, AnyWindowHandle, App, ClickEvent, Context, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    Point, ScrollHandle, SharedString, Stateful, Subscription, Task, WeakEntity, WeakFocusHandle,
-    Window, actions, div, prelude::*, px, relative,
+    Action, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Div, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Subscription, Task,
+    WeakEntity, WeakFocusHandle, Window, actions, canvas, div, prelude::*, px, relative,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -266,6 +269,8 @@ pub(super) struct SettingsPanel {
     /// Which of its hits is marked.
     hit: usize,
     nav_scroll: ScrollHandle,
+    /// The page has changed: its row comes into view with the list's next frame.
+    nav_shows: Rc<Cell<bool>>,
     reveal: Option<&'static str>,
     /// The keystore opens: API keys and SSH passwords can be stored.
     keystore: bool,
@@ -434,6 +439,7 @@ impl SettingsPanel {
             search,
             hit: 0,
             nav_scroll: ScrollHandle::new(),
+            nav_shows: Rc::default(),
             reveal: None,
             keystore: keystore::available(cx),
             _discord_status: None,
@@ -559,6 +565,7 @@ impl SettingsPanel {
 
     fn turn_to(&mut self, cat: Cat, cx: &mut Context<Self>) {
         self.cat = cat;
+        self.nav_shows.set(true);
         self.problem.clear();
         // A gallery theme tried on Appearance shows only there (#942). Deferred: the
         // workspace may be the one that called.
@@ -628,6 +635,7 @@ impl SettingsPanel {
             .child(icons::nav(cat.icon(), active, group, t))
             .child(div().flex_1().min_w(px(0.0)).child(cat.label()))
             .children(nav_mark(cat, t, cx))
+            .when(active, |d| d.child(self.scroll_here()))
             .when(active && keys, |d| d.child(row_ring(tokens::RADIUS_SM, t)));
         let look = if active {
             HoverLook::default()
@@ -635,6 +643,26 @@ impl SettingsPanel {
             HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_dim, t.text)
         };
         hovering(id, item, look)
+    }
+
+    /// Scrolls the list to the row it is in, once per change of the page: a page the search or
+    /// another part of the window opened can be below what a small window shows of the list.
+    fn scroll_here(&self) -> impl IntoElement + use<> {
+        let (shows, scroll) = (self.nav_shows.clone(), self.nav_scroll.clone());
+        let look = move |row: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            if !shows.take() {
+                return;
+            }
+            let (view, mut offset) = (scroll.bounds(), scroll.offset());
+            let (above, below) = (view.top() - row.top(), row.bottom() - view.bottom());
+            let by = if above > px(0.0) { above } else { -below.max(px(0.0)) };
+            if by != px(0.0) {
+                offset.y += by;
+                scroll.set_offset(offset);
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        };
+        canvas(look, |_, _, _, _| {}).absolute().inset_0()
     }
 
     /// The Account page: the account, Sync where its service runs and someone is signed in, and

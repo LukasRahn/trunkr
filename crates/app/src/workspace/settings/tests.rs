@@ -131,6 +131,31 @@ fn a_long_description_is_cut_before_its_control(cx: &mut gpui::TestAppContext) {
     assert_eq!(tip.as_deref(), Some(whole), "not whole on hover");
 }
 
+/// In a small window the row of a page that was opened from elsewhere was below what the list
+/// showed: no row looked picked.
+#[gpui::test]
+fn the_open_pages_row_is_in_view_in_the_list(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    cx.simulate_resize(gpui::size(px(640.0), px(300.0)));
+    let mut row_of_page = |page: Cat, name: &'static str| {
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_settings_on(page, window, cx));
+        });
+        (0..3).for_each(|_| draw_now(cx));
+        let list = cx.update(|_, cx| {
+            let (panel, _) = view.read(cx).open.settings.as_ref().unwrap();
+            panel.read(cx).nav_scroll.bounds()
+        });
+        let row = cx.debug_bounds(name).expect("the page's row is drawn");
+        assert!(row.top() >= list.top() && row.bottom() <= list.bottom(), "{row:?} in {list:?}");
+        row.top()
+    };
+    let last = row_of_page(Cat::Help, "nav-Updates & help");
+    let first = row_of_page(Cat::Terminal, "nav-Terminal");
+    assert!(first < last, "it scrolls back up too");
+}
+
 const HISTORY_V1: &str = r##"{"name":"Forest","chrome":{"accent":"#eeeeee"}}"##;
 /// Longer than `HISTORY_V1`: a look sees a new size whatever the clock's resolution.
 const HISTORY_V2: &str = r##"{"name":"Forest","chrome":{"accent":"#dddddd"}}  "##;
