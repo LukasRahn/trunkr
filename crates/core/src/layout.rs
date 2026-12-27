@@ -2178,6 +2178,7 @@ mod tests {
             ssh_session: Some("abcd1234".into()),
             ssh_folder: Some("/srv/api".into()),
             project: Vec::new(),
+            note: None,
         };
         let mut tabs = Tabs::new(&[(1, own.clone())]);
         // The number comes last: it is added after the leaf is made.

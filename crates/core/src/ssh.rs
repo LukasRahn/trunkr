@@ -4,10 +4,13 @@
 //! `~/.ssh/config` aliases and groups.
 
 use crate::js::{js_space, js_truthy};
-use crate::names::{CLAUDE_STATUS, HOST_DIR, OLD_TMUX_PREFIX, TMUX_PREFIX, TMUX_STATE};
+use crate::names::{
+    HOST_DIR, NOTE_PREFIX, NOTE_VAR, OLD_TMUX_PREFIX, TMUX_NOTE, TMUX_PREFIX, TMUX_STATE,
+};
 use crate::picker::ssh_key;
 use crate::server_place::{folder_ok, sh_command};
 use crate::ssh_options;
+use crate::workspace_about::There;
 use serde_json::{Map, Value, json};
 
 /// What a pane connects to. An ad-hoc destination typed into the picker carries connection data
@@ -553,14 +556,26 @@ pub fn keep_alive_command(session_id: &str) -> Option<String> {
 /// guard then types nothing, since the agent would start in the wrong place.
 pub const NO_FOLDER_MARKER: &str = "[Trunkr] Folder not found";
 
+/// What the wrapper prints when the server takes no settings file for `claude`: the init guard then
+/// types the line that names none, or `claude` would not start.
+pub const NO_SETTINGS_MARKER: &str = "[Trunkr] Could not write ~/.trunkr/claude-";
+
 /// The folder of a server a pane starts in.
 #[derive(Clone, Copy, Debug)]
 pub struct InFolder<'a> {
     /// The path there, as the pane's leaf has it.
     pub folder: &'a str,
-    /// The settings a `claude` there reports its state through, put in place before the shell
-    /// starts; `None` for a pane that starts none.
-    pub claude_status: Option<&'a str>,
+    /// What a `claude` there needs; `None` for a pane that starts none.
+    pub claude: Option<ForClaude<'a>>,
+}
+
+/// What is put in place in the app's folder on a server before a `claude` starts there.
+#[derive(Clone, Copy, Debug)]
+pub struct ForClaude<'a> {
+    /// The settings its start line names: the file's name and its text.
+    pub settings: (&'a str, &'a str),
+    /// The note of its project, which a hook of these settings hands to it.
+    pub note: Option<&'a There>,
 }
 
 /// `text` in single quotes, for a POSIX shell.
@@ -579,36 +594,57 @@ pub const PROGRAM_FOLDERS: &str = "$HOME/.local/bin:/usr/local/bin:/opt/homebrew
 /// that says so and its agent's last state. Without tmux the pane is a plain login shell in the
 /// folder. A folder that is not there leaves a shell in the home folder and types nothing.
 ///
-/// The folder is data only: it never stands in an option tmux expands formats in (`-c`), and the
-/// agent's state is not part of what is typed. `None` for an invalid id or folder.
+/// The folder is data only: it never stands in an option tmux expands formats in (`-c`), and
+/// neither the agent's state nor the project note is part of what is typed. `None` for an invalid
+/// id or folder.
 pub fn project_command(session_id: &str, place: &InFolder) -> Option<String> {
     if !is_valid_session_id(session_id) || !folder_ok(place.folder) {
         return None;
     }
+    let (file, settings) = place.claude.map(|claude| claude.settings).unwrap_or_default();
+    let note = place.claude.and_then(|claude| claude.note);
+    let text = note.and_then(|note| note.text.as_deref());
     let vars = format!(
         "d={} n={TMUX_PREFIX}{session_id} o={OLD_TMUX_PREFIX}{session_id} h=$HOME/{HOST_DIR} \
-         f={CLAUDE_STATUS} s={TMUX_STATE} c={}\nPATH=$PATH:{PROGRAM_FOLDERS}\n",
+         f={file} s={TMUX_STATE} c={}\nk={} w={} m={}\nPATH=$PATH:{PROGRAM_FOLDERS}\n",
         quoted(place.folder),
-        quoted(place.claude_status.unwrap_or_default()),
+        quoted(settings),
+        note.map(|note| note.key.as_str()).unwrap_or_default(),
+        if text.is_some() { "1" } else { "" },
+        quoted(text.unwrap_or_default()),
     );
-    Some(sh_command(&(vars + PROJECT_SCRIPT)))
+    let script = PROJECT_SCRIPT
+        .replace("@NOTE_FILE@", NOTE_PREFIX)
+        .replace("@NOTE_VAR@", NOTE_VAR)
+        .replace("@TMUX_NOTE@", TMUX_NOTE);
+    Some(sh_command(&(vars + &script)))
 }
 
 /// The shell script of [`project_command`], the same for every pane: `d` the folder, `n` the tmux
 /// session and `o` its name under the app's former name, `h` the app's folder there, `f` the file
-/// in it that gets the settings `c`, `s` the option with the agent's last state. In a folder that is
-/// not there no agent runs, which the pane is told as by an agent that ended.
+/// in it that gets the settings `c`, `s` the option with the agent's last state, `k` the key of the
+/// project note and `m` its text, `w` set where that is known. A file is written beside its place
+/// and moved there, never through a link. In a folder that is not there no agent runs, which the
+/// pane is told as by an agent that ended.
 const PROJECT_SCRIPT: &str = r#"
 say() { printf '[Trunkr] %s\n' "$1"; }
 state() { printf '\033]777;trunkr;%s\007' "$1"; }
-put_status() {
-  [ -n "$c" ] || return 0
-  [ ! -L "$h" ] && [ "$(cat "$h/$f" 2>/dev/null)" = "$c" ] && return 0
-  t=$h/.$f.$$
-  if [ ! -L "$h" ] && (umask 077; mkdir -p "$h" && printf '%s\n' "$c" >"$t") 2>/dev/null &&
-    mv -f "$t" "$h/$f" 2>/dev/null; then return 0; fi
+put() {
+  [ -L "$h" ] || [ -d "$h/$1" ] && return 1
+  [ ! -L "$h/$1" ] && [ "$(cat "$h/$1" 2>/dev/null)" = "$2" ] && return 0
+  t=$h/.$1.$$
   rm -f "$t" 2>/dev/null
-  say "Could not write ~/.trunkr/$f"
+  (umask 077; mkdir -p "$h" && set -C && printf '%s\n' "$2" >"$t") 2>/dev/null &&
+    mv -f "$t" "$h/$1" 2>/dev/null && return 0
+  rm -f "$t" 2>/dev/null
+  return 1
+}
+put_status() { [ -z "$c" ] || put "$f" "$c" || say "Could not write ~/.trunkr/$f"; }
+put_note() {
+  [ -n "$k" ] && [ -n "$w" ] || return 0
+  if [ -n "$m" ]; then
+    put "@NOTE_FILE@$k.md" "$m" || say "Could not write the project note to ~/.trunkr"
+  elif [ ! -L "$h" ]; then rm -f "$h/@NOTE_FILE@$k.md" 2>/dev/null; fi
 }
 go() {
   cd "$d" 2>/dev/null && return
@@ -620,22 +656,27 @@ go() {
 if ! command -v tmux >/dev/null 2>&1; then
   say "tmux not found on this server: this terminal is not kept."
   put_status
+  put_note
   go
+  export @NOTE_VAR@="$k"
   exec "${SHELL:-sh}" -l
 fi
+put_note
 runs() { tmux has-session -t "$1" 2>/dev/null; }
 runs "$n" || { runs "$o" && n=$o; }
 if runs "$n"; then
   say "Re-attached to the running tmux session."
   l=$(tmux show-options -qv -t "$n:" "$s" 2>/dev/null)
   [ -n "$l" ] && state "$l"
+  [ -n "$k" ] && tmux set-option -q -t "$n:" @TMUX_NOTE@ "$k" >/dev/null 2>&1
   exec tmux -u attach-session -t "$n"
 fi
 put_status
 set -- -u new-session -s "$n"
 go || set -- "$@" sh -c 'printf "[Trunkr] Folder not found: %s\n" "${1%/}"; exec "${SHELL:-sh}" -l' sh "$d/"
 exec tmux "$@" \; set-option status off \; set-option set-titles on \; \
-  set-option set-titles-string '#T' \; set-option -q allow-passthrough on
+  set-option set-titles-string '#T' \; set-option -q allow-passthrough on \; \
+  set-option -q @TMUX_NOTE@ "$k"
 "#;
 
 /// The host aliases of an ssh_config: every `Host` line's names (separated by whitespace or `=`,
@@ -1736,8 +1777,8 @@ mod profile_tests {
     }
 
     /// The words of the script a pane in a server's folder runs there.
-    fn project_script(folder: &str, status: Option<&str>) -> Option<String> {
-        let command = project_command("abc12345", &InFolder { folder, claude_status: status })?;
+    fn project_script(folder: &str, claude: Option<ForClaude>) -> Option<String> {
+        let command = project_command("abc12345", &InFolder { folder, claude })?;
         let word = command.strip_prefix("exec sh -c 'eval \"$(printf %b \"$1\")\"' sh '")?;
         let mut bytes = Vec::new();
         let mut rest = word.strip_suffix('\'')?.as_bytes();
@@ -1751,22 +1792,29 @@ mod profile_tests {
 
     #[test]
     fn a_pane_in_a_servers_folder_runs_in_tmux_there() {
-        let script = project_script("/srv/it's $(x)", Some("{\"a\":\"'\"}")).unwrap();
-        let (vars, rest) = script.split_once('\n').unwrap();
-        assert_eq!(
-            vars,
-            format!(
-                "d='/srv/it'\\''s $(x)' n=trunkr-abc12345 o={OLD_TMUX_PREFIX}abc12345 \
-                 h=$HOME/.trunkr f=claude-status.json s=@trunkr c='{{\"a\":\"'\\''\"}}'"
-            )
+        let mut note = There { key: "0a1b".into(), text: Some("It's $(x)\nhere".into()) };
+        let settings = ("claude-status.json", "{\"a\":\"'\"}");
+        let claude = ForClaude { settings, note: Some(&note) };
+        let script = project_script("/srv/it's $(x)", Some(claude)).unwrap();
+        let vars = format!(
+            "d='/srv/it'\\''s $(x)' n=trunkr-abc12345 o={OLD_TMUX_PREFIX}abc12345 \
+             h=$HOME/.trunkr f=claude-status.json s=@trunkr c='{{\"a\":\"'\\''\"}}'\n\
+             k=0a1b w=1 m='It'\\''s $(x)\nhere'\nPATH=$PATH:{PROGRAM_FOLDERS}\n"
         );
         // The rest of it is the same for every pane.
-        assert_eq!(rest, format!("PATH=$PATH:{PROGRAM_FOLDERS}\n{PROJECT_SCRIPT}"));
+        let rest = script.strip_prefix(&vars).expect(&script);
+        assert!(rest.starts_with("\nsay()"), "{rest}");
+        assert!(!rest.contains("@NOTE") && !rest.contains("@TMUX"), "a gap is not filled");
+        note.text = None;
+        let claude = ForClaude { settings, note: Some(&note) };
+        let script = project_script("/srv", Some(claude)).unwrap();
+        assert!(script.contains("\nk=0a1b w= m=''\n"), "what is there stays");
+        assert!(script.ends_with(rest));
         for bad in ["", "srv", "/srv/../etc", "/srv\n", "~/x"] {
             assert_eq!(project_script(bad, None), None, "{bad:?}");
         }
         let p = with(with(base(), "initCommand", json!("cd /tmp")), "keepAlive", json!(false));
-        let place = InFolder { folder: "/srv/api", claude_status: None };
+        let place = InFolder { folder: "/srv/api", claude: None };
         let look = |reference: &SshRef, id: Option<&str>, place: &InFolder| {
             resolve_spawn(reference, std::slice::from_ref(&p), id, Some(place), &no_key)
         };
@@ -1794,18 +1842,26 @@ mod profile_tests {
     /// [`project_command`] on a host with a tmux that says what it is asked for. It runs the
     /// sessions `running`, each with a state of its agent.
     #[cfg(unix)]
-    fn in_folder_on_a_host(home: &std::path::Path, folder: &str, running: &str) -> String {
+    fn in_folder_on_a_host(
+        home: &std::path::Path,
+        folder: &str,
+        running: &str,
+        note: Option<&str>,
+    ) -> String {
         use std::os::unix::fs::PermissionsExt;
         let tmux = home.join("tmux");
         let script = "#!/bin/sh\n\
             case $1 in\n\
             has-session) for s in $RUNNING; do [ \"$s\" = \"$3\" ] && exit 0; done; exit 1;;\n\
             show-options) echo \"state of $4\";;\n\
+            set-option) echo \"$*\" >>\"$HOME/set\";;\n\
             *) echo \"ran $* in $(pwd)\";;\n\
             esac\n";
         std::fs::write(&tmux, script).unwrap();
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let place = InFolder { folder, claude_status: Some("{\"it's\":1}") };
+        let note = There { key: "0a1b".into(), text: note.map(str::to_owned) };
+        let settings = ("claude-status.json", "{\"it's\":1}");
+        let place = InFolder { folder, claude: Some(ForClaude { settings, note: Some(&note) }) };
         let out = std::process::Command::new("sh")
             .args(["-c", &project_command("abc12345", &place).unwrap()])
             .env("PATH", format!("{}:{}", home.display(), std::env::var("PATH").unwrap()))
@@ -1827,27 +1883,47 @@ mod profile_tests {
         let folder = folder.to_str().unwrap();
         let starts = "ran -u new-session -s trunkr-abc12345";
         let options = "; set-option status off ; set-option set-titles on ; set-option \
-                       set-titles-string #T ; set-option -q allow-passthrough on in";
+                       set-titles-string #T ; set-option -q allow-passthrough on ; set-option -q \
+                       @trunkr-note 0a1b in";
         assert_eq!(
-            in_folder_on_a_host(&home, folder, "trunkr-other"),
+            in_folder_on_a_host(&home, folder, "trunkr-other", Some("It's $(x)\nhere")),
             format!("{starts} {options} {folder}\n")
         );
         let status = home.join(".trunkr/claude-status.json");
         assert_eq!(std::fs::read_to_string(&status).unwrap(), "{\"it's\":1}\n");
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&status), mode(status.parent().unwrap())), (0o600, 0o700));
+        let note = home.join(".trunkr/note-0a1b.md");
+        let held = || std::fs::read_to_string(&note).unwrap_or_default();
+        assert_eq!((held().as_str(), mode(&note)), ("It's $(x)\nhere\n", 0o600));
         // Under either name of the app: the state comes before the screen.
         for name in [TMUX_PREFIX, OLD_TMUX_PREFIX].map(|prefix| format!("{prefix}abc12345")) {
-            let said = in_folder_on_a_host(&home, folder, &name);
+            // A note not known now stays as it is, also where the session runs on.
+            let said = in_folder_on_a_host(&home, folder, &name, None);
+            assert_eq!(held(), "It's $(x)\nhere\n");
+            let set = std::fs::read_to_string(home.join("set")).unwrap();
+            assert!(set.ends_with(&format!("-t {name}: @trunkr-note 0a1b\n")), "{set}");
             let want = format!(
                 "{REATTACH_MARKER} to the running tmux session.\n\
                  \u{1b}]777;trunkr;state of {name}:\u{7}ran -u attach-session -t {name} in "
             );
             assert!(said.starts_with(&want), "{said:?}");
         }
+        // A changed one is there for the next agent of a session that runs on, one taken away goes.
+        let running = format!("{TMUX_PREFIX}abc12345");
+        in_folder_on_a_host(&home, folder, &running, Some("New"));
+        assert_eq!(held(), "New\n");
+        in_folder_on_a_host(&home, folder, &running, Some(""));
+        assert!(!note.exists());
+        // A link in its place is replaced, what it leads to is left.
+        std::fs::write(home.join("mine"), "mine").unwrap();
+        std::os::unix::fs::symlink(home.join("mine"), &note).unwrap();
+        in_folder_on_a_host(&home, folder, &running, Some("New"));
+        assert!(!note.is_symlink() && held() == "New\n");
+        assert_eq!(std::fs::read_to_string(home.join("mine")).unwrap(), "mine");
         // Not there: said before tmux takes the screen and again in it, by a shell at home.
         let gone = format!("{folder}/gone;");
-        let said = in_folder_on_a_host(&home, &gone, "");
+        let said = in_folder_on_a_host(&home, &gone, "", None);
         assert!(said.starts_with(&format!("{NO_FOLDER_MARKER}: {gone}\n\u{1b}]777;")), "{said:?}");
         assert!(said.contains(&format!("{starts} sh -c printf")), "{said:?}");
         assert!(said.ends_with(&format!(" in {}\n", home.display())), "{said:?}");
@@ -1855,8 +1931,8 @@ mod profile_tests {
         std::fs::remove_dir_all(home.join(".trunkr")).unwrap();
         std::fs::create_dir(home.join("else")).unwrap();
         std::os::unix::fs::symlink(home.join("else"), home.join(".trunkr")).unwrap();
-        let said = in_folder_on_a_host(&home, folder, "");
-        assert!(said.starts_with("[Trunkr] Could not write ~/.trunkr/claude-status.json\n"));
+        let said = in_folder_on_a_host(&home, folder, "", Some("New"));
+        assert!(said.starts_with(&format!("{NO_SETTINGS_MARKER}status.json\n")), "{said:?}");
         assert_eq!(std::fs::read_dir(home.join("else")).unwrap().count(), 0);
         assert!(!home.join("made").exists() && !std::path::Path::new(folder).join("made").exists());
     }

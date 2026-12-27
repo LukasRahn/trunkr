@@ -116,6 +116,15 @@ pub const TMUX_PREFIX: &str = "trunkr-";
 pub const HOST_DIR: &str = ".trunkr";
 /// In [`HOST_DIR`]: the hooks a `claude` started on a server reports its state through.
 pub const CLAUDE_STATUS: &str = "claude-status.json";
+/// There too, for a `claude` whose state is not reported: only the hook that tells it the project
+/// note.
+pub const CLAUDE_NOTE: &str = "claude-note.json";
+/// There too: the start of a project note's file; its key and `.md` follow.
+pub const NOTE_PREFIX: &str = "note-";
+/// The option of a tmux session on a server that names its project note's key, and the variable that
+/// does where a shell there runs without tmux.
+pub const TMUX_NOTE: &str = "@trunkr-note";
+pub const NOTE_VAR: &str = "TRUNKR_NOTE";
 /// The option of a tmux session on a server that keeps its agent's last state.
 pub const TMUX_STATE: &str = "@trunkr";
 /// The account's API, no trailing slash.

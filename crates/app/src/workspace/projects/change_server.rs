@@ -119,11 +119,12 @@ impl Render for ChangeServer {
             |id: &'static str, label: &'static str| Button::new(id, label).size(Size::Regular);
         let cancel = button("change-server-cancel", "Cancel")
             .on_press(cx.listener(|this, _, window, cx| this.close(window, cx)));
-        let change = button("change-server-change", "Change")
+        let there = self.there.read(cx);
+        let change = button("change-server-change", there.yes().unwrap_or("Change"))
             .variant(ButtonVariant::Primary)
-            .disabled(!self.there.read(cx).can_take())
-            .on_press(cx.listener(|this, _, _, cx| {
-                this.there.update(cx, |there, cx| there.take(cx));
+            .disabled(!there.can_take())
+            .on_press(cx.listener(|this, _, window, cx| {
+                this.there.update(cx, |there, cx| there.take(window, cx));
             }));
         div()
             .flex()

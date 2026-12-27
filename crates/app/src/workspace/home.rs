@@ -39,7 +39,7 @@ use trunkr_ui::{
 };
 
 use super::sidebar::{BUTTON, ROW, row_button, swap};
-use super::{AddProject, CloneRepository, ConnectServer, OpenFolder, OpenHome, Workspace};
+use super::{AddProject, AddServerProject, CloneRepository, OpenFolder, OpenHome, Workspace};
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
 use trunkr_core::clock::epoch_now_ms;
@@ -777,7 +777,7 @@ impl Home {
             },
         ));
         let server = other("home-start-ssh", "Connect to a server")
-            .on_press(|_, window, cx| window.dispatch_action(Box::new(ConnectServer), cx));
+            .on_press(|_, window, cx| window.dispatch_action(Box::new(AddServerProject), cx));
         let others = div()
             .flex()
             .flex_wrap()
@@ -859,8 +859,13 @@ impl Home {
         let round = tokens::RADIUS_MD;
         let actions = actions
             .child(
-                row("add-project", icons::PLUS, "Add project", "Here or on a server")
-                    .on_press(round, press(AddProject)),
+                row(
+                    "add-project",
+                    icons::PLUS,
+                    "Add project",
+                    concat!("A folder on ", trunkr_core::here!()),
+                )
+                .on_press(round, press(AddProject)),
             )
             .child(
                 row("clone", icons::BRANCH, "Clone repository", "From an address")
@@ -873,8 +878,8 @@ impl Home {
                 }),
             ))
             .child(
-                row("ssh", icons::SERVER, "Connect to a server", "With SSH")
-                    .on_press(round, press(ConnectServer)),
+                row("ssh", icons::SERVER, "Connect to a server", "Work in a folder there")
+                    .on_press(round, press(AddServerProject)),
             );
         // A short window scrolls the column, with the slim bar.
         let narrow = self.width < NARROW;

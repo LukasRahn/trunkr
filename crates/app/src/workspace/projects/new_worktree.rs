@@ -6,8 +6,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, SharedString, Subscription, WeakEntity,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, FocusHandle, Focusable, SharedString, Subscription,
+    WeakEntity, Window, div, prelude::*, px,
 };
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -31,7 +31,7 @@ use trunkr_ui::{
     hsla, open_card,
 };
 
-use super::clone::{LABEL, Stand, WIDTH, field_row};
+use super::clone::Stand;
 use super::manage::REMOVED;
 use super::pending::{Begin, Words};
 use super::there::NOT_CONNECTED;
@@ -48,6 +48,10 @@ const WORDS: Words = Words {
     failed: "Not created",
     quit: "A worktree is being created and will be cancelled.",
 };
+
+const WIDTH: f32 = 560.0;
+/// The room of the words before the fields.
+const LABEL: f32 = 72.0;
 
 /// What "Start" was the last time (`ui.newWorktreeAgent`), on this device: an agent's id, or one of
 /// the two words below.
@@ -592,6 +596,21 @@ impl NewDialog {
         let line = Problem::default().line(t).text_color(hsla(t.text_faint));
         line.flex().gap(px(tokens::SPACE_XS)).child("Folder").child(folder).into_any_element()
     }
+}
+
+/// A field's row in a dialog, before the field: the word for it, level with the field also when that
+/// says something under itself.
+fn field_row(label: &'static str, t: &ChromeTheme) -> Div {
+    let label = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(tokens::CTL_H))
+        .w(px(LABEL))
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text_dim))
+        .child(label);
+    div().flex().items_start().gap(px(tokens::SPACE_SM)).child(label)
 }
 
 impl Render for NewDialog {

@@ -45,6 +45,7 @@ use trunkr_ui::{
 };
 
 use super::Workspace;
+use super::about::note_card;
 use super::send::AgentPane;
 use super::side_panel::{DocEvent, SideContext, SideTabView};
 use crate::config::AppConfig;
@@ -114,6 +115,8 @@ pub struct MemoryPanel {
     names: HashMap<String, String>,
     /// The user is in a server's folder, whose notes are on that server.
     there: bool,
+    /// The name of the project the user is in.
+    here: Option<String>,
     all: Option<AllView>,
     graph: Graph,
     search: Entity<TextInput>,
@@ -145,7 +148,7 @@ pub struct MemoryPanel {
     /// folder cannot be picked. Looked up off the UI thread ([`MemoryPanel::find_sync_key`]).
     sync_key: Option<(BucketRef, Option<String>)>,
     _sync_key: Option<Task<()>>,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 impl EventEmitter<DocEvent> for MemoryPanel {}
@@ -166,6 +169,8 @@ impl MemoryPanel {
             }),
             // The dirty dot and Save follow every keystroke.
             cx.subscribe(&editor, |this, _, _: &TextFieldEvent, cx| this.changed(cx)),
+            // An agent wrote the project note, or the user did.
+            cx.observe_global::<AppConfig>(|_, cx| cx.notify()),
         ];
         let panel = cx.weak_entity();
         let doc = cx.new(|cx| NoteDoc {
@@ -184,6 +189,7 @@ impl MemoryPanel {
             pane_cwd: None,
             names: HashMap::new(),
             there: false,
+            here: None,
             all: None,
             graph: Graph::default(),
             search,
@@ -243,6 +249,7 @@ impl MemoryPanel {
         let generation = self.follow_gen;
         self.profiles = profiles(cx);
         self.there = context.files.as_deref().and_then(ServerPlace::of_text).is_some();
+        self.here = context.project.clone();
         let folder = context.folder.as_ref().map(|p| p.to_string_lossy().into_owned());
         // Claude Code keeps one memory for a repository, whichever of its worktrees it runs in.
         let cwd = folder.map(|folder| match checkout_of(&folder) {
@@ -1307,7 +1314,9 @@ impl MemoryPanel {
             return ("All memories".into(), "The notes of every project".into());
         }
         let Some(r) = &self.bucket else {
-            return ("Memory".into(), "What Claude Code notes down about a project".into());
+            // One on a server has no notes here, but a project note.
+            let title = self.here.clone().unwrap_or_else(|| "Memory".into());
+            return (title, "What Claude Code notes down about a project".into());
         };
         let (name, path) = self.name_and_path(r);
         (name, self.with_account(path, r))
@@ -1382,6 +1391,16 @@ impl MemoryPanel {
                         .child(Tip::new("memory-reveal-tip", reveal_tip, reveal)),
                 )
             })
+    }
+
+    /// The project note of where the user is, while the panel is on that project: not over the notes of
+    /// another one, nor over those of all.
+    fn project_note(&self, cx: &App) -> Option<AnyElement> {
+        if self.all.is_some() || self.bucket != self.pane_bucket {
+            return None;
+        }
+        let note = self.workspace.upgrade()?.read(cx).project_note(cx)?;
+        Some(note_card(note, &self.workspace, cx))
     }
 
     /// Some project's notes are on screen, or would be if it had any: there is something to search
@@ -1636,6 +1655,7 @@ impl Render for MemoryPanel {
             .flex_col()
             .min_h(px(0.0))
             .child(self.render_header(&t, cx))
+            .children(self.project_note(cx))
             .children(self.problem.row("memory-problem", &t, clear))
             .children(self.render_hidden(&t))
             .when(self.has_notes_to_show(), |d| d.child(search))

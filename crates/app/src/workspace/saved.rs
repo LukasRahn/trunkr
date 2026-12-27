@@ -27,9 +27,11 @@ use trunkr_core::tree::{
     Node, all_leaf_ids, build_grid, first_leaves, normalize_tree, set_leaf_meta,
 };
 use trunkr_core::wizard::{saved_panes, ssh_ref_json};
+use trunkr_core::workspace_about::There;
 use trunkr_core::workspaces::{self, MAX_PANES};
 use trunkr_ui::{CheckText, PromptOptions, flash_refused, prompt_saying};
 
+use super::about::{about_held, note_there};
 use super::projects::home;
 use super::{EditWorkspace, Kept, Message, NewWorkspacePane, OpenWorkspace, Workspace};
 use crate::config::{self, AppConfig};
@@ -340,6 +342,14 @@ impl Workspace {
             .zip(config)
             .map(|(level, config)| projects::launch_of(config, level.own.as_deref(), &level.ids));
         launch.unwrap_or_default()
+    }
+
+    /// The project note that pane `id`, which starts in a folder on a server, puts there. The pane may
+    /// still be in the making.
+    pub(super) fn note_of_pane(&self, id: PaneId, cx: &App) -> Option<There> {
+        let config = &cx.try_global::<AppConfig>()?.0.config;
+        let level = self.level_of_tab(self.tab_index_of_pane(id)?);
+        note_there(config, &level, Some(&|id| about_held(id, cx)))
     }
 
     /// The name of the saved workspace tab `index` shows, if it shows one that still exists.

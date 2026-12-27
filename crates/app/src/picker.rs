@@ -40,11 +40,11 @@ use crate::icons::{self, PaneMark};
 use crate::workspace::library;
 use crate::workspace::projects::{ShowProject, ShowWorktree, shown_folder};
 use crate::workspace::{
-    AddProject, AddServer, CloneRepository, ConnectServer, FindInPane, GitFetch, GitHistory,
-    GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder, OpenSsh,
-    OpenWorkspace, ROW, RemoveWorktree, RenamePane, RenameProject, RenameTab, ShowPane,
-    ShowSetting, ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh, WriteCommit,
-    row_button,
+    AddProject, AddServer, AddServerProject, CloneRepository, ConnectServer, FindInPane, GitFetch,
+    GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder,
+    OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane, RenameProject, RenameTab,
+    ShowPane, ShowSetting, ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh,
+    WriteCommit, row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -564,6 +564,7 @@ fn entry_action(entry: &Entry, what: For) -> Option<Box<dyn Action>> {
 fn action_for(id: &str) -> Option<Box<dyn Action>> {
     let action: Box<dyn Action> = match id {
         "add-project" => Box::new(AddProject),
+        "add-server-project" => Box::new(AddServerProject),
         "clone-repository" => Box::new(CloneRepository),
         "connect-server" => Box::new(ConnectServer),
         "add-server" => Box::new(AddServer),
@@ -585,6 +586,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "git-pull-request" => Box::new(GitPullRequest),
         "git-switch" => Box::new(SwitchBranch),
         "memory" => Box::new(ShowSideTab { tab: "memory".into() }),
+        "project-note" => Box::new(ProjectNote),
         "files" => Box::new(ShowSideTab { tab: "files".into() }),
         "sftp" => Box::new(crate::sftp::OpenSftp),
         "port-forwards" => Box::new(crate::port_forward::OpenPortForwards),

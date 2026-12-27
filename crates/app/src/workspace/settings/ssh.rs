@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, Window, div,
-    prelude::*, px, relative,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    PathPromptOptions, Window, div, prelude::*, px, relative,
 };
 use serde_json::Value;
 use trunkr_core::agent_tools::{
@@ -32,8 +32,9 @@ use trunkr_core::ssh_tmux::HOST_KEY_CHANGED;
 use trunkr_secrets::{SafeStorage, encrypt_secret};
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton,
-    IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldOptions, Tip, Validate, agree,
-    chrome, cut_text, flash_refused, hsla, info_tip, open_dialog, open_dialog_handle, pressable,
+    IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip,
+    Validate, agree, chrome, cut_text, flash_refused, hsla, info_tip, open_dialog,
+    open_dialog_handle, pressable,
 };
 
 use super::rows::{add_row, hash};
@@ -284,8 +285,13 @@ fn duplicate_profile(id: &str, window: &mut Window, cx: &mut App) {
 
 // ---- the profile dialog ----
 
-/// The Add / Edit profile form, the dialog's content.
-struct ProfileForm {
+/// Enter in a field of a [`ProfileForm`] that is in no dialog of its own.
+pub(in crate::workspace) struct Entered;
+
+impl EventEmitter<Entered> for ProfileForm {}
+
+/// The Add / Edit profile form, the content of its dialog or a part of another one.
+pub(in crate::workspace) struct ProfileForm {
     /// The profile being edited; `None` for Add.
     editing: Option<String>,
     has_password: bool,
@@ -419,7 +425,7 @@ fn field(placeholder: &str, initial: &str, masked: bool, cx: &mut App) -> Entity
 }
 
 impl ProfileForm {
-    fn new(p: Option<&Value>, cx: &mut Context<Self>) -> Self {
+    pub(in crate::workspace) fn new(p: Option<&Value>, cx: &mut Context<Self>) -> Self {
         let shown = p.map(|p| crate::config::on_this_device(cx, p));
         let d = shown.as_ref().map(draft_from_profile).unwrap_or_default();
         let synced_key = p.and_then(|p| p.get("identityFile")?.as_str()).filter(|k| !k.is_empty());
@@ -435,7 +441,7 @@ impl ProfileForm {
         // Only for the synced key: the line says to pick one for this device.
         let key_missing =
             d.identity_file == synced_key && d.identity_file.as_deref().is_some_and(key_not_here);
-        ProfileForm {
+        let form = ProfileForm {
             editing: p.map(|p| text(p, "id").to_owned()),
             has_password,
             host: field("server.example.com or 10.0.0.1", &d.host, false, cx),
@@ -457,7 +463,27 @@ impl ProfileForm {
             run: ssh_test_run,
             keystore: super::keystore::available(cx),
             dialog: None,
+        };
+        let fields =
+            [&form.host, &form.user, &form.password, &form.name, &form.port, &form.init_command];
+        for field in fields {
+            cx.subscribe(field, |_, _, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Submit) {
+                    cx.emit(Entered);
+                }
+            })
+            .detach();
         }
+        form
+    }
+
+    /// The server it is about, once that is saved.
+    pub(in crate::workspace) fn id(&self) -> Option<String> {
+        self.editing.clone()
+    }
+
+    pub(in crate::workspace) fn host_focus(&self, cx: &App) -> FocusHandle {
+        self.host.focus_handle(cx)
     }
 
     fn draft(&self, cx: &App) -> ProfileDraft {
@@ -489,7 +515,11 @@ impl ProfileForm {
 
     /// Saves the form as it stands: `true` when it was, else the reason shows and the caret goes
     /// to the field it is about.
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(in crate::workspace) fn save(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.accept(cx);
         let mut d = self.draft(cx);
         // What the dialog checks alone comes first; the keystore after it.
@@ -731,7 +761,7 @@ fn encrypt(password: &str, cx: &App) -> Result<String, String> {
 }
 
 /// A field's label over it, `· optional` after it.
-fn labelled(
+pub(in crate::workspace) fn labelled(
     label: &'static str,
     optional: bool,
     control: impl IntoElement,
@@ -975,14 +1005,15 @@ pub(in crate::workspace) fn open_profile(
     profile_dialog(p, focus_host, window, cx, |_, _, _| {});
 }
 
-/// The dialog of a new profile, for another dialog that needs one: `done` gets its id, or `None`
-/// after a Cancel.
-pub(in crate::workspace) fn add_profile(
+/// The dialog of a new server (`None`) or of a saved one, for a view that goes on with it: `done`
+/// gets its id, or `None` after a Cancel.
+pub(in crate::workspace) fn ask_profile(
+    p: Option<Value>,
     window: &mut Window,
     cx: &mut App,
     done: impl FnOnce(Option<String>, &mut Window, &mut App) + 'static,
 ) {
-    profile_dialog(None, false, window, cx, done);
+    profile_dialog(p, false, window, cx, done);
 }
 
 fn profile_dialog(
@@ -996,7 +1027,7 @@ fn profile_dialog(
     let form = cx.new(|cx| ProfileForm::new(p.as_ref(), cx));
     let first = {
         let f = form.read(cx);
-        if focus_host { f.host.focus_handle(cx) } else { f.name.focus_handle(cx) }
+        if focus_host { f.host_focus(cx) } else { f.name.focus_handle(cx) }
     };
     let save: Validate = {
         let form = form.clone();
@@ -1020,7 +1051,7 @@ fn profile_dialog(
     opts.width = 480.0;
     let saved = form.clone();
     let dialog = open_dialog_handle(window, cx, opts, move |yes, window, cx| {
-        let id = saved.read(cx).editing.clone().filter(|_| yes);
+        let id = saved.read(cx).id().filter(|_| yes);
         done(id, window, cx);
     });
     form.update(cx, |f, _| f.dialog = dialog);

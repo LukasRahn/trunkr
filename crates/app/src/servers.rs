@@ -722,8 +722,10 @@ fn run_there(
 
 /// Ends what is left to end on server `id`, which just connected, then asks it for its tmux, and its
 /// login shell which agents it finds.
-fn find_agents(id: &str, cx: &mut App) {
-    let Some(runner) = on(id, cx, |server| lock(&server.line).clone()) else { return };
+pub fn find_agents(id: &str, cx: &mut App) -> Task<()> {
+    let Some(runner) = on(id, cx, |server| lock(&server.line).clone()) else {
+        return Task::ready(());
+    };
     let id = id.to_owned();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(FIND_AFTER).await;
@@ -758,7 +760,6 @@ fn find_agents(id: &str, cx: &mut App) {
             }
         });
     })
-    .detach();
 }
 
 /// `of` the server `id`; of one never connected where this device does not know it.
@@ -901,7 +902,7 @@ fn start(id: &str, by_hand: Option<Prompter>, unseen: bool, cx: &mut App) {
             });
             if ours {
                 settled(&id, cx);
-                find_agents(&id, cx);
+                find_agents(&id, cx).detach();
             }
         });
     })

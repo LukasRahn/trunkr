@@ -1,14 +1,15 @@
-//! "Add project": a field that finds a folder by its name or completes a path, and the way of any
-//! folder into the list of projects, wherever it came from: this dialog, the system's own, a drop on
-//! the sidebar, a tab of no project.
+//! "Add project": a folder of this device, one on a server or a repository to clone, a tile for each,
+//! and under the tile what that asks. For a folder of this device a field that finds it by its name
+//! or completes a path. And the way of any folder into the list of projects, wherever it came from:
+//! this dialog, the system's own, a drop on the sidebar, a tab of no project.
 
 use std::collections::VecDeque;
 use std::path::{MAIN_SEPARATOR, Path};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, ExternalPaths, Focusable, KeyBinding,
-    PathPromptOptions, SharedString, Subscription, WeakEntity, Window, actions, div, prelude::*,
-    px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
+    KeyBinding, PathPromptOptions, SharedString, Subscription, WeakEntity, Window, actions, div,
+    prelude::*, px,
 };
 use serde_json::Value;
 use trunkr_config::repair::Config;
@@ -29,17 +30,17 @@ use trunkr_git::service::{Disk, Git};
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, CardOptions, Choice, ChoiceKind, DialogOptions, Size,
     TextField, TextFieldEvent, TextFieldOptions, agree_later, chrome, cut_text, flash_refused,
-    hsla, open_card, open_dialog,
+    hsla, open_card, open_dialog, pressable,
 };
 
-use super::clone::CloneForm;
+use super::clone::{Begun, CloneForm, ClonePart};
 use super::watch::is_whole;
 use super::{WINDOWS, home, on_disk};
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
 use crate::workspace::saved::{new_id, with_recent};
-use crate::workspace::server_folder::{FolderEvent, Found as FoundThere, ServerFolder};
-use crate::workspace::{AddProject, Workspace};
+use crate::workspace::server_folder::{FolderEvent, Found as FoundThere, HEIGHT, ServerFolder};
+use crate::workspace::{AddProject, AddServerProject, Workspace};
 
 actions!(add_project, [Previous, Next, Complete]);
 
@@ -65,7 +66,21 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
     all
 }
 
-/// A row of the dialog.
+/// Where a new project comes from: the tiles of the dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Way {
+    Here,
+    Server,
+    Clone,
+}
+
+const WAYS: [(Way, &str, &[u8]); 3] = [
+    (Way::Here, concat!("Folder on ", trunkr_core::here!()), icons::FOLDER),
+    (Way::Server, "Folder on a server", icons::SERVER),
+    (Way::Clone, "Clone a repository", icons::BRANCH),
+];
+
+/// A row under the first tile.
 #[derive(Clone, Debug, PartialEq)]
 enum Offer {
     Folder(Candidate),
@@ -100,10 +115,11 @@ pub(crate) fn subfolders(dir: &str, prefix: &str) -> Vec<Candidate> {
     names.into_iter().map(candidate).collect()
 }
 
-struct AddDialog {
+pub(super) struct AddDialog {
     workspace: WeakEntity<Workspace>,
-    /// Where the project is to run, and its folder where that is a server.
+    way: Way,
     server: Entity<ServerFolder>,
+    clone: Entity<ClonePart>,
     field: Entity<TextField>,
     home: String,
     /// The folders to offer by name; `None` while the disk is asked.
@@ -119,11 +135,17 @@ struct AddDialog {
     seq: u64,
     checking: bool,
     card: Option<CardHandle>,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 impl AddDialog {
-    fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        workspace: WeakEntity<Workspace>,
+        way: Way,
+        clone: Entity<ClonePart>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let opts =
             TextFieldOptions { placeholder: "Search or type a path".into(), ..Default::default() };
         let field = cx.new(|cx| TextField::new(opts, cx));
@@ -133,23 +155,24 @@ impl AddDialog {
         });
         let server = cx.new(|cx| ServerFolder::of_new(workspace.clone(), window, cx));
         let on_there = cx.subscribe_in(&server, window, |this, _, event, window, cx| match event {
-            FolderEvent::Moved => {
-                if !this.on_server(cx) {
-                    window.focus(&this.field.focus_handle(cx), cx);
-                }
-                cx.notify();
-            }
+            FolderEvent::Moved => cx.notify(),
             FolderEvent::Take(found) => {
                 this.close(window, cx);
                 let found = found.clone();
                 let _ = this.workspace.update(cx, |ws, cx| ws.add_there(found, window, cx));
             }
         });
-        // Whether there is something to add is its to say.
+        let begun = cx.subscribe_in(&clone, window, |this, _, _: &Begun, window, cx| {
+            this.close(window, cx);
+        });
+        // Whether there is something to add is theirs to say.
         cx.observe(&server, |_, _, cx| cx.notify()).detach();
+        cx.observe(&clone, |_, _, cx| cx.notify()).detach();
         AddDialog {
             workspace,
+            way,
             server,
+            clone,
             field,
             home: home(),
             folders: None,
@@ -160,12 +183,23 @@ impl AddDialog {
             seq: 0,
             checking: false,
             card: None,
-            _events: [events, on_there],
+            _events: [events, on_there, begun],
         }
     }
 
-    fn on_server(&self, cx: &Context<Self>) -> bool {
-        self.server.read(cx).server().is_some()
+    /// Where the keyboard goes on the tile that is picked.
+    fn focus(&self, cx: &App) -> FocusHandle {
+        match self.way {
+            Way::Here => self.field.focus_handle(cx),
+            Way::Server => self.server.read(cx).focus(cx),
+            Way::Clone => self.clone.read(cx).focus(cx),
+        }
+    }
+
+    fn go(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        self.way = way;
+        window.focus(&self.focus(cx), cx);
+        cx.notify();
     }
 
     fn text(&self, cx: &Context<Self>) -> String {
@@ -272,18 +306,25 @@ impl AddDialog {
     }
 
     /// Whether there is something to add.
-    fn can_add(&self, cx: &Context<Self>) -> bool {
-        if self.on_server(cx) {
-            return self.server.read(cx).can_take();
+    fn can_add(&self, cx: &App) -> bool {
+        match self.way {
+            Way::Here => !self.checking && (self.selected.is_some() || self.there == Some(Ok(()))),
+            Way::Server => self.server.read(cx).can_take(),
+            Way::Clone => self.clone.read(cx).can_submit(cx),
         }
-        self.selected.is_some() || self.there == Some(Ok(()))
+    }
+
+    /// The button's yes.
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.way {
+            Way::Here => self.submit(window, cx),
+            Way::Server => self.server.update(cx, |server, cx| server.take(window, cx)),
+            Way::Clone => self.clone.update(cx, |clone, cx| clone.submit(window, cx)),
+        }
     }
 
     /// The marked row, else the path as it was typed.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.on_server(cx) {
-            return self.server.update(cx, |server, cx| server.take(cx));
-        }
         if self.checking {
             return;
         }
@@ -303,7 +344,10 @@ impl AddDialog {
     fn take(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.offers.get(at).cloned() {
             Some(Offer::Folder(found)) => self.check(found.folder, window, cx),
-            Some(Offer::Clone(_)) => self.clone_instead(window, cx),
+            Some(Offer::Clone(to)) => {
+                self.clone.update(cx, |clone, cx| clone.set_address(&to.address, cx));
+                self.go(Way::Clone, window, cx);
+            }
             None => {}
         }
     }
@@ -371,14 +415,6 @@ impl AddDialog {
         .detach();
     }
 
-    /// The other dialog, with the address where one was typed here.
-    fn clone_instead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let address = address_in(&self.text(cx)).map(|to| to.address).unwrap_or_default();
-        self.close(window, cx);
-        let form = CloneForm { address, ..CloneForm::default() };
-        let _ = self.workspace.update(cx, |ws, cx| ws.ask_clone(form, None, None, window, cx));
-    }
-
     fn row(
         &self,
         at: usize,
@@ -440,9 +476,9 @@ impl AddDialog {
             .children(end.map(faint))
     }
 
-    /// The rows, in the room of as many as there can be: the card does not jump while typing.
+    /// The rows, at the most as many as there is room for.
     fn list(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        let list = div().flex().flex_col().h(px(OFFERED as f32 * tokens::ROW_H));
+        let list = div().flex().flex_col();
         if !self.offers.is_empty() {
             let offers = self.offers.iter().enumerate();
             let rows: Vec<_> =
@@ -468,44 +504,90 @@ impl AddDialog {
     }
 }
 
-impl Render for AddDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
-        let button =
-            |id: &'static str, label: &'static str| Button::new(id, label).size(Size::Regular);
-        let browse = button("add-browse", "Browse\u{2026}")
+impl AddDialog {
+    /// A folder of this device: its field, and the folders that match.
+    fn here(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let browse = Button::new("add-browse", "Browse\u{2026}")
+            .size(Size::Regular)
             .on_press(cx.listener(|this, _, window, cx| this.browse(window, cx)));
-        let clone = button("add-clone", "Clone a repository\u{2026}")
-            .on_press(cx.listener(|this, _, window, cx| this.clone_instead(window, cx)));
-        let cancel = button("add-cancel", "Cancel")
-            .on_press(cx.listener(|this, _, window, cx| this.close(window, cx)));
-        let add = button("add-add", "Add")
-            .variant(ButtonVariant::Primary)
-            .disabled(self.checking || !self.can_add(cx))
-            .on_press(cx.listener(|this, _, window, cx| this.submit(window, cx)));
         let field = div()
+            .flex_1()
+            .min_w(px(0.0))
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(false, cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(true, cx)))
             .on_action(cx.listener(Self::on_tab))
             .child(self.field.clone());
-        // A server's folder is asked for by its own part, and nothing is cloned there.
-        let here = !self.on_server(cx);
         div()
             .flex()
             .flex_col()
             .gap(px(tokens::SPACE_SM))
-            .child(self.server.clone())
-            .when(here, |d| d.child(field).child(self.list(&t, cx)))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(10.0))
-                    .when(here, |d| d.child(browse).child(clone))
-                    .child(div().flex_1())
-                    .child(cancel)
-                    .child(add),
-            )
+            .child(div().flex().gap(px(tokens::SPACE_SM)).child(field).child(browse))
+            .child(self.list(t, cx))
+    }
+
+    fn tile(&self, at: usize, t: &ChromeTheme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (way, label, glyph) = WAYS[at];
+        let on = self.way == way;
+        let (fill, hover) = (t.hover_on(t.bg_elev), t.bg_active);
+        let edge = if on { hsla(t.accent) } else { gpui::transparent_black() };
+        let tile = div()
+            .id(("add-way", at))
+            .debug_selector(move || format!("add-way-{at}"))
+            .flex()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_col()
+            .items_center()
+            .gap(px(tokens::SPACE_SM))
+            .pt(px(14.0))
+            .pb(px(11.0))
+            .px(px(tokens::SPACE_XS))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+            .border_1()
+            .bg(hsla(fill))
+            .border_color(edge)
+            .text_color(hsla(if on { t.text } else { t.text_dim }))
+            .text_size(px(tokens::UI_FONT_SM))
+            .cursor_pointer()
+            .when(!on, |d| d.hover(move |s| s.bg(hsla(hover))))
+            .child(icon(glyph, 26.0).text_color(hsla(if on { t.text } else { t.text_dim })))
+            .child(cut_text(("add-way-name", at), label));
+        let go = cx.listener(move |this, _: &_, window, cx| this.go(way, window, cx));
+        pressable(("add-way", at), tile, tokens::RADIUS_MD, go)
+    }
+}
+
+impl Render for AddDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let tiles = (0..WAYS.len()).map(|at| self.tile(at, &t, cx)).collect::<Vec<_>>();
+        let asks = match self.way {
+            Way::Here => self.here(&t, cx).into_any_element(),
+            Way::Server => self.server.clone().into_any_element(),
+            Way::Clone => self.clone.clone().into_any_element(),
+        };
+        let yes = match self.way {
+            Way::Here => "Add",
+            Way::Server => self.server.read(cx).yes().unwrap_or("Add"),
+            Way::Clone => "Clone",
+        };
+        let cancel = Button::new("add-cancel", "Cancel")
+            .size(Size::Regular)
+            .on_press(cx.listener(|this, _, window, cx| this.close(window, cx)));
+        let add = Button::new("add-add", yes)
+            .size(Size::Regular)
+            .variant(ButtonVariant::Primary)
+            .disabled(!self.can_add(cx))
+            .on_press(cx.listener(|this, _, window, cx| this.add(window, cx)));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(tokens::SPACE_LG))
+            .child(div().flex().gap(px(tokens::SPACE_SM)).children(tiles))
+            // The tiles stay where they are, whatever is under them.
+            .child(div().min_h(px(HEIGHT)).child(asks))
+            .child(div().flex().justify_end().gap(px(tokens::SPACE_SM)).child(cancel).child(add))
     }
 }
 
@@ -593,30 +675,47 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.add_project_on(None, window, cx);
+        let clone = self.clone_part(CloneForm::default(), None, None, window, cx);
+        self.ask_project(Way::Here, clone, window, cx);
     }
 
-    /// The dialog on server `profile` already, or on this computer.
-    pub(in crate::workspace) fn add_project_on(
+    pub(in crate::workspace) fn add_server_project(
         &mut self,
-        profile: Option<&str>,
+        _: &AddServerProject,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let clone = self.clone_part(CloneForm::default(), None, None, window, cx);
+        self.ask_project(Way::Server, clone, window, cx);
+    }
+
+    /// The dialog on server `profile` already.
+    pub(in crate::workspace) fn add_project_on(
+        &mut self,
+        profile: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clone = self.clone_part(CloneForm::default(), None, None, window, cx);
+        let dialog = self.ask_project(Way::Server, clone, window, cx);
+        let server = dialog.read(cx).server.clone();
+        server.update(cx, |server, cx| server.pick(profile, window, cx));
+    }
+
+    /// The dialog on the tile of `way`.
+    pub(super) fn ask_project(
+        &mut self,
+        way: Way,
+        clone: Entity<ClonePart>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<AddDialog> {
         let this = cx.weak_entity();
-        let dialog = cx.new(|cx| AddDialog::new(this, window, cx));
-        let focus = match profile {
-            None => dialog.read(cx).field.focus_handle(cx),
-            Some(profile) => {
-                let server = dialog.read(cx).server.clone();
-                server.update(cx, |server, cx| server.pick(profile, window, cx));
-                server.read(cx).focus(cx)
-            }
-        };
+        let dialog = cx.new(|cx| AddDialog::new(this, way, clone, window, cx));
         let opts = CardOptions {
             title: "Add project".into(),
             content: dialog.clone().into(),
-            focus,
+            focus: dialog.read(cx).focus(cx),
             width: WIDTH,
             form: true,
             can_dismiss: None,
@@ -632,9 +731,10 @@ impl Workspace {
         let look = cx
             .background_executor()
             .spawn(async move { folder_candidates(&known, &built, &home, WINDOWS) });
+        let shown = dialog.clone();
         cx.spawn(async move |_, cx| {
             let folders = look.await;
-            dialog.update(cx, |dialog, cx| {
+            shown.update(cx, |dialog, cx| {
                 dialog.folders = Some(folders);
                 // A path being typed has its own rows.
                 if dialog.lead.is_none() {
@@ -644,6 +744,7 @@ impl Workspace {
             });
         })
         .detach();
+        dialog
     }
 
     /// Makes projects of `folders`, one after the other. One that is a project already, or a checkout
@@ -1015,7 +1116,7 @@ mod tests {
         assert_eq!(asked(&view, cx)[0], None);
     }
 
-    /// An address in the field leads on to the other dialog.
+    /// An address in the field leads on to the tile that clones.
     #[gpui::test]
     fn an_address_leads_to_the_clone(cx: &mut TestAppContext) {
         untrusted(&[], cx);
@@ -1024,7 +1125,10 @@ mod tests {
         cx.simulate_input("https://example.test/acme/shop.git");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        assert_eq!(asked(&view, cx)[0].as_deref(), Some("Clone a repository"));
+        assert_eq!(asked(&view, cx)[0].as_deref(), Some("Add project"));
+        let lines = crate::workspace::projects::tests::shown(cx);
+        assert!(lines.iter().any(|line| line == "Name of the new folder"), "{lines:?}");
+        assert!(lines.iter().any(|line| line.ends_with("acme/shop.git")), "{lines:?}");
         assert!(listed(&view, cx).is_empty());
     }
 

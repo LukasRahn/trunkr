@@ -405,11 +405,13 @@ mod tests {
     use serde_json::{Value, json};
     use trunkr_core::projects::last_listings;
     use trunkr_core::session::Tab;
+    use trunkr_core::workspace_about;
     use trunkr_git::run::{Call, Failed, Output};
     use trunkr_git::service::{Git, PaneRoot, Trust};
     use trunkr_git::trust::ServerTrust;
 
     use super::*;
+    use crate::workspace::AddServerProject;
     use crate::workspace::projects::clone::tests::{click, draw, title};
     use crate::workspace::projects::tests::{change, shown, tab, window};
 
@@ -827,6 +829,7 @@ mod tests {
             "New worktree\u{2026}",
             "Disconnect Git and files",
             "Change server\u{2026}",
+            "Project note\u{2026}",
         ] {
             assert!(on(label), "{label}: {api:?}");
         }
@@ -834,7 +837,7 @@ mod tests {
             api.contains(&("Library\u{2026}".into(), true)),
             "nothing of it goes there: {api:?}"
         );
-        for label in ["About\u{2026}", "Change folder\u{2026}", "Open folder"] {
+        for label in ["Change folder\u{2026}", "Open folder"] {
             assert!(!api.iter().any(|(is, _)| is == label), "{label}: {api:?}");
         }
         link(Link::Held, None, cx);
@@ -1013,7 +1016,84 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(view.read(cx).servers_in_use().count(), 0));
         change(&view, cx, |ws, window, cx| ws.pick_project_server("gone", window, cx));
-        assert!(has(&shown(cx), "Pick a server"), "{:?}", shown(cx));
+        assert!(has(&shown(cx), "Add a server\u{2026}"), "{:?}", shown(cx));
+    }
+
+    /// The note goes to the server with the pane that starts there, which is in no list yet then.
+    #[gpui::test]
+    fn a_new_pane_takes_the_project_note_along(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![there(1, "p1", API)], cx);
+        let taken = |cx: &mut VisualTestContext| {
+            view.update(cx, |ws, cx| {
+                ws.panes.remove(&1);
+                ws.note_of_pane(1, cx).expect("a project").text
+            })
+        };
+        assert_eq!(taken(cx).as_deref(), Some(""), "the file of a note that is gone goes too");
+        cx.update(|_, cx| {
+            let by = workspace_about::Changed::by_user(1);
+            config::update(cx, |c| workspace_about::set(c, "api", "Never on a Friday.", &by))
+        });
+        assert!(taken(cx).unwrap().contains("Never on a Friday."));
+    }
+
+    /// "Folder on a server" has the servers, connects the one that is clicked and says of it what is
+    /// in the way, each with a way on.
+    #[gpui::test]
+    fn a_new_project_says_what_keeps_its_server_away(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        change(&view, cx, |ws, window, cx| ws.add_server_project(&AddServerProject, window, cx));
+        let lines = shown(cx);
+        for says in ["Add project", "gpu", "me@-oNo", "Add a server\u{2026}"] {
+            assert!(has(&lines, says), "no {says}: {lines:?}");
+        }
+        let in_use = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).servers_in_use().collect::<Vec<_>>())
+        };
+        click("server-row-0", cx);
+        assert_eq!(in_use(cx), ["p1"]);
+        assert!(has(&link(Link::Connecting, None, cx), "Connecting to build-box\u{2026}"));
+        assert!(offers("button:server-folder-stop", cx));
+        let denied = "me@box: Permission denied (publickey,password).";
+        let lines = link(Link::Failed(denied.into()), None, cx);
+        assert!(has(&lines, "Login failed: check the user and the password"), "{lines:?}");
+        assert!(
+            offers("button:server-folder-edit", cx) && offers("button:server-folder-again", cx)
+        );
+        let missing = "No Claude Code found there";
+        cx.update(|_, cx| Servers::fake_agents("p1", &["codex"], cx));
+        assert!(!has(&shown(cx), missing), "nobody is connected to it");
+        assert!(has(&link(Link::On, Some(git()), cx), missing), "{:?}", shown(cx));
+        assert!(offers("button:server-folder-seek", cx));
+        cx.update(|_, cx| Servers::fake_agents("p1", &["claude"], cx));
+        cx.run_until_parked();
+        assert!(has(&shown(cx), "Agents there use the login they have on build-box"));
+        click("button:server-folder-other", cx);
+        assert_eq!(in_use(cx), [""; 0]);
+        assert!(has(&shown(cx), "Add a server\u{2026}") && !has(&shown(cx), "Folder"));
+        click("server-row-0", cx);
+        link(Link::Connecting, None, cx);
+        click("button:server-folder-stop", cx);
+        assert_eq!(in_use(cx), [""; 0]);
+        assert!(has(&shown(cx), "Add a server\u{2026}"));
+        cx.update(|_, cx| assert_eq!(servers::link("p1", cx), Link::Held));
+    }
+
+    /// Without a server the form of one is there at once. Saved, it is the one that is picked.
+    #[gpui::test]
+    fn the_first_server_is_added_on_the_way(cx: &mut TestAppContext) {
+        let (view, cx) = window(json!([]), vec![tab(1, "1", "/elsewhere", None)], cx);
+        change(&view, cx, |ws, window, cx| ws.add_server_project(&AddServerProject, window, cx));
+        let lines = shown(cx);
+        assert!(has(&lines, "Host") && has(&lines, "Add server"), "{lines:?}");
+        cx.simulate_input("shop.example");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let saved = cx.update(|_, cx| config::ssh_profiles(cx));
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0]["host"], json!("shop.example"));
+        let lines = shown(cx);
+        assert!(has(&lines, "Folder") && !has(&lines, "Host"), "{lines:?}");
     }
 
     /// Another server for a project: its entries, its tabs and their places go along, a worktree
