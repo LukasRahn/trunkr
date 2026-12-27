@@ -146,10 +146,14 @@ fn a_key_or_an_entry_right_after_the_focus_went_is_not_lost(cx: &mut TestAppCont
             can_dismiss: None,
             close_button: false,
         };
-        open_card(window, cx, opts, |_, _| {}).unwrap()
+        let card = open_card(window, cx, opts, |_, _| {}).unwrap();
+        // It has the focus, and no frame was drawn with it yet.
+        assert!(!window.is_action_available(&CloseSomething, cx));
+        act(window, cx);
+        card
     });
     frame(cx);
-    assert_eq!(dialogs(&root, cx), 1);
+    assert_eq!((dialogs(&root, cx), closed(cx)), (1, 0), "behind one that just opened");
     lose_and(cx, &act);
     lose_and(cx, &press);
     assert_eq!(closed(cx), 0, "behind a dialog");

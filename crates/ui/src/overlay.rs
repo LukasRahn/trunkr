@@ -510,8 +510,9 @@ impl OverlayHost {
     }
 
     /// A key or a menu entry that comes while what had the focus is gone and nothing has it yet
-    /// goes to the window's root, not nowhere. Under a dialog the root takes none.
-    pub(crate) fn catch_lost_keys(&self, window: &mut Window) {
+    /// goes to the window's root, not nowhere. Under a dialog the root takes none, from the moment it
+    /// opens: it has the focus then, and is drawn only in the next frame.
+    fn catch_lost_keys(&self, window: &mut Window) {
         window.set_focus_fallback(self.root_focus.as_ref().filter(|_| self.dialogs.is_empty()));
     }
 
@@ -532,18 +533,26 @@ impl OverlayHost {
         &mut self,
         id: u64,
         dialog: Entity<DialogView>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // A new dialog closes an open menu, as it covers it.
         self.menu = None;
         self.dialogs.push((id, dialog));
+        self.catch_lost_keys(window);
         cx.notify();
     }
 
     /// Whether it was the top one.
-    pub(crate) fn remove_dialog(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn remove_dialog(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let top = self.is_top_dialog(id);
         self.dialogs.retain(|(i, _)| *i != id);
+        self.catch_lost_keys(window);
         cx.notify();
         top
     }
