@@ -13,15 +13,15 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt, App, Bounds, Context, DispatchPhase, ElementId, Entity, EntityId, FocusHandle,
-    Global, KeyContext, Keystroke, KeystrokeEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, Point, SharedString, Subscription, WeakEntity, WeakFocusHandle, Window, WindowId,
-    canvas, deferred, div, prelude::*, px,
+    AnimationExt, AnyView, App, Bounds, Context, DispatchPhase, ElementId, Entity, EntityId,
+    FocusHandle, Global, KeyContext, Keystroke, KeystrokeEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, SharedString, Subscription, WeakEntity, WeakFocusHandle, Window,
+    WindowId, canvas, deferred, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::held::HeldKeys;
 use trunkr_core::placement::Align;
-use trunkr_core::timers::HoldClock;
+use trunkr_core::timers::{HoldClock, LookClock};
 
 use crate::dialog::DialogView;
 use crate::flash::Flash;
@@ -41,6 +41,10 @@ const DIALOGS: usize = 10;
 pub(crate) const ABOVE_DIALOGS: usize = usize::MAX / 2;
 /// The `deferred` layer over every dialog and its dim, under the menus.
 pub const OVER_DIALOGS: usize = ABOVE_DIALOGS - 1;
+
+/// How tall the head of a look inside something is ([`crate::Tip::look`]): its middle is level with
+/// the element.
+pub const LOOK_HEAD: f32 = 36.0;
 
 /// What the pointer covers under the point it presses: a flash hangs under that.
 const POINTER: f32 = 16.0;
@@ -85,6 +89,8 @@ impl Global for Intercepts {}
 #[derive(PartialEq)]
 pub(crate) struct TipText {
     pub text: SharedString,
+    /// Shown instead of a text ([`crate::Tip::look`]).
+    pub look: Option<AnyView>,
     pub width: f32,
     pub column: Option<Bounds<Pixels>>,
     /// Over its element instead of below it.
@@ -120,6 +126,7 @@ pub struct OverlayHost {
     /// The top dialog's card, by the dialog's id, as last drawn.
     card: Option<(u64, Bounds<Pixels>)>,
     tip: Option<TipShown>,
+    looks: LookClock,
     /// Whose tooltip a key took away: it stays away until its element has none to show.
     hushed: Option<ElementId>,
     menu: Option<MenuState>,
@@ -722,6 +729,12 @@ impl OverlayHost {
         .detach();
     }
 
+    /// How long the pointer rests on something before the look inside it shows.
+    pub(crate) fn look_delay(&self, now: u64) -> u64 {
+        let up = self.tip.as_ref().is_some_and(|tip| tip.says.look.is_some());
+        if up { 0 } else { self.looks.delay(now) }
+    }
+
     /// An element with a tooltip reports each frame what its tooltip shows, and how wide that may
     /// get; `None`: it does not show. Returns whether that changed what the layer shows; the
     /// caller, still drawing, then asks for a new frame.
@@ -753,7 +766,9 @@ impl OverlayHost {
             self.tip = Some(TipShown { owner, says, anchor, frame, view, chrome });
             changed
         } else if mine {
-            self.tip = None;
+            if self.tip.take().is_some_and(|tip| tip.says.look.is_some()) {
+                self.looks.up(mono_ms());
+            }
             true
         } else {
             false
@@ -810,7 +825,10 @@ impl OverlayHost {
         let place = match tip.says.column {
             // The hairline round it, its padding and half a line of its text.
             Some(column) => {
-                let line = 1.0 + PAD + tokens::UI_FONT_XS * tokens::LINE_HEIGHT / 2.0;
+                let line = match tip.says.look {
+                    Some(_) => 1.0 + LOOK_HEAD / 2.0,
+                    None => 1.0 + PAD + tokens::UI_FONT_XS * tokens::LINE_HEIGHT / 2.0,
+                };
                 Place::Column { of: tip.anchor, column, gap: GAP, line }
             }
             None if tip.says.above => {
@@ -818,6 +836,14 @@ impl OverlayHost {
             }
             None => Place::Beside(tip.anchor, GAP),
         };
+        if let Some(look) = &tip.says.look {
+            let look = div()
+                .debug_selector(|| "look".into())
+                .child(look.clone())
+                // One name for all of them: from one to the next nothing fades.
+                .with_animation("look", fade, |el, delta| el.opacity(delta));
+            return Some(Popup::new(place).paint_if(reported).child(look));
+        }
         // Beside a column it breaks its lines rather than cover the column for want of room.
         let room = tip.says.column.map(|column| {
             let right = window.viewport_size().width - column.right();
