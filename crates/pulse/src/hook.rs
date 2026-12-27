@@ -9,7 +9,8 @@
 //! It runs at every tool call, so it never fails and never waits: every access to a file on the way
 //! may go wrong without costing the line. It can cost what that access fed, though: a folder of
 //! subagents that cannot be read counts as none, so a Stop in the middle of a turn is then taken for
-//! the final one. Outside a pane it says nothing at all.
+//! the final one. Outside a pane it says nothing at all. Where Claude Code would take a decision it
+//! gets none: its question to the user stays as it is.
 //!
 //! The files it keeps have the form an older version's script had (`hook.cjs`, for Node.js): a Claude
 //! Code that has been running since an update goes on with that one, on the same files.
@@ -265,7 +266,8 @@ impl Hook {
         // shortcut: a session killed before its end leaves this file (a few hundred bytes), like its
         // turn's; clear them by age if that ever matters.
         if event != "end" {
-            let asks = event == "pre" && state["k"] == Key::Input.name();
+            let tool = || payload.text("tool_name");
+            let asks = matches!(event, "pre" | "ask") && key_for_tool(&tool()) == Key::Input;
             files.keep_main(&state, asks && safe_id(payload.text("agent_id")).is_empty());
         }
         if event == "prompt" && pane.mentions {
@@ -519,7 +521,9 @@ fn state_of(event: &str, payload: &Payload, running: usize, took: Option<i64>) -
         put(&mut state, "detail", &detail(&tool, &payload.get("tool_input")));
     }
     put(&mut state, "mode", mode(payload));
-    if event == "notify" && needs_approval(payload) {
+    // Claude Code asks for leave to put a question of its own to the user, too.
+    let approval = event == "ask" && key_for_tool(&tool) != Key::Input;
+    if approval || event == "notify" && needs_approval(payload) {
         state.insert("needsApproval".into(), json!(true));
     }
     if running > 0 {
@@ -548,7 +552,7 @@ fn key_for_event(event: &str, tool: &str) -> Key {
         "pre" => key_for_tool(tool),
         "post" | "prompt" => Key::Thinking,
         "stop" => Key::Done,
-        "notify" => Key::Input,
+        "ask" | "notify" => Key::Input,
         "compact" => Key::Compacting,
         "start" => Key::Ready,
         "end" => Key::Idle,

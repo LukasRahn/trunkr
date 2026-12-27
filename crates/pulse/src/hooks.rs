@@ -37,9 +37,11 @@ pub const PULSE_ARG: &str = "--pulse";
 pub const USAGE_ARG: &str = "usage-refresh";
 
 /// Claude Code's event, the hook's word for it, and the matcher Claude Code requires on the tool
-/// events.
-const EVENTS: [(&str, &str, Option<&str>); 11] = [
+/// events. One that does not know a name here drops the whole file: `StopFailure` is the newest of
+/// them (2.1.78; `PermissionRequest` came with 2.0.45).
+const EVENTS: [(&str, &str, Option<&str>); 12] = [
     ("PreToolUse", "pre", Some("*")),
+    ("PermissionRequest", "ask", Some("*")),
     ("PostToolUse", "post", Some("*")),
     ("UserPromptSubmit", "prompt", None),
     ("Stop", "stop", None),
@@ -626,6 +628,7 @@ mod tests {
         let next = add(&Map::new(), &hook());
         let events = [
             ("PreToolUse", "pre"),
+            ("PermissionRequest", "ask"),
             ("PostToolUse", "post"),
             ("UserPromptSubmit", "prompt"),
             ("Stop", "stop"),
@@ -642,7 +645,7 @@ mod tests {
             assert_eq!(group["hooks"], ours(arg)["hooks"]);
             assert_eq!(super::event_arg(None, event), Some(arg));
             assert_eq!(super::event_arg(Some(arg), ""), Some(arg));
-            let tool = event.ends_with("ToolUse");
+            let tool = event.ends_with("ToolUse") || event == "PermissionRequest";
             assert_eq!(group.get("matcher").is_some(), tool, "{event}");
         }
         assert_eq!(next["hooks"]["PreToolUse"][0]["matcher"], "*");
@@ -687,7 +690,7 @@ mod tests {
             "        \"matcher\": \"*\"",
             "      }",
             "    ],",
-            "    \"PostToolUse\": [",
+            "    \"PermissionRequest\": [",
         ]
         .join("\n")
         .replace("<hook>", &hook());

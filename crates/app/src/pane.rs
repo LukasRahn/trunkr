@@ -37,6 +37,7 @@ use trunkr_core::workspace_files::terminal_path_resolver;
 use trunkr_core::zoom::{ZoomIntent, zoom_intent};
 use trunkr_core::{DRAG_SCROLL_MS, cell_at, drag_scroll_lines, grid_size, input};
 use trunkr_pulse::agent_session::{LeftState, Thread};
+use trunkr_pulse::asking::Asking;
 use trunkr_pulse::program::{self, program_status};
 use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
 use trunkr_pulse::state::AgentState;
@@ -501,6 +502,8 @@ const KEPT_LINES: usize = 1000;
 /// How long until it is read again: that takes some milliseconds, and it may never show a login.
 pub const KEPT_LOOK: Duration = Duration::from_secs(2);
 
+/// How long after output it is looked whether a question of Claude Code's stands on the screen.
+const ASK_LOOK: Duration = Duration::from_millis(500);
 /// How long after output it is looked what the pane's shell runs, and how long that must run on to
 /// name the pane: most commands are over before.
 const COMMAND_LOOK: Duration = Duration::from_secs(1);
@@ -511,6 +514,11 @@ const COMMAND_KEEP: Duration = Duration::from_secs(5);
 /// that started before runs beside the shell.
 #[cfg(windows)]
 const PROMPT_LAG: Duration = Duration::from_millis(100);
+
+/// Whether Claude Code's field to write in is on the screen of `terminal`.
+fn writes_to_claude(terminal: &Terminal) -> bool {
+    prompt_row(&terminal.screen_rows()).is_some()
+}
 
 /// Whether who said `info` is still there: neither its session nor the shell ended with it.
 pub fn speaks(info: &PulseInfo) -> bool {
@@ -719,6 +727,9 @@ pub struct TerminalView {
     scroll_rest: f32,
     /// The agent's status as the last Pulse line, an Esc, or Codex's title left it.
     pulse: Option<PulseInfo>,
+    /// What tells how long a question of Claude Code's stands, and the looks at the screen for it.
+    asking: Asking,
+    ask_look: Look,
     /// The title the program set, as last read for its status.
     title: Option<String>,
     /// The agent this pane was started with, until it ended.
@@ -937,6 +948,8 @@ impl TerminalView {
             find: None,
             scroll_rest: 0.0,
             pulse: None,
+            asking: Asking::default(),
+            ask_look: Look::default(),
             title: None,
             by_line: None,
             codex: false,
@@ -1024,10 +1037,10 @@ impl TerminalView {
                         view.hover_link(at, cx);
                     }
                     view.take_pulse(cx);
-                    view.take_program(cx);
                     view.take_title(cx);
                     view.look_start(cx);
                     view.look_rested(cx);
+                    view.look_asked(cx);
                     // One in a tab behind another is drawn anew when it is shown again. A notify
                     // would draw the window, which reads every pane, for output nobody sees.
                     if view.on_screen.get() {
@@ -1398,7 +1411,7 @@ impl TerminalView {
     /// Whether the user writes to Claude Code here, so that Enter sends it: at its composer, in Bash
     /// mode and in a draft too tall for the screen as well.
     fn writes_to_claude(&self) -> bool {
-        prompt_row(&self.terminal.screen_rows()).is_some()
+        writes_to_claude(&self.terminal)
     }
 
     /// What was typed into the pane since the last call.
@@ -1435,7 +1448,7 @@ impl TerminalView {
     #[cfg(test)]
     pub(crate) fn hear(&mut self, report: &str, title: &str, cx: &mut Context<Self>) {
         self.feed_output(format!("\x1b]7501;{report}\x1b\\\x1b]0;{title}\x07").as_bytes());
-        self.take_program(cx);
+        self.take_pulse(cx);
         self.take_title(cx);
     }
 
@@ -1471,29 +1484,63 @@ impl TerminalView {
         Some(SystemTime::UNIX_EPOCH + Duration::from_millis(began))
     }
 
-    /// The Pulse lines the shell printed since the last batch, each a status in turn. With Pulse
-    /// off they are dropped.
+    /// What the shell printed since the last batch about a status, each in turn. With Pulse off it
+    /// is dropped. The Pulse lines come before a program's own status (OSC 7501,
+    /// `trunkr_pulse::program`), so that an agent that reports itself wins. Claude Code does both, and
+    /// what it says of itself tells of its questions first.
     fn take_pulse(&mut self, cx: &mut Context<Self>) {
-        let lines = self.terminal.take_pulse_lines();
-        if lines.is_empty() || !crate::pulse::enabled(cx) {
+        let (lines, own) = (self.terminal.take_pulse_lines(), self.terminal.take_program_status());
+        if !crate::pulse::enabled(cx) {
             return;
         }
+        let asked = own.as_ref().and_then(|own| self.asking.says(own, self.pulse.as_ref()));
+        if let Some(info) = asked {
+            self.set_status(info, cx);
+        }
         for info in lines.iter().map(String::as_str).filter_map(parse_pulse_osc) {
+            self.agent_says(info, cx);
+        }
+        if let Some(info) = own.and_then(|own| program_status(own, self.pulse.as_ref())) {
+            self.program_says(info, cx);
+            self.watch_program(cx);
+        }
+    }
+
+    /// Takes the status `info` an agent reports: a question of Claude Code's once it stands, and
+    /// nothing else until it is answered (`trunkr_pulse::asking`).
+    fn agent_says(&mut self, info: PulseInfo, cx: &mut Context<Self>) {
+        let (now, terminal) = (cx.background_executor().now(), self.terminal.clone());
+        let field = move || writes_to_claude(&terminal);
+        if let Some(info) = self.asking.hears(info, self.pulse.as_ref(), now, field) {
             self.set_status(info, cx);
         }
     }
 
-    /// A program's own status (OSC 7501, `trunkr_pulse::program`): after
-    /// the Pulse lines of the same output, so an agent that reports itself wins.
-    fn take_program(&mut self, cx: &mut Context<Self>) {
-        let Some(info) = self.terminal.take_program_status() else { return };
-        if !crate::pulse::enabled(cx) {
+    /// After output, while a question of Claude Code's may be on the screen: whether it is, or is gone.
+    fn look_asked(&mut self, cx: &mut Context<Self>) {
+        if !self.asking.looks(self.pulse.as_ref()) || self.ask_look.asked() {
             return;
         }
-        if let Some(info) = program_status(info, self.pulse.as_ref()) {
-            self.program_says(info, cx);
-            self.watch_program(cx);
-        }
+        self.ask_look.running = true;
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(ASK_LOOK).await;
+                let again = view.update(cx, |view, cx| {
+                    let (now, field) = (cx.background_executor().now(), view.writes_to_claude());
+                    let info = view.asking.look(field, view.pulse.as_ref(), now);
+                    if let Some(info) = info {
+                        view.set_status(info, cx);
+                    }
+                    let more = view.ask_look.ended() && view.asking.looks(view.pulse.as_ref());
+                    view.ask_look.running = more || view.asking.holds();
+                    view.ask_look.running
+                });
+                if !again.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Takes what a program says of itself as the status. Claude Code says "idle" like this too,
@@ -1655,6 +1702,9 @@ impl TerminalView {
         if words || topic.is_some() && topic != self.claude_topic() {
             cx.emit(PaneEvent::Topic);
         }
+        if let Some(info) = self.asking.titled(title.as_deref(), self.pulse.as_ref()) {
+            self.set_status(info, cx);
+        }
         let spins = title.as_deref().is_some_and(spinner_title);
         // Codex, typed into the pane later, is none of them.
         let by_line = self.by_line.filter(|_| !spins && !self.codex);
@@ -1715,6 +1765,7 @@ impl TerminalView {
     /// What it finished stays to be seen, as a program's does.
     pub fn agent_ended(&mut self, cx: &mut Context<Self>) {
         self.by_line = None;
+        self.asking.forget();
         (self.codex, self.ran_on) = (false, false);
         match self.pulse.as_mut() {
             Some(info) if info.status == Status::Done => {
@@ -1732,13 +1783,13 @@ impl TerminalView {
     /// Whether this pane could take its agent's start report: none of its agents has said anything,
     /// the last one's session ended, or another agent than Claude spoke last.
     pub fn wants_start_report(&self) -> bool {
-        open_for_start(self.pulse.as_ref())
+        open_for_start(self.pulse.as_ref()) && !self.asking.holds()
     }
 
     /// The start report the hook left for this pane (written at `at`, ms since the epoch, with
     /// `state` as the hook wrote it), taken as the status when it is news (`takeAgentStart`).
     pub fn take_start_report(&mut self, at: u64, state: &str, cx: &mut Context<Self>) {
-        if !crate::pulse::enabled(cx) {
+        if !crate::pulse::enabled(cx) || self.asking.holds() {
             return;
         }
         let Some(info) = start_info(state) else { return };
@@ -1868,8 +1919,8 @@ impl TerminalView {
             // is read from their plain bytes. An Enter with a modifier is none that sends a prompt.
             let plain = (keyboard != 0).then(|| input::encode(&key, app_cursor)).flatten();
             let bytes = plain.filter(|plain| plain != b"\r").unwrap_or_else(|| sent.clone());
-            // The screen says whether it answers a dialog, not Pulse: its word of a permission
-            // prompt comes seconds late and stays until the allowed tool ends (#778).
+            // The screen says whether it answers a dialog, not Pulse: its word of one comes a moment
+            // later (#778).
             let prompted = bytes == b"\r" && self.writes_to_claude();
             self.note_typed(&bytes);
             self.terminal.input(&sent);
@@ -1879,8 +1930,11 @@ impl TerminalView {
                 cx.emit(PaneEvent::Prompted);
             }
             cx.stop_propagation();
-            // Esc ends a turn without any hook to report it (#1355).
-            if let Some(after) = status_after_key(&bytes, self.pulse.as_ref()) {
+            // Esc ends a turn without any hook to report it (#1355). Of a question Claude Code may
+            // say itself whether it did.
+            let after = status_after_key(&bytes, self.pulse.as_ref());
+            if let Some(after) = after.filter(|_| !self.asking.tells_the_end()) {
+                self.asking.forget();
                 self.set_status(after, cx);
             }
         }
@@ -4123,15 +4177,29 @@ mod window_tests {
     }
 
     /// #857: WHEN Claude in a kept terminal waits for a permission and Trunkr is restarted THEN
-    /// its pane shows that it needs input.
+    /// its pane shows that it needs input: at once where Claude Code says it too, else a moment
+    /// later, and never Ready before.
     #[gpui::test]
     fn a_kept_claude_that_asks_shows_it_after_a_restart(cx: &mut TestAppContext) {
         let working = ours(r#"{"k":"shell","label":"Running","detail":"cargo test"}"#);
         let asks = ours(r#"{"k":"input","label":"Needs input","needsApproval":true}"#);
         let output = format!("\x1b]777;{working}\x07> cargo test\r\n\x1b]777;{asks}\x07Allow?\r\n");
+        let asked = |shown: PulseInfo| (shown.status, shown.needs_approval);
+        let waits = (trunkr_pulse::Status::Waiting, true);
+        let (pane, cx) = restarted(&output, cx);
+        assert!(after_start_report(&pane, cx).is_none_or(|shown| asked(shown) == waits));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(after_start_report(&pane, cx).map(asked), Some(waits));
+    }
+
+    #[gpui::test]
+    fn a_kept_claude_that_says_it_is_blocked_shows_it_at_once(cx: &mut TestAppContext) {
+        let asks = ours(r#"{"k":"input","label":"Needs input","needsApproval":true}"#);
+        let output = format!("\x1b]777;{asks}\x07\x1b]7501;state=blocked\x1b\\Allow?\r\n");
         let (pane, cx) = restarted(&output, cx);
         let shown = after_start_report(&pane, cx).expect("no status");
-        assert_eq!((shown.status, shown.needs_approval), (trunkr_pulse::Status::Waiting, true));
+        assert_eq!((shown.agent, shown.status), (Agent::Claude, trunkr_pulse::Status::Waiting));
     }
 
     /// #857: WHEN Claude in a kept terminal is working and Trunkr is restarted THEN its pane

@@ -1538,6 +1538,41 @@ pub(super) mod tests {
         assert_eq!(agent(cx), Some(Agent::Program), "the session that ended is back");
     }
 
+    /// WHEN Claude Code asks for leave THEN the user hears of it half a second later, and once though
+    /// it says so twice; and an answer, a No too, ends that at once.
+    #[gpui::test]
+    fn a_permission_prompt_is_told_soon_once_and_until_it_is_answered(cx: &mut TestAppContext) {
+        let (view, wakes, cx) = crate::workspace::parts::tests::two_tabs(cx);
+        let says = |output: &str, cx: &mut VisualTestContext| {
+            crate::workspace::parts::tests::print(&view, &wakes, 2, output, cx)
+        };
+        let line = |state: &str| format!("\x1b]777;trunkr;{state}\x07");
+        let own = |state: &str| format!("\x1b]7501;state={state}:app=claude-code\x07");
+        let asks = line(r#"{"k":"input","label":"Needs input","needsApproval":true}"#);
+        let works = line(r#"{"k":"shell","label":"Shell"}"#);
+        let shows = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| (view.read(cx).pane_state(2, cx), view.read(cx).bell_rings))
+        };
+        let pass = |ms: u64, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.run_until_parked();
+        };
+        let (working, needs) = (Some(AgentState::Working), Some(AgentState::NeedsYou));
+        for (round, answer) in ["working", "idle"].into_iter().enumerate() {
+            says(&(own("working") + &works), cx);
+            says(&(asks.clone() + &own("blocked:kind=permission")), cx);
+            assert_eq!(shows(cx), (working, round), "another hook may answer it");
+            pass(600, cx);
+            assert_eq!(shows(cx), (needs, round + 1));
+            pass(6_000, cx);
+            says(&asks, cx);
+            pass(600, cx);
+            assert_eq!(shows(cx), (needs, round + 1), "told twice");
+            says(&own(answer), cx);
+            assert_eq!(shows(cx).0, working.filter(|_| answer == "working"));
+        }
+    }
+
     /// #510: a pane whose output flips done and working as fast as it likes raises one
     /// notification, not one per flip.
     #[gpui::test]

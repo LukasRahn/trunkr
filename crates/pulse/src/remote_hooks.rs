@@ -17,21 +17,18 @@ use serde_json::{Map, Value, json};
 use trunkr_core::names;
 
 /// Claude Code's event, its matcher where it has kinds, and the line it prints. A call of
-/// `AskUserQuestion` waits for the user, so the pattern of the other tools leaves it out: Claude
+/// `AskUserQuestion` waits for the user, so the patterns of the other tools leave it out: Claude
 /// Code runs every hook that matches, in no order. A session that starts again after a compaction
 /// goes on with its turn: it is not ready. The notifications are the ones somebody has to
-/// answer ([`crate::hook`] has the same list).
-const EVENTS: [(&str, Option<&str>, &str); 10] = [
+/// answer ([`crate::hook`] has the same list); the one of a permission prompt comes 6 s after it.
+const EVENTS: [(&str, Option<&str>, &str); 11] = [
     ("SessionStart", Some("^(?!compact$)"), r#"{"k":"ready","label":"Ready"}"#),
     ("UserPromptSubmit", None, WORKING),
     ("PreToolUse", Some("^(?!AskUserQuestion$)"), WORKING),
     ("PreToolUse", Some("AskUserQuestion"), INPUT),
+    ("PermissionRequest", Some("^(?!AskUserQuestion$)"), APPROVE),
     ("PostToolUse", Some("*"), WORKING),
-    (
-        "Notification",
-        Some("permission_prompt"),
-        r#"{"k":"input","label":"Needs input","needsApproval":true}"#,
-    ),
+    ("Notification", Some("permission_prompt"), APPROVE),
     ("Notification", Some("elicitation_dialog|elicitation_url_dialog|agent_needs_input"), INPUT),
     ("Stop", None, r#"{"k":"done","label":"Done"}"#),
     ("StopFailure", None, r#"{"k":"done","label":"Done","failed":true}"#),
@@ -39,6 +36,7 @@ const EVENTS: [(&str, Option<&str>, &str); 10] = [
 ];
 const WORKING: &str = r#"{"k":"thinking","label":"Working"}"#;
 const INPUT: &str = r#"{"k":"input","label":"Needs input"}"#;
+const APPROVE: &str = r#"{"k":"input","label":"Needs input","needsApproval":true}"#;
 
 /// The command of the hook of `event`, which reports `line`.
 fn command(event: &str, line: &str) -> String {
@@ -165,6 +163,7 @@ mod tests {
         assert_eq!(shows("PreToolUse", ask), waits);
         let approve = (Some(AgentState::NeedsYou), true, false);
         assert_eq!(shows("Notification", Some("permission_prompt")), approve);
+        assert_eq!(shows("PermissionRequest", Some("^(?!AskUserQuestion$)")), approve);
         assert_eq!(shows("Stop", None), (Some(AgentState::Done), false, false));
         assert!(shows("StopFailure", None).2);
         assert_eq!(state("SessionStart", Some("^(?!compact$)")).key, Some(crate::Key::Ready));
