@@ -2,7 +2,7 @@
 // and `followOlderAppsMode` in build/installer.nsh), with electron-builder's own uninstall functions
 // around it. Compiled into a setup that only runs those, against an uninstall entry of its own under
 // HKCU and stand-ins for the older app and its uninstaller, which writes down how it was called. No
-// real installer or uninstaller runs.
+// real installer or uninstaller runs. And the look whether the app is open (build/app-running.nsh).
 //
 //   npm ci --prefix ci/installer && node --test ci/installer/takeover.test.mjs
 //
@@ -12,7 +12,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -138,6 +138,34 @@ Section
 SectionEnd
 `
 
+/// The installer's and the uninstaller's look whether the app is open, in `$INSTDIR`: 0 says it is.
+const RUNNING = (dir) => `
+Unicode true
+Name "running"
+OutFile "${dir}\\running.exe"
+RequestExecutionLevel user
+SilentInstall silent
+InstallDir "${dir}\\new"
+!include "LogicLib.nsh"
+!addincludedir "${templates}"
+!addplugindir /x86-unicode "${plugins}"
+!define OLDER_APP_KEY "${KEY}"
+!include "${join(here, 'build', 'installer.nsh')}"
+!include "allowOnlyOneInstallerInstance.nsh"
+!insertmacro customHeader
+Var CmdPath
+Var PowerShellPath
+Section
+  StrCpy $CmdPath "$SYSDIR\\cmd.exe"
+  StrCpy $PowerShellPath "$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe"
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro FIND_PROCESS "Trunkr.exe" $R0
+  FileOpen $0 "${dir}\\found" w
+  FileWrite $0 "$IsPowerShellAvailable $R0"
+  FileClose $0
+SectionEnd
+`
+
 function compile(dir, name, script) {
   const file = join(dir, `${name}.nsi`)
   writeFileSync(file, '\ufeff' + script)
@@ -202,6 +230,36 @@ test('an older install is removed by its own uninstaller, and no data with it', 
   } finally {
     open?.kill()
     reg('delete', UNINSTALL, '/f')
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the app is found open, also as the only program that runs from its folder', { skip: missing }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'trunkr-running-'))
+  const found = () => {
+    assert.equal(spawnSync(join(dir, 'running.exe'), ['/S'], { timeout: 60_000 }).status, 0)
+    return readFileSync(join(dir, 'found'), 'utf8')
+  }
+  // Sleeps a minute from `folder`.
+  const start = async (folder) => {
+    const program = spawn(join(dir, folder, OLDER_EXE), { stdio: 'ignore' })
+    await once(program, 'spawn')
+    return program
+  }
+  const open = []
+  try {
+    for (const folder of ['old', 'new', 'new beside']) mkdirSync(join(dir, folder))
+    compile(dir, 'open', OPEN(dir))
+    for (const folder of ['new', 'new beside']) copyFileSync(join(dir, 'old', OLDER_EXE), join(dir, folder, OLDER_EXE))
+    compile(dir, 'running', RUNNING(dir))
+    open.push(await start('new beside'))
+    assert.equal(found(), '0 1')
+    open.push(await start('new'))
+    assert.equal(found(), '0 0')
+    open.push(await start('new'))
+    assert.equal(found(), '0 0')
+  } finally {
+    await Promise.all(open.map((program) => (program.kill(), once(program, 'exit'))))
     rmSync(dir, { recursive: true, force: true })
   }
 })

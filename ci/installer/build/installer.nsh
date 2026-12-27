@@ -1,4 +1,5 @@
-; Custom NSIS include (electron-builder.yml `nsis.include`). electron-builder inserts customInit
+; Custom NSIS include (electron-builder.yml `nsis.include`). electron-builder inserts customHeader
+; once its own macros are there, customInit
 ; into the installer's .onInit (after initMultiUser), customInstall at the end of the install
 ; section (after files, registry and shortcuts, right before the app is started),
 ; customPageAfterChangeDir before the page that installs, the customUnInstallCheck* hooks into
@@ -30,6 +31,13 @@
 ; installer holds foreground rights. That is harmless - then the focus was on the Trunkr window
 ; that just closed.
 !define UPDATE_BANNER_TEXT "Updating Trunkr..."
+
+; By a file of its own: a macro cannot define another one. makensis reads this macro on while the file
+; takes one away, which only works as this one was there first: with electron-builder it is.
+!define APP_RUNNING_NSH "${__FILEDIR__}\app-running.nsh"
+!macro customHeader
+  !include "${APP_RUNNING_NSH}"
+!macroend
 
 !macro customInit
   !insertmacro followOlderAppsMode
@@ -244,8 +252,7 @@
 ; Deleted only when the user asked:
 ;  - never at an update: every update runs the OLD uninstaller with `--updated /S /KEEP_APP_DATA`
 ;    (installUtil.nsh, uninstallOldVersion), and an interactive install over an older one does too;
-;  - never at a silent uninstall (/S, as the updates and the CI's install and update checks run
-;    it): the question's /SD answer is No;
+;  - never at a silent uninstall (/S, as the updates run it): the question's /SD answer is No;
 ;  - otherwise a Yes/No question, No by default; or `--delete-user-data` on the command line, the
 ;    explicit yes a scripted (silent) uninstall can give. `--updated` wins over it.
 ; Per-machine install: the elevated uninstaller deletes the data of the account it runs as.
@@ -281,6 +288,15 @@
   ${ElseIfNot} ${isUpdated}
     DetailPrint "Ending the terminals that still run"
     ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --end-kept-terminals'
+    ClearErrors
+  ${EndIf}
+  ; The setups an install and the updater keep are nobody's data.
+  ${IfNot} ${isUpdated}
+    SetShellVarContext current
+    RMDir /r "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
+    ${If} $installMode == "all"
+      SetShellVarContext all
+    ${EndIf}
     ClearErrors
   ${EndIf}
 !macroend
