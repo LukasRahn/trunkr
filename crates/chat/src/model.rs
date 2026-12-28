@@ -54,7 +54,7 @@ pub struct FileChange {
     pub lines: Vec<DiffLine>,
     pub added: usize,
     pub removed: usize,
-    /// Past [`MAX_DIFF`] rows: `lines` is its beginning.
+    /// Not all of it is in `lines`: past [`MAX_DIFF`] rows, or a row too long.
     pub cut: bool,
 }
 

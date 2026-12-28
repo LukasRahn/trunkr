@@ -4,7 +4,9 @@
 use serde_json::Value;
 use trunkr_core::diff_lines::{DiffKind, DiffLine, added_lines, diff_lines};
 
-use crate::model::{FileChange, MAX_DIFF, Todo, TodoState, Tool, ToolKind, cut, line, prefix};
+use crate::model::{
+    FileChange, MAX_DIFF, MAX_TEXT, Todo, TodoState, Tool, ToolKind, cut, line, prefix,
+};
 
 pub fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty())
@@ -126,9 +128,15 @@ pub fn input_changes(input: &Value) -> Option<FileChange> {
 
 /// The lines that turn `old` into `new`.
 pub fn between(old: &str, new: &str) -> Vec<DiffLine> {
-    // Past this a comparison could take long; the new text alone still shows what is written.
-    if old.len() + new.len() > 1024 * 1024 {
-        return added_lines(new);
+    // Past this a comparison could take long: then all of the old goes and all of the new comes.
+    if old.lines().count() + new.lines().count() > 2 * MAX_DIFF {
+        let gone = added_lines(old).into_iter().map(|l| DiffLine {
+            kind: DiffKind::Del,
+            text: format!("-{}", l.text.get(1..).unwrap_or_default()),
+            old_line: l.new_line,
+            new_line: None,
+        });
+        return gone.chain(added_lines(new)).collect();
     }
     let patch = diffy::create_patch(old, new).to_string();
     let mut lines = diff_lines(&patch);
@@ -140,10 +148,11 @@ pub fn between(old: &str, new: &str) -> Vec<DiffLine> {
 pub fn change(path: &str, mut lines: Vec<DiffLine>) -> FileChange {
     let count = |kind| lines.iter().filter(|l| l.kind == kind).count();
     let (added, removed) = (count(DiffKind::Add), count(DiffKind::Del));
-    let was_cut = lines.len() > MAX_DIFF;
+    let mut was_cut = lines.len() > MAX_DIFF;
     lines.truncate(MAX_DIFF);
     for l in &mut lines {
         if l.text.len() > 4096 {
+            was_cut = true;
             l.text = format!("{}…", prefix(&l.text, 4096));
         }
     }
@@ -154,7 +163,9 @@ pub fn change(path: &str, mut lines: Vec<DiffLine>) -> FileChange {
 pub fn unified(path: &str, diff: &str) -> FileChange {
     let mut lines = diff_lines(cut(diff).as_str());
     lines.retain(|l| l.kind != DiffKind::Meta);
-    change(path, lines)
+    let mut change = change(path, lines);
+    change.cut |= diff.len() > MAX_TEXT;
+    change
 }
 
 /// The change a finished edit reports (`tool_use_result`): with the numbers of its lines.

@@ -372,18 +372,13 @@ impl ChatView {
 
     // ---- drawing -------------------------------------------------------------------------------
 
-    pub(super) fn render_dock(
-        &mut self,
-        t: &ChromeTheme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_dock(&mut self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let ask = self.render_ask(cx);
         let state = self.render_state(t, cx);
         let queue = self.render_queue(t, cx);
         let chips = self.render_chips(t, cx);
         let popup = self.render_popup(t, cx);
-        let field = self.render_field(t, window, cx);
+        let field = self.render_field(t, cx);
         let above = div()
             .id("chat-above")
             .min_h(px(0.0))
@@ -545,8 +540,11 @@ impl ChatView {
         if let Some(limit) = &chat.limit {
             let left = limit.until.and_then(|at| at.checked_sub(epoch_now_ms()));
             let about = left.map(|ms| format!("Goes on in {}", time_words(ms)));
+            let waits = !self.talk.queue().is_empty();
             return Some(
-                line("The plan's limit is reached".into(), about, warning).into_any_element(),
+                line("The plan's limit is reached".into(), about, warning)
+                    .children(waits.then(|| self.go_on_button("Try now", cx)))
+                    .into_any_element(),
             );
         }
         let held = self.talk.held()?;
@@ -556,15 +554,20 @@ impl ChatView {
         };
         Some(
             line(words.into(), None, t.text_dim)
-                .child(Button::new("chat-go-on", "Send it").size(Size::Compact).on_press(
-                    cx.listener(|this, _, _, cx| {
-                        cx.emit(ChatEvent::Typed);
-                        this.talk.go_on(epoch_now_ms());
-                        this.changed(cx);
-                    }),
-                ))
+                .child(self.go_on_button("Send it", cx))
                 .into_any_element(),
         )
+    }
+
+    /// Lets go what waits.
+    fn go_on_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
+        Button::new("chat-go-on", label).size(Size::Compact).on_press(cx.listener(
+            |this, _, _, cx| {
+                cx.emit(ChatEvent::Typed);
+                this.talk.go_on(epoch_now_ms());
+                this.changed(cx);
+            },
+        ))
     }
 
     fn render_queue(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -704,16 +707,11 @@ impl ChatView {
         )
     }
 
-    fn render_field(
-        &mut self,
-        t: &ChromeTheme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_field(&mut self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         self.composer.update(cx, |area, _| area.set_foot(FOOT, 1));
         let working = self.chat().working();
         let empty = self.shots.is_empty() && self.composer.read(cx).text(cx).trim().is_empty();
-        let narrow = window.bounds().size.width < px(560.0);
+        let narrow = self.list.viewport_bounds().size.width < px(420.0);
         let small = |icon, colour| icons::icon(icon, 13.0).text_color(hsla(colour));
         let foot = div()
             .absolute()

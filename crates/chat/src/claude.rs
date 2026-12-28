@@ -206,8 +206,13 @@ impl Claude {
         let at = self.at();
         self.chat.thread.end(at, outcome);
         self.stopping = false;
-        self.open.clear();
-        self.chat.asks.clear();
+        // A subagent that goes on beside the conversation still waits for its answer.
+        let Chat { asks, tasks, .. } = &mut self.chat;
+        asks.retain(|a| {
+            let task = a.task.as_deref().and_then(|id| tasks.iter().find(|t| t.id == id));
+            task.is_some_and(|t| t.background && t.status.runs())
+        });
+        self.open.retain(|o| asks.iter().any(|a| a.number == o.number));
         self.chat.live = Live::Thinking;
         if !matches!(self.chat.phase, Phase::Ended(_)) {
             self.chat.phase = Phase::Ready;
@@ -789,7 +794,7 @@ impl Claude {
                 None => return self.refuse(&id, "The questions could not be read"),
             },
             "ExitPlanMode" => {
-                let text = cut(tool::text(&input, "plan").unwrap_or("The plan is empty."));
+                let text = tool::text(&input, "plan").unwrap_or("The plan is empty.").to_owned();
                 AskKind::Plan { text, choices: plan_choices(r) }
             }
             _ => permission_kind(&name, &input, r, &suggestions),
@@ -1032,7 +1037,12 @@ fn permission_kind(name: &str, input: &Value, r: &Value, suggestions: &[Value]) 
         }
         _ => None,
     };
-    let what = what.unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default());
+    // An edit whose change cannot be drawn shows as it came.
+    let what = what.filter(|_| call.kind != ToolKind::Edit || !call.changes.is_empty());
+    let what = match what {
+        Some(what) => format!("{what}{}", more_input(call.kind, input)),
+        None => serde_json::to_string_pretty(input).unwrap_or_default(),
+    };
     let mut choices = vec![choice("once", "Allow", None, true)];
     if r.get("suppress_always_allow_rule").and_then(Value::as_bool) != Some(true) {
         let rules = rules_of(suggestions);
@@ -1054,6 +1064,38 @@ fn permission_kind(name: &str, input: &Value, r: &Value, suggestions: &[Value]) 
         changes: call.changes,
         choices,
         words: true,
+    }
+}
+
+/// What else a call says beside what its question shows already, a line each: a command outside the
+/// sandbox, an edit at every place.
+fn more_input(kind: ToolKind, input: &Value) -> String {
+    let shown: &[&str] = match kind {
+        ToolKind::Shell => &["command", "description"],
+        ToolKind::Edit => &[
+            "file_path",
+            "notebook_path",
+            "content",
+            "old_string",
+            "new_string",
+            "new_source",
+            "edits",
+        ],
+        _ => &["file_path", "notebook_path", "path", "url", "query"],
+    };
+    let mut out = String::new();
+    for (key, value) in input.as_object().into_iter().flatten() {
+        let nothing = value.is_null() || *value == json!(false) || *value == json!("");
+        if !shown.contains(&key.as_str()) && !nothing {
+            out.push_str(&format!("\n{key}: {value}"));
+        }
+    }
+    // Several edits of one file: which of them are for every place.
+    let all = |e: &&Value| e.get("replace_all") == Some(&json!(true));
+    let edits = input.get("edits").and_then(Value::as_array).into_iter().flatten();
+    match edits.filter(all).count() {
+        0 => out,
+        n => format!("{out}\nreplace_all: {n} of the edits"),
     }
 }
 

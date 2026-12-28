@@ -3446,6 +3446,7 @@ mod tests {
             held: None,
             keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned(), account: None }),
             start: crate::pane_start::PaneStart::now(),
+            after: None,
         };
         let theme = trunkr_core::palette::ThemeId::default();
         let palette = trunkr_core::theme_file::Palette::builtin(theme);
@@ -3567,6 +3568,7 @@ mod tests {
             held: None,
             keep: None,
             start: crate::pane_start::PaneStart::now(),
+            after: None,
         };
         let theme =
             trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());

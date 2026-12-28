@@ -18,6 +18,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
@@ -83,6 +85,15 @@ pub(crate) struct Started {
     pub running: Running,
 }
 
+/// One start of a chat, which counts until the next one.
+pub(crate) struct Turn(Arc<AtomicU64>, u64);
+
+impl Turn {
+    pub(crate) fn is_mine(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == self.1
+    }
+}
+
 /// A chosen stretch of text, from where the drag began to where it is.
 struct Pick {
     from: (At, usize),
@@ -97,6 +108,10 @@ pub(crate) struct ChatView {
     kind: Agent,
     talk: Talk,
     running: Option<Running>,
+    /// Its last program, which may not have ended yet.
+    leaves: Option<trunkr_process::Gone>,
+    /// How often it was started: only the last one counts.
+    starts: Arc<AtomicU64>,
     /// What it is told first.
     first: Option<String>,
     /// The folder it works in.
@@ -179,6 +194,8 @@ impl ChatView {
             kind: Agent::from_name(agent.id).unwrap_or(Agent::Program),
             talk: Talk::new(Box::new(Starting::default())),
             running: None,
+            leaves: None,
+            starts: Arc::default(),
             first,
             files: files::Files::of(folder.clone()),
             folder,
@@ -225,12 +242,26 @@ impl ChatView {
     /// Its program ends, as another start takes its place; what was said, the draft and the queue
     /// stay. Two programs in one conversation would tear it apart.
     pub(crate) fn rest(&mut self, cx: &mut Context<Self>) {
-        (self.running, self.pump, self.last) = (None, None, None);
+        if let Some(running) = self.running.take() {
+            self.leaves = Some(running.gone());
+        }
+        (self.pump, self.last) = (None, None);
         self.talk.pause();
         self.ask = ask::AskState::default();
         self.lay_out();
         self.note_face(cx);
         cx.notify();
+    }
+
+    /// The program that had the conversation last, for the next one to wait for.
+    pub(crate) fn leaves(&mut self) -> Option<trunkr_process::Gone> {
+        self.leaves.take()
+    }
+
+    /// A start begins: any other still on its way is none any more.
+    pub(crate) fn next_start(&self) -> Turn {
+        let n = self.starts.fetch_add(1, Ordering::SeqCst) + 1;
+        Turn(self.starts.clone(), n)
     }
 
     /// The next start in `folder`, which `first` is said to once it is up.
@@ -274,7 +305,7 @@ impl ChatView {
             })
             .collect();
         if let Some(text) = self.first.take() {
-            self.talk.submit(Message { text, images: Vec::new() }, false, epoch_now_ms());
+            self.talk.open_with(Message { text, images: Vec::new() }, epoch_now_ms());
         }
         self.pump = Some(cx.spawn(async move |this, cx| {
             while let Ok(first) = events.recv().await {
@@ -344,7 +375,9 @@ impl ChatView {
     /// A clock shows while something runs.
     fn keep_time(&mut self, cx: &mut Context<Self>) {
         let chat = self.chat();
-        let runs = chat.working() || chat.tasks.iter().any(|t| t.status.runs());
+        let runs = chat.working()
+            || chat.tasks.iter().any(|t| t.status.runs())
+            || chat.limit.as_ref().is_some_and(|l| l.until.is_some());
         if !runs {
             self.tick = None;
         } else if self.tick.is_none() {
@@ -353,6 +386,9 @@ impl ChatView {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                     let beat = |this: &mut Self, cx: &mut Context<Self>| {
                         this.read_output(cx);
+                        if this.talk.tick(epoch_now_ms()) {
+                            this.changed(cx);
+                        }
                         cx.notify();
                     };
                     if this.update(cx, beat).is_err() {
@@ -450,10 +486,9 @@ impl ChatView {
         });
     }
 
-    /// Whether a message would be read at once.
+    /// Whether a text that is not the user's own would be read at once.
     pub(crate) fn is_free(&self) -> bool {
-        let chat = self.chat();
-        chat.phase == Phase::Ready && chat.asks.is_empty() && self.talk.queue().is_empty()
+        self.talk.free()
     }
 
     /// Sends `text` as a message that is not typed here; it waits its turn while the agent works.
@@ -463,7 +498,7 @@ impl ChatView {
             return false;
         }
         let message = Message { text: text.to_owned(), images: Vec::new() };
-        self.talk.submit(message, false, epoch_now_ms());
+        self.talk.wait(message, epoch_now_ms());
         self.changed(cx);
         true
     }
@@ -698,8 +733,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.talk.engine.set_now(epoch_now_ms());
-        self.talk.engine.answer(number, answer);
+        self.talk.answer(number, answer, epoch_now_ms());
         if self.talk.engine.agreed() {
             cx.emit(ChatEvent::Trusted);
         }
@@ -754,6 +788,7 @@ impl ChatView {
             span: self.span(),
             find: find.filter(|f| !f.trim().is_empty()).map(SharedString::from),
             part: Cell::new(0),
+            whole: false,
         };
         let body = self.render_row(&row, &paper, cx);
         let key = row.key();
@@ -869,13 +904,13 @@ impl ChatView {
 }
 
 impl Render for ChatView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         self.texts.borrow_mut().begin();
         let head = self.render_head(&t, cx);
         let find = self.render_find(&t, cx);
         let body = self.render_body(&t, cx);
-        let dock = self.render_dock(&t, window, cx);
+        let dock = self.render_dock(&t, cx);
         div()
             .id("chat")
             .key_context("Chat")

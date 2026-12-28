@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A longer line from the program is dropped.
 pub const MAX_LINE: usize = 16 * 1024 * 1024;
@@ -52,7 +52,29 @@ pub struct Running {
     unread: Arc<AtomicBool>,
 }
 
+/// Tells whoever starts the next program when one is gone.
+#[derive(Clone)]
+pub struct Gone(Arc<AtomicBool>);
+
+impl Gone {
+    /// Waits until the program has ended, `most` at most. Never on the UI's thread.
+    pub fn wait(&self, most: Duration) -> bool {
+        let since = Instant::now();
+        while !self.0.load(Ordering::SeqCst) {
+            if since.elapsed() >= most {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+}
+
 impl Running {
+    pub fn gone(&self) -> Gone {
+        Gone(self.exited.clone())
+    }
+
     /// The program's process, for whoever has to know it again.
     pub fn pid(&self) -> u32 {
         self.pid
@@ -393,8 +415,10 @@ mod tests {
         let cmd = trunkr_core::shell::system32(&root, "cmd.exe");
         let args = vec!["/d".into(), "/c".into(), "ping -n 60 127.0.0.1 >nul".into()];
         let run = spawn(&Launch { program: cmd, args }, &std::env::temp_dir(), &[]).unwrap();
-        let events = run.events.clone();
+        let (events, gone) = (run.events.clone(), run.gone());
+        assert!(!gone.wait(Duration::ZERO), "it runs still");
         drop(run);
+        assert!(gone.wait(Duration::from_secs(10)), "nobody hears that it is gone");
         while let Io::Line(_) = next_of(events.clone()) {}
     }
 

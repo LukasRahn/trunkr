@@ -558,6 +558,9 @@ impl Acp {
         let mut about = self.chat.thread.tool(call_id).cloned();
         let about = about.get_or_insert_with(|| Tool::new("ask", "Tool"));
         read_call(about, call);
+        if about.detail.len() >= MAX_TEXT {
+            return self.write(no(-32602, "Too long to show to the user"));
+        }
         let mut choices: Vec<Choice> = list(p, "options")
             .take(16)
             .filter_map(|o| {
@@ -566,7 +569,8 @@ impl Acp {
                 let always = kind == "allow_always";
                 let about = always.then(|| "Not asked again for the same".to_owned());
                 let label = line(tool::text(o, "name").unwrap_or(id));
-                Some(choice(id, &label, about, kind.starts_with("allow")))
+                // Only what surely is a no may be pressed unread.
+                Some(choice(id, &label, about, !kind.starts_with("reject")))
             })
             .collect();
         if choices.iter().all(|c| c.allows) {

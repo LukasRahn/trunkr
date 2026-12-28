@@ -8,8 +8,7 @@ asked Plan { text: "", choices: [Choice { id: "ask", label: "Start
 -- 1 Some(Done)
 user Read [[cx-exec]]
 text I will run a command.
-Shell Done Write-Output hello => hello
-| [0]
+Shell Done Write-Output hello => hello| [0]
 text Codex went on.
 -- 2 Some(Done)
 user Read [[cx-ask]]
@@ -20,12 +19,7 @@ user Read [[cx-ask]]
 Shell Stopped mkdir made-by-codex =>  [0]
 -- 4 Some(Done)
 user Read [[cx-ask]]
-Shell Done mkdir made-by-codex => 
-|
-|    Verzeichnis: C:\demo\work
-|
-|
-|Mode                  [0]
+Shell Done mkdir made-by-codex => ||    Verzeichnis: C:\demo\work|||Mode                 LastW [0]
 text Codex went on after the answer.
 -- 5 Some(Done)
 user Read [[cx-patch]]

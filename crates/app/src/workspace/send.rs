@@ -677,6 +677,7 @@ pub(super) mod tests {
             held: None,
             keep: None,
             start: crate::pane_start::PaneStart::now(),
+            after: None,
         };
         let palette =
             trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());

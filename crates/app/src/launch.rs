@@ -88,6 +88,8 @@ pub struct Launch {
     pub keep: Option<Keep>,
     /// The size it starts in, once its pane has one.
     pub start: PaneStart,
+    /// The program that had its conversation until now: two at once would tear it apart.
+    pub after: Option<trunkr_process::Gone>,
 }
 
 /// What an account needs on the disk, and the environment of a pane that goes without it.
@@ -100,6 +102,11 @@ impl Launch {
     /// Gives its account what that needs on the disk; where that fails, the shell starts without
     /// the account, as for one that cannot be applied. Never on the UI's thread.
     pub fn make_ready(&mut self) {
+        if let Some(gone) = self.after.take()
+            && !gone.wait(LEAVES)
+        {
+            log::warn!("a pane starts while its last agent has not ended yet");
+        }
         let Some(Ready { prepare, without }) = self.ready.take() else { return };
         if let Err(e) = prepare.run() {
             log::warn!("a pane starts without its account: {e}");
@@ -119,6 +126,9 @@ pub struct Keep {
     /// The account its program is to run on.
     pub account: Option<String>,
 }
+
+/// How long the last agent of a pane may take to end; it is killed long before.
+const LEAVES: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Why a pane whose folder is not there does not start: its commands would run in the home folder.
 pub const NOT_HERE: &str = concat!("The folder is not on ", trunkr_core::here!());
@@ -683,6 +693,7 @@ impl Launcher {
             held,
             keep: self.keep(id, account_id),
             start: PaneStart::default(),
+            after: None,
         }
     }
 
@@ -904,6 +915,7 @@ impl Launcher {
             held,
             keep: self.keep(id, None),
             start: PaneStart::default(),
+            after: None,
         })
     }
 

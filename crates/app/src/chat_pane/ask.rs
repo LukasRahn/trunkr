@@ -29,6 +29,7 @@ use crate::icons;
 /// The most of a card's text that shows at once; the rest scrolls.
 const TEXT_H: f32 = 220.0;
 const PLAN_H: f32 = 380.0;
+const TOO_LONG: &str = "Too long to show here. Say no, or open it as a terminal";
 
 pub(super) struct AskState {
     number: Option<u64>,
@@ -137,8 +138,12 @@ impl ChatView {
         let sight = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
+                // It was not in the last frame: a press now may be meant for what was there.
+                let new = window.with_global_id("ask-sight".into(), |id, window| {
+                    window.with_element_state(id, |was: Option<()>, _| (was.is_none(), ()))
+                });
                 let now = window.is_covered(&hitbox) || !window.is_window_active();
-                if blocked.replace(now) || now {
+                if blocked.replace(now) || now || new {
                     since.set(Instant::now());
                 }
             },
@@ -202,7 +207,25 @@ impl ChatView {
             span: None,
             find: None,
             part: Cell::new(0),
+            whole: true,
         }
+    }
+
+    /// Lies behind all that a yes allows: that counts as read once all of it was in view.
+    fn probe(&self) -> impl IntoElement + use<> {
+        let seen = self.ask.seen.clone();
+        let probe = canvas(
+            move |area, window, _| {
+                let shown = window.content_mask().bounds.intersect(&area);
+                let top = f32::from(shown.top() - area.top());
+                let bottom = top + f32::from(shown.size.height);
+                if seen.borrow_mut().saw(top, bottom, f32::from(area.size.height)) {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        );
+        probe.absolute().top_0().left_0().size_full()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -217,18 +240,6 @@ impl ChatView {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let seen = self.ask.seen.clone();
-        let probe = canvas(
-            move |area, window, _| {
-                let shown = window.content_mask().bounds.intersect(&area);
-                let top = f32::from(shown.top() - area.top());
-                let bottom = top + f32::from(shown.size.height);
-                if seen.borrow_mut().saw(top, bottom, f32::from(area.size.height)) {
-                    window.on_next_frame(|window, _| window.refresh());
-                }
-            },
-            |_, _, _, _| {},
-        );
         let lasting = choices.iter().filter(|c| c.allows).filter_map(|c| {
             match c.about.as_deref() {
                 Some(about) => Some(format!("\u{201c}{}\u{201d}: {about}", c.label)),
@@ -242,7 +253,7 @@ impl ChatView {
         let all = div()
             .relative()
             .w_full()
-            .child(probe.absolute().size_full())
+            .child(self.probe())
             .when(!what.is_empty(), |d| {
                 d.child(div().font_family(mono_font()).child(plain_lines(what)))
             })
@@ -251,8 +262,29 @@ impl ChatView {
             })
             .children(lasting.into_iter().map(|line| {
                 div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(&line))
+            }))
+            .children(changes.iter().enumerate().map(|(i, change)| {
+                div()
+                    .mt(px(tokens::SPACE_SM))
+                    .rounded(px(tokens::RADIUS_SM))
+                    .border_1()
+                    .border_color(hsla(t.border))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(tokens::SPACE_SM))
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .text_size(px(tokens::UI_FONT_XS))
+                            .child(trunkr_ui::cut_text(("ask-file", i), self.short(&change.path)))
+                            .child(entry::counts(change.added, change.removed, t)),
+                    )
+                    .child(paper.diff(change, usize::MAX, cx))
             }));
-        let whole = self.ask.seen.borrow().whole();
+        let yes = match changes.iter().any(|c| c.cut) {
+            true => Err(TOO_LONG),
+            false => self.read(),
+        };
         div()
             .child(
                 div()
@@ -268,7 +300,7 @@ impl ChatView {
             )
             .child(
                 div()
-                    .max_h(px(TEXT_H))
+                    .max_h(px(if changes.is_empty() { TEXT_H } else { PLAN_H }))
                     .flex()
                     .p(px(10.0))
                     .rounded(px(tokens::RADIUS_SM))
@@ -277,31 +309,6 @@ impl ChatView {
                         ScrollArea::new("ask-text", &self.ask.scroll).chrome(*t).fit().child(all),
                     ),
             )
-            .children(changes.iter().map(|change| {
-                div()
-                    .mt(px(tokens::SPACE_SM))
-                    .rounded(px(tokens::RADIUS_SM))
-                    .border_1()
-                    .border_color(hsla(t.border))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(tokens::SPACE_SM))
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .text_size(px(tokens::UI_FONT_XS))
-                            .child(trunkr_ui::cut_text("ask-file", self.short(&change.path)))
-                            .child(entry::counts(change.added, change.removed, t)),
-                    )
-                    .child(
-                        div()
-                            .id("ask-diff")
-                            .max_h(px(TEXT_H))
-                            .overflow_y_scroll()
-                            .child(paper.diff(change, usize::MAX, cx)),
-                    )
-            }))
             .when(words, |d| {
                 d.children(
                     self.ask
@@ -310,8 +317,13 @@ impl ChatView {
                         .map(|field| div().mt(px(tokens::SPACE_SM)).child(field.clone())),
                 )
             })
-            .child(self.render_choices(number, choices, whole, t, cx))
+            .child(self.render_choices(number, choices, yes, t, cx))
             .into_any_element()
+    }
+
+    /// Whether a yes may be pressed by now, or why not.
+    fn read(&self) -> Result<(), &'static str> {
+        self.ask.seen.borrow().whole().then_some(()).ok_or("Read it to the end first")
     }
 
     /// The buttons of a permission: plain boxes, so no key and no focus ever presses one.
@@ -319,7 +331,7 @@ impl ChatView {
         &self,
         number: u64,
         choices: &[Choice],
-        whole: bool,
+        yes: Result<(), &'static str>,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -331,7 +343,7 @@ impl ChatView {
             .mt(px(tokens::SPACE_MD))
             .children(choices.iter().enumerate().map(|(i, choice)| {
                 let main = Some(i) == first;
-                let ready = whole || !choice.allows;
+                let not = yes.err().filter(|_| choice.allows);
                 let (id, allows) = (choice.id.clone(), choice.allows);
                 let (bg, fg) = match main {
                     true => (t.accent, t.accent_contrast),
@@ -350,18 +362,19 @@ impl ChatView {
                     .text_color(hsla(fg))
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.88))
-                    .when(!ready, |d| d.opacity(0.45))
+                    .when(not.is_some(), |d| d.opacity(0.45))
                     .child(trunkr_ui::cut_text(("ask-label", i), choice.label.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if allows && !this.ask.seen.borrow().whole() {
-                            return flash_refused(window, cx, "Read it to the end first");
+                        if let Err(why) = yes.and_then(|_| this.read())
+                            && allows
+                        {
+                            return flash_refused(window, cx, why);
                         }
                         this.choose(number, id.clone(), window, cx);
                     }));
-                match ready {
-                    true => button.into_any_element(),
-                    false => Tip::new(("ask-tip", i), "Read it to the end first", button)
-                        .into_any_element(),
+                match not {
+                    None => button.into_any_element(),
+                    Some(why) => Tip::new(("ask-tip", i), why, button).into_any_element(),
                 }
             }))
             .into_any_element()
@@ -385,7 +398,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let paper = self.card_paper(t, cx);
-        let blocks = text::parse(plan);
+        let blocks = text::parse(&plain_lines(plan));
         div()
             .child(
                 div().mb(px(tokens::SPACE_SM)).font_weight(FontWeight::SEMIBOLD).child("Its plan"),
@@ -399,16 +412,25 @@ impl ChatView {
                     .rounded(px(tokens::RADIUS_SM))
                     .bg(hsla(t.bg))
                     .child(
-                        ScrollArea::new("ask-plan", &self.ask.scroll)
-                            .chrome(*t)
-                            .fit()
-                            .child(paper.blocks(&blocks, cx)),
+                        ScrollArea::new("ask-plan", &self.ask.scroll).chrome(*t).fit().child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .child(self.probe())
+                                .child(paper.blocks(&blocks, cx)),
+                        ),
                     )
             }))
             .children(
                 self.ask.fields.first().map(|f| div().mt(px(tokens::SPACE_SM)).child(f.clone())),
             )
-            .child(self.render_choices(number, choices, true, t, cx))
+            .child(self.render_choices(
+                number,
+                choices,
+                if plan.is_empty() { Ok(()) } else { self.read() },
+                t,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -421,7 +443,7 @@ impl ChatView {
     ) -> AnyElement {
         div()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("It wants you to sign in"))
-            .child(self.render_choices(number, choices, true, t, cx))
+            .child(self.render_choices(number, choices, Ok(()), t, cx))
             .into_any_element()
     }
 

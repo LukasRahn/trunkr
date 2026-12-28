@@ -88,6 +88,8 @@ pub(super) struct Paper<'a> {
     pub find: Option<SharedString>,
     /// The pieces of text so far.
     pub part: Cell<usize>,
+    /// Nothing may lie beside what shows: long lines of code wrap.
+    pub whole: bool,
 }
 
 /// Where a click on a stretch of text leads.
@@ -367,12 +369,11 @@ impl Paper<'_> {
             .child(
                 div()
                     .id(("code", part))
-                    .overflow_x_scroll()
+                    .when(!self.whole, |d| d.overflow_x_scroll().whitespace_nowrap())
                     .px(px(tokens::SPACE_MD))
                     .py(px(10.0))
                     .text_size(px(self.size - 1.0))
                     .line_height(relative(1.5))
-                    .whitespace_nowrap()
                     .child(self.highlighted(text, lang_of(lang), t, cx)),
             )
             .child(
@@ -424,7 +425,11 @@ impl Paper<'_> {
     /// The first `most` lines of a change, each on its colour with its number.
     pub(super) fn diff(&self, change: &FileChange, most: usize, cx: &App) -> Div {
         let t = self.t;
-        let lang = Lang::for_path(&change.path);
+        // A long one is drawn with each frame: colours would cost too much there.
+        let lang = match most.min(change.lines.len()) > 400 {
+            true => lang_of(""),
+            false => Lang::for_path(&change.path),
+        };
         let numbers = change.lines.iter().any(|l| l.old_line.or(l.new_line).is_some());
         let hunks = change.lines.iter().filter(|l| l.kind == DiffKind::Hunk).count();
         let lines = change.lines.iter();
@@ -439,7 +444,7 @@ impl Paper<'_> {
             if l.kind == DiffKind::Hunk {
                 return div().px(px(10.0)).text_color(hsla(t.text_faint)).child("\u{22ef}");
             }
-            let body = l.text.get(1..).unwrap_or("").replace('\t', "    ");
+            let body = trunkr_chat::claude::visible(l.text.get(1..).unwrap_or(""));
             let number = l.new_line.or(l.old_line).map(|n| n.to_string()).unwrap_or_default();
             let gutter = |width: f32, text: String| {
                 div()

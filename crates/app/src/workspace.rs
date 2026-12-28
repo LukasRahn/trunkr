@@ -2114,6 +2114,9 @@ impl Workspace {
             // The agent's own word: neither its limit nor a question of its tools is work.
             let info = pane.view.read(cx).pulse().filter(|_| self.agent_of(id, cx).is_some());
             let kind = self.launcher.shell_kind(&pane.launch, &self.workspace_launch(id, cx));
+            // What waits in a chat goes with it whatever its agent does, or if that is gone.
+            let chat = pane.view.read(cx).chat().is_some();
+            ends.unsent += usize::from(chat && pane.view.read(cx).has_unsent());
             match trunkr_pulse::state::shown_state(info, true) {
                 Some(AgentState::Working) => ends.working += 1,
                 Some(AgentState::NeedsYou) => ends.waiting += 1,
@@ -2124,7 +2127,7 @@ impl Workspace {
                 _ if info.is_some() => {
                     let spoke = info.is_some_and(|info| info.status == trunkr_pulse::Status::Done);
                     ends.open += usize::from(spoke && pane.agent.remembered.is_none());
-                    ends.unsent += usize::from(pane.view.read(cx).has_unsent());
+                    ends.unsent += usize::from(!chat && pane.view.read(cx).has_unsent());
                 }
                 _ => ends.commands += usize::from(self.runs_something(id, since, cx)),
             }
@@ -2251,6 +2254,9 @@ impl Workspace {
         }
         // Two programs in one conversation would tear it apart.
         self.rest_chat(id, cx);
+        if let Ok(launch) = &mut launched {
+            launch.after = self.leaves_chat(id, cx);
+        }
         let kind = self.launcher.shell_kind(&launch, &workspace);
         let (chat, in_terminal) = match chat::chat_start(&launch, kind, &launched) {
             Some(Ok(chat)) => (Some(chat), None),

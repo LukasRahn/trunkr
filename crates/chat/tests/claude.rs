@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use trunkr_chat::claude::Claude;
 use trunkr_chat::engine::{Engine, Message};
-use trunkr_chat::model::Phase;
+use trunkr_chat::model::{AskKind, Phase};
 
 mod outline;
 use outline::{outline, short};
@@ -87,4 +87,35 @@ fn garbage_changes_nothing() {
     assert!(c.chat().thread.entries().is_empty());
     // An unknown question is refused, or the agent would wait for ever.
     assert!(c.take_out().iter().any(|l| l.contains("\"error\"")));
+}
+
+/// What a permission question shows of the call it is about.
+fn asks_for(name: &str, input: serde_json::Value) -> (String, bool, Claude) {
+    let mut c = Claude::new(None, false);
+    let request = serde_json::json!({"subtype": "can_use_tool", "tool_name": name, "input": input});
+    let ask = serde_json::json!({"type": "control_request", "request_id": "1", "request": request});
+    c.receive(&ask.to_string());
+    let AskKind::Permission { what, changes, .. } = &c.chat().asks[0].kind else { panic!() };
+    (what.clone(), changes.iter().any(|f| f.cut), c)
+}
+
+#[test]
+fn a_question_shows_all_that_a_yes_allows() {
+    let input = serde_json::json!({
+        "command": "ls", "description": "Lists", "dangerouslyDisableSandbox": true,
+        "run_in_background": false,
+    });
+    assert_eq!(asks_for("Bash", input).0, "ls\ndangerouslyDisableSandbox: true");
+    let input = serde_json::json!({
+        "file_path": "/a", "old_string": "x", "new_string": "y", "replace_all": true,
+    });
+    let (what, cut, _) = asks_for("Edit", input);
+    assert_eq!((what.as_str(), cut), ("/a\nreplace_all: true", false));
+    // An edit in a form nobody knows shows as it came, not as a bare path.
+    let (what, ..) = asks_for("Edit", serde_json::json!({"path": "/a", "body": "rm"}));
+    assert!(what.contains("rm"), "{what}");
+    // A row too long to show whole counts as cut: no yes to it.
+    let long = "x".repeat(5000);
+    let (_, cut, _) = asks_for("Write", serde_json::json!({"file_path": "/a", "content": long}));
+    assert!(cut);
 }

@@ -22,7 +22,7 @@ use trunkr_pulse::{Agent, context, queue};
 use trunkr_ui::MenuItem;
 
 use super::Workspace;
-use crate::chat_pane::{ChatView, Started};
+use crate::chat_pane::{ChatView, Started, Turn};
 use crate::icons;
 use crate::launch::Launch;
 use crate::pane::ChatAsks;
@@ -59,6 +59,8 @@ enum Up {
     Runs(Started),
     /// The user has not said yet that the agent may work in this folder.
     Untrusted,
+    /// Another start took its place before it began.
+    Late,
     /// The pane's account cannot be used: nothing runs under another one.
     NoAccount(String),
     Not(String),
@@ -71,6 +73,7 @@ struct Go {
     /// Where the agent keeps its conversations under the pane's account.
     side: Option<Side>,
     trusted: bool,
+    turn: Turn,
 }
 
 impl Go {
@@ -115,6 +118,9 @@ impl Go {
             Protocol::Acp => Box::new(Acp::new(&folder, resumed)),
         };
         let launch = trunkr_process::Launch { program, args: start.args };
+        if !self.turn.is_mine() {
+            return Up::Late;
+        }
         match trunkr_process::spawn(&launch, &cwd, &env) {
             Ok(running) => Up::Runs(Started { engine, running }),
             Err(e) => {
@@ -134,8 +140,21 @@ impl Workspace {
     /// The program of pane `pane`'s chat ends: another one is about to have its conversation.
     pub(super) fn rest_chat(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         if let Some(chat) = self.chats.get(&pane) {
-            chat.update(cx, |chat, cx| chat.rest(cx));
+            chat.update(cx, |chat, cx| {
+                chat.rest(cx);
+                // A start still on its way is none any more.
+                chat.next_start();
+            });
         }
+    }
+
+    /// The program that had pane `pane`'s conversation last: the next one starts after it.
+    pub(super) fn leaves_chat(
+        &mut self,
+        pane: PaneId,
+        cx: &mut Context<Self>,
+    ) -> Option<trunkr_process::Gone> {
+        self.chats.get(&pane)?.update(cx, |chat, _| chat.leaves())
     }
 
     /// The app ends, and the chats' programs with it.
@@ -191,7 +210,8 @@ impl Workspace {
         let agent = Agent::from_name(chat.def.id).unwrap_or(Agent::Program);
         let side = self.launcher.side(agent, account.as_deref());
         let trusted = self.trusted.contains(&cwd);
-        let go = Go { launch, chat, side, trusted };
+        let turn = view.read(cx).next_start();
+        let go = Go { launch, chat, side, trusted, turn };
         let up = cx.background_spawn(async move { go.run() });
         let shown = terminal.entity_id();
         cx.spawn(async move |this, cx| {
@@ -223,6 +243,7 @@ impl Workspace {
                 chat.update(cx, |chat, cx| chat.started(started, cx));
                 return cx.notify();
             }
+            Up::Late => return,
             Up::Untrusted => return chat.update(cx, |chat, cx| chat.ask_trust(cx)),
             Up::NoAccount(why) => {
                 pane.account_error = Some(why.clone());
@@ -247,7 +268,7 @@ impl Workspace {
         match asks {
             ChatAsks::Open { path, line } => self.open_from_chat(id, path.clone(), *line, cx),
             ChatAsks::Restart => self.restart_chat(id, window, cx),
-            ChatAsks::AsTerminal => self.show_as(id, false, window, cx),
+            ChatAsks::AsTerminal => self.ask_view(id, false, window, cx),
             ChatAsks::Trusted => {
                 let Some(pane) = self.panes.get(&id) else { return };
                 let cwd = pane.cwd.clone();
@@ -394,7 +415,7 @@ impl Workspace {
     pub(super) fn chat_takes(&self, pane: PaneId, cx: &App) -> Option<bool> {
         let chat = self.chat_in(pane, cx)?;
         let chat = chat.read(cx);
-        chat.runs().then(|| chat.chat().phase == Phase::Ready && chat.chat().asks.is_empty())
+        chat.runs().then(|| chat.is_free())
     }
 }
 

@@ -20,7 +20,7 @@ pub fn outline(chat: &Chat) -> String {
 }
 
 pub fn short(text: &str) -> String {
-    let text = text.replace('\n', "|");
+    let text = text.replace('\r', "").replace('\n', "|");
     text.chars().take(60).collect()
 }
 
