@@ -98,7 +98,8 @@ impl Workspace {
         row.relative().child(column).child(over).into_any_element()
     }
 
-    /// The body while `page` shows: beside the sidebar, over the strip, the panes and the panel.
+    /// The body while `page` shows: beside the sidebar, over the strip, the panes and the panel;
+    /// the introduction over the sidebar too.
     pub(super) fn render_page_body(
         &mut self,
         page: AnyElement,
@@ -107,6 +108,10 @@ impl Workspace {
     ) -> AnyElement {
         let t = *chrome(cx);
         self.side.under_page();
+        // The introduction has the whole body: nothing beside it asks for a click.
+        if self.on_first_steps() {
+            return div().flex_1().min_h(px(0.0)).child(page).into_any_element();
+        }
         let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
         let wide = Self::row_width(window);
         let (left, _) = fit_side_columns(wide, sidebar, None, GUTTER);

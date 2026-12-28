@@ -58,10 +58,35 @@ fn sound_on(cx: &App) -> bool {
     crate::config::setting(cx, cat::SOUND_KEY, true) && crate::sound::on(cx)
 }
 
+/// Her as she sits, on the foot of a box as wide as she needs, while she is wanted: for a picture of
+/// the window.
+pub(super) fn sitting(cx: &App) -> Option<AnyElement> {
+    wanted(cx).then(|| {
+        let (width, height) = (2.0 * cat::HALF, 28.0);
+        let mut her = Cat::new(0.0);
+        let room = Some((0.0, cat::ROOM_MIN));
+        her.step(&Inputs { room, still: true, ..Inputs::default() }, 0.0, &mut Rng::new(1));
+        let marks = her.picture(0.0).marks;
+        let paint = move |at: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            let (x, y) = (f32::from(at.center().x) - her.x(), f32::from(at.bottom()));
+            let mut marks = marks.clone();
+            for point in marks.iter_mut().flat_map(|mark| &mut mark.points) {
+                *point = [point[0] + x, point[1] + y];
+            }
+            self::paint(&marks, window);
+        };
+        canvas(|_, _, _| (), paint).w(px(width)).h(px(height)).into_any_element()
+    })
+}
+
 impl Workspace {
     /// Her view, made when she is first wanted and dropped (her loop with it) when she is not.
-    pub(super) fn render_cat(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !wanted(cx) {
+    pub(super) fn render_cat(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !wanted(cx) || self.cat_on_first_steps(window) {
             self.cat.view = None;
             return None;
         }

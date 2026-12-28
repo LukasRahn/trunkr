@@ -317,3 +317,84 @@ fn a_worktree_a_program_uses_stays_whole() {
     git.remove_worktree(root, &[], &new.path, false).unwrap();
     assert!(!there(&new.path).exists());
 }
+
+/// Windows: git goes into a junction and deletes what it leads to. `npm link` and folders of packages
+/// joined with another checkout's are such, and lie where no status shows them.
+#[cfg(windows)]
+#[test]
+fn a_removal_leaves_what_the_links_in_a_worktree_lead_to() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main = Checkout::new(tmp.path());
+    main.write(".gitignore", "node_modules/\n.venv\n");
+    main.commit("ignore");
+    let (git, root) = (&main.git, main.at.root.as_str());
+    let other = tmp.path().join("mylib");
+    fs::create_dir_all(other.join("src")).unwrap();
+    fs::write(other.join("src/index.js"), "not committed\n").unwrap();
+    let kept = || fs::read_to_string(other.join("src/index.js")).ok();
+    let junction = |at: &Path| {
+        let mut call = std::process::Command::new("cmd");
+        let at = path(at).replace('/', "\\");
+        let made = call.args(["/C", "mklink", "/J"]).arg(at).arg(&other).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+    };
+    let fix = new_worktree(git, root, "fix").path;
+    let fix = there(&fix);
+    fs::create_dir(fix.join("node_modules")).unwrap();
+    fs::write(fix.join("node_modules/own.js"), "a package\n").unwrap();
+    let links = [fix.join("node_modules/mylib"), fix.join(".venv")];
+    links.iter().for_each(|link| junction(link));
+
+    // git refuses this one, and the worktree is as it was, its links too.
+    fs::write(fix.join("new.txt"), "new\n").unwrap();
+    let refused = git.remove_worktree(root, &[], &spelled(fix), false).unwrap_err();
+    assert!(refused.needs_force, "{}", refused.error);
+    for link in &links {
+        assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+        assert!(link.join("src/index.js").is_file());
+    }
+    let beside = |dir: &Path| fs::read_dir(dir).unwrap().count();
+    assert_eq!(beside(fix.parent().unwrap()), 1, "nothing is left beside it");
+
+    let removed = git.remove_worktree(root, &[], &spelled(fix), true).unwrap();
+    assert!(!removed.left && !fix.exists());
+    assert_eq!(kept().as_deref(), Some("not committed\n"));
+    assert!(!fix.parent().unwrap().exists(), "nothing is left beside it");
+}
+
+/// The same where a worktree is taken back that a hook had already joined with another folder.
+#[cfg(windows)]
+#[test]
+fn a_worktree_taken_back_leaves_what_its_links_lead_to() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main = Checkout::new(tmp.path());
+    let (git, root) = (&main.git, main.at.root.as_str());
+    let other = tmp.path().join("mylib");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("index.js"), "not committed\n").unwrap();
+    let watch = Watch::default();
+    let joined = tmp.path().join("joined");
+    let script = format!(
+        "cmd //C mklink //J node_modules '{}' > /dev/null && touch '{}' && sleep 60",
+        other.display(),
+        path(&joined)
+    );
+    hook(Path::new(root), "post-checkout", &script);
+    thread::scope(|s| {
+        let made = s.spawn(|| {
+            let base = git.branches(root).unwrap().all.remove(0);
+            git.add_worktree(root, &NewBranch::From { name: "fix", base: &base }, &watch)
+        });
+        let until = Instant::now() + Duration::from_secs(30);
+        while !joined.exists() {
+            assert!(Instant::now() < until, "the hook made no link");
+            thread::sleep(Duration::from_millis(50));
+        }
+        watch.cancel();
+        assert!(made.join().unwrap().is_err());
+    });
+    assert_eq!(fs::read_to_string(other.join("index.js")).unwrap(), "not committed\n");
+    let beside = PathBuf::from(format!("{root}.worktrees"));
+    let left: Vec<_> = fs::read_dir(&beside).into_iter().flatten().flatten().collect();
+    assert!(left.is_empty(), "the worktree is gone, and nothing is left beside it: {left:?}");
+}

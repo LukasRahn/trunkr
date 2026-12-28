@@ -93,6 +93,11 @@ pub(super) struct SidebarState {
 }
 
 impl SidebarState {
+    /// Where the whole column was drawn last.
+    pub(super) fn drawn_at(&self) -> Bounds<Pixels> {
+        self.at.get()
+    }
+
     /// As the config left it: shown or not, and its width (`ui.sidebarVisible`,
     /// `ui.sidebarWidth`). Saving them comes with the session (#13).
     pub(super) fn load(cx: &App) -> Self {
@@ -296,8 +301,10 @@ impl Workspace {
         let library =
             Flags::this_build().mcp_library.then(|| library_row(self.on_library(), &t, cx));
         let account = div()
+            .relative()
             .flex()
             .items_center()
+            .child(super::titlebar::pill_probe(&self.tour.account))
             .child(account_button(&rail, cx).flex_1().min_w(px(0.0)))
             .child(settings_button(&t, cx));
         let foot = div().flex_none().p(px(LIST_PAD)).children(library).child(account);
@@ -1444,6 +1451,8 @@ fn account_menu_items(cx: &App) -> Vec<MenuItem> {
                 .icon(icons::BOLT),
         );
     }
+    let steps = Box::new(super::first_steps::ShowFirstSteps);
+    help.push(MenuItem::item("First steps", dispatch(steps)).icon(icons::NAV_HELP));
     let bug = MenuItem::item("Report a bug", |_, cx| cx.open_url(COMMUNITY_DISCORD_URL));
     help.push(bug.icon(icons::BUG));
     if state.status == AuthStatus::LoggedOut {
@@ -1549,7 +1558,7 @@ mod account_menu_tests {
         if !trunkr_core::onboarding::CHANGELOG.is_empty() {
             want.push("What's new");
         }
-        want.push("Report a bug");
+        want.extend(["First steps", "Report a bug"]);
         assert_eq!(labels(cx), want);
         let items = cx.update(|cx| account_menu_items(cx));
         let chord = items.iter().find_map(|i| match i {
@@ -1568,7 +1577,7 @@ mod account_menu_tests {
         if !trunkr_core::onboarding::CHANGELOG.is_empty() {
             want.push("What's new");
         }
-        want.extend(["Report a bug", "Sign out\u{2026}"]);
+        want.extend(["First steps", "Report a bug", "Sign out\u{2026}"]);
         assert_eq!(labels(cx), want);
         let items = cx.update(|cx| account_menu_items(cx));
         let head = items.iter().find_map(|i| match i {

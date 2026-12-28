@@ -1,5 +1,5 @@
 //! What a start tells the user on its own: news of an update, and that the account has Premium, each
-//! a message once. A first start tells nothing: Home is what comes up, with one clear next step. The
+//! a message once. A first start tells nothing: the introduction comes up ([`super::first_steps`]). The
 //! one flag is the config's `ui.lastSeenVersion`, which the session autosave keeps as it finds it.
 
 use std::cell::Cell;
@@ -43,7 +43,7 @@ fn ui_flags(cx: &App) -> UiFlags {
 }
 
 /// This start created the config: no file was there.
-fn fresh_install(cx: &App) -> bool {
+pub(super) fn fresh_install(cx: &App) -> bool {
     cx.try_global::<AppConfig>().is_some_and(|c| c.0.fallback == Fallback::Missing)
 }
 
@@ -232,7 +232,7 @@ pub(crate) fn bare_window(
 /// [`bare_window`] on `file`; `autosave` as the app's own start has it, which then also says and
 /// asks what a start does.
 #[cfg(test)]
-fn window_on(
+pub(super) fn window_on(
     file: trunkr_config::store::ConfigFile,
     autosave: bool,
     cx: &mut gpui::TestAppContext,

@@ -22,6 +22,7 @@ mod chord_hud;
 mod context;
 mod conversation;
 mod failover;
+pub(crate) mod first_steps;
 mod git;
 mod handoff;
 mod helpers;
@@ -60,6 +61,7 @@ mod tab_strip;
 mod tearoff;
 mod titlebar;
 mod titles;
+pub(crate) mod tour;
 
 pub(crate) use git::{
     GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, SwitchBranch, WriteCommit,
@@ -575,6 +577,9 @@ pub struct Workspace {
     parts: parts::Parts,
     /// The panes whose program starts on a thread now ([`start`]).
     starts: start::Starts,
+    /// The introduction, while it is up ([`first_steps`]), and the tour after it.
+    first_steps: Option<Entity<first_steps::FirstSteps>>,
+    tour: tour::Tour,
 }
 
 /// When each pane was last active, so a tab comes back with the pane it was left on.
@@ -970,6 +975,8 @@ impl Workspace {
             block_panes: block_pane::BlockPanes::default(),
             parts: parts::Parts::default(),
             starts: start::Starts::default(),
+            first_steps: None,
+            tour: tour::Tour::default(),
         };
         for (id, launch, shell) in shells {
             this.new_pane(id, shell, launch, window, cx);
@@ -1022,6 +1029,7 @@ impl Workspace {
         if this.autosave.saver.is_some() {
             this.note_loaded_state(cx);
             this.start_autosave(cx);
+            this.begin_first_steps(window, cx);
             this.tell_whats_new(cx);
             this.tell_update(cx);
             if let Some((warning, holds)) = crate::config::load_warning(cx) {
@@ -1212,7 +1220,7 @@ impl Workspace {
             return;
         }
         let settings = self.open.settings.as_ref().map(|(panel, _)| panel.focus_handle(cx));
-        match settings.or_else(|| self.page_focus(cx)) {
+        match settings.or_else(|| self.tour_focus()).or_else(|| self.page_focus(cx)) {
             Some(focus) => window.focus(&focus, cx),
             None => self.keys_to_panes(window, cx),
         }
@@ -1225,6 +1233,7 @@ impl Workspace {
         match library {
             Some(library) => Some(library.focus_handle(cx)),
             None if self.on_home() => Some(self.home.read(cx).keys(self.on_first_step(cx), cx)),
+            None if self.on_first_steps() => self.first_steps.as_ref().map(|v| v.focus_handle(cx)),
             None => Some(page.downcast::<crate::wizard::Wizard>().ok()?.focus_handle(cx)),
         }
     }
@@ -3347,6 +3356,10 @@ impl Workspace {
                 crate::account_card::open(trunkr_account::copy::Mode::Register, window, cx)
             })
             .on_action(cx.listener(Self::open_home))
+            .on_action(cx.listener(|ws, _: &first_steps::ShowFirstSteps, window, cx| {
+                ws.show_first_steps(window, cx)
+            }))
+            .on_action(cx.listener(|ws, _: &tour::ShowTour, window, cx| ws.start_tour(window, cx)))
             .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::open_ssh))
             .on_action(cx.listener(Self::open_on_server))
@@ -3490,6 +3503,7 @@ impl Render for Workspace {
                 this.update(cx, |ws, cx| ws.show_home(window, cx));
             });
         }
+        self.follow_first_steps(window, cx);
         let width = self.window_size.0;
         self.sidebar.fit_window(width);
         self.side.fit_window(width);
@@ -3612,7 +3626,7 @@ impl Render for Workspace {
             .child(self.title_bar(cx))
             .child(body)
             // Over the title bar and the panes, under the menus, dialogs and cards.
-            .children(self.render_cat(cx));
+            .children(self.render_cat(window, cx));
         // The overlay beside the content, not in it: no workspace key acts behind a dialog. The
         // messages and the bell lie over Settings, under the menus and the dialogs' dim (#1182).
         let content = self
@@ -3628,6 +3642,7 @@ impl Render for Workspace {
         let bright = if veiled && t.is_light() { t.text } else { t.text_dim };
         let buttons = ChromeTheme { text_dim: bright, ..t };
         self.with_hud(root, cx)
+            .children(self.render_tour(&t, window, cx))
             // A question keeps the default font, whatever the theme sets (#997).
             .children(
                 trunkr_ui::in_plain_font(|| self.render_agent_asks(&t, window, cx))

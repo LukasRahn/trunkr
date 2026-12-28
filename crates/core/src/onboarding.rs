@@ -1,7 +1,7 @@
 //! Onboarding's UI-free half: the release notes a launch has news of, and the keystore notice. A
-//! first start is Home itself, with one clear next step: no card, no tour.
+//! first start has no news: it comes up with the introduction ([`crate::first_steps`]).
 //!
-//! The one flag is the config's `ui.lastSeenVersion`. `ui` does not ride sync, so two devices on
+//! The one flag of it is the config's `ui.lastSeenVersion`. `ui` does not ride sync, so two devices on
 //! different versions never overwrite each other's.
 
 use crate::js::js_space;
@@ -85,6 +85,23 @@ pub struct Release {
 /// The versions go on from the app before this one, whose own notes are not carried over: the list
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
+    Release {
+        version: "0.72.0",
+        notes: &[
+            ReleaseNote {
+                kind: NoteKind::Fix,
+                title: "Removing a worktree keeps the folders it links to",
+                body: Some("On Windows the files in such a folder were deleted with it."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "First steps on a new computer",
+                body: Some(
+                    "A few short pages and a tour of the window. They stay in the account menu.",
+                ),
+            },
+        ],
+    },
     Release {
         version: "0.71.0",
         notes: &[

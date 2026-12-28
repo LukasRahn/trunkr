@@ -48,6 +48,7 @@ use trunkr_core::projects::free_folder;
 use crate::branches::Branch;
 use crate::clone::remove_made;
 use crate::diff::{GIT_DIRS_ARGS, is_linked_git_dir, is_object_id};
+use crate::folder_links::Aside;
 use crate::preflight;
 use crate::refresh::Stamp;
 use crate::run::{
@@ -892,6 +893,8 @@ impl Git {
         match entries.iter().find(|e| same_path(&e.path, path)) {
             Some(entry) if late && entry.locked.as_deref() != Some(IN_THE_MAKING) => return true,
             Some(_) => {
+                // A hook may have linked folders already. One that cannot leave keeps the worktree.
+                let Ok(links) = self.links_aside(path) else { return true };
                 // Twice: a git that was ended leaves the lock it works under.
                 let args = ["worktree", "remove", "--force", "--force", "--", path];
                 if self.run(&Call::new(&args, root, &WRITE)) == Err(Failed::Lost) {
@@ -899,6 +902,9 @@ impl Git {
                 }
                 if self.is_here() {
                     remove_made(Path::new(path));
+                }
+                if let Some(links) = links {
+                    links.remove();
                 }
             }
             None if self.is_here() => {
@@ -913,6 +919,12 @@ impl Git {
         }
         let args: Vec<&str> = undo.iter().map(String::as_str).collect();
         self.run(&Call::new(&args, root, &WRITE)) != Err(Failed::Lost)
+    }
+
+    /// The links to other folders out of the worktree at `path`, which git is about to remove: it would
+    /// delete what they lead to ([`Aside`]).
+    fn links_aside(&self, path: &str) -> io::Result<Option<Aside>> {
+        if self.is_here() { Aside::of(Path::new(path)) } else { Ok(None) }
     }
 
     /// Takes back what a lost connection kept in `root`'s repository, now that there may be one again.
@@ -1035,6 +1047,9 @@ impl Git {
         if here && !is_missing(&plan.path) && !gets_free(Path::new(&plan.path)) {
             return Err(RemoveFailed { in_use: true, ..refused(IN_USE.into()) });
         }
+        let links = self.links_aside(&plan.path).map_err(|e| {
+            refused(format!("The links in this worktree could not be kept safe: {e}"))
+        })?;
         let args: Vec<&str> = plan.remove_args.iter().map(String::as_str).collect();
         // A large folder takes git a while, and half a removal is no use to anyone.
         let out = self.run(&Call::new(&args, &main, &HOOKS)).map_err(|f| refused(not_run(f)))?;
@@ -1051,6 +1066,9 @@ impl Git {
                 remove_made(Path::new(&plan.path));
             }
             left = self.is_there(&plan.path, None).unwrap_or(true);
+        }
+        if let Some(links) = links {
+            links.remove();
         }
         if here {
             clear_folder_of(Path::new(&main), Path::new(&plan.path));
