@@ -61,7 +61,7 @@ mod tests {
             let m = size.metrics();
             (m.header_h, m.font, m.status_dot, m.pad)
         };
-        // No text below 12 px, the compact header's 16 px buttons still in it.
+        // No text below 12 px, the compact header's 20 px buttons still in it.
         assert_eq!(of(FrameSize::Compact), (24.0, 12.0, 8.0, 4.0));
         assert_eq!(of(FrameSize::Normal), (32.0, 13.0, 9.0, 8.0));
         assert_eq!(of(FrameSize::Large), (36.0, 14.0, 10.0, 11.0));

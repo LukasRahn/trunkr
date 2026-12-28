@@ -40,6 +40,14 @@ pub(super) fn shell_name(kind: ShellKind, own: impl FnOnce() -> PathBuf) -> Shar
     }
 }
 
+/// `label` and the number at its end that tells it from others of that name, " (2)", or "".
+pub(super) fn split_number(label: &str) -> (&str, &str) {
+    let digits = |(_, n): (&str, &str)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let open =
+        label.strip_suffix(')').and_then(|rest| rest.rsplit_once(" (").filter(|&at| digits(at)));
+    label.split_at(open.map_or(label.len(), |(own, _)| own.len()))
+}
+
 fn same(a: &str, b: &str) -> bool {
     a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase))
 }
@@ -484,6 +492,22 @@ mod tests {
     use trunkr_pulse::{Agent, PulseInfo, Status};
 
     use super::*;
+
+    #[test]
+    fn only_a_number_at_the_end_is_one() {
+        for (label, want) in [
+            ("PowerShell (2)", ("PowerShell", " (2)")),
+            ("a (1) (12)", ("a (1)", " (12)")),
+            ("PowerShell", ("PowerShell", "")),
+            ("Fix (login)", ("Fix (login)", "")),
+            ("Fix ()", ("Fix ()", "")),
+            ("Fix(2)", ("Fix(2)", "")),
+            ("\u{e4} (2) b", ("\u{e4} (2) b", "")),
+            ("", ("", "")),
+        ] {
+            assert_eq!(split_number(label), want, "{label:?}");
+        }
+    }
     use crate::pane::Shell;
     use crate::workspace::projects::tests::change;
 

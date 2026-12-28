@@ -32,6 +32,7 @@ use trunkr_ui::{
     open_dropdown_above, turn, ui_font,
 };
 
+use super::names::split_number;
 use super::projects::tile;
 use super::pulse::state_mark;
 use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, RenameAt, Renamed, Workspace};
@@ -1014,8 +1015,9 @@ fn library_row(shows: bool, t: &ChromeTheme, cx: &mut Context<Workspace>) -> Sta
         .child(name("Library".into(), &Cut::default(), false, t))
 }
 
-/// A row's name, cut with "…" as `cut` notes, over the room between the row's icon and its end. A
-/// `folded` row has a small chevron behind it.
+/// A row's name, cut with "…" as `cut` notes, over the room between the row's icon and its end; the
+/// number that tells it from others of that name is never cut. A `folded` row has a small chevron
+/// behind it.
 pub(super) fn name(text: SharedString, cut: &Cut, folded: bool, t: &ChromeTheme) -> Div {
     let more = folded.then(|| {
         icon(icons::RIGHT, CHEVRON)
@@ -1023,13 +1025,18 @@ pub(super) fn name(text: SharedString, cut: &Cut, folded: bool, t: &ChromeTheme)
             .flex_none()
             .text_color(hsla(t.text_faint))
     });
+    let (own, number) = split_number(&text);
+    let number = (!number.is_empty()).then(|| {
+        div().debug_selector(|| "name-number".into()).flex_none().child(number.to_owned())
+    });
+    let text = div().flex().min_w(px(0.0)).child(cut.text(own.to_owned().into()));
     div()
         .flex_1()
         .min_w(px(0.0))
         .flex()
         .items_center()
         .gap(px(BEHIND_NAME))
-        .child(cut.text(text))
+        .child(text.children(number))
         .children(more)
 }
 
@@ -1041,6 +1048,18 @@ pub(super) fn name(text: SharedString, cut: &Cut, folded: bool, t: &ChromeTheme)
 /// `name` draws the name, the chevron of a `folded` row behind it until the pointer brings the one
 /// that unfolds it. It is drawn for both, as what is hidden in gpui still has its room.
 pub(super) fn body<E: IntoElement>(
+    name: impl Fn(bool) -> Div,
+    folded: bool,
+    says: Option<AnyElement>,
+    acts: Option<E>,
+    mark: Option<AnyElement>,
+) -> Div {
+    body_that(false, name, folded, says, acts, mark)
+}
+
+/// [`body`]; one that `stays` looks at rest as under the pointer.
+pub(super) fn body_that<E: IntoElement>(
+    stays: bool,
     name: impl Fn(bool) -> Div,
     folded: bool,
     says: Option<AnyElement>,
@@ -1071,14 +1090,16 @@ pub(super) fn body<E: IntoElement>(
             .flex()
             .items_center()
             .gap(px(tokens::SPACE_XS))
-            .invisible()
-            .group_hover(ROW, |s| s.visible())
+            .when(!stays, |d| d.invisible().group_hover(ROW, |s| s.visible()))
             .child(name(false).h_full())
             .child(div().flex_none().child(acts))
     });
     let mark =
         mark.map(|mark| div().flex_none().w(px(MARK_ROOM)).pl(px(tokens::SPACE_SM)).child(mark));
-    let rest = rest.when(under, |d| d.group_hover(ROW, |s| s.invisible()));
+    let rest = match stays {
+        true => rest.when(under, |d| d.invisible()),
+        false => rest.when(under, |d| d.group_hover(ROW, |s| s.invisible())),
+    };
     div()
         .flex()
         .flex_1()

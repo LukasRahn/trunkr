@@ -124,15 +124,17 @@ impl Workspace {
     }
 
     /// Records where card `id` is drawn. While a card of its agent is up (#557), a new place
-    /// draws the window once more: where that card goes was decided from the place before.
+    /// draws the window once more: where that card goes was decided from the place before. So does
+    /// a width at which the header's buttons begin to stay, or no longer do.
     fn card_spot(&mut self, id: PaneId, cx: &Context<Self>) -> AnyElement {
         let spot = self.drags.pane_bounds.entry(id).or_default().clone();
-        let asking = self.asking_pane(id).then(|| cx.entity_id());
+        let (workspace, asking) = (cx.entity_id(), self.asking_pane(id));
         canvas(
             move |area, window, _| {
-                if spot.bounds.replace(area) != area {
+                let before = spot.bounds.replace(area);
+                if before != area {
                     spot.moved.set(Some(std::time::Instant::now()));
-                    if let Some(workspace) = asking {
+                    if asking || has_room(before) != has_room(area) {
                         // A notify while drawing is dropped; ask for the next frame.
                         window.on_next_frame(move |_, cx| cx.notify(workspace));
                     }
@@ -310,8 +312,9 @@ impl Workspace {
     /// `[icon] Name … hint … ●`: a terminal's header as a page's, and nothing more at rest. The rest
     /// of what there is to say is the tooltip's ([`Workspace::header_tip`]) and the menu's. Its
     /// buttons show while the pointer is on it or its menu is open, over what lies there, so
-    /// neither the name nor the state's mark moves. In a narrow header the name is cut, and gives
-    /// way to a hint. While its name is typed there is no button and no hint beside the field.
+    /// neither the name nor the state's mark moves; the active pane's stay, with a place of their
+    /// own ([`Self::keeps_buttons`]). In a narrow header the name is cut, and gives way to a hint.
+    /// While its name is typed there is no button and no hint beside the field.
     fn render_header(
         &self,
         id: PaneId,
@@ -327,8 +330,9 @@ impl Workspace {
         let mark = self.render_mark(id, &frame, t, cx);
         let beside = if mark.is_some() { mark_room(&frame) } else { 0.0 };
         let notes = self.header_notes(id, t, cx);
-        let buttons = self.buttons_room(id, &frame) + beside;
-        let named = self.render_name(id, kind, title, buttons, t, cx);
+        let room = self.buttons_room(id, &frame);
+        let named = self.render_name(id, kind, title, room + beside, t, cx);
+        let stays = self.keeps_buttons(id) && !self.renames(id);
         let (name, notes) = name_and_hint(named, notes);
         div()
             .id(("header", id))
@@ -356,6 +360,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Right, Self::menu_on_right_click(id, cx))
             .child(name)
             .child(notes)
+            .when(stays, |d| d.child(div().flex_none().w(px(ICON_GAP + room))))
             .children(mark)
             .when(!self.renames(id), |d| d.child(self.header_buttons(id, beside, t, cx)))
     }
@@ -384,6 +389,13 @@ impl Workspace {
         layout::panes(self.tabs.active()).len().saturating_sub(1)
     }
 
+    /// Whether pane `id`'s header buttons show with the pointer elsewhere: the active pane's, while
+    /// its header has room for them beside the name.
+    fn keeps_buttons(&self, id: PaneId) -> bool {
+        let spot = self.drags.pane_bounds.get(&id);
+        id == self.active && spot.is_some_and(|spot| has_room(spot.bounds.get()))
+    }
+
     /// What pane `id`'s header buttons take.
     fn buttons_room(&self, id: PaneId, frame: &FrameMetrics) -> f32 {
         let side = header_side(frame);
@@ -403,8 +415,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let hint = self.hint_of(id)?;
+        let side = header_side(&crate::theme::frame(cx));
         let stop = (hint.1 == HintKind::Handoff).then(|| {
-            let cross = icon(icons::CLOSE, 11.0).text_color(hsla(t.text_dim));
+            let cross = icon(icons::CLOSE, 14.0).text_color(hsla(t.text_dim));
             let button = div()
                 .id(("pane-hint-stop", id))
                 .debug_selector(move || format!("pane-hint-stop-{id}"))
@@ -412,7 +425,7 @@ impl Workspace {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(18.0))
+                .size(px(side))
                 .ml(px(2.0))
                 .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
                 .cursor_pointer()
@@ -441,11 +454,15 @@ impl Workspace {
         let keys = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let open = self.header_menu_open(id, cx);
         let maximized = self.maximized_in_tab() == Some(id);
+        let stays = open || self.keeps_buttons(id);
         // Beside a button that stays, the others come and go in their places.
-        let on_hover = |button: Stateful<Div>| match maximized && !open {
-            true => button.invisible().group_hover(HEADER, |s| s.visible()),
-            false => button,
+        let on_hover = |button: Stateful<Div>, alone: bool| {
+            let hides = |d: Div| d.invisible().group_hover(HEADER, |s| s.visible());
+            div().flex_none().when(alone, hides).child(button)
         };
+        let alone = maximized && !stays;
+        // A browser pane's page has a menu button of its own, just under this one.
+        let twice = stays && !open && self.is_browser(id);
         let more = header_button(("more", id), icons::MORE, "Menu", frame, t)
             .debug_selector(move || format!("pane-more-{id}"))
             .relative()
@@ -492,10 +509,10 @@ impl Workspace {
             .overflow_hidden()
             .bg(hsla(t.bg))
             .children(ground)
-            .when(!open && !maximized, |d| d.invisible().group_hover(HEADER, |s| s.visible()))
-            .child(on_hover(more))
+            .when(!stays && !maximized, |d| d.invisible().group_hover(HEADER, |s| s.visible()))
+            .child(on_hover(more, alone || twice))
             .children(maximize)
-            .child(on_hover(close))
+            .child(on_hover(close, alone))
     }
 
     /// Whether the menu open now is pane `id`'s.
@@ -515,8 +532,9 @@ impl Workspace {
     }
 
     /// The icon and the name: the inline field while it is being renamed, else `title`, which a
-    /// double-click on a terminal's renames. Resting on them says what the header leaves out. While the header's buttons show, which they always do
-    /// on a maximized pane, the name is cut before them: they and the mark take `buttons` px of the
+    /// double-click on a terminal's renames. Resting on them says what the header leaves out. While
+    /// the header's buttons show, which they always do on a maximized pane and on the active one,
+    /// the name is cut before them: they and the mark take `buttons` px of the
     /// header's end.
     fn render_name(
         &self,
@@ -544,7 +562,7 @@ impl Workspace {
         let most = card
             .map_or(px(f32::MAX), |card| (card - trunkr_ui::line() * 2.0 - px(taken)).max(px(0.0)));
         let back = self.maximized_in_tab() == Some(id) && self.others_in_tab() > 0;
-        let shown = back || self.header_menu_open(id, cx);
+        let shown = back || self.keeps_buttons(id) || self.header_menu_open(id, cx);
         let whole = cut_line(title.clone());
         let short = cut_line(title.clone()).absolute().top_0().left_0().w_full().max_w(most);
         let name = header_name(id)
@@ -1149,9 +1167,14 @@ fn edge_preview(edge: Edge, t: &ChromeTheme) -> Div {
     }
 }
 
-/// How wide and high a pane header's button is: the header's height less 8 px (#1189).
+/// Whether a pane drawn at `card` is wide enough for its header to have its buttons beside the name.
+fn has_room(card: Bounds<Pixels>) -> bool {
+    card.size.width >= px(260.0)
+}
+
+/// How wide and high a pane header's button is: the header's height less 8 px (#1189), 20 at least.
 fn header_side(frame: &FrameMetrics) -> f32 {
-    frame.header_h - 8.0
+    (frame.header_h - 8.0).max(20.0)
 }
 
 /// The maximize button of a pane that hides the `others` of its tab: it says so, and stays.
@@ -1335,13 +1358,68 @@ mod tests {
         });
     }
 
+    /// WHEN the pointer is elsewhere THEN the active pane's header shows its buttons, left of the
+    /// state's mark, and a hint ends before them; WHEN the pane is too narrow for them, or not the
+    /// active one, THEN it shows none.
+    #[gpui::test]
+    fn the_active_panes_buttons_stay_where_there_is_room(cx: &mut TestAppContext) {
+        let (view, cx) = two_panes(cx);
+        let id = cx.update(|_, cx| view.read(cx).active);
+        set_working(&view, id, cx);
+        let drawn = |w: f32, cx: &mut VisualTestContext| {
+            cx.simulate_resize(gpui::size(px(w), px(400.0)));
+            let below = bounds("pane-terminal", id, cx).center();
+            cx.simulate_mouse_move(below, None, NONE);
+            // Whether there is room is known once the pane was drawn at its new width.
+            draw(cx);
+            draw(cx);
+        };
+        drawn(1000.0, cx);
+        for what in ["more", "max", "close"] {
+            assert!(button(what, id, cx).is_some(), "no {what} at rest");
+            assert_eq!(button(what, 3 - id, cx), None, "{what} of the other pane");
+        }
+        let long = "a hint that is a good deal longer than all of the header it stands in has room";
+        view.update(cx, |ws, cx| ws.hint(id, format!("{long}, {long}"), false, cx));
+        draw(cx);
+        let (more, close) = (button("more", id, cx).unwrap(), button("close", id, cx).unwrap());
+        assert!(bounds("pane-hint", id, cx).right() <= more.left(), "the hint is under them");
+        assert!(close.right() <= bounds("pane-mark", id, cx).left(), "over the mark");
+        drawn(260.0, cx);
+        assert_eq!(button("more", id, cx), None, "in a narrow pane");
+        drawn(1000.0, cx);
+        change_active(&view, 3 - id, cx);
+        assert_eq!(button("more", id, cx), None, "of the pane that was active");
+        assert!(button("more", 3 - id, cx).is_some(), "the active pane has none");
+        // A page's address has a menu button at its end already.
+        if trunkr_core::flags::Flags::this_build().browser_pane {
+            cx.simulate_resize(gpui::size(px(2000.0), px(400.0)));
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| ws.split_browser(&super::super::SplitBrowser, window, cx))
+            });
+            cx.run_until_parked();
+            draw(cx);
+            draw(cx);
+            let page = cx.update(|_, cx| view.read(cx).active);
+            assert!(cx.update(|_, cx| view.read(cx).is_browser(page)));
+            assert_eq!(button("more", page, cx), None, "two menu buttons");
+            assert!(button("close", page, cx).is_some(), "a page has no close at rest");
+        }
+    }
+
+    /// Pane `id` becomes the active one.
+    fn change_active(view: &Entity<Workspace>, id: PaneId, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(id, window, cx)));
+        draw(cx);
+    }
+
     /// WHEN the pointer is elsewhere THEN a header shows its icon, its name and its state's mark
     /// and no button; WHEN it comes onto the header THEN the buttons are there, over what lies
     /// there, and neither the name nor the mark moves.
     #[gpui::test]
-    fn a_header_shows_its_buttons_only_under_the_pointer(cx: &mut TestAppContext) {
+    fn a_header_shows_its_buttons_under_the_pointer(cx: &mut TestAppContext) {
         let (view, cx) = two_panes(cx);
-        let id = cx.update(|_, cx| view.read(cx).active);
+        let id = cx.update(|_, cx| 3 - view.read(cx).active);
         set_working(&view, id, cx);
         for w in [1000.0, 260.0] {
             cx.simulate_resize(gpui::size(px(w), px(400.0)));
@@ -1769,7 +1847,7 @@ mod tests {
         assert!(button("more", pane, cx).is_some(), "⋯ went from under its menu");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        draw(cx);
+        change_active(&view, 3 - pane, cx);
         assert_eq!(button("more", pane, cx), None, "⋯ stayed after its menu closed");
         // The same menu from a right-click: at the pointer, wherever on the header it is.
         for (what, on) in [("\u{22ef}", more), ("the name", name)] {

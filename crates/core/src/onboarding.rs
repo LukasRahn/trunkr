@@ -86,6 +86,36 @@ pub struct Release {
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
     Release {
+        version: "0.71.0",
+        notes: &[
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "The Library shows pictures and topics",
+                body: Some("Every server, skill and plugin says in a few words what it does."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Drag a tab into the panes, and a pane back up to the tabs",
+                body: Some("It goes where you drop it."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Improvement,
+                title: "Closing a pane or a tab always asks first",
+                body: Some("The question stands in the pane itself. Undo still brings it back."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Improvement,
+                title: "The window opens as you left it",
+                body: Some("Its size and its place, on each device."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Fix,
+                title: "A chat with Claude Code widens with its pane",
+                body: Some("What was said before does too, in chats started from now on."),
+            },
+        ],
+    },
+    Release {
         version: "0.70.0",
         notes: &[
             ReleaseNote {
