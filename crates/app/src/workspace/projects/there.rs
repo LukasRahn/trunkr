@@ -509,8 +509,21 @@ mod tests {
         format!("4ejye77{pane}")
     }
 
+    /// Lets the ssh that pane `pane` really started give up: it takes no such host, at a time of its
+    /// own, which would end what a test says of the pane at any step.
+    fn gives_up(view: &Entity<Workspace>, pane: PaneId, cx: &mut VisualTestContext) {
+        crate::workspace::projects::clone::tests::until(view, cx, |ws| {
+            ws.ssh_panes.get(&pane).is_some_and(|ssh| ssh.ended.is_some())
+        });
+        change(view, cx, |ws, _, cx| {
+            ws.ssh_panes.remove(&pane);
+            ws.panes[&pane].view.update(cx, |view, _| view.pretend_silent());
+        });
+    }
+
     /// Pane `pane` connected, as its profile says now.
     fn runs(view: &Entity<Workspace>, pane: PaneId, cx: &mut VisualTestContext) {
+        gives_up(view, pane, cx);
         change(view, cx, |ws, _, cx| {
             let profiles = config::ssh_profiles(cx);
             let pane = ws.panes.get_mut(&pane).unwrap();
@@ -734,6 +747,7 @@ mod tests {
         assert!(has(&shown(cx), trunkr_core::projects::NEW_WORK), "{:?}", shown(cx));
         crate::workspace::projects::clone::tests::until(&view, cx, |ws| ws.active != 1);
         let pane = cx.update(|_, cx| view.read(cx).active);
+        gives_up(&view, pane, cx);
         let titled = |title: &str, cx: &mut VisualTestContext| {
             let title = Some(title.to_owned());
             change(&view, cx, |ws, _, cx| {
