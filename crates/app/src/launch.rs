@@ -88,6 +88,8 @@ pub struct Launch {
     pub keep: Option<Keep>,
     /// The size it starts in, once its pane has one.
     pub start: PaneStart,
+    /// The program that had its conversation until now: two at once would tear it apart.
+    pub after: Option<trunkr_process::Gone>,
 }
 
 /// What an account needs on the disk, and the environment of a pane that goes without it.
@@ -100,6 +102,11 @@ impl Launch {
     /// Gives its account what that needs on the disk; where that fails, the shell starts without
     /// the account, as for one that cannot be applied. Never on the UI's thread.
     pub fn make_ready(&mut self) {
+        if let Some(gone) = self.after.take()
+            && !gone.wait(LEAVES)
+        {
+            log::warn!("a pane starts while its last agent has not ended yet");
+        }
         let Some(Ready { prepare, without }) = self.ready.take() else { return };
         if let Err(e) = prepare.run() {
             log::warn!("a pane starts without its account: {e}");
@@ -120,8 +127,14 @@ pub struct Keep {
     pub account: Option<String>,
 }
 
+/// How long the last agent of a pane may take to end; it is killed long before.
+const LEAVES: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Why a pane whose folder is not there does not start: its commands would run in the home folder.
 pub const NOT_HERE: &str = concat!("The folder is not on ", trunkr_core::here!());
+
+/// The setting "Open agents as a chat": absent means off.
+pub const AGENT_CHAT: &str = "agentChat";
 
 type Which = Box<dyn Fn(&str) -> Option<PathBuf>>;
 /// Opens a stored secret (`apiKeyEnc`, `passwordEnc`). Shared with askpass, which opens a
@@ -205,6 +218,8 @@ pub struct Launcher {
     agents: Vec<(&'static AgentDef, &'static str)>,
     /// `settings.agentModes`: how much an agent may do without asking, by its id.
     agent_modes: Map<String, Value>,
+    /// `settings.agentChat`: an agent opens as a chat where it can be one.
+    agent_chat: bool,
     /// The data folder of the library's skills and plugins ([`Machine::library`]), and what is
     /// installed there (#637): a local pane's Claude Code loads what its project gets.
     library: Option<PathBuf>,
@@ -326,6 +341,7 @@ impl Launcher {
             confirmed: Vec::new(),
             agents: Vec::new(),
             agent_modes: Map::new(),
+            agent_chat: false,
             library: machine.library,
             skills: Vec::new(),
             plugins: Vec::new(),
@@ -353,6 +369,7 @@ impl Launcher {
         self.pulse = Pulse { enabled: pulse.unwrap_or(false) };
         self.agent_modes =
             setting("agentModes").and_then(Value::as_object).cloned().unwrap_or_default();
+        self.agent_chat = setting(AGENT_CHAT).and_then(Value::as_bool).unwrap_or(false);
         // Settings' switch for the agent tools (#472), on unless switched off.
         if let Some(tools) = &self.tools {
             tools.set_on(setting("agentTools").and_then(Value::as_bool).unwrap_or(true));
@@ -468,7 +485,21 @@ impl Launcher {
     /// no pane. An error says why it cannot.
     pub fn account_vars(&self, agent: &str) -> Result<Vars, String> {
         let id = self.default_account(agent);
-        let account = id.as_deref().and_then(|id| self.account(id));
+        self.vars_of(id.as_deref().and_then(|id| self.account(id)))
+    }
+
+    /// The same for the agent's account `id` (`None`: its own login), and what that needs on the
+    /// disk first. An error for one that has no login: it goes by a key.
+    pub fn login_vars(&self, id: Option<&str>) -> Result<(Vars, Option<Prepare>), String> {
+        let prepare = self.prepare_account(id)?;
+        let account = id.and_then(|id| self.account(id));
+        if account.and_then(|a| a.get("kind")).and_then(Value::as_str) == Some("api-key") {
+            return Err("This account uses an API key. Change it in Settings".into());
+        }
+        Ok((self.vars_of(account)?, prepare))
+    }
+
+    fn vars_of(&self, account: Option<&Value>) -> Result<Vars, String> {
         let homes = self.home.join(home_name());
         let decrypt = |enc: &str| (self.decrypt)(enc).map(|key| key.as_str().to_owned());
         let own = account_env(account, &homes, &self.system, decrypt)?;
@@ -508,6 +539,7 @@ impl Launcher {
             start_command: Some(start_line_as_set(def, command, mode)),
             cwd: Some(cwd.to_path_buf()),
             account: account.filter(|_| def.home.is_some()).map(str::to_owned),
+            chat: self.agent_chat && trunkr_chat::command::protocol(def).is_some(),
             ..PaneLaunch::default()
         }
     }
@@ -675,6 +707,7 @@ impl Launcher {
             held,
             keep: self.keep(id, account_id),
             start: PaneStart::default(),
+            after: None,
         }
     }
 
@@ -896,6 +929,7 @@ impl Launcher {
             held,
             keep: self.keep(id, None),
             start: PaneStart::default(),
+            after: None,
         })
     }
 

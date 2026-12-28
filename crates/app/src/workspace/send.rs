@@ -83,6 +83,12 @@ impl Workspace {
     /// for a pane that runs on another machine (`collectTaskPanes` leaves SSH panes out).
     pub(super) fn send_route(&self, pane: PaneId, cx: &App) -> Option<Route> {
         self.panes.get(&pane).filter(|p| p.launch.ssh.is_none())?;
+        if self.chat_in(pane, cx).is_some() {
+            return self.chat_takes(pane, cx).map(|free| match free {
+                true => Route::Type,
+                false => Route::Queue,
+            });
+        }
         agent_route(self.pulse_of(pane, cx).as_ref())
     }
 
@@ -109,6 +115,20 @@ impl Workspace {
         let Some(text) = agent_text(text) else { return Err("Nothing to send") };
         let running = self.panes.get(&pane).filter(|_| self.runs_agent(pane, cx));
         let Some(p) = running else { return Err(NOT_RUNNING) };
+        if let Some(chat) = p.view.read(cx).chat().cloned() {
+            let draft = p.view.read(cx).has_draft();
+            return Ok(chat.update(cx, |chat, cx| match put {
+                // It waits its turn there; the user's own words stay in the field.
+                Put::Send if !draft => {
+                    chat.tell(&text, cx);
+                    Delivered::Sent
+                }
+                _ => {
+                    chat.insert(&text, cx);
+                    Delivered::Inserted
+                }
+            }));
+        }
         let here = p.launch.ssh.is_none();
         let view = p.view.read(cx);
         if self.agent_gone(pane, cx) {
@@ -293,6 +313,9 @@ impl Workspace {
     /// Whether `pane`'s Claude sits at its prompt (Pulse) and the screen shows its composer: a
     /// Pulse line alone is output any program can print (#510).
     fn at_claudes_prompt(&self, pane: PaneId, cx: &App) -> bool {
+        if self.chat_in(pane, cx).is_some() {
+            return self.chat_takes(pane, cx) == Some(true);
+        }
         agent_route(self.pulse_of(pane, cx).as_ref()) == Some(Route::Type)
             && self.panes.get(&pane).is_some_and(|p| p.view.read(cx).shows_claude_composer())
     }
@@ -302,6 +325,13 @@ impl Workspace {
     /// paste, and an Enter must never answer a question that came up in between, nor send what the
     /// user typed behind it.
     fn hand_over(&mut self, brief: Brief, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_in(brief.pane, cx) {
+            chat.update(cx, |chat, cx| chat.tell(&brief.line, cx));
+            if let Some(done) = brief.done {
+                self.say(Message::news(brief.name, done).pane(brief.pane), cx);
+            }
+            return;
+        }
         let Some(pane) = self.panes.get(&brief.pane) else { return };
         let typed = trunkr_core::clock::epoch_now_ms();
         pane.view.read(cx).type_text(&brief.line);
@@ -382,6 +412,15 @@ pub(super) async fn send_line(
             main.update(cx, |ws, _, _| ws.queue_line(pane, line)).unwrap_or(Sent::NoAgent)
         }
         Some(Route::Type) => {
+            let told = main.update(cx, |ws, _, cx| {
+                let chat = ws.chat_in(pane, cx)?;
+                Some(chat.update(cx, |chat, cx| chat.tell(line, cx)))
+            });
+            match told {
+                Ok(Some(true)) => return Sent::Typed,
+                Ok(Some(false)) => return Sent::NoAgent,
+                _ => {}
+            }
             // Only where the screen shows Claude's composer too: a Pulse line is output, which any
             // program in the pane can print (#510).
             let typed = main.update(cx, |ws, _, cx| {
@@ -638,6 +677,7 @@ pub(super) mod tests {
             held: None,
             keep: None,
             start: crate::pane_start::PaneStart::now(),
+            after: None,
         };
         let palette =
             trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());

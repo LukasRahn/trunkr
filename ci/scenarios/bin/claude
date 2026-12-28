@@ -1,0 +1,236 @@
+#!/usr/bin/env node
+// A made-up Claude Code for chat.txt: it speaks the program's `stream-json` on its pipes and plays
+// one scene per message, picked by a word in it. No model, no network, nothing is changed.
+'use strict'
+const args = process.argv.slice(2)
+if (args.includes('--version')) { console.log('2.1.358 (Claude Code)'); process.exit(0) }
+const home = process.env.TRUNKR_TEST_HOME || process.env.HOME || process.env.USERPROFILE
+// While this file is there nobody is signed in; signing in takes it away (no browser opens here).
+const signedOut = `${home}/signed-out`
+if (args[0] === 'auth' && args[1] === 'login') {
+  console.log("Opening browser to sign in\u2026\nIf the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true&state=made-up")
+  require('readline').createInterface({ input: process.stdin }).on('line', (code) => {
+    if (code.trim() !== 'made-up-code') { console.error('Login failed: Invalid code'); process.exit(1) }
+    require('fs').rmSync(signedOut, { force: true })
+    console.log('Login successful.')
+    process.exit(0)
+  })
+  return
+}
+if (!args.includes('stream-json')) { console.log('made-up agent, terminal view'); setInterval(() => {}, 1e6); return }
+const resumed = args.indexOf('--resume')
+const session = resumed < 0 ? '11111111-2222-4333-8444-555555555555' : args[resumed + 1]
+let model = 'claude-opus-5-6', mode = 'default'
+const say = (m) => process.stdout.write(JSON.stringify({ session_id: session, ...m }) + '\n')
+const pause = (ms) => new Promise((go) => setTimeout(go, ms))
+let n = 0
+const id = (what) => `${what}_${++n}`
+const answers = new Map()
+let stopped = false
+let flowEnds = false
+
+const ask = (request) => new Promise((go) => {
+  const request_id = id('ask')
+  answers.set(request_id, go)
+  say({ type: 'control_request', request_id, request: { subtype: 'can_use_tool', ...request } })
+})
+const block = (content, of = {}) =>
+  say({ type: 'assistant', message: { id: id('msg'), role: 'assistant', model, content: [content] }, parent_tool_use_id: null, ...of })
+const think = (thinking, of) => block({ type: 'thinking', thinking }, of)
+async function write(text) {
+  const message = { id: id('msg'), role: 'assistant', model }
+  const event = (event) => say({ type: 'stream_event', event, parent_tool_use_id: null })
+  event({ type: 'message_start', message })
+  event({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })
+  for (const part of text.match(/[\s\S]{1,24}/g)) {
+    event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: part } })
+    await pause(8)
+  }
+  say({ type: 'assistant', message: { ...message, content: [{ type: 'text', text }] }, parent_tool_use_id: null })
+  event({ type: 'content_block_stop', index: 0 })
+  event({ type: 'message_stop' })
+}
+const start = (name, input, of) => { const tool = id('toolu'); block({ type: 'tool_use', id: tool, name, input }, of); return tool }
+const done = (tool, content, more = {}, of = {}) => say({
+  type: 'user', parent_tool_use_id: null, ...of, ...more,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: tool, content, is_error: !!more.failed }] },
+})
+async function call(name, input, output, more, of) { const tool = start(name, input, of); await pause(120); done(tool, output, more, of); return tool }
+const system = (subtype, m) => say({ type: 'system', subtype, ...m })
+const end = () => say({ type: 'result', subtype: 'success', is_error: false, result: '' })
+
+const scenes = {
+  async cart() {
+    think('The total ignores the coupon. I should look at the cart first.')
+    await write("I'll look at how the cart adds up its total.")
+    await call('Read', { file_path: 'src/cart.txt' }, 'one\ntwo\nthree')
+    await call('Read', { file_path: 'src/coupon.txt' }, 'new')
+    await call('Grep', { pattern: 'coupon', path: 'src' }, 'src/coupon.txt')
+    const cwd = process.cwd()
+    await call('Edit', { file_path: `${cwd}/src/cart.txt`, old_string: 'total = sum(items)', new_string: 'total = sum(items) - coupon' }, 'The file was updated.', {
+      tool_use_result: { filePath: `${cwd}/src/cart.txt`, structuredPatch: [{ oldStart: 11, oldLines: 5, newStart: 11, newLines: 6, lines: [' fn total(items) {', '-  return sum(items)', '+  const before = sum(items)', '+  return Math.max(0, before - coupon)', ' }', ' '] }] },
+    })
+    await call('Bash', { command: 'npm test -- cart', description: 'Run the cart tests' }, '14 passed, 0 failed\nTime 1.2 s')
+    await write('The total now takes the coupon off, and never falls below zero.\n\n| Case | Before | After |\n|---|---:|---:|\n| No coupon | 40 | 40 |\n| 10 off | 40 | **30** |\n| Larger than the cart | 40 | 0 |\n\nThe rule is one line in `src/cart.txt`:\n\n```js\nreturn Math.max(0, before - coupon)\n```\n\n- All 14 cart tests pass\n- The header still shows the old total until the page loads again')
+    end()
+  },
+  async search() {
+    await write("I'll split this: three helpers look, and the server stays up meanwhile.")
+    await call('TodoWrite', { todos: [
+      { content: 'Find every place that shows a price', status: 'in_progress' },
+      { content: 'Compare the rounding', status: 'pending' },
+      { content: 'Write down what differs', status: 'pending' }] }, 'ok')
+    const server = start('Bash', { command: 'npm run dev', run_in_background: true })
+    system('task_started', { task_id: 'b1', tool_use_id: server, task_type: 'local_bash', description: 'npm run dev', is_backgrounded: true })
+    done(server, 'Running in the background')
+    const helpers = [['a1', 'Look through the shop pages', 'Explore'], ['a2', 'Look through the mails', 'Explore'], ['a3', 'Check the invoices', 'general-purpose']]
+    for (const [task, title, role] of helpers) {
+      const tool = start('Agent', { description: title, subagent_type: role, prompt: `${title} for prices and how they are rounded.` })
+      const of = { parent_tool_use_id: tool, agent_id: task }
+      system('task_started', { task_id: task, tool_use_id: tool, task_type: 'local_agent', description: title, subagent_type: role, is_backgrounded: true })
+      say({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: `${title} for prices and how they are rounded.` }] }, ...of })
+      block({ type: 'text', text: 'I start with the templates.' }, of)
+      await call('Grep', { pattern: 'price', path: 'src' }, 'src/cart.txt', {}, of)
+      await call('Read', { file_path: 'src/cart.txt' }, 'one\ntwo', {}, of)
+      system('task_progress', { task_id: task, description: 'Reading src/cart.txt', usage: { total_tokens: 8400 + n * 37, tool_uses: 2 } })
+    }
+    system('background_tasks_changed', { tasks: ['b1', 'a1', 'a2', 'a3'].map((task_id) => ({ task_id })) })
+    for (let i = 0; i < 600 && !stopped; i++) await pause(100)
+    say({ type: 'result', subtype: 'error_during_execution', terminal_reason: 'aborted_streaming', is_error: true })
+  },
+  async release() {
+    const input = { command: 'git push origin main --tags', description: 'Publish the release' }
+    const tool = start('Bash', input)
+    const a = await ask({ tool_name: 'Bash', input, tool_use_id: tool, permission_suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'localSettings', rules: [{ toolName: 'Bash', ruleContent: 'git push:*' }] }] })
+    if (a.behavior !== 'allow') { done(tool, 'The user said no', { failed: true }); return end() }
+    done(tool, 'To example.test:shop.git\n * [new tag] v2.1 -> v2.1')
+    await write('Version 2.1 is pushed.')
+    end()
+  },
+  async question() {
+    const input = { questions: [
+      { header: 'Currency', question: 'Which currency should new shops start with?', multiSelect: false, options: [{ label: 'Euro', description: 'As the shop has now' }, { label: 'By country', description: 'Picked from the address' }] },
+      { header: 'Rounding', question: 'Where may prices be rounded?', multiSelect: true, options: [{ label: 'Cart', description: 'The total' }, { label: 'Invoice', description: 'Each line' }] }] }
+    const a = await ask({ tool_name: 'AskUserQuestion', input, tool_use_id: start('AskUserQuestion', input) })
+    await write(a.behavior === 'allow' ? 'Thanks, I go on with that.' : 'Then I leave it.')
+    end()
+  },
+  async plan() {
+    const input = { plan: '# Coupons\n\n1. Add a `coupon` field to the cart\n2. Take it off the total\n3. Show it on the invoice\n\nNothing else changes.' }
+    await ask({ tool_name: 'ExitPlanMode', input, tool_use_id: start('ExitPlanMode', input) })
+    await write('I start with the cart.')
+    end()
+  },
+  async pictures() {
+    await write('I take a picture of the shop, once wide and once narrow.')
+    const tool = start('Read', { file_path: 'shots/shop-wide.png' })
+    await pause(120)
+    const shot = (w, h) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png(w, h) } })
+    done(tool, [shot(1280, 800), shot(390, 844), shot(1024, 600)])
+    await write('The coupon line stands under the items now, see `src/cart.txt:2` and [the page about discounts](https://example.org/discounts).\n\nThe narrow one still cuts the price.')
+    end()
+  },
+  async workflow() {
+    const tool = start('Workflow', { name: 'price-review', script: 'export const meta = {}' })
+    const flow = 'w1'
+    system('task_started', { task_id: flow, tool_use_id: tool, task_type: 'local_workflow', workflow_name: 'price-review', description: 'Review every price', is_backgrounded: true })
+    done(tool, 'Started in the background')
+    const now = Date.now()
+    const phase = (index, title) => ({ type: 'workflow_phase', index, title })
+    const agent = (index, phaseIndex, label, state, more = {}) => ({ type: 'workflow_agent', index, phaseIndex, label, state, model: 'claude-sonnet-5-6', ...more })
+    const told = (last) => [
+      phase(1, 'Look'), phase(2, 'Check'), phase(3, 'Sum up'),
+      agent(1, 1, 'cart', 'done', { agentId: 'step1', startedAt: now, durationMs: 48000, tokens: 18200 }),
+      agent(2, 1, 'invoice', 'done', { agentId: 'step2', startedAt: now, durationMs: 71000, tokens: 22400 }),
+      agent(3, 1, 'mails', 'error', { startedAt: now, durationMs: 12000, error: 'It ran out of time' }),
+      agent(4, 2, 'rounding', last ? 'done' : 'progress', { agentId: 'step4', startedAt: now - 34000, lastToolName: 'Grep', lastToolSummary: 'round( in src', ...(last ? { durationMs: 52000 } : {}) }),
+      agent(5, 2, 'currencies', last ? 'done' : 'progress', { agentId: 'step5', startedAt: now - 21000, lastToolName: 'Read', lastToolSummary: 'src/cart.txt', ...(last ? { durationMs: 40000 } : {}) }),
+      agent(6, 3, 'report', last ? 'done' : 'start', last ? { agentId: 'step6', startedAt: now, durationMs: 9000 } : {}),
+    ]
+    const fs = require('fs')
+    const all = `${home}/.claude/projects`
+    const at = (fs.existsSync(all) ? fs.readdirSync(all) : []).find((d) => fs.existsSync(`${all}/${d}/${session}.jsonl`)) ?? 'shop'
+    const steps = `${all}/${at}/${session}/subagents/workflows/run1`
+    fs.mkdirSync(steps, { recursive: true })
+    fs.appendFileSync(`${all}/${at}/${session}.jsonl`, '')
+    const said = (type, content) => JSON.stringify({ type, uuid: id('s'), parentUuid: null, isSidechain: true, sessionId: session, timestamp: new Date().toISOString(), message: { role: type, content } }) + '\n'
+    fs.writeFileSync(`${steps}/agent-step4.jsonl`, said('user', 'Find every place that rounds a price.') + said('assistant', [{ type: 'text', text: 'Four places round, and the invoice does it twice.' }]))
+    const progress = (last) => system('task_progress', { task_id: flow, description: 'Check', usage: { total_tokens: 61200, tool_uses: 14 }, workflow_progress: told(last) })
+    progress(false)
+    await write('Six agents look at the prices now, in three phases. I say when they are through.')
+    end()
+    // It goes on beside the conversation.
+    const goesOn = async () => {
+      for (let i = 0; i < 600 && !flowEnds; i++) await pause(100)
+      progress(true)
+      system('task_notification', { task_id: flow, status: 'completed', summary: 'Two prices round twice, both in the invoice.' })
+    }
+    goesOn()
+  },
+  async finish() { flowEnds = true; await pause(200); await write('They are through: two prices round twice.'); end() },
+  async compact() {
+    await pause(300)
+    system('compact_boundary', { compact_metadata: { trigger: 'manual', pre_tokens: 168000, post_tokens: 21000 } })
+    end()
+  },
+  async other(text) { await pause(400); await write(`You said: ${text}`); end() },
+}
+
+// A picture of a page, drawn here: a head, a side, cards.
+function png(w, h) {
+  const zlib = require('zlib')
+  const raw = Buffer.alloc((w * 3 + 1) * h)
+  const at = (x, y) => {
+    if (y < h * 0.09) return [38, 70, 83]
+    if (x < w * 0.18) return [233, 236, 239]
+    const [cx, cy] = [(x - w * 0.18) % (w * 0.27), (y - h * 0.09) % (h * 0.3)]
+    if (cx < w * 0.02 || cy < h * 0.04) return [250, 250, 248]
+    return cy < h * 0.19 ? [[42, 157, 143], [233, 196, 106], [231, 111, 81]][Math.floor((x - w * 0.18) / (w * 0.27)) % 3] : [222, 226, 230]
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set(at(x, y), y * (w * 3 + 1) + 1 + x * 3)
+  const table = Array.from({ length: 256 }, (_, i) => { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0 })
+  const crc = (b) => { let c = 0xffffffff; for (const v of b) c = table[(c ^ v) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
+  const part = (type, data) => { const b = Buffer.concat([Buffer.from(type), data]); const out = Buffer.alloc(8 + b.length); out.writeUInt32BE(data.length, 0); b.copy(out, 4); out.writeUInt32BE(crc(b), 4 + b.length); return out }
+  const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head.set([8, 2, 0, 0, 0], 8)
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part('IHDR', head), part('IDAT', zlib.deflateSync(raw)), part('IEND', Buffer.alloc(0))]).toString('base64')
+}
+
+let busy = Promise.resolve()
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line)
+  if (m.type === 'control_response') {
+    const r = m.response
+    answers.get(r.request_id)?.(r.response)
+    return
+  }
+  if (m.type === 'control_request') {
+    const { subtype } = m.request
+    const response = {
+      initialize: {
+        commands: [{ name: 'compact', description: 'Free up context by summarizing the conversation', argumentHint: '<what to keep>' }, { name: 'review', description: 'Review the changes on this branch', argumentHint: '' }, { name: 'init', description: 'Write a guide for this project', argumentHint: '' }],
+        models: [['default', 'Default (recommended)', 'Opus 5.6', 'claude-opus-5-6'], ['claude-opus-5-6', 'Opus 5.6', 'For the hardest work', 'claude-opus-5-6'], ['claude-opus-5-5', 'Opus 5.5', '', 'claude-opus-5-5'], ['claude-sonnet-5-6', 'Sonnet 5.6', 'For everyday work', 'claude-sonnet-5-6'], ['claude-sonnet-5-5', 'Sonnet 5.5', '', 'claude-sonnet-5-5'], ['claude-haiku-5-5', 'Haiku 5.5', 'The fastest', 'claude-haiku-5-5']]
+          .map(([value, displayName, description, resolvedModel]) => ({ value, displayName, description, resolvedModel, supportedEffortLevels: value.includes('haiku') ? [] : ['low', 'medium', 'high', 'xhigh', 'max'] })),
+        current_permission_mode: 'default', account: { tokenSource: require('fs').existsSync(signedOut) ? 'none' : 'oauth' },
+      },
+      get_context_usage: { totalTokens: 61000, maxTokens: 200000 },
+      generate_session_title: { title: 'Coupons in the cart' },
+      get_task_output: { output: '> shop@2.1 dev\n> serve\n\nListening on http://localhost:5173\nGET /cart 200 12 ms' },
+    }[subtype] ?? {}
+    if (subtype === 'interrupt') stopped = true
+    if (subtype === 'set_model') model = m.request.model
+    if (subtype === 'set_permission_mode') mode = m.request.mode
+    say({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response } })
+    return
+  }
+  if (m.type !== 'user') return
+  const text = m.message.content.filter((c) => c.type === 'text').map((c) => c.text).join(' ')
+  busy = busy.then(async () => {
+    stopped = false
+    say({ type: 'command_lifecycle', command_uuid: m.uuid, state: 'started' })
+    system('init', { model, permissionMode: mode, cwd: process.cwd() })
+    const resets = (h) => Math.floor(Date.now() / 1000) + h * 3600
+    say({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.41, resetsAt: resets(2) }, seven_day: { utilization: 0.71, resetsAt: resets(80) } } } })
+    const scene = Object.keys(scenes).find((s) => text.toLowerCase().includes(s)) ?? 'other'
+    await scenes[scene](text)
+  })
+}).on('close', () => process.exit(0))

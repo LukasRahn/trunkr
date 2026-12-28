@@ -15,6 +15,9 @@ mod boot;
 mod browser;
 mod card;
 mod cat;
+pub(crate) mod chat;
+mod chat_ground;
+pub(crate) mod chat_ways;
 mod chord_hud;
 mod context;
 mod conversation;
@@ -421,6 +424,10 @@ pub struct Workspace {
     focus: FocusHandle,
     /// The drags in flight, and the bounds they start from.
     drags: Drags,
+    /// The chats of the panes that show one: over a restart too, with what waits in them.
+    chats: HashMap<PaneId, Entity<crate::chat_pane::ChatView>>,
+    /// The folders the user said an agent may work in, for this run.
+    trusted: HashSet<std::path::PathBuf>,
     /// Panes living in their own OS window.
     detached: tearoff::Detached,
     /// The window that owns this workspace, used when a detached pane comes home.
@@ -887,6 +894,8 @@ impl Workspace {
             launcher,
             focus: cx.focus_handle(),
             drags: Drags::default(),
+            chats: HashMap::new(),
+            trusted: HashSet::new(),
             detached: tearoff::Detached::default(),
             main_window: window.window_handle(),
             maximized: HashSet::new(),
@@ -1424,6 +1433,7 @@ impl Workspace {
     /// Writes the session now, on this thread: the app is about to end.
     fn flush(&mut self, cx: &mut Context<Self>) {
         self.finish_starts();
+        self.end_chats(cx);
         self.quit_pending(cx);
         // #765: the panes' programs run on in their holders, whatever ends the panes now.
         if let Some(holders) = self.launcher.holders() {
@@ -1641,6 +1651,10 @@ impl Workspace {
             shell: SharedString::default(),
             _events: events,
         };
+        let chat = pane.launch.chat.then(|| self.chats.get(&id).cloned()).flatten();
+        if let Some(chat) = chat {
+            pane.view.update(cx, |view, cx| view.show_chat(chat, cx));
+        }
         self.panes.insert(id, pane);
         self.name_shell(id, cx);
         self.name_at_start(id, attached, cx);
@@ -1704,7 +1718,13 @@ impl Workspace {
             PaneEvent::AgentLeft => this.agent_over(id, cx),
             PaneEvent::Zoom(intent) => this.zoom(*intent, id, window, cx),
             PaneEvent::FirstOutput => this.end_boot(cx),
-            PaneEvent::Status(info) => this.on_pane_status(id, info, window, cx),
+            PaneEvent::Status(info) => {
+                this.on_pane_status(id, info, window, cx);
+                this.feed_chat(id, cx);
+                if this.chat_takes(id, cx) == Some(true) {
+                    this.tell_ground(id, cx);
+                }
+            }
             PaneEvent::Topic => this.topic_said(id, cx),
             PaneEvent::Command => cx.notify(),
             PaneEvent::Cwd(dir) => this.pane_reported_cwd(id, dir, cx),
@@ -1715,6 +1735,7 @@ impl Workspace {
                 this.paste_image_on_host(id, image.clone(), window, cx)
             }
             PaneEvent::Hint { text, refused } => this.hint(id, text.clone(), *refused, cx),
+            PaneEvent::Chat(asks) => this.chat_asks(id, asks, window, cx),
         })
     }
 
@@ -2107,15 +2128,20 @@ impl Workspace {
             // The agent's own word: neither its limit nor a question of its tools is work.
             let info = pane.view.read(cx).pulse().filter(|_| self.agent_of(id, cx).is_some());
             let kind = self.launcher.shell_kind(&pane.launch, &self.workspace_launch(id, cx));
+            // What waits in a chat goes with it whatever its agent does, or if that is gone.
+            let chat = pane.view.read(cx).chat().is_some();
+            ends.unsent += usize::from(chat && pane.view.read(cx).has_unsent());
             match trunkr_pulse::state::shown_state(info, true) {
                 Some(AgentState::Working) => ends.working += 1,
                 Some(AgentState::NeedsYou) => ends.waiting += 1,
                 _ if pane.launch.ssh.is_some() => ends.servers += 1,
                 _ if kind == ShellKind::Wsl => ends.unknown += 1,
+                // A chat at rest whose agent left something running beside it.
+                _ if self.chat_leaves(id, cx) > 0 => ends.commands += self.chat_leaves(id, cx),
                 _ if info.is_some() => {
                     let spoke = info.is_some_and(|info| info.status == trunkr_pulse::Status::Done);
                     ends.open += usize::from(spoke && pane.agent.remembered.is_none());
-                    ends.unsent += usize::from(pane.view.read(cx).has_unsent());
+                    ends.unsent += usize::from(!chat && pane.view.read(cx).has_unsent());
                 }
                 _ => ends.commands += usize::from(self.runs_something(id, since, cx)),
             }
@@ -2240,6 +2266,20 @@ impl Workspace {
                 None => Some(waited),
             };
         }
+        // Two programs in one conversation would tear it apart.
+        self.rest_chat(id, cx);
+        if let Ok(launch) = &mut launched {
+            launch.after = self.leaves_chat(id, cx);
+        }
+        let kind = self.launcher.shell_kind(&launch, &workspace);
+        let (chat, in_terminal) = match chat::chat_start(&launch, kind, &launched) {
+            Some(Ok(chat)) => (Some(chat), None),
+            Some(Err(why)) => (None, Some(why)),
+            None => (None, None),
+        };
+        if chat.is_none() {
+            self.chats.remove(&id);
+        }
         let label = self.launcher.ssh_label(&launch, &profiles);
         let pending =
             Shell::pending(&launched, label.clone(), theme).named(&launch).resumed(thread);
@@ -2250,7 +2290,13 @@ impl Workspace {
         }
         // This pane only: a launch of 8 must not start 8 rounds over every pane.
         self.refresh_panes(Some(id), cx).detach();
-        self.start_shell(id, launched, label, theme, window, cx);
+        if let Some(why) = in_terminal {
+            self.hint(id, why, false, cx);
+        }
+        match (chat, launched) {
+            (Some(chat), Ok(launch)) => self.begin_chat(id, launch, chat, cx),
+            (_, launched) => self.start_shell(id, launched, label, theme, window, cx),
+        }
     }
 
     /// The picker's SSH row: a tab of its own with one pane on that target, in the home folder.
@@ -2375,6 +2421,7 @@ impl Workspace {
     pub(super) fn forget_pane(&mut self, id: PaneId, cx: &mut Context<Self>) {
         self.leave_switch(id, cx);
         self.panes.remove(&id);
+        self.chats.remove(&id);
         self.drags.pane_bounds.remove(&id);
         self.drop_queue(id);
         self.forget_ask(id);

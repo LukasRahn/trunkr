@@ -1,0 +1,56 @@
+# An agent as a chat, as a user works with one: a made-up agent (bin/claude) plays the other side.
+
+wait "Shop" 30s
+# The first start opens a terminal by itself: not while that comes up.
+pause 2s
+click "Shop"
+click "New agent"
+wait "Claude Code" 10s
+click "Claude Code"
+# Without a terminal the agent does not ask about the folder itself, so the app does.
+wait "Do you trust this folder?" 20s
+picture trust
+pause 1s
+click "Trust folder"
+wait "Ask first" 20s
+picture empty
+
+# A turn: what it did folds up, its answer stays, the changed file stands under it.
+type "Fix the cart total"
+keys enter
+wait "All 14 cart tests pass" 20s
+pause 1s
+picture answer
+click "Worked"
+wait "I'll look at how the cart adds up its total." 5s
+picture work
+# What the turn changed, under its last line, in view again once the work is folded.
+click "Worked"
+click "1 file"
+wait "npm test" 5s
+picture receipt
+# A file its words name asks where it opens: here, that is the tab Files.
+click "src/cart.txt:"
+wait "Open here" 5s
+picture file-way
+click "Open here"
+wait "Memory" 10s
+pause 1s
+picture file
+click 1256,19
+click 400,59
+pause 500ms
+click "Message Claude Code"
+
+# The commands of the agent.
+type "/"
+wait "Review the changes on this branch" 5s
+picture commands
+keys escape, backspace
+
+# The other view: the same conversation, in the terminal.
+click 1225,97
+wait "Show as terminal" 5s
+picture menu
+click "Show as terminal"
+wait "made-up agent, terminal view" 20s

@@ -1,0 +1,42 @@
+# What an agent asks: a permission, questions, its plan (the home is chat.sh's).
+
+wait "Shop" 30s
+# The first start opens a terminal by itself: not while that comes up.
+pause 2s
+click "Shop"
+click "New agent"
+wait "Claude Code" 10s
+click "Claude Code"
+wait "Do you trust this folder?" 20s
+pause 1s
+click "Trust folder"
+wait "Ask first" 20s
+
+# A question of the agent's, answered with a click and nothing else.
+type "Release it"
+keys enter
+wait "Run this command?" 10s
+picture permission
+pause 1s
+click "Allow"
+wait "Version 2.1 is pushed." 10s
+
+type "One question"
+keys enter
+wait "Which currency should new shops start with?" 10s
+picture questions
+pause 1s
+click "Euro"
+click "Next"
+wait "Where may prices be rounded?" 5s
+click "Cart"
+click "Send"
+wait "Thanks, I go on with that." 10s
+
+type "Plan the coupons"
+keys enter
+wait "Its plan" 10s
+picture plan
+pause 1s
+click "Keep planning"
+wait "Kept planning" 10s

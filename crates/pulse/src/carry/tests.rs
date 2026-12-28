@@ -416,3 +416,20 @@ fn an_agent_that_still_writes_is_waited_for() {
     assert!(end > writer.join().unwrap(), "it had written all");
     assert!(start.elapsed() < QUIET_MOST + Duration::from_secs(1));
 }
+
+#[test]
+fn a_yes_in_the_app_is_noted_where_claude_code_reads_it() {
+    let two = Two::new();
+    let (config, work) = (two.tmp.path().join("a/.claude.json"), two.work.to_str().unwrap());
+    assert!(!claude_trusts(&config, work));
+    trust_for_claude(&config, work).unwrap();
+    assert!(claude_trusts(&config, work), "kept before Claude Code's first start too");
+    two.write("a/.claude.json", &json!({"userID": "u"}).to_string());
+    trust_for_claude(&config, work).unwrap();
+    assert!(claude_trusts(&config, work));
+    let below = two.work.join("sub");
+    assert!(claude_trusts(&config, below.to_str().unwrap()), "a folder inside it too");
+    let beside = format!("{work}-other");
+    assert!(!claude_trusts(&config, &beside));
+    assert!(two.read("a/.claude.json").unwrap().contains("userID"));
+}

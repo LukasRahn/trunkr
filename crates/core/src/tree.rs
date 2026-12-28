@@ -344,7 +344,7 @@ pub fn remint_leaf_ids_where(tree: &Node, next: &mut impl FnMut(&str) -> Option<
 /// The leaf fields [`set_leaf_meta`] patches, in the order it applies them: a field the leaf did
 /// not have yet is appended, so the order is part of the saved JSON. `id`, `type` and `cwd` are
 /// not among them — a patch never renames a leaf, turns it into a split or moves its folder.
-pub const LEAF_META_FIELDS: [&str; 12] = [
+pub const LEAF_META_FIELDS: [&str; 13] = [
     "name",
     "fontSize",
     "accountId",
@@ -357,6 +357,7 @@ pub const LEAF_META_FIELDS: [&str; 12] = [
     "nameBy",
     "block",
     "number",
+    "chat",
 ];
 
 /// Patches leaf `leaf_id`: a key missing from `patch` stays as it is, `null` removes it, any
@@ -611,7 +612,7 @@ pub fn build_grid(
         }
         // A cell seldom has an `sshSession` yet (it is added later), but a pane that has one must
         // not lose it here.
-        for key in ["ssh", "sshSession", "sshFolder", "startCommand", "shell"] {
+        for key in ["ssh", "sshSession", "sshFolder", "startCommand", "shell", "chat"] {
             if let Some(v) = cell.get(key).filter(|v| js_truthy(v)) {
                 leaf.insert(key.into(), v.clone());
             }

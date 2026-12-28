@@ -439,6 +439,9 @@ pub struct PaneLaunch {
     /// The folder on the server the pane runs in (`sshFolder`), in tmux whatever the profile says.
     /// Raw as well: a path that cannot be one refuses ([`crate::ssh::spawn_refusal`]).
     pub ssh_folder: Option<String>,
+    /// Its agent shows as a chat, not in a terminal. An older version ignores it and types the
+    /// start command as ever.
+    pub chat: bool,
     /// A tab's level only: the ids of all entries of its project, the first one leading; none
     /// for a tab outside every project. What of the Library its agents get goes by them
     /// ([`crate::library_scope::Scope::in_project`]).
@@ -473,6 +476,7 @@ impl PaneLaunch {
             ssh: None,
             ssh_session: None,
             ssh_folder: None,
+            chat: false,
             ..self.clone()
         }
     }
@@ -490,6 +494,7 @@ impl PaneLaunch {
             ssh: leaf.get("ssh").filter(|v| js_truthy(v)).cloned(),
             ssh_session: text("sshSession").filter(|s| !s.is_empty()).map(Into::into),
             ssh_folder: text("sshFolder").filter(|s| !s.is_empty()).map(Into::into),
+            chat: leaf.get("chat").and_then(serde_json::Value::as_bool) == Some(true),
             // The tab's, never a leaf's.
             project: Vec::new(),
             note: None,
@@ -497,7 +502,7 @@ impl PaneLaunch {
     }
 
     /// The fields a leaf carries for these picks, for [`crate::tree::set_leaf_meta`]: `accountId`,
-    /// `ssh`, `sshSession`, `sshFolder`, `startCommand` and `shell` when set (the folder here is
+    /// `ssh`, `sshSession`, `sshFolder`, `startCommand`, `shell` and `chat` when set (the folder here is
     /// the leaf's `cwd`, which a patch never moves).
     pub fn leaf_meta(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut meta = serde_json::Map::new();
@@ -518,6 +523,9 @@ impl PaneLaunch {
         }
         if let Some(shell) = &self.shell {
             meta.insert("shell".into(), shell.clone().into());
+        }
+        if self.chat {
+            meta.insert("chat".into(), true.into());
         }
         meta
     }
@@ -1030,8 +1038,10 @@ mod tests {
             ssh_folder: Some("/srv/api".into()),
             project: Vec::new(),
             note: None,
+            chat: true,
         };
         let child = pane.split();
+        assert!(!child.chat, "a shell shows as a terminal");
         assert_eq!(child.shell.as_deref(), Some("cmd"));
         assert_eq!(child.account.as_deref(), Some("acc-1"));
         assert_eq!(child.cwd, Some(PathBuf::from("C:\\work")));

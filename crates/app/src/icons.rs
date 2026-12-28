@@ -46,6 +46,23 @@ pub const SHELL: &[u8] = line_icon!(r#"<path d="m5 7 5 5-5 5"/>"#, r#"<path d="M
 /// A four-pointed spark with hollow sides: a pane an agent works in.
 pub const AGENT: &[u8] =
     line_icon!(r#"<path d="M12 3Q13 11 21 12Q13 13 12 21Q11 13 3 12Q11 11 12 3Z"/>"#);
+/// Words taken over into an answer, a prompt used once more, one kept at hand, a conversation that
+/// goes over to another agent, a checkout beside the first.
+pub const REPLY: &[u8] =
+    line_icon!(r#"<path d="M9 7 4 12l5 5"/>"#, r#"<path d="M4 12h10a6 6 0 0 1 6 6"/>"#);
+pub const AGAIN: &[u8] =
+    line_icon!(r#"<path d="M4 5v4.500h4.500"/>"#, r#"<path d="M4.700 9.500a8 8 0 1 1-.7 4.500"/>"#);
+pub const PIN: &[u8] =
+    line_icon!(r#"<path d="M9 4h6l-1 6 3 3.500H7L10 10Z"/>"#, r#"<path d="M12 13.500V20"/>"#);
+pub const HAND_OVER: &[u8] = line_icon!(
+    r#"<path d="M4 12h11"/>"#,
+    r#"<path d="m11 7 5 5-5 5"/>"#,
+    r#"<path d="M20 5v14"/>"#
+);
+pub const WORKTREE: &[u8] = line_icon!(
+    r#"<path d="M3 15V6a1 1 0 0 1 1-1h4l2 2h5"/>"#,
+    r#"<path d="M7 19v-8a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1Z"/>"#
+);
 /// The agents' own marks (#755) where there is one, from LobeHub's icons (MIT,
 /// github.com/lobehub/lobe-icons; `ci/notices/notices.hbs` names them); the marks are their
 /// vendors'. Filled, where the line icons are stroked.
@@ -362,6 +379,11 @@ macro_rules! nav_icon {
 pub const NAV_TERMINAL: &[u8] = nav_icon!(
     r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2"/>"#,
     r#"<path d="M4.5 6l2.5 2-2.5 2M8.5 10.5h3"/>"#
+);
+/// A speech bubble with two lines: an agent shown as a chat.
+pub const CHAT: &[u8] = nav_icon!(
+    r#"<path d="M3.5 2.5h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H8l-3.5 2.6v-2.6h-1a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z"/>"#,
+    r#"<path d="M5 5.8h6M5 8.3h3.5"/>"#
 );
 pub const NAV_APPEARANCE: &[u8] = nav_icon!(
     r#"<circle cx="8" cy="8" r="6"/>"#,

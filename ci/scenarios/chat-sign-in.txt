@@ -1,0 +1,33 @@
+# Signing in from the chat, with no terminal: a wrong code, then the right one, and the message that
+# waited goes out by itself (the home is chat-sign-in.sh's).
+
+wait "Shop" 30s
+pause 2s
+click "Shop"
+click "New agent"
+wait "Claude Code" 10s
+click "Claude Code"
+wait "Do you trust this folder?" 20s
+pause 1s
+click "Trust folder"
+wait "Claude Code is signed out" 20s
+type "Hello there"
+keys enter
+pause 500ms
+picture signed-out
+click "Sign in"
+wait "Finish in your browser" 10s
+picture waiting
+click "I have a code"
+type "wrong"
+keys enter
+wait "Invalid code" 10s
+picture wrong
+click "Try again"
+wait "Finish in your browser" 10s
+click "I have a code"
+type "made-up-code"
+keys enter
+wait "You said: Hello there" 30s
+gone "Claude Code is signed out" 5s
+picture signed-in

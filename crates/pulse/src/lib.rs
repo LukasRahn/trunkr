@@ -43,6 +43,7 @@ pub mod queue;
 pub mod remote_hooks;
 pub mod scan;
 pub mod send;
+pub mod sign_in;
 pub mod start;
 pub mod state;
 pub mod title;

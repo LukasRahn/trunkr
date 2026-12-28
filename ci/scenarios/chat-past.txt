@@ -1,0 +1,106 @@
+# A chat of several days: its times, the way through it beside the scroll bar, what a click on a
+# file or a link asks, the picker, the context, pictures (the home is chat-past.sh's).
+
+wait "Do you trust this folder?" 40s
+pause 1s
+click "Trust folder"
+# Git's own trust, for the branch under the field.
+click "Trust…"
+wait "Not now" 5s
+click "Trust"
+gone "Trust…" 10s
+wait "Ask first" 20s
+pause 1s
+picture past
+
+# A question of today, with what came of it under it: when, and how long.
+see "All 212 pass."
+hover "All 212 pass."
+pause 500ms
+picture turn
+
+# The way through it: the user's own words, and typing finds.
+keys ctrl-f
+wait "Type to find" 5s
+picture rail
+keys up, up, up
+pause 300ms
+picture rail-up
+type "coupon"
+wait "In answers" 5s
+picture rail-find
+keys down, enter
+pause 500ms
+gone "In answers" 5s
+picture rail-went
+# The pointer in the lane opens it too, and leaving it closes it.
+hover 1268,400
+wait "Type to find" 5s
+picture rail-pointer
+hover 600,400
+gone "Type to find" 5s
+
+# Another model, how hard it thinks, and the freest mode only with a second click.
+click "Ask first"
+wait "Permission" 5s
+picture picker
+click "Older"
+pause 300ms
+picture picker-older
+click "Older"
+click "Sonnet 5.6"
+pause 300ms
+click "Extra high"
+click "Accept edits"
+pause 500ms
+picture picker-other
+keys escape
+wait "Sonnet 5.6" 5s
+pause 300ms
+
+# The folder, the branch and the context under the field.
+see "fix/coupons"
+
+# Pictures, links and files.
+click "Message Claude Code"
+type "Show me pictures"
+keys enter
+wait "still cuts the price" 20s
+pause 2s
+picture pictures
+click "the page about discounts"
+wait "Your browser" 5s
+picture link
+keys escape
+click "src/cart.txt:2"
+wait "Open here" 5s
+pause 500ms
+picture path
+keys escape
+right-click "still cuts the price"
+wait "Reply" 5s
+picture menu
+keys escape
+
+# A workflow: one line over the field, a card where it was started.
+click "Message Claude Code"
+type "Start the workflow"
+keys enter
+wait "in three phases" 20s
+pause 500ms
+picture workflow
+click "price-review"
+wait "Sum up" 5s
+pause 500ms
+picture workflow-open
+click "rounding"
+wait "the invoice does it twice" 10s
+picture workflow-agent
+keys escape
+pause 500ms
+click "Message Claude Code"
+type "finish"
+keys enter
+wait "They are through" 20s
+pause 1s
+picture workflow-done

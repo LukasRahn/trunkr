@@ -1,0 +1,316 @@
+//! What was said before: Claude Code replays nothing when a conversation goes on, so its past
+//! comes from the transcript it keeps. The format is its own and changes: a row this does not
+//! know is skipped, a broken one too.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::claude::Claude;
+use crate::model::id_ok;
+use crate::tool;
+
+/// How much of a transcript's end is read, and of each subagent's.
+const MAX_FILE: u64 = 16 * 1024 * 1024;
+const MAX_AGENT_FILE: u64 = 2 * 1024 * 1024;
+/// The newest subagents whose own steps are read.
+const MAX_AGENTS: usize = 32;
+/// The runs of workflows an agent is looked for in.
+const MAX_RUNS: usize = 1000;
+
+/// A conversation's rows, those of its subagents by their id.
+#[derive(Default)]
+pub struct Past {
+    rows: Vec<Value>,
+    agents: Vec<(String, Vec<Value>)>,
+    pub(crate) cut: bool,
+}
+
+impl Past {
+    /// Reads the transcript at `file` and those of its subagents beside it.
+    pub fn read(file: &Path) -> io::Result<Past> {
+        let (text, cut) = tail(file, MAX_FILE)?;
+        let mut past = Past { rows: rows_of(&text), agents: Vec::new(), cut };
+        let Ok(dir) = std::fs::read_dir(file.with_extension("").join("subagents")) else {
+            return Ok(past);
+        };
+        let mut files: Vec<_> = dir
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let id = name.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
+                let at = e.metadata().ok().filter(|m| m.is_file())?.modified().ok()?;
+                id_ok(id).then(|| (at, id.to_owned(), e.path()))
+            })
+            .collect();
+        files.sort_by_key(|f| std::cmp::Reverse(f.0));
+        for (_, id, path) in files.into_iter().take(MAX_AGENTS) {
+            if let Ok((text, _)) = tail(&path, MAX_AGENT_FILE) {
+                past.agents.push((id, rows_of(&text)));
+            }
+        }
+        Ok(past)
+    }
+
+    /// What agent `id` of a workflow did, one that the conversation at `file` started.
+    pub fn read_step(file: &Path, id: &str) -> io::Result<Past> {
+        if !crate::flow::file_ok(id) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let runs = file.with_extension("").join("subagents").join("workflows");
+        let name = format!("agent-{id}.jsonl");
+        for run in std::fs::read_dir(runs)?.flatten().take(MAX_RUNS) {
+            let at = run.path().join(&name);
+            if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file()) {
+                let (text, cut) = tail(&at, MAX_AGENT_FILE)?;
+                return Ok(Past { rows: rows_of(&text), agents: Vec::new(), cut });
+            }
+        }
+        Err(io::ErrorKind::NotFound.into())
+    }
+
+    /// Its rows in order.
+    pub(crate) fn each(&self, mut take: impl FnMut(&Value)) {
+        line_of_talk(&self.rows).into_iter().for_each(&mut take);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+impl Claude {
+    /// Shows `past` above what comes. Before the first line of the agent.
+    pub fn remember(&mut self, past: &Past) {
+        for row in line_of_talk(&past.rows) {
+            self.replay(row, None);
+        }
+        for (id, rows) in &past.agents {
+            for row in line_of_talk(rows) {
+                self.replay(row, Some(id));
+            }
+        }
+        self.replayed(past.cut);
+    }
+}
+
+/// The last `max` bytes of `file` from the start of a line, and whether that is not all.
+fn tail(file: &Path, max: u64) -> io::Result<(String, bool)> {
+    let mut f = File::open(file)?;
+    let len = f.metadata()?.len();
+    let cut = len > max;
+    if cut {
+        f.seek(SeekFrom::Start(len - max))?;
+    }
+    let mut bytes = Vec::new();
+    f.take(max).read_to_end(&mut bytes)?;
+    if cut {
+        let at = bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| i + 1);
+        bytes.drain(..at);
+    }
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), cut))
+}
+
+fn rows_of(text: &str) -> Vec<Value> {
+    // What the requests to the model held: large, and nothing to show.
+    let shows = |l: &&str| !l.contains("\"type\":\"api-request");
+    let row = |l: &str| serde_json::from_str::<Value>(l).ok();
+    text.lines().filter(shows).filter_map(row).map(slim).collect()
+}
+
+/// A row's own id and its place are all that counts of what is not shown.
+fn slim(mut row: Value) -> Value {
+    if tool::text(&row, "type") == Some("attachment")
+        && row.pointer("/attachment/type").and_then(Value::as_str) != Some("queued_command")
+    {
+        row["attachment"] = Value::Null;
+    }
+    row
+}
+
+/// The rows of the conversation as it stands. Each names the one before it; going back to an
+/// earlier message leaves a branch behind, and what was said there is no part of it any more.
+fn line_of_talk(rows: &[Value]) -> Vec<&Value> {
+    let uuid = |r: &Value| tool::text(r, "uuid").map(str::to_owned);
+    let at: HashMap<String, usize> =
+        rows.iter().enumerate().filter_map(|(i, r)| Some((uuid(r)?, i))).collect();
+    let mut on: HashSet<usize> = HashSet::new();
+    let mut next = rows.iter().rposition(|r| uuid(r).is_some());
+    while let Some(i) = next {
+        if !on.insert(i) {
+            break;
+        }
+        let parent =
+            ["parentUuid", "logicalParentUuid"].iter().find_map(|k| tool::text(&rows[i], k));
+        next = match parent {
+            None => None,
+            // One that is not here: the row before it is the best guess.
+            Some(p) => match at.get(p) {
+                Some(j) => Some(*j),
+                None => rows[..i].iter().rposition(|r| uuid(r).is_some()),
+            },
+        };
+    }
+    // Calls made at once hang side by side, and only one of them leads on: the others belong to
+    // the same message, and their results to them.
+    let message = |r: &Value| r.pointer("/message/id").and_then(Value::as_str).map(str::to_owned);
+    let said: HashSet<String> = on.iter().filter_map(|i| message(&rows[*i])).collect();
+    let mut calls: HashSet<&str> = HashSet::new();
+    let mut out = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let list = row.pointer("/message/content").and_then(Value::as_array);
+        let list = list.into_iter().flatten();
+        let ours = on.contains(&i)
+            || uuid(row).is_none()
+            || message(row).is_some_and(|m| said.contains(&m))
+            || list
+                .clone()
+                .any(|b| tool::text(b, "tool_use_id").is_some_and(|id| calls.contains(id)));
+        if ours {
+            calls.extend(list.filter_map(|b| tool::text(b, "id")));
+            out.push(row);
+        }
+    }
+    out
+}
+
+/// What the user said in a row of theirs; `None` for what the program wrote in their name.
+pub(crate) fn said_by_user(text: &str) -> Option<String> {
+    let text = text.trim();
+    if let Some(name) = between(text, "<command-name>", "</command-name>") {
+        let args = between(text, "<command-args>", "</command-args>").unwrap_or("");
+        let name = name.trim().trim_start_matches('/');
+        return Some(format!("/{name} {}", args.trim()).trim_end().to_owned());
+    }
+    if let Some(line) = between(text, "<bash-input>", "</bash-input>") {
+        return Some(format!("!{}", line.trim()));
+    }
+    const ITS_OWN: [&str; 9] = [
+        "<task-notification",
+        "<system-reminder",
+        "<local-command",
+        "<bash-stdout",
+        "<bash-stderr",
+        "<command-message",
+        "[Request interrupted",
+        "Caveat: The messages below",
+        "This session is being continued from a previous conversation",
+    ];
+    (!text.is_empty() && !ITS_OWN.iter().any(|p| text.starts_with(p))).then(|| text.to_owned())
+}
+
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    // Only at the start: words that quote such a line are words.
+    let head = text.starts_with("<command-") || text.starts_with("<bash-input");
+    let from = text.find(open).filter(|_| head)? + open.len();
+    text[from..].find(close).map(|n| &text[from..from + n])
+}
+
+/// `2026-12-28T10:11:12.345Z` in ms since the epoch.
+pub(crate) fn millis(time: &str) -> Option<u64> {
+    let b = time.as_bytes();
+    let shape = b.len() >= 20 && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && b[13] == b':';
+    if !shape || !time.is_ascii() || b[16] != b':' || b[b.len() - 1] != b'Z' {
+        return None;
+    }
+    let n = |from: usize, to: usize| time[from..to].parse::<u64>().ok();
+    let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    let (h, min, s) = (n(11, 13)?, n(14, 16)?, n(17, 19)?);
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Days since the epoch, a year beginning in March.
+    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d - 1 - 719_468;
+    let part: String = time[19..b.len() - 1].chars().skip(1).chain("000".chars()).take(3).collect();
+    let ms: u64 = part.parse().ok()?;
+    Some((((days * 24 + h) * 60 + min) * 60 + s) * 1000 + ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Engine;
+    use crate::model::{Kind, ToolStatus};
+
+    fn claude(file: &str) -> Claude {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/claude");
+        let past = Past::read(&dir.join(file)).unwrap();
+        let mut c = Claude::new(None, true);
+        c.remember(&past);
+        c
+    }
+
+    fn said(c: &Claude) -> Vec<String> {
+        let mine = |e: &crate::model::Entry| match &e.kind {
+            Kind::User { text, .. } => Some(text.clone()),
+            _ => None,
+        };
+        c.chat().thread.entries().iter().filter_map(mine).collect()
+    }
+
+    #[test]
+    fn times_are_read() {
+        assert_eq!(millis("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(millis("2026-12-28T10:11:12.345Z"), Some(1_798_452_672_345));
+        assert_eq!(millis("2024-02-29T00:00:00Z"), Some(1_709_164_800_000));
+        assert_eq!(millis("yesterday"), None);
+    }
+
+    #[test]
+    fn only_the_users_own_words_are_theirs() {
+        assert_eq!(said_by_user(" hi "), Some("hi".into()));
+        let command = "<command-name>/compact</command-name>\n<command-args>short</command-args>";
+        assert_eq!(said_by_user(command).as_deref(), Some("/compact short"));
+        assert_eq!(said_by_user("<task-notification>x"), None);
+        assert_eq!(said_by_user("[Request interrupted by user]"), None);
+        let quoted = "what is <command-name>x</command-name>?";
+        assert_eq!(said_by_user(quoted).as_deref(), Some(quoted));
+    }
+
+    #[test]
+    fn a_conversation_comes_back_with_its_calls_and_its_subagent() {
+        let c = claude("transcript-main.jsonl");
+        assert_eq!(said(&c).len(), 7);
+        assert_eq!(said(&c)[0], "[[agent]] first");
+        let tools: Vec<_> = c
+            .chat()
+            .thread
+            .entries()
+            .iter()
+            .filter_map(|e| match &e.kind {
+                Kind::Tool(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!((tools.len(), tools[0].status), (1, ToolStatus::Done));
+        assert_eq!(c.chat().tasks.len(), 1);
+        assert_eq!(c.chat().running().0, 0);
+        assert!(c.chat().thread.turns().iter().all(|t| t.outcome.is_some()));
+    }
+
+    #[test]
+    fn a_message_sent_into_a_turn_is_not_lost() {
+        let said = said(&claude("transcript-queue.jsonl"));
+        assert!(said.contains(&"second message, sent during the tool".to_owned()), "{said:?}");
+        assert!(!said.iter().any(|s| s.starts_with("[Request")));
+    }
+
+    #[test]
+    fn a_branch_that_was_left_is_gone() {
+        let said = said(&claude("transcript-two-processes.jsonl"));
+        assert_eq!(said, ["[[agent]] go", "[[text]] from the first again"]);
+    }
+
+    #[test]
+    fn a_summary_is_a_line_and_not_the_users_words() {
+        let c = claude("transcript-compact.jsonl");
+        assert!(c.chat().thread.entries().iter().any(|e| matches!(e.kind, Kind::Compacted { .. })));
+        let said = said(&c);
+        assert_eq!(said[..2], ["[[bash]] one", "[[text]] two"]);
+        assert!(said[2].starts_with("/compact"), "{said:?}");
+    }
+}

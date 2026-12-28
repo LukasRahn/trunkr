@@ -1,0 +1,36 @@
+-- 1 Some(Done)
+user Read [[text]] hi
+thought The user wants a short invented answer.
+text Here is **markdown** with `code` and a list:||- one|- two
+-- 2 Some(Done)
+user Read [[oc-bash]]
+thought Thinking.
+text I will run it.
+Shell Done echo hello => hello [0]
+text OpenCode went on.
+-- 3 Some(Done)
+user Read [[oc-bash]] no
+thought Thinking.
+text I will run it.
+Shell Failed echo hello => The user rejected permission to use this specific tool call. [0]
+-- 4 Some(Done)
+user Read [[oc-write]]
+Edit Done C:\demo\work\note.txt => Wrote file successfully. [1]
+text Wrote it.
+-- 5 Some(Done)
+user Read [[oc-todo]]
+Todo Done 2 todos => [|  {|    "content": "First thing",|    "status": "in_progre [0]
+text Todos set.
+-- 6 Some(Done)
+user Read [[oc-task]]
+Agent Failed Count files => Task cancelled [0]
+-- 7 Some(Done)
+user Read [[oc-question]]
+-- 8 Some(Done)
+user Read [[slow]] go
+text word1 word2
+task Agent Failed "Count files" background=false
+    -- 1 Some(Failed)
+    user Read [[oc-sub]] Count the files.
+    text Task cancelled
+Ready context=false

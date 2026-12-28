@@ -348,6 +348,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<(EntityId, PaneLaunch)> {
         let typing = self.has_keys(pane, window, cx);
+        self.rest_chat(pane, cx);
         // Its subscription goes with it, so the old shell's end closes nothing.
         let old = self.panes.remove(&pane)?;
         let (launch, cwd) = (old.launch.clone(), old.cwd.clone());
@@ -369,6 +370,7 @@ impl Workspace {
         let agent = self.panes.get(&pane).map(|p| &p.agent);
         let thread = agent.and_then(|a| a.remembered.clone().or_else(|| a.waits.clone()));
         let Some(thread) = thread else { return };
+        self.rest_chat(pane, cx);
         // Its subscription goes with it, so the old shell's end closes nothing.
         let Some(old) = self.panes.remove(&pane) else { return };
         let (launch, folder) = (old.launch.clone(), Some(old.cwd.clone()));

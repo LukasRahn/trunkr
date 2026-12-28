@@ -1,0 +1,608 @@
+//! An agent's words as they are drawn: Markdown, code and changed lines, and the text of all of
+//! them that can be selected. A selection runs over blocks and rows: each piece of text is at a
+//! place ([`At`]), says where it lies as it is drawn, and paints its own part of what is chosen.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, Bounds, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, StyledText, TextLayout,
+    TextRun, WeakEntity, Window, canvas, div, px, relative,
+};
+use trunkr_chat::model::FileChange;
+use trunkr_chat::text::{Align, Block, Mark};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::diff_lines::DiffKind;
+use trunkr_core::markdown::{Link, Rich};
+use trunkr_core::syntax::Lang;
+use trunkr_core::terminal_paths::parse_terminal_path;
+use trunkr_ui::{IconButton, IconKind, Pressed, Tip, hsla, mono_font, ui_font};
+
+use super::ChatView;
+use super::pictures::{Tile, gallery};
+use crate::icons;
+
+/// A row's key, and the piece of text in it.
+pub(super) type At = ((u8, u64), usize);
+
+/// The links of a piece of text: where, what to, and the words on it.
+pub(super) type Links = Rc<Vec<(Range<usize>, To, String)>>;
+
+/// A piece of text on screen.
+struct Drawn {
+    at: At,
+    layout: TextLayout,
+    bounds: Bounds<Pixels>,
+    links: Links,
+    /// The whole of a block of code.
+    code: bool,
+}
+
+/// The texts on screen, and those a selection passed.
+#[derive(Default)]
+pub(super) struct Texts {
+    drawn: Vec<Drawn>,
+    passed: HashMap<At, SharedString>,
+}
+
+impl Texts {
+    pub(super) fn begin(&mut self) {
+        self.drawn.clear();
+    }
+
+    /// The place in the text under `at`; the nearest one above or below for a drag (`near`).
+    pub(super) fn hit(&self, at: Point<Pixels>, near: bool) -> Option<(At, usize)> {
+        let index = |layout: &TextLayout| layout.index_for_position(at).unwrap_or_else(|i| i);
+        if let Some(d) = self.drawn.iter().find(|d| d.bounds.contains(&at)) {
+            return Some((d.at, index(&d.layout)));
+        }
+        let away = |b: &Bounds<Pixels>| {
+            let gap = |v: Pixels, lo: Pixels, hi: Pixels| (lo - v).max(v - hi).max(px(0.0));
+            // The line counts first, then the column.
+            gap(at.y, b.top(), b.bottom()) * 16.0 + gap(at.x, b.left(), b.right())
+        };
+        let nearest = |a: &&Drawn, b: &&Drawn| {
+            let (a, b) = (away(&a.bounds), away(&b.bounds));
+            a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal)
+        };
+        let d = self.drawn.iter().filter(|_| near).min_by(nearest)?;
+        Some((d.at, index(&d.layout)))
+    }
+
+    /// The link under `at`, with its words.
+    pub(super) fn link(&self, at: Point<Pixels>) -> Option<(To, String)> {
+        let d = self.drawn.iter().find(|d| d.bounds.contains(&at))?;
+        let byte = d.layout.index_for_position(at).ok()?;
+        let hit = d.links.iter().find(|(range, ..)| range.contains(&byte))?;
+        Some((hit.1.clone(), hit.2.clone()))
+    }
+
+    /// Where the link under `at` stands, in the window.
+    pub(super) fn word(&self, at: Point<Pixels>) -> Option<Bounds<Pixels>> {
+        let d = self.drawn.iter().find(|d| d.bounds.contains(&at))?;
+        let byte = d.layout.index_for_position(at).ok()?;
+        let (range, ..) = d.links.iter().find(|(range, ..)| range.contains(&byte))?;
+        let from = d.layout.position_for_index(range.start)?;
+        let to = d.layout.position_for_index(range.end);
+        let high = d.layout.line_height();
+        // One that goes on in the next line has the pointer's line.
+        let line = d.bounds.top() + high * ((at.y - d.bounds.top()) / high).floor();
+        let same = (from.y - line).abs() < px(1.0);
+        let left = if same { from.x } else { d.bounds.left() };
+        let right = to.filter(|to| (to.y - line).abs() < px(1.0)).map_or(d.bounds.right(), |p| p.x);
+        Some(Bounds::from_corners(gpui::point(left, line), gpui::point(right, line + high)))
+    }
+
+    /// The block of code under `at`.
+    pub(super) fn code(&self, at: Point<Pixels>) -> Option<(At, String)> {
+        let d = self.drawn.iter().find(|d| d.code && d.bounds.contains(&at))?;
+        Some((d.at, d.layout.text()))
+    }
+
+    pub(super) fn forget(&mut self) {
+        self.passed.clear();
+    }
+
+    pub(super) fn text(&self, at: &At) -> Option<&SharedString> {
+        self.passed.get(at)
+    }
+
+    pub(super) fn places(&self) -> impl Iterator<Item = &At> {
+        self.passed.keys()
+    }
+}
+
+/// What is chosen, both ends included: a row's index, the piece in it, the byte.
+pub(super) type Span = ((usize, usize, usize), (usize, usize, usize));
+
+/// What one row is drawn on.
+pub(super) struct Paper<'a> {
+    pub t: &'a ChromeTheme,
+    pub size: f32,
+    pub view: WeakEntity<ChatView>,
+    pub texts: Rc<RefCell<Texts>>,
+    pub row: (u8, u64),
+    pub index: usize,
+    pub span: Option<Span>,
+    /// The words looked for, lower case.
+    pub find: Option<SharedString>,
+    /// The pieces of text so far.
+    pub part: Cell<usize>,
+    /// Nothing may lie beside what shows: long lines of code wrap.
+    pub whole: bool,
+    /// The pictures its text names, by how it names them.
+    pub pictures: HashMap<String, Tile>,
+    /// How wide it is.
+    pub room: f32,
+    /// What an open menu speaks of.
+    pub about: Option<super::menus::About>,
+}
+
+/// Where a click on a stretch of text leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum To {
+    Url(String),
+    File(String, Option<u32>),
+}
+
+impl Paper<'_> {
+    fn run(&self, len: usize, colour: gpui::Hsla) -> TextRun {
+        TextRun {
+            len,
+            font: gpui::font(ui_font()),
+            color: colour,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    }
+
+    fn mono(&self, len: usize, colour: gpui::Hsla) -> TextRun {
+        TextRun { font: gpui::font(mono_font()), ..self.run(len, colour) }
+    }
+
+    /// A piece of text that can be selected, `runs` covering it.
+    fn text(
+        &self,
+        text: SharedString,
+        runs: Vec<TextRun>,
+        links: Vec<(Range<usize>, To, String)>,
+    ) -> AnyElement {
+        self.piece(text, runs, links, false)
+    }
+
+    fn piece(
+        &self,
+        text: SharedString,
+        runs: Vec<TextRun>,
+        links: Vec<(Range<usize>, To, String)>,
+        code: bool,
+    ) -> AnyElement {
+        let links: Links = Rc::new(links);
+        let part = self.part.get();
+        self.part.set(part + 1);
+        let at: At = (self.row, part);
+        let mut marks: Vec<(Range<usize>, gpui::Hsla)> = Vec::new();
+        if let Some(find) = &self.find {
+            let tint = hsla(self.t.warning.with_alpha(0.35));
+            // Only where lower case keeps the bytes in place.
+            let lower = text.to_lowercase();
+            if lower.len() == text.len() {
+                marks.extend(
+                    lower.match_indices(find.as_ref()).map(|(i, m)| (i..i + m.len(), tint)),
+                );
+            }
+        }
+        if let Some((from, to)) = self.span {
+            let here = (self.index, part);
+            let start = if (from.0, from.1) < here { Some(0) } else { None };
+            let start = start.or(((from.0, from.1) == here).then_some(from.2));
+            let end = if (to.0, to.1) > here { Some(text.len()) } else { None };
+            let end = end.or(((to.0, to.1) == here).then_some(to.2.min(text.len())));
+            if let Some((start, end)) = start.zip(end) {
+                self.texts.borrow_mut().passed.insert(at, text.clone());
+                if start < end {
+                    marks.push((start..end, hsla(self.t.selection())));
+                }
+            }
+        }
+        let runs = marks.into_iter().fold(runs, |runs, (range, tint)| paint(runs, &range, tint));
+        let styled = StyledText::new(text).with_runs(runs);
+        let layout = styled.layout().clone();
+        let (texts, here) = (self.texts.clone(), links.clone());
+        let place = canvas(
+            move |bounds, _, _| {
+                let (layout, links) = (layout.clone(), here.clone());
+                texts.borrow_mut().drawn.push(Drawn { at, layout, bounds, links, code });
+            },
+            |_, _, _, _| {},
+        );
+        let styled = if links.is_empty() {
+            styled.into_any_element()
+        } else {
+            let tip = |to: &To| match to {
+                To::Url(url) => Some(SharedString::from(url.trim().to_owned())),
+                To::File(..) => None,
+            };
+            let ranges = links.iter().map(|(range, to, _)| (range.clone(), tip(to))).collect();
+            let view = self.view.clone();
+            trunkr_ui::link_text(("text", part), styled, ranges, move |i, window, cx| {
+                if let Some((_, to, label)) = links.get(i) {
+                    let _ = view.update(cx, |v, cx| v.follow(to, label, window, cx));
+                }
+            })
+            .into_any_element()
+        };
+        div().relative().child(styled).child(place.absolute().inset_0()).into_any_element()
+    }
+
+    /// Text in one style.
+    pub(super) fn plain(
+        &self,
+        text: impl Into<SharedString>,
+        colour: trunkr_core::chrome::Rgba,
+    ) -> AnyElement {
+        let text = text.into();
+        let run = self.run(text.len(), hsla(colour));
+        self.text(text, vec![run], Vec::new())
+    }
+
+    pub(super) fn code(
+        &self,
+        text: impl Into<SharedString>,
+        colour: trunkr_core::chrome::Rgba,
+    ) -> AnyElement {
+        let text = text.into();
+        let run = self.mono(text.len(), hsla(colour));
+        self.text(text, vec![run], Vec::new())
+    }
+
+    pub(super) fn rich(
+        &self,
+        r: &Rich,
+        bold: bool,
+        colour: trunkr_core::chrome::Rgba,
+    ) -> AnyElement {
+        let t = self.t;
+        let mut links: Vec<(Range<usize>, To, String)> = Vec::new();
+        let runs = r.runs.iter().map(|run| {
+            let words = &r.text[run.range.clone()];
+            let to = match &run.link {
+                Some(Link::Url(url)) if url.contains("://") => Some(To::Url(url.clone())),
+                // A file of the project, `[name](src/a.rs)`.
+                Some(Link::Url(url)) => parse_terminal_path(url).map(|p| To::File(p.path, p.line)),
+                Some(Link::Note(_)) => None,
+                None if run.code => parse_terminal_path(words).map(|p| To::File(p.path, p.line)),
+                None => None,
+            };
+            let mut out = match run.code {
+                true => self.mono(run.range.len(), hsla(colour)),
+                false => self.run(run.range.len(), hsla(colour)),
+            };
+            if run.bold || bold {
+                out.font.weight = FontWeight::SEMIBOLD;
+            }
+            if run.italic {
+                out.font.style = gpui::FontStyle::Italic;
+            }
+            if run.code {
+                out.background_color = Some(hsla(t.bg_active));
+            }
+            if let Some(to) = to {
+                let web = matches!(to, To::Url(_));
+                out.underline = web.then(|| gpui::UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(hsla(t.link().1)),
+                    wavy: false,
+                });
+                if !web {
+                    out.color = hsla(t.link().0);
+                }
+                links.push((run.range.clone(), to, words.to_owned()));
+            }
+            out
+        });
+        let runs = runs.collect();
+        self.text(r.text.clone().into(), runs, links)
+    }
+
+    /// `blocks` one under the other.
+    pub(super) fn blocks(&self, blocks: &[Block], cx: &App) -> Div {
+        let t = self.t;
+        let inset = |depth: u8| px(f32::from(depth) * 20.0);
+        div().w_full().flex().flex_col().children(blocks.iter().enumerate().map(|(i, b)| {
+            let tight =
+                i > 0 && matches!((&blocks[i - 1], b), (Block::Item { .. }, Block::Item { .. }));
+            let gap = match (i, b) {
+                (0, _) => 0.0,
+                (_, Block::Heading { .. }) => tokens::SPACE_LG,
+                _ if tight => tokens::SPACE_XS,
+                _ => 10.0,
+            };
+            let el = match b {
+                Block::Heading { level, text } => {
+                    let size = self.size + [5.0, 3.0, 1.0][usize::from(*level).clamp(1, 3) - 1];
+                    div().text_size(px(size)).child(self.rich(text, true, t.text))
+                }
+                Block::Para { depth, text } => {
+                    div().pl(inset(*depth)).child(self.rich(text, false, t.text))
+                }
+                Block::Item { depth, mark, text } => {
+                    let sign = match mark {
+                        Mark::Bullet => "\u{2022}".to_owned(),
+                        Mark::Number(n) => n.clone(),
+                        Mark::Task(true) => "\u{2611}".to_owned(),
+                        Mark::Task(false) => "\u{2610}".to_owned(),
+                    };
+                    div()
+                        .pl(inset(*depth))
+                        .flex()
+                        .gap(px(tokens::SPACE_SM))
+                        .child(
+                            div()
+                                .flex_none()
+                                .min_w(px(14.0))
+                                .text_right()
+                                .text_color(hsla(t.text_dim))
+                                .child(sign),
+                        )
+                        .child(div().flex_1().min_w(px(0.0)).child(self.rich(text, false, t.text)))
+                }
+                Block::Quote(text) => div()
+                    .border_l_2()
+                    .border_color(hsla(t.field_line()))
+                    .pl(px(tokens::SPACE_MD))
+                    .child(self.rich(text, false, t.text_dim)),
+                Block::Rule => div().my(px(tokens::SPACE_XS)).h(px(1.0)).bg(hsla(t.border)),
+                Block::Code { depth, lang, text, .. } => {
+                    div().pl(inset(*depth)).child(self.code_block(lang, text, cx))
+                }
+                Block::Pictures { depth, all } => {
+                    let tiles = all.iter().filter_map(|p| self.pictures.get(&p.target).cloned());
+                    let tiles = tiles.collect::<Vec<_>>();
+                    div().pl(inset(*depth)).child(gallery(("named", i), tiles, 130.0, self, false))
+                }
+                Block::Table { align, head, rows } => self.table(align, head, rows),
+            };
+            el.when(gap > 0.0, |d| d.mt(px(gap)))
+        }))
+    }
+
+    fn table(&self, align: &[Align], head: &[Rich], rows: &[Vec<Rich>]) -> Div {
+        let t = self.t;
+        // As wide as the longest text in it, within reason: a column of numbers stays narrow.
+        let wide = |i: usize| {
+            let cells = rows.iter().filter_map(|r| r.get(i)).chain(head.get(i));
+            cells.map(|c| c.text.chars().count()).max().unwrap_or(0).clamp(4, 40) as f32
+        };
+        let line = |cells: &[Rich], bold: bool, last: bool| {
+            div()
+                .flex()
+                .when(!last, |d| d.border_b_1().border_color(hsla(t.border)))
+                .when(bold, |d| d.bg(hsla(t.bg_elev)))
+                .children(cells.iter().enumerate().map(|(i, cell)| {
+                    let cell = div()
+                        .flex_grow(wide(i))
+                        .flex_shrink(1.0)
+                        .flex_basis(px(wide(i) * 4.0))
+                        .min_w(px(0.0))
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .child(self.rich(cell, bold, t.text));
+                    match align.get(i) {
+                        Some(Align::Center) => cell.text_center(),
+                        Some(Align::Right) => cell.text_right(),
+                        _ => cell,
+                    }
+                }))
+        };
+        div()
+            .w_full()
+            .border_1()
+            .border_color(hsla(t.border))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+            .overflow_hidden()
+            .child(line(head, true, rows.is_empty()))
+            .children(rows.iter().enumerate().map(|(i, r)| line(r, false, i + 1 == rows.len())))
+    }
+
+    fn code_block(&self, lang: &str, text: &str, cx: &App) -> Div {
+        let t = self.t;
+        let part = self.part.get();
+        let about = self.about == Some(super::menus::About::Code((self.row, part)));
+        let copy = text.to_owned();
+        let button = IconButton::svg(("copy-code", part), IconKind::Nav, icons::COPY).on_press(
+            move |_: &Pressed, window: &mut Window, cx: &mut App| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+                trunkr_ui::flash(window, cx, "Copied");
+            },
+        );
+        let group = SharedString::from(format!("code-{part}"));
+        div()
+            .group(group.clone())
+            .relative()
+            .w_full()
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .bg(hsla(t.bg_elev))
+            .border_1()
+            .border_color(hsla(t.border))
+            .when(about, |d| d.child(super::entry::about_line(t).left(px(-12.0))))
+            .child(
+                div()
+                    .id(("code", part))
+                    .when(!self.whole, |d| d.overflow_x_scroll().whitespace_nowrap())
+                    .px(px(tokens::SPACE_MD))
+                    .py(px(10.0))
+                    .text_size(px(self.size - 1.0))
+                    .line_height(relative(1.5))
+                    .child(self.highlighted(text, lang_of(lang), true, cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(4.0))
+                    .right(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_XS))
+                    .invisible()
+                    .group_hover(group, |s| s.visible())
+                    .bg(hsla(t.bg_elev))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                    .when(!lang.is_empty(), |d| {
+                        d.pl(px(tokens::SPACE_SM)).child(
+                            div()
+                                .text_size(px(tokens::UI_FONT_XS))
+                                .text_color(hsla(t.text_faint))
+                                .child(lang.to_owned()),
+                        )
+                    })
+                    .child(Tip::new(("copy-code-tip", part), "Copy", button)),
+            )
+    }
+
+    /// `block`: the whole of a block of code.
+    fn highlighted(&self, text: &str, lang: Lang, block: bool, cx: &App) -> AnyElement {
+        let t = self.t;
+        let mut runs = Vec::new();
+        let mut from = 0;
+        for (range, style) in crate::files_panel::doc::highlights(text, lang, cx) {
+            if range.start < from || range.end > text.len() {
+                continue;
+            }
+            if from < range.start {
+                runs.push(self.mono(range.start - from, hsla(t.text)));
+            }
+            let mut run = self.mono(range.len(), style.color.unwrap_or(hsla(t.text)));
+            run.font.style = style.font_style.unwrap_or_default();
+            run.font.weight = style.font_weight.unwrap_or_default();
+            from = range.end;
+            runs.push(run);
+        }
+        if from < text.len() {
+            runs.push(self.mono(text.len() - from, hsla(t.text)));
+        }
+        self.piece(text.to_owned().into(), runs, Vec::new(), block)
+    }
+
+    /// The first `most` lines of a change, each on its colour with its number.
+    pub(super) fn diff(&self, change: &FileChange, most: usize, cx: &App) -> Div {
+        let t = self.t;
+        // A long one is drawn with each frame: colours would cost too much there.
+        let lang = match most.min(change.lines.len()) > 400 {
+            true => lang_of(""),
+            false => Lang::for_path(&change.path),
+        };
+        let numbers = change.lines.iter().any(|l| l.old_line.or(l.new_line).is_some());
+        let hunks = change.lines.iter().filter(|l| l.kind == DiffKind::Hunk).count();
+        let lines = change.lines.iter();
+        // The one header of a change without numbers says nothing.
+        let lines = lines.filter(|l| l.kind != DiffKind::Hunk || (numbers && hunks > 1));
+        let row = |l: &trunkr_core::diff_lines::DiffLine| {
+            let (ground, sign) = match l.kind {
+                DiffKind::Add => (Some(t.added.with_alpha(0.13)), "+"),
+                DiffKind::Del => (Some(t.danger.with_alpha(0.13)), "\u{2212}"),
+                _ => (None, ""),
+            };
+            if l.kind == DiffKind::Hunk {
+                return div().px(px(10.0)).text_color(hsla(t.text_faint)).child("\u{22ef}");
+            }
+            let body = trunkr_chat::claude::visible(l.text.get(1..).unwrap_or(""));
+            let number = l.new_line.or(l.old_line).map(|n| n.to_string()).unwrap_or_default();
+            let gutter = |width: f32, text: String| {
+                div()
+                    .flex_none()
+                    .w(px(width))
+                    .text_right()
+                    .text_color(hsla(t.text_faint))
+                    .child(text)
+            };
+            div()
+                .flex()
+                .when_some(ground, |d, c| d.bg(hsla(c)))
+                .px(px(6.0))
+                .when(numbers, |d| d.child(gutter(36.0, number)))
+                .child(gutter(14.0, sign.to_owned()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .pl(px(tokens::SPACE_SM))
+                        .child(self.highlighted(&body, lang, false, cx)),
+                )
+        };
+        div()
+            .py(px(tokens::SPACE_XS))
+            .text_size(px(self.size - 1.0))
+            .line_height(relative(1.5))
+            .font_family(mono_font())
+            .children(lines.take(most).map(row))
+    }
+}
+
+/// `runs` with `tint` behind `range`.
+fn paint(runs: Vec<TextRun>, range: &Range<usize>, tint: gpui::Hsla) -> Vec<TextRun> {
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    let mut at = 0;
+    for run in runs {
+        let (from, to) = (at, at + run.len);
+        at = to;
+        let (a, b) = (range.start.clamp(from, to), range.end.clamp(from, to));
+        for (len, tinted) in [(a - from, false), (b - a, true), (to - b, false)] {
+            if len > 0 {
+                let background = if tinted { Some(tint) } else { run.background_color };
+                out.push(TextRun { len, background_color: background, ..run.clone() });
+            }
+        }
+    }
+    out
+}
+
+/// The language a fence names.
+fn lang_of(name: &str) -> Lang {
+    let ext = match name.to_ascii_lowercase().as_str() {
+        "javascript" | "node" => "js".to_owned(),
+        "typescript" => "ts".to_owned(),
+        "python" => "py".to_owned(),
+        "shell" | "console" | "powershell" | "terminal" => "sh".to_owned(),
+        "rust" => "rs".to_owned(),
+        "csharp" | "c#" => "cs".to_owned(),
+        "c++" => "cpp".to_owned(),
+        "golang" => "go".to_owned(),
+        "ruby" => "rb".to_owned(),
+        "kotlin" => "kt".to_owned(),
+        other => other.to_owned(),
+    };
+    Lang::for_path(&format!("a.{ext}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_tints_only_its_bytes() {
+        let run = |len| TextRun {
+            len,
+            font: gpui::font("x"),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let out = paint(vec![run(4), run(4)], &(2..6), gpui::red());
+        let got: Vec<_> = out.iter().map(|r| (r.len, r.background_color.is_some())).collect();
+        assert_eq!(got, [(2, false), (2, true), (2, true), (2, false)]);
+    }
+
+    #[test]
+    fn a_fence_names_its_language() {
+        assert_eq!(lang_of("TypeScript"), Lang::Ts);
+        assert_eq!(lang_of("rust"), Lang::Generic);
+        assert_eq!(lang_of("nonsense"), Lang::Plain);
+    }
+}

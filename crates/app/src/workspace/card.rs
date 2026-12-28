@@ -230,7 +230,8 @@ impl Workspace {
                 this.pulse_seen(id, cx);
                 // A block's own part (#940) or a page's address took the keys with this press:
                 // they stay there.
-                let own = this.is_block(id) || this.is_browser(id);
+                let chat = this.panes.get(&id).is_some_and(|p| p.view.read(cx).chat().is_some());
+                let own = chat || this.is_block(id) || this.is_browser(id);
                 let took = own && window.default_prevented();
                 let focused = took.then(|| window.focused(cx)).flatten();
                 // A press in a document's list beside it leaves the document in front (#940).
@@ -798,6 +799,7 @@ impl Workspace {
             }
         }
         // Its agent.
+        items.extend(self.view_item(pane, cx));
         items.extend(self.model_item(pane, cx));
         if terminal && !detached {
             // The saved prompts, to put one into this pane (#355).

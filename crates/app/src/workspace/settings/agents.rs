@@ -12,6 +12,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use serde_json::{Value, json};
+use trunkr_chat::command::protocol;
 use trunkr_config::paths::trunkr_home;
 use trunkr_core::agents::{
     AGENTS, AgentDef, Home, Mode, install_page, is_bare_line, start_line_as_set,
@@ -27,10 +28,11 @@ use trunkr_pulse::accounts::{
 use trunkr_pulse::codex;
 use trunkr_pulse::failover::Mark;
 use trunkr_pulse::plugins_copy::CopyResult;
+use trunkr_pulse::sign_in::Step;
 use trunkr_ui::{
-    Button, Choice, ChoiceKind, DialogOptions, MenuItem, OptionLine, Pressed, Problem, Select,
-    SelectEvent, Size, Tip, agree, chrome, confirm, cut_text, flash, flash_refused, hsla,
-    open_dialog, pressable,
+    Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuItem, OptionLine, Pressed,
+    Problem, Select, SelectEvent, Size, Tip, agree, chrome, confirm, cut_text, flash,
+    flash_refused, hsla, open_dialog, pressable,
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
@@ -41,8 +43,10 @@ use super::{
     note_row, row_box, spot, text, value,
 };
 use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full};
+use crate::chat_pane::menus::CHAT_LINKS;
 use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons::{self, agent_colour, agent_mark};
+use crate::launch::AGENT_CHAT;
 use crate::workspace::projects::shown_folder;
 
 /// How often the page looks whether a sign-in is through.
@@ -63,14 +67,11 @@ pub(in crate::workspace) struct SignIn {
     pub(super) line: String,
 }
 
-/// What signs in to `def`, started as `command`: Claude Code asks at its first start, and has a
-/// command for an account that has a login already (`again`).
-fn sign_in_line(def: &AgentDef, command: &str, again: bool) -> Option<String> {
-    Some(match def.home? {
-        Home::Claude if !again => command.to_owned(),
-        Home::Claude | Home::OpenCode => format!("{command} auth login"),
-        Home::Codex => format!("{command} login"),
-    })
+/// What signs in to `def`, started as `command`, where only its terminal can: OpenCode asks for the
+/// provider first.
+fn sign_in_line(def: &AgentDef, command: &str) -> Option<String> {
+    let in_terminal = def.home.is_some() && !trunkr_pulse::sign_in::has(def.id);
+    in_terminal.then(|| format!("{command} auth login"))
 }
 
 /// The ids of `agent`'s own rows in the search index: its permissions, the account of new panes,
@@ -91,6 +92,7 @@ pub(super) fn row_shown(id: &str, cx: &App) -> bool {
     let found = found(cx);
     match id {
         "set-default-agent" => !found.is_empty(),
+        "set-agent-chat" | "set-chat-links" => found.iter().any(|(def, _)| protocol(def).is_some()),
         "set-failover" => found.iter().any(|(def, _)| def.home.is_some()),
         _ => AGENTS
             .iter()
@@ -320,9 +322,7 @@ fn account_menu(page: &WeakEntity<AgentsPage>, account: &Account) -> Vec<MenuIte
             items.push(
                 MenuItem::item(
                     "Sign in again",
-                    on(|page, a, _, cx| {
-                        page.sign_in(a.def, a.id.clone(), a.name.clone(), true, cx)
-                    }),
+                    on(|page, a, _, cx| page.sign_in(a.def, a.id.clone(), a.name.clone(), cx)),
                 )
                 .icon(icons::SIGN_IN),
             );
@@ -595,21 +595,50 @@ impl AgentsPage {
         }));
     }
 
-    /// Settings closes, and a tab signs in to account `id` of `def` (`None`: its own login).
+    /// Signs in to account `id` of `def` (`None`: its own login): in the browser, while the page
+    /// stays, or in a tab where only its terminal can.
     pub(super) fn sign_in(
         &mut self,
         def: &'static AgentDef,
         account: Option<String>,
         name: String,
-        again: bool,
         cx: &mut Context<Self>,
     ) {
+        if trunkr_pulse::sign_in::has(def.id) {
+            return self.sign_in_here(def, account, cx);
+        }
         let Some(agent) = self.installed.iter().find(|agent| agent.def.id == def.id) else {
             return;
         };
-        let Some(line) = sign_in_line(def, agent.command, again) else { return };
+        let Some(line) = sign_in_line(def, agent.command) else { return };
         let event = SettingsEvent::SignIn(SignIn { def, account, name, line });
         let _ = self.panel.update(cx, |panel, cx| panel.leave(event, cx));
+    }
+
+    fn sign_in_here(
+        &mut self,
+        def: &'static AgentDef,
+        account: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.problem.clear();
+        cx.notify();
+        let ws = self.panel.upgrade().and_then(|panel| panel.read(cx).workspace.upgrade());
+        let Some(ws) = ws else { return };
+        match ws.update(cx, |ws, cx| ws.sign_in_to(def, account, cx)) {
+            Ok(Some(of)) => cx
+                .observe(&of, |page, of, cx| {
+                    match of.read(cx).step() {
+                        Step::Done => page.look_at_logins(cx),
+                        Step::Failed(why) => page.problem.set(why.clone()),
+                        _ => {}
+                    }
+                    cx.notify();
+                })
+                .detach(),
+            Ok(None) => {}
+            Err(why) => self.problem.set(why),
+        }
     }
 
     fn toggle_used(&mut self, account: &Account, _: &mut Window, cx: &mut Context<Self>) {
@@ -707,6 +736,27 @@ impl AgentsPage {
         .into_any_element()
     }
 
+    /// Whether an agent opens as a chat or in a terminal; a pane's own menu switches it there.
+    fn chat_row(&self, cx: &App) -> AnyElement {
+        let r = row_of("set-agent-chat");
+        check(r.id, setting(cx, AGENT_CHAT, false), r.label, r.desc, r.tip, |on, _, cx| {
+            set_setting(cx, AGENT_CHAT, json!(on))
+        })
+        .into_any_element()
+    }
+
+    /// Whether a click on a link in a chat asks where it goes. Off, all opens in this app.
+    fn links_row(&self, cx: &App) -> AnyElement {
+        let r = row_of("set-chat-links");
+        let kept = crate::config::setting_value(cx, CHAT_LINKS).and_then(Value::as_object);
+        let asks = kept.is_none_or(|kept| kept.is_empty());
+        check(r.id, asks, r.label, r.desc, r.tip, |on, _, cx| {
+            let none = if on { json!({}) } else { json!({"web": "here", "file": "here"}) };
+            set_setting(cx, CHAT_LINKS, none)
+        })
+        .into_any_element()
+    }
+
     /// An agent with accounts: how much it may do, which account new panes use, and the accounts.
     fn section(&self, agent: &Installed, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         let def = agent.def;
@@ -777,7 +827,10 @@ impl AgentsPage {
         let (said, reading) = codex_used(&key, cx);
         let plan = said.and_then(|said| said.plan.as_ref());
         let left_out = !account.used && setting(cx, FAILOVER, true);
-        let line = status.map(|status| who(status, plan, left_out)).unwrap_or_default();
+        let line = match crate::agent_sign_in::under_way(def.id, account.id.as_deref(), cx) {
+            Some(_) => "Finish in your browser".into(),
+            None => status.map(|status| who(status, plan, left_out)).unwrap_or_default(),
+        };
         let line = cut_text(("set-account-who", n), line)
             .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
             .text_size(px(tokens::UI_FONT_SM))
@@ -806,14 +859,40 @@ impl AgentsPage {
                 .child(Tip::new(("set-account-usage", n), usage.tip, limits))
                 .children(usage.resets.map(|resets| resets_link(n, resets, t)))
         });
-        let sign_in = account.signed_out.then(|| {
+        let under_way = crate::agent_sign_in::under_way(def.id, account.id.as_deref(), cx);
+        let waits = under_way.is_some();
+        let ends = under_way.map(|of| {
+            let again = of.downgrade();
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_SM))
+                .child(
+                    Button::new(("set-account-page", n), "Open the page again")
+                        .variant(ButtonVariant::Text)
+                        .size(Size::Compact)
+                        .on_press(move |_, _, cx| {
+                            let _ = again.update(cx, |of, cx| of.open_page(cx));
+                        }),
+                )
+                .child(
+                    Button::new(("set-account-cancel", n), "Cancel")
+                        .size(Size::Compact)
+                        .on_press(move |_, _, cx| of.update(cx, |of, cx| of.cancel(cx))),
+                )
+        });
+        let sign_in = (account.signed_out && !waits).then(|| {
             let account = account.clone();
             let button = Button::new(("set-account-signin", n), "Sign in")
                 .size(Size::Compact)
                 .on_press(cx.listener(move |page, _: &Pressed, _, cx| {
-                    page.sign_in(def, account.id.clone(), account.name.clone(), false, cx)
+                    page.sign_in(def, account.id.clone(), account.name.clone(), cx)
                 }));
-            let tip = format!("Opens a tab where {} signs you in", def.name);
+            let tip = match trunkr_pulse::sign_in::has(def.id) {
+                true => "Opens your browser".to_owned(),
+                false => format!("Opens a tab where {} signs you in", def.name),
+            };
             Tip::new(("set-account-signin-tip", n), tip, button).flex_none()
         });
         let page = cx.weak_entity();
@@ -831,6 +910,7 @@ impl AgentsPage {
                     .child(line),
             )
             .children(usage)
+            .children(ends)
             .children(sign_in)
             .child(more)
             .into_any_element()
@@ -940,6 +1020,10 @@ impl Render for AgentsPage {
                 top.push(note_row(line, &t));
             }
         }
+        if self.installed.iter().any(|agent| protocol(agent.def).is_some()) {
+            top.push(self.chat_row(cx));
+            top.push(self.links_row(cx));
+        }
         if self.installed.iter().any(|agent| agent.def.home.is_some()) {
             top.push(self.failover_row(cx));
         }
@@ -1015,14 +1099,12 @@ mod tests {
 
     #[test]
     fn each_agent_signs_in_its_own_way() {
-        let line = |id: &str, again| sign_in_line(def(id), def(id).commands[0], again);
-        assert_eq!(line("claude", false).as_deref(), Some("claude"), "its first start asks");
-        assert_eq!(line("claude", true).as_deref(), Some("claude auth login"));
-        for again in [false, true] {
-            assert_eq!(line("codex", again).as_deref(), Some("codex login"));
-            assert_eq!(line("opencode", again).as_deref(), Some("opencode auth login"));
+        let line = |id: &str| sign_in_line(def(id), def(id).commands[0]);
+        assert_eq!(line("opencode").as_deref(), Some("opencode auth login"));
+        assert!(trunkr_pulse::sign_in::has("claude") && trunkr_pulse::sign_in::has("codex"));
+        for id in ["claude", "codex", "gemini"] {
+            assert_eq!(line(id), None, "{id} needs no terminal for it");
         }
-        assert_eq!(line("gemini", false), None);
     }
 
     /// Only the modes an agent has are offered: Claude Code's own seven, none beside a default.

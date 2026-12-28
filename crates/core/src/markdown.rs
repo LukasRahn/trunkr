@@ -97,6 +97,14 @@ pub fn link_misleads(label: &str, url: &str) -> bool {
     })
 }
 
+/// The address `url` as a browser reads it, cut before and after its host; `None`: no web page.
+pub fn around_host(url: &str) -> Option<(String, String, String)> {
+    use url::Position::{AfterHost, BeforeHost};
+    let url = Url::parse(url.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    let part = |s: &str| s.to_owned();
+    Some((part(&url[..BeforeHost]), part(&url[BeforeHost..AfterHost]), part(&url[AfterHost..])))
+}
+
 /// `md` as blocks (`renderMarkdown`): CRLF read as LF, a NUL dropped.
 pub fn parse(md: &str) -> Vec<Block> {
     let src = md.replace("\r\n", "\n").replace('\0', "");

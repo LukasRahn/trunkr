@@ -55,7 +55,7 @@ Four scripts play the whole app in a virtual display and check what came of it:
 ```sh
 cargo build --workspace --features trunkr/webkit   # a debug build
 play() { xvfb-run -a -s "-screen 0 1280x800x24" bash "ci/$1/run.sh" target/debug/trunkr; }
-play scenarios      # the window: tabs, projects, worktrees, Git, search, Library
+play scenarios      # the window: tabs, projects, worktrees, Git, search, Library, an agent as a chat
 play agent-run      # Claude Code, Codex and OpenCode in panes: status, tools, a hand-off, a limit
 play account-run    # an account from sign-up to deletion, and two devices that sync
 play library-run    # a skill and a plugin installed, and Claude Code has them
@@ -70,6 +70,8 @@ Node.js 22 with npm.
 A run ends with exit code 1 when a check failed. Its lines, pictures and logs are in a folder of its
 name where it was started, and the top of its `run.sh` says what is played. A scenario is a text
 file of steps (`ci/scenarios/projects.txt`): `ci/scenarios/run.sh <app> <file>` plays that one alone.
+Beside it may lie its config (`.json`) or a script that makes its home (`.sh`), and more words for the
+app (`.args`).
 
 ## The UI gallery
 

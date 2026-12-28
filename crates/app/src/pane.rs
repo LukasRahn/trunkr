@@ -63,9 +63,11 @@ use crate::pane_start::GUESS;
 use crate::paste_confirm::{Answer, confirm_multiline_paste};
 use crate::timing;
 
+mod chat;
 pub(crate) mod file_paste;
 mod glance;
-pub(crate) use file_paste::clipboard_text;
+pub(crate) use chat::{ChatAsks, Face, FileWay, WebWay};
+pub(crate) use file_paste::{clipboard_png, clipboard_text};
 pub(crate) use glance::Glance;
 
 actions!(terminal, [Copy, Paste, Find]);
@@ -440,6 +442,8 @@ pub enum PaneEvent {
     /// A screenshot pasted into it while it runs ssh (#764): the workspace copies it to the host
     /// of the pane's profile, or refuses.
     PasteImageOnHost(std::sync::Arc<gpui::Image>),
+    /// Its chat asks for something only the workspace can do.
+    Chat(ChatAsks),
     /// The answer to what the user or its program did in it, for its header (`Workspace::hint`).
     /// `refused`: it did not work.
     Hint { text: SharedString, refused: bool },
@@ -724,6 +728,8 @@ fn settle(p: &mut Placement, grid: (u16, u16)) -> Settle {
 
 pub struct TerminalView {
     terminal: Rc<Terminal>,
+    /// Its agent as a chat, shown in place of the terminal.
+    chat: Option<chat::Shown>,
     /// The binary its pty runs, which a dropped path is quoted for (`file_paste`).
     program: Option<PathBuf>,
     focus: FocusHandle,
@@ -971,6 +977,7 @@ impl TerminalView {
         });
         Self {
             terminal: Rc::new(terminal),
+            chat: None,
             program,
             focus,
             pressed: None,
@@ -1407,6 +1414,9 @@ impl TerminalView {
     /// Whether the pane's shell has a program running; `None` where no shell runs. It reads the
     /// system's list of processes, unless somebody did at `since` or later.
     pub fn runs_program(&self, since: Instant) -> Option<bool> {
+        if let Some(runs) = self.chat_runs() {
+            return Some(runs);
+        }
         let busy = trunkr_askpass::peer::has_children(self.terminal.pid()?, since);
         self.busy.set(busy);
         Some(busy)
@@ -1415,7 +1425,7 @@ impl TerminalView {
     /// The same as it was last seen, for what is drawn: a program that told its status runs until a
     /// look says that it ended.
     pub fn ran_program(&self) -> Option<bool> {
-        self.terminal.pid().map(|_| self.busy.get())
+        self.chat_runs().or_else(|| self.terminal.pid().map(|_| self.busy.get()))
     }
 
     /// A look said whether the shell has a program running: what is drawn of it follows.
@@ -1433,11 +1443,14 @@ impl TerminalView {
     /// Whether the user typed text into this pane that no Enter (or Ctrl+C) has taken since: their
     /// words may wait in the program's prompt (#761).
     pub fn has_draft(&self) -> bool {
-        self.draft.get()
+        self.chat.as_ref().map_or(self.draft.get(), |chat| chat.face.draft.get())
     }
 
     /// Whether such words still stand in Claude's prompt: they end with the pane.
     pub fn has_unsent(&self) -> bool {
+        if let Some(chat) = &self.chat {
+            return chat.face.unsent.get();
+        }
         self.has_draft() && has_unsent(&self.terminal.screen_rows())
     }
 
@@ -1454,6 +1467,11 @@ impl TerminalView {
         let shown =
             |row: &String| row.trim_start_matches('\u{276f}').trim_start().starts_with(&head);
         composer_row(&rows).is_some_and(|at| shown(&rows[at]))
+    }
+
+    /// Whether the shell here has put up its prompt.
+    pub fn has_prompt(&self) -> bool {
+        self.terminal.prompt_at().is_some()
     }
 
     /// Whether the program here asked for pastes as such, which then arrive as text, never as keys.
@@ -1951,6 +1969,7 @@ impl TerminalView {
         }
         self.font_size = size;
         self.cell = cell_size(size, window.text_system());
+        self.in_chat(window, cx, |chat, _, cx| chat.set_font_size(size, cx));
         cx.notify();
     }
 
@@ -2482,6 +2501,9 @@ impl TerminalView {
 
     /// Ctrl+F: the find bar, its text selected; a text already there is searched again.
     pub fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_chat(window, cx, |chat, window, cx| chat.open_rail(None, window, cx)) {
+            return;
+        }
         if self.find.is_none() {
             let field = cx.new(|cx| {
                 let opts = TextFieldOptions {
@@ -2565,6 +2587,9 @@ impl TerminalView {
 
     /// The bar goes without taking the focus anywhere (another pane is taking it).
     pub fn drop_find(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat().cloned() {
+            chat.update(cx, |chat, cx| chat.drop_rail(cx));
+        }
         if self.find.take().is_some() {
             self.terminal.end_search();
             cx.notify();
@@ -2632,14 +2657,34 @@ impl TerminalView {
     /// while bracketed paste is off, asks first (`warnMultilinePaste`); "Always paste" pastes and
     /// stops asking for good.
     pub fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if text.is_empty() {
+        if text.is_empty() || self.in_chat(window, cx, |chat, _, cx| chat.insert(&text, cx)) {
             return;
         }
+        let asks = crate::config::setting(cx, "warnMultilinePaste", true);
+        self.paste_asking(text, asks, window, cx);
+    }
+
+    /// Pastes what an agent wrote: without its control keys, and where a line break would be an
+    /// Enter it asks whatever the user chose for their own pastes.
+    pub fn paste_agents(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = trunkr_core::paste::without_controls(text);
+        let text = text.trim_end().to_owned();
+        if !text.is_empty() {
+            let asks = !self.terminal.bracketed_paste();
+            self.paste_asking(text, asks, window, cx);
+        }
+    }
+
+    fn paste_asking(
+        &mut self,
+        text: String,
+        asks: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Inside bracketed paste control keys arrive as pasted text (ESC and ^C taken out).
         let controls = !self.terminal.bracketed_paste() && has_paste_controls(&text);
-        if !(crate::config::setting(cx, "warnMultilinePaste", true)
-            && (controls || needs_multiline_paste_warning(&text)))
-        {
+        if !(asks && (controls || needs_multiline_paste_warning(&text))) {
             // Input from the user as much as a key: a pane an agent started is theirs now
             // (#439). Only once it is sent: a paste cancelled at the question takes nothing (#892).
             cx.emit(PaneEvent::Typed);
@@ -2716,6 +2761,11 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn_in = Some(window.window_handle());
         self.on_screen.set(true);
+        if let Some(chat) = self.chat() {
+            let inside = trunkr_ui::inner_rpx(CORNER);
+            let chat = div().size_full().overflow_hidden().rounded(inside).child(chat.clone());
+            return chat.into_any_element();
+        }
         let terminal = self.terminal.clone();
         let placement = self.placement.clone();
         let view = cx.entity().downgrade();
@@ -2890,6 +2940,7 @@ impl Render for TerminalView {
             // Last: gpui draws a later child over an earlier one, so the cells' text and
             // backgrounds stay under the bar.
             .children(find_bar)
+            .into_any_element()
     }
 }
 
@@ -3419,6 +3470,7 @@ mod tests {
             held: None,
             keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned(), account: None }),
             start: crate::pane_start::PaneStart::now(),
+            after: None,
         };
         let theme = trunkr_core::palette::ThemeId::default();
         let palette = trunkr_core::theme_file::Palette::builtin(theme);
@@ -3540,6 +3592,7 @@ mod tests {
             held: None,
             keep: None,
             start: crate::pane_start::PaneStart::now(),
+            after: None,
         };
         let theme =
             trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());

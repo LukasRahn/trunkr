@@ -98,7 +98,15 @@ pub enum MenuItem {
         tip: Option<SharedString>,
         /// An × at the row's right end that removes what the row stands for (#583).
         remove: Option<OnSelect>,
+        /// Another way to do the same, at the row's right end; Right goes to it, Left back.
+        other: Option<(SharedString, OnSelect)>,
         on_select: OnSelect,
+    },
+    /// A label and small marks at the row's right end, each a choice; Left and Right go along them.
+    Marks {
+        label: SharedString,
+        lead: Option<Lead>,
+        all: Vec<MarkChoice>,
     },
     /// A row that opens a list beside the menu.
     Submenu {
@@ -136,6 +144,25 @@ pub enum Lead {
     Icon(&'static [u8]),
     /// What draws itself: an agent's mark in its colour, a project's tile.
     Drawn(Draw),
+}
+
+/// A choice shown as a small mark alone; its name is said on hover.
+#[derive(Clone)]
+pub struct MarkChoice {
+    art: Draw,
+    pub label: SharedString,
+    pub on_select: OnSelect,
+}
+
+impl MarkChoice {
+    /// `art` draws the mark, about 15 px large.
+    pub fn new(
+        label: impl Into<SharedString>,
+        art: impl Fn() -> AnyElement + 'static,
+        on_select: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        MarkChoice { art: Rc::new(art), label: label.into(), on_select: Rc::new(on_select) }
+    }
 }
 
 /// A choice shown as a picture over its name.
@@ -244,8 +271,26 @@ impl MenuItem {
             under: None,
             tip: None,
             remove: None,
+            other: None,
             on_select: Rc::new(on_select),
         }
+    }
+
+    /// A row of small marks after its label.
+    pub fn marks(label: impl Into<SharedString>, all: Vec<MarkChoice>) -> Self {
+        MenuItem::Marks { label: label.into(), lead: None, all }
+    }
+
+    /// Another way to do the same, behind a line at the row's right end.
+    pub fn or(
+        mut self,
+        label: impl Into<SharedString>,
+        on_select: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        if let MenuItem::Item { other, .. } = &mut self {
+            *other = Some((label.into(), Rc::new(on_select)));
+        }
+        self
     }
 
     /// A submenu's row that is a choice itself, the usual one of its list: a click or Enter takes it.
@@ -342,7 +387,10 @@ impl MenuItem {
     }
 
     fn with_lead(mut self, icon: Lead) -> Self {
-        if let MenuItem::Item { lead, .. } | MenuItem::Submenu { lead, .. } = &mut self {
+        if let MenuItem::Item { lead, .. }
+        | MenuItem::Submenu { lead, .. }
+        | MenuItem::Marks { lead, .. } = &mut self
+        {
             *lead = Some(icon);
         }
         self
@@ -352,7 +400,9 @@ impl MenuItem {
     pub fn has_lead(&self) -> bool {
         matches!(
             self,
-            MenuItem::Item { lead: Some(_), .. } | MenuItem::Submenu { lead: Some(_), .. }
+            MenuItem::Item { lead: Some(_), .. }
+                | MenuItem::Submenu { lead: Some(_), .. }
+                | MenuItem::Marks { lead: Some(_), .. }
         )
     }
 
@@ -381,6 +431,7 @@ impl MenuItem {
             MenuItem::Item { disabled, inert, .. } => !disabled && !inert,
             MenuItem::Submenu { .. } => !nested,
             MenuItem::Tiles(tiles) => !tiles.is_empty(),
+            MenuItem::Marks { all, .. } => !all.is_empty(),
             _ => false,
         }
     }
@@ -389,9 +440,9 @@ impl MenuItem {
     fn names(&self, nested: bool) -> Vec<(usize, SharedString)> {
         match self {
             _ if !self.markable(nested) => Vec::new(),
-            MenuItem::Item { label, .. } | MenuItem::Submenu { label, .. } => {
-                vec![(0, label.clone())]
-            }
+            MenuItem::Item { label, .. }
+            | MenuItem::Submenu { label, .. }
+            | MenuItem::Marks { label, .. } => vec![(0, label.clone())],
             MenuItem::Tiles(tiles) => {
                 tiles.iter().map(|tile| tile.label.clone()).enumerate().collect()
             }
@@ -535,6 +586,15 @@ impl MenuState {
                 self.tile = (self.tile + step) % tiles.len();
                 return MenuKey::Done;
             }
+            (key @ ("left" | "right"), Some(MenuItem::Marks { all, .. })) => {
+                let step = if key == "left" { all.len() - 1 } else { 1 };
+                self.tile = (self.tile + step) % all.len();
+                return MenuKey::Done;
+            }
+            (key @ ("left" | "right"), Some(MenuItem::Item { other: Some(_), .. })) => {
+                self.tile = usize::from(key == "right");
+                return MenuKey::Done;
+            }
             ("left", _) => {
                 self.hover.close();
                 return MenuKey::Done;
@@ -545,8 +605,13 @@ impl MenuState {
             ("right" | "enter" | "space", Some(MenuItem::Submenu { .. })) => {
                 return at.map_or(MenuKey::Done, MenuKey::Open);
             }
-            ("enter" | "space", Some(MenuItem::Item { on_select, .. })) => {
-                return MenuKey::Choose(on_select.clone());
+            ("enter" | "space", Some(MenuItem::Item { on_select, other, .. })) => {
+                let other = other.as_ref().filter(|_| self.tile == 1);
+                return MenuKey::Choose(other.map_or(on_select, |(_, go)| go).clone());
+            }
+            ("enter" | "space", Some(MenuItem::Marks { all, .. })) => {
+                let one = all.get(self.tile);
+                return one.map_or(MenuKey::Done, |m| MenuKey::Choose(m.on_select.clone()));
             }
             ("enter" | "space", Some(MenuItem::Tiles(tiles))) => {
                 let tile = tiles.get(self.tile);
@@ -1091,6 +1156,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
             under,
             tip,
             remove,
+            other,
             on_select,
         } => {
             let colour = if *disabled {
@@ -1128,6 +1194,49 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
                 .children(after.map(|mark| mark.ml(px(tokens::MENU_RIGHT_GAP))));
             let hover_bg = look.hover_bg;
             let prefix = look.prefix;
+            // One end is lit at a time.
+            let at_other = other.is_some() && menu.tile == 1;
+            let other = other.clone().map(|(label, go)| {
+                let lit = lit && at_other;
+                div()
+                    .id(ElementId::NamedInteger(format!("{prefix}-other").into(), i as u64))
+                    .debug_selector(move || format!("{prefix}-other-{i}"))
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h_full()
+                    .my(px(-tokens::MENU_ITEM_PAD_Y))
+                    .py(px(tokens::MENU_ITEM_PAD_Y))
+                    .ml(px(tokens::SPACE_SM))
+                    .mr(px(-tokens::MENU_ITEM_PAD_X))
+                    .px(px(tokens::MENU_ITEM_PAD_X))
+                    .rounded(crate::rpx(tokens::MENU_ITEM_RADIUS))
+                    .text_color(hsla(if lit { t.text } else { t.text_dim }))
+                    .when(lit, |d| d.bg(hsla(hover_bg)))
+                    .cursor_pointer()
+                    .on_hover(move |over, window, cx| {
+                        let end = usize::from(*over);
+                        with_host(window, cx, |h, window, cx| {
+                            h.menu_pointed(i, end, nested, true, window, cx)
+                        });
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        close(window, cx);
+                        go(window, cx);
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(8.0))
+                            .bottom(px(8.0))
+                            .w(px(1.0))
+                            .bg(hsla(t.border_active)),
+                    )
+                    .child(label)
+            });
             let remove = remove.clone().map(|remove| {
                 div()
                     .id(ElementId::NamedInteger(format!("{prefix}-remove").into(), i as u64))
@@ -1153,10 +1262,11 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
             });
             row_shell(look, i, *current, body, right.as_ref(), false)
                 .children(remove)
+                .children(other)
                 .text_color(hsla(colour))
                 .on_hover(over_row)
                 .when(enabled, |d| {
-                    d.cursor_pointer().when(lit, |d| d.bg(hsla(hover_bg))).on_click(
+                    d.cursor_pointer().when(lit && !at_other, |d| d.bg(hsla(hover_bg))).on_click(
                         move |_, window, cx| {
                             close(window, cx);
                             on_select(window, cx);
@@ -1200,6 +1310,56 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
                         *slot = Some(b);
                     }
                 }))
+                .into_any_element()
+        }
+        MenuItem::Marks { label, lead, all } => {
+            let lit = marked && !in_submenu;
+            let prefix = look.prefix;
+            let mark = |(n, one): (usize, &MarkChoice)| {
+                let go = one.on_select.clone();
+                let face = div()
+                    .id(ElementId::NamedInteger(format!("{prefix}-mark-{i}").into(), n as u64))
+                    .debug_selector(move || format!("{prefix}-mark-{n}"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(26.0))
+                    .rounded(crate::rpx(tokens::MENU_ITEM_RADIUS))
+                    .when(lit && menu.tile == n, |d| d.bg(hsla(look.hover_bg)))
+                    .cursor_pointer()
+                    .on_hover(move |over, window, cx| {
+                        with_host(window, cx, |h, window, cx| {
+                            h.menu_pointed(i, n, nested, *over, window, cx);
+                            if *over && !nested {
+                                h.menu_over_row(i, window, cx);
+                            }
+                        });
+                    })
+                    .on_click(move |_, window, cx| {
+                        close(window, cx);
+                        go(window, cx);
+                    })
+                    .child((one.art)());
+                let tip =
+                    ElementId::NamedInteger(format!("{prefix}-mark-tip-{i}").into(), n as u64);
+                Tip::new(tip, one.label.clone(), face).beside(look.column)
+            };
+            div()
+                .flex()
+                .items_center()
+                .min_h(px(tokens::MENU_ROW_H))
+                .px(px(tokens::MENU_ITEM_PAD_X))
+                .text_color(hsla(t.text))
+                .children(before_label(look, lead.as_ref(), None, hsla(at_rest(t)), false))
+                .child(div().flex_1().child(label.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .ml(px(tokens::SPACE_SM))
+                        .mr(px(-6.0))
+                        .children(all.iter().enumerate().map(mark)),
+                )
                 .into_any_element()
         }
         MenuItem::Title { art, name, under } => title(look, art, name, under.as_ref()),
@@ -1396,4 +1556,46 @@ pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement 
             ),
     );
     div().child(main).children(submenu).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// WHEN a row has another end, or marks, THEN Left and Right choose among them and Enter takes
+    /// that one; the next row begins with its first.
+    #[test]
+    fn the_ends_of_a_row_are_chosen_with_left_and_right() {
+        let item = MenuItem::item("Open here", |_, _| {}).or("Default app", |_, _| {});
+        let mark = |name: &'static str| {
+            MarkChoice::new(name, || gpui::div().into_any_element(), |_, _| {})
+        };
+        let marks = MenuItem::marks("Hand to", vec![mark("a"), mark("b")]);
+        let MenuItem::Item { on_select, other: Some((_, other)), .. } = &item else { panic!() };
+        let MenuItem::Marks { all, .. } = &marks else { panic!() };
+        let ways = [on_select.clone(), other.clone(), all[0].on_select.clone()];
+        let place = Place::from(gpui::point(px(0.0), px(0.0)));
+        let mut menu = MenuState::new(MenuFamily::Context, place, vec![item, marks], 0);
+        let took = Cell::new(None);
+        let mut key = |name: &str| {
+            let stroke = Keystroke { key: name.into(), ..Default::default() };
+            if let MenuKey::Choose(go) = menu.key(&stroke, 0) {
+                took.set(ways.iter().position(|way| Rc::ptr_eq(way, &go)));
+            }
+            took.take()
+        };
+        key("down");
+        assert_eq!(key("enter"), Some(0));
+        key("right");
+        assert_eq!(key("enter"), Some(1));
+        key("left");
+        assert_eq!(key("enter"), Some(0));
+        key("right");
+        key("down");
+        assert_eq!(key("enter"), Some(2));
+        key("up");
+        assert_eq!(key("enter"), Some(0));
+    }
 }

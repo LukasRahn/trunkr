@@ -1,0 +1,38 @@
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Permission { kind: Edit, title: "Change this file?", what: "
+asked Questions([Question { header: "Colour", text: "Which colour?
+asked Plan { text: "", choices: [Choice { id: "ask", label: "Start
+-- 1 Some(Done)
+user Read [[cx-exec]]
+text I will run a command.
+Shell Done Write-Output hello => hello| [0]
+text Codex went on.
+-- 2 Some(Done)
+user Read [[cx-ask]]
+Shell Stopped mkdir made-by-codex =>  [0]
+text Codex went on after the answer.
+-- 3 Some(Stopped)
+user Read [[cx-ask]]
+Shell Stopped mkdir made-by-codex =>  [0]
+-- 4 Some(Done)
+user Read [[cx-ask]]
+Shell Done mkdir made-by-codex => ||    Verzeichnis: C:\demo\work|||Mode                 LastW [0]
+text Codex went on after the answer.
+-- 5 Some(Done)
+user Read [[cx-patch]]
+Edit Done C:\demo\work\note.txt =>  [1]
+text Patched.
+-- 6 Some(Done)
+user Read [[cx-question]]
+text Codex has the answer.
+-- 7 Some(Done)
+user Read [[cx-question]]
+text Codex has the answer.
+-- 8 Some(Done)
+user Read [[cx-plan]]
+text # Plan||1. Add the button|2. Test it|
+ask Plan { text: "", choices: [Choice { id: "ask", label: "Start, ask first", about: Some("Asks before it leaves this folder"), allows: true }, Choice { id: "auto", label: "Start in Auto", about: Some("A second model checks risky steps"), allows: true }, Choice { id: "deny", label: "Keep planning", about: None, allows: false }] }
+Ready context=true

@@ -212,6 +212,7 @@ mod tests {
             held: None,
             keep: None,
             start: Default::default(),
+            after: None,
         }
     }
 

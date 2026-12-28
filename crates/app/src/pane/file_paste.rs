@@ -115,6 +115,9 @@ impl TerminalView {
     /// Files dropped on the pane: their paths, quoted for its shell, typed with no Enter. All or
     /// nothing: one path that cannot be quoted refuses the drop.
     pub fn drop_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_chat(window, cx, |chat, window, cx| chat.drop_files(paths, window, cx)) {
+            return;
+        }
         let texts: Vec<&str> = paths.iter().map(|p| path_text(p)).collect();
         match self.paste_target().and_then(|target| paste_paths_text(&texts, target, None)) {
             Ok(text) => self.paste_text(text, window, cx),

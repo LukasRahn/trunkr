@@ -1,0 +1,8 @@
+-- 1 Some(Done)
+thought The user wants a short invented answer.
+text Here is **markdown** with `code` and a list:||- one|- two
+-- 2 Some(Done)
+text I will run a command.
+Shell Done echo hello from bash => hello from bash [0]
+text The command printed a greeting.
+Ready context=false

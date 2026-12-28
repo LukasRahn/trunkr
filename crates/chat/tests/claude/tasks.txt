@@ -1,0 +1,41 @@
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Permission { kind: Shell, title: "Run this command?", what: 
+-- 1 Some(Done)
+text I will ask a helper.
+Agent Done Count files =>  [0]
+text The helper says three.
+-- 2 Some(Done)
+Agent Done Count files =>  [0]
+text The helper runs in the background.
+-- 3 Some(Done)
+text The helper runs in the background.
+-- 4 Some(Done)
+Shell Done for i in 1 2 3; do echo tick $i; sleep 1; done =>  [0]
+text It runs in the background.
+-- 5 Some(Done)
+text It runs in the background.
+-- 6 Some(Done)
+Shell Done for i in $(seq 1 40); do echo tick $i; sleep 1; done =>  [0]
+text It runs for long in the background.
+-- 7 Some(Done)
+Shell Done sleep 5; echo slept =>  [0]
+text The sleep is over.
+-- 8 Some(Done)
+text The sleep is over.
+task Agent Done "Count files" background=false
+    -- 1 Some(Done)
+    user Read [[sub]] Count the files.
+    thought Helper thinks.
+    text Helper looks.
+    Shell Done echo three => three [0]
+    text There are three files.
+task Agent Done "Count files" background=true
+    -- 1 Some(Done)
+    thought Helper thinks.
+    text Helper looks.
+    Shell Done echo three => three [0]
+    text There are three files.
+task Command Done "for i in 1 2 3; do echo tick $i; sleep 1; done" background=true
+task Command Stopped "for i in $(seq 1 40); do echo tick $i; sleep 1; done" background=true
+task Command Done "sleep 5; echo slept" background=true
+Ready context=false

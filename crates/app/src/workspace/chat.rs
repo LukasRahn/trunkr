@@ -1,0 +1,601 @@
+//! A pane that shows its agent as a chat: what decides it, the agent's start without a terminal,
+//! and the way between the two views. The conversation, its account and its folder are the pane's
+//! as ever: only what draws them is another one ([`crate::chat_pane`]).
+
+use std::path::PathBuf;
+
+use gpui::{App, AppContext as _, Context, Entity, EntityId, Window};
+use trunkr_chat::acp::Acp;
+use trunkr_chat::claude::Claude;
+use trunkr_chat::codex::Codex;
+use trunkr_chat::command::{self, Protocol, Start};
+use trunkr_chat::engine::Engine;
+use trunkr_chat::history::Past;
+use trunkr_core::agents::{AgentDef, of_line};
+use trunkr_core::layout::{self, PaneId};
+use trunkr_core::shell::{PaneLaunch, ShellKind};
+use trunkr_core::workspace_files::terminal_path_resolver;
+use trunkr_pulse::agent_session::Say;
+use trunkr_pulse::carry::{self, Side};
+use trunkr_pulse::{Agent, context, queue};
+use trunkr_ui::MenuItem;
+
+use super::Workspace;
+use crate::agent_sign_in::{self, AgentSignIn, Who};
+use crate::chat_pane::{ChatView, Started, Turn};
+use crate::icons;
+use crate::launch::Launch;
+use crate::pane::ChatAsks;
+
+/// An agent to talk to over its pipes, as its pane's start line has it.
+pub(crate) struct ChatStart {
+    def: &'static AgentDef,
+    start: Start,
+}
+
+/// The chat a pane with the picks `pane` starts. `None`: it starts none, as it is a terminal's or
+/// cannot start its agent now. An error says why its agent shows in a terminal all the same.
+pub(crate) fn chat_start(
+    pane: &PaneLaunch,
+    shell: ShellKind,
+    launched: &Result<Launch, String>,
+) -> Option<Result<ChatStart, &'static str>> {
+    let launch = launched.as_ref().ok().filter(|_| pane.chat && pane.ssh.is_none())?;
+    if launch.account_error.is_some() || launch.held.is_some() {
+        return None;
+    }
+    let def = launch.lines.last().and_then(|line| of_line(line))?;
+    if shell == ShellKind::Wsl {
+        return Some(Err("An agent in WSL only works in a terminal"));
+    }
+    Some(match command::read(def, &launch.lines) {
+        Ok(start) => Ok(ChatStart { def, start }),
+        Err(why) => Err(why),
+    })
+}
+
+/// How a start came out.
+enum Up {
+    Runs(Started),
+    /// The user has not said yet that the agent may work in this folder.
+    Untrusted,
+    /// Another start took its place before it began.
+    Late,
+    /// The pane's account cannot be used: nothing runs under another one.
+    NoAccount(String),
+    Not(String),
+}
+
+/// All that a start needs away from the window.
+struct Go {
+    launch: Launch,
+    chat: ChatStart,
+    /// Where the agent keeps its conversations under the pane's account.
+    side: Option<Side>,
+    trusted: bool,
+    turn: Turn,
+}
+
+impl Go {
+    /// Starts the agent. It may wait for the disk and for the account: never on the UI's thread.
+    fn run(mut self) -> Up {
+        self.launch.make_ready();
+        if let Some(why) = self.launch.account_error {
+            return Up::NoAccount(why);
+        }
+        let ChatStart { def, start } = self.chat;
+        let cwd = self.launch.spec.cwd;
+        let config = self.side.as_ref().map(|side| side.claude_config.as_path());
+        if start.protocol == Protocol::Claude
+            && !self.trusted
+            && !config.is_some_and(|c| carry::claude_trusts(c, &cwd.to_string_lossy()))
+        {
+            return Up::Untrusted;
+        }
+        let Some((program, env)) = crate::agents::for_chat(&start, self.launch.spec.env) else {
+            return Up::Not(format!("{} is not installed here", def.name));
+        };
+        let (folder, resumed) = (cwd.to_string_lossy(), start.resume.as_deref());
+        let engine: Box<dyn Engine> = match start.protocol {
+            Protocol::Claude => {
+                let mut claude = Claude::new(start.mode.as_deref(), resumed.is_some());
+                let roots: Vec<PathBuf> = self.side.into_iter().map(|side| side.folder).collect();
+                // It does not say again what was said before: that is in its own file.
+                if let Some(file) = resumed.and_then(|sid| context::find_transcript(&roots, sid)) {
+                    match Past::read(&file) {
+                        Ok(past) => claude.remember(&past),
+                        Err(e) => log::warn!("chat: what was said before cannot be read: {e}"),
+                    }
+                }
+                Box::new(claude)
+            }
+            Protocol::Codex => Box::new(Codex::new(
+                &folder,
+                resumed,
+                start.model.as_deref(),
+                start.mode.as_deref(),
+            )),
+            Protocol::Acp => Box::new(Acp::new(&folder, resumed)),
+        };
+        let launch = trunkr_process::Launch { program, args: start.args };
+        if !self.turn.is_mine() {
+            return Up::Late;
+        }
+        match trunkr_process::spawn(&launch, &cwd, &env) {
+            Ok(running) => Up::Runs(Started { engine, running }),
+            Err(e) => {
+                log::error!("chat: {} did not start: {e}", def.id);
+                Up::Not("It could not be started".into())
+            }
+        }
+    }
+}
+
+impl Workspace {
+    /// The chat pane `pane` shows.
+    pub(super) fn chat_in(&self, pane: PaneId, cx: &App) -> Option<Entity<ChatView>> {
+        self.panes.get(&pane)?.view.read(cx).chat().cloned()
+    }
+
+    /// The program of pane `pane`'s chat ends: another one is about to have its conversation.
+    pub(super) fn rest_chat(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chats.get(&pane) {
+            chat.update(cx, |chat, cx| {
+                chat.rest(cx);
+                // A start still on its way is none any more.
+                chat.next_start();
+            });
+        }
+    }
+
+    /// The program that had pane `pane`'s conversation last: the next one starts after it.
+    pub(super) fn leaves_chat(
+        &mut self,
+        pane: PaneId,
+        cx: &mut Context<Self>,
+    ) -> Option<trunkr_process::Gone> {
+        self.chats.get(&pane)?.update(cx, |chat, _| chat.leaves())
+    }
+
+    /// The app ends, and the chats' programs with it.
+    pub(super) fn end_chats(&mut self, cx: &mut Context<Self>) {
+        for chat in self.chats.values() {
+            chat.update(cx, |chat, cx| chat.rest(cx));
+        }
+    }
+
+    /// The panes the app starts with that show a chat.
+    pub(crate) fn begin_chats(
+        &mut self,
+        chats: Vec<(PaneId, Launch, ChatStart)>,
+        cx: &mut Context<Self>,
+    ) {
+        for (id, launch, chat) in chats {
+            self.begin_chat(id, launch, chat, cx);
+        }
+        // No shell of theirs says that the first pane is up.
+        self.end_boot(cx);
+    }
+
+    /// Pane `id` shows its agent as a chat, which starts as `launch` says: with the draft and the
+    /// queue of the chat it showed before, if that was the same agent's.
+    pub(super) fn begin_chat(
+        &mut self,
+        id: PaneId,
+        launch: Launch,
+        chat: ChatStart,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.panes.get(&id) else { return };
+        let (cwd, size) = (launch.spec.cwd.clone(), pane.view.read(cx).font_size());
+        let account = pane.launch.account.clone();
+        let first = chat.start.first.clone();
+        let was = self.chats.get(&id).filter(|was| was.read(cx).agent().id == chat.def.id).cloned();
+        let view = match was {
+            Some(was) => {
+                was.update(cx, |was, cx| {
+                    was.rest(cx);
+                    was.starts(cwd.clone(), first);
+                });
+                was
+            }
+            None => cx.new(|cx| ChatView::new(chat.def, cwd.clone(), first, size, cx)),
+        };
+        self.chats.insert(id, view.clone());
+        self.tell_ground(id, cx);
+        let Some(pane) = self.panes.get(&id) else { return };
+        let terminal = pane.view.clone();
+        if terminal.read(cx).chat() != Some(&view) {
+            terminal.update(cx, |pane, cx| pane.show_chat(view.clone(), cx));
+        }
+        let agent = Agent::from_name(chat.def.id).unwrap_or(Agent::Program);
+        let side = self.launcher.side(agent, account.as_deref());
+        let trusted = self.trusted.contains(&cwd);
+        let turn = view.read(cx).next_start();
+        let go = Go { launch, chat, side, trusted, turn };
+        let up = cx.background_spawn(async move { go.run() });
+        let shown = terminal.entity_id();
+        cx.spawn(async move |this, cx| {
+            let up = up.await;
+            let _ = this.update(cx, |ws, cx| ws.chat_up(id, shown, &view, up, cx));
+        })
+        .detach();
+    }
+
+    /// The start of `chat` in pane `id`, which showed `shown` then, came back. In a pane that
+    /// started again meanwhile, or closed, what it started ends here.
+    fn chat_up(
+        &mut self,
+        id: PaneId,
+        shown: EntityId,
+        chat: &Entity<ChatView>,
+        up: Up,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quit.under_way {
+            return;
+        }
+        let Some(pane) = self.panes.get_mut(&id).filter(|p| p.view.entity_id() == shown) else {
+            return;
+        };
+        let why = match up {
+            Up::Runs(started) => {
+                self.launcher.bind_pane(id, started.running.pid());
+                chat.update(cx, |chat, cx| chat.started(started, cx));
+                return cx.notify();
+            }
+            Up::Late => return,
+            Up::Untrusted => return chat.update(cx, |chat, cx| chat.ask_trust(cx)),
+            Up::NoAccount(why) => {
+                pane.account_error = Some(why.clone());
+                why
+            }
+            Up::Not(why) => why,
+        };
+        pane.agent.not_started();
+        self.launcher.ssh_ended(id);
+        chat.update(cx, |chat, cx| chat.failed(&why, cx));
+        cx.notify();
+    }
+
+    /// What the chat in pane `id` asks for.
+    pub(super) fn chat_asks(
+        &mut self,
+        id: PaneId,
+        asks: &ChatAsks,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match asks {
+            ChatAsks::Open { path, line } => self.open_from_chat(id, path.clone(), *line, cx),
+            ChatAsks::File(path, way) => self.open_file_way(id, path.clone(), *way, cx),
+            ChatAsks::Web(url, way) => self.open_web_way(id, url, *way, window, cx),
+            ChatAsks::Terminal(text) => self.terminal_beside(id, text.clone(), window, cx),
+            ChatAsks::Git => self.open_git_panel(id, window, cx),
+            ChatAsks::Split(dir) => {
+                self.activate(id, window, cx);
+                self.split(*dir, window, cx);
+            }
+            ChatAsks::HandTo(def) => self.hand_chat_to(id, def, window, cx),
+            ChatAsks::Step { flow, id: step } => self.read_step(id, flow, step, window, cx),
+            ChatAsks::Restart => self.restart_chat(id, window, cx),
+            ChatAsks::AsTerminal => self.ask_view(id, false, window, cx),
+            ChatAsks::SignIn => self.chat_signs_in(id, window, cx),
+            ChatAsks::Trusted => {
+                let Some(pane) = self.panes.get(&id) else { return };
+                let cwd = pane.cwd.clone();
+                self.trusted.insert(cwd.clone());
+                let side = self.launcher.side(Agent::Claude, pane.launch.account.as_deref());
+                if let Some(side) = side {
+                    cx.background_spawn(async move {
+                        let folder = cwd.to_string_lossy();
+                        if let Err(e) = carry::trust_for_claude(&side.claude_config, &folder) {
+                            log::warn!("chat: the folder's trust was not noted: {e}");
+                        }
+                    })
+                    .detach();
+                }
+                self.restart_chat(id, window, cx);
+            }
+        }
+    }
+
+    /// Reads what agent `step` of the workflow `flow` wrote, for the chat in pane `id`.
+    fn read_step(
+        &mut self,
+        id: PaneId,
+        flow: &str,
+        step: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((pane, chat)) = self.panes.get(&id).zip(self.chat_in(id, cx)) else { return };
+        let side = self.launcher.side(Agent::Claude, pane.launch.account.as_deref());
+        let Some(session) = chat.read(cx).chat().session.clone() else { return };
+        let (flow, step, name) = (flow.to_owned(), step.to_owned(), step.to_owned());
+        let read = cx.background_spawn(async move {
+            let file = context::find_transcript(&[side?.folder], &session)?;
+            Past::read_step(&file, &name).ok().filter(|past| !past.is_empty())
+        });
+        let chat = chat.downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let past = read.await;
+            let _ = chat
+                .update_in(cx, |chat, window, cx| chat.shows_step(&flow, &step, past, window, cx));
+        })
+        .detach();
+    }
+
+    /// The agent of the chat in pane `id` signs in on the pane's account; one that only its terminal
+    /// can sign in goes there.
+    fn chat_signs_in(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pane, chat)) = self.panes.get(&id).zip(self.chat_in(id, cx)) else { return };
+        let account = pane.launch.account.clone();
+        let def = chat.read(cx).agent();
+        if !trunkr_pulse::sign_in::has(def.id) {
+            return self.ask_view(id, false, window, cx);
+        }
+        match self.sign_in_to(def, account, cx) {
+            Ok(Some(sign_in)) => chat.update(cx, |chat, cx| chat.signs_in(sign_in, cx)),
+            Ok(None) => {}
+            Err(why) => self.hint(id, &why, true, cx),
+        }
+    }
+
+    /// Signs in to `def` on `account` (`None`: its own login), with no terminal.
+    pub(super) fn sign_in_to(
+        &self,
+        def: &'static AgentDef,
+        account: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Entity<AgentSignIn>>, String> {
+        let (vars, prepare) = self.launcher.login_vars(account.as_deref())?;
+        let command = crate::agents::found(cx).iter().find(|(d, _)| d.id == def.id);
+        let command = command.map_or(def.commands[0], |(_, command)| command).to_owned();
+        Ok(agent_sign_in::begin(Who { def, command, account, vars, prepare }, cx))
+    }
+
+    /// The agent of the chat in pane `id` starts again and goes on with its conversation.
+    fn restart_chat(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(&id).filter(|_| !self.moving(id)) else { return };
+        let keys = self.has_keys(id, window, cx);
+        let waits = pane.agent.waits.clone().or_else(|| pane.agent.remembered.clone());
+        self.start_pane_on(id, pane.launch.clone(), None, waits, window, cx);
+        if keys {
+            self.activate_unless_detached(id, window, cx);
+        }
+    }
+
+    /// A file the agent in pane `id` named, in the Files tab.
+    fn open_from_chat(
+        &mut self,
+        id: PaneId,
+        path: String,
+        line: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(context) = self.path_context(id, cx) else { return };
+        let workspace = context.workspace.clone();
+        let found = cx.background_spawn(async move {
+            let home = trunkr_config::paths::home_dir().unwrap_or_default();
+            terminal_path_resolver(&context.root, Some(&context.base), &home)(&path)
+        });
+        let main = self.main_window;
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = main.update(cx, |_, window, cx| {
+                this.update(cx, |ws, cx| match found {
+                    Some(rel) => ws.open_path(id, &workspace, rel, line, None, window, cx),
+                    None => ws.hint(id, "Not a file of this project", true, cx),
+                })
+            });
+        })
+        .detach();
+    }
+
+    /// What an older queue or another agent left for pane `id`: its chat has no hook to hand it on,
+    /// so the next text goes in here once the agent is free.
+    pub(super) fn feed_chat(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat_in(id, cx) else { return };
+        let Some(root) = self.launcher.queue_root().filter(|_| chat.read(cx).is_free()) else {
+            return;
+        };
+        let leaf = layout::leaf_id(id);
+        let Some(next) = queue::list(&root, &leaf).into_iter().next() else { return };
+        if let Err(e) = queue::remove(&root, &leaf, &next.name) {
+            return log::warn!("chat: a queued text stays: {e}");
+        }
+        // Not from here: this runs while the chat tells its state.
+        cx.defer(move |cx| {
+            chat.update(cx, |chat, cx| chat.tell(&next.text, cx));
+        });
+        self.refresh_queue(id, cx);
+    }
+
+    /// "Show as chat" or "Show as terminal" for the agent in pane `pane`.
+    pub(super) fn view_item(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<MenuItem> {
+        let p = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none())?;
+        let chat = p.view.read(cx).chat().is_some();
+        if !chat {
+            let def = self.agent_of(pane, cx)?;
+            command::protocol(def)?;
+            let shell = self.launcher.shell_kind(&p.launch, &self.workspace_launch(pane, cx));
+            let talk = p.agent.remembered.is_some() || p.agent.waits.is_some();
+            if shell == ShellKind::Wsl || !talk && self.agent_by_line(pane, &p.launch, cx).is_none()
+            {
+                return None;
+            }
+        }
+        let this = cx.weak_entity();
+        let go = move |window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |ws, cx| ws.ask_view(pane, !chat, window, cx));
+        };
+        Some(match chat {
+            true => MenuItem::item("Show as terminal", go).icon(icons::NAV_TERMINAL),
+            false => MenuItem::item("Show as chat", go).icon(icons::CHAT),
+        })
+    }
+
+    /// The other view starts the agent again: where that ends something, it asks first.
+    fn ask_view(&mut self, pane: PaneId, chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ends) = self.ends_in(&[pane], cx).said() else {
+            return self.show_as(pane, chat, window, cx);
+        };
+        let title = if chat { "Show as chat?" } else { "Show as terminal?" };
+        let body = format!("The agent restarts with its conversation. {ends}");
+        let asked = (title.to_owned(), body, "Restart".to_owned());
+        self.ask_anew(pane, asked, window, cx, move |ws, window, cx| {
+            ws.show_as(pane, chat, window, cx);
+        });
+    }
+
+    /// Pane `pane` shows its agent as a chat from now on, or in a terminal: that one starts there
+    /// again and goes on with its conversation.
+    fn show_as(&mut self, pane: PaneId, chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.moving(pane) {
+            return;
+        }
+        let Some(p) = self.panes.get_mut(&pane) else { return };
+        p.launch.chat = chat;
+        let launch = p.launch.clone();
+        self.edit_leaf(pane, |tabs| tabs.set_chat(pane, chat));
+        match self.check_move(pane, launch.account.as_deref(), cx).is_some() {
+            true => {
+                let account = launch.account;
+                self.move_pane(pane, account, Say::Nothing, window, cx);
+            }
+            false => self.start_pane(pane, launch, window, cx),
+        }
+        self.activate_unless_detached(pane, window, cx);
+        cx.notify();
+    }
+
+    /// How many subagents and commands run beside the conversation in pane `pane`.
+    pub(super) fn chat_leaves(&self, pane: PaneId, cx: &App) -> usize {
+        self.chat_in(pane, cx).map_or(0, |chat| {
+            let (agents, commands) = chat.read(cx).chat().running();
+            agents + commands
+        })
+    }
+
+    /// How a line to the chat in pane `pane` goes; `None`: it shows none, or nobody is there.
+    pub(super) fn chat_takes(&self, pane: PaneId, cx: &App) -> Option<bool> {
+        let chat = self.chat_in(pane, cx)?;
+        let chat = chat.read(cx);
+        chat.runs().then(|| chat.is_free())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::pane::Shell;
+    use gpui::{TestAppContext, VisualTestContext};
+    use trunkr_chat::model::{Answer, AskKind, Phase};
+    use trunkr_core::layout::Tabs;
+
+    fn chat(line: &str, folder: &std::path::Path) -> PaneLaunch {
+        PaneLaunch {
+            start_command: Some(line.into()),
+            cwd: Some(folder.to_path_buf()),
+            chat: true,
+            ..PaneLaunch::default()
+        }
+    }
+
+    /// One pane whose shell never started.
+    fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
+        let launcher = crate::launch::Launcher::new(&file.config, None, None);
+        cx.update(|cx| {
+            trunkr_ui::init(cx);
+            cx.set_global(AppConfig(file));
+        });
+        cx.executor().allow_parking();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let ids = vec![(1, PaneLaunch::default())];
+            let (shell, runs) = Shell::silent("");
+            std::mem::forget(runs);
+            let shells = vec![(1, PaneLaunch::default(), shell)];
+            let mut ws = Workspace::new(Tabs::new(&ids), shells, launcher, false, window, cx);
+            ws.boot = super::super::Boot::Gone;
+            ws
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    /// WHEN a pane opens as a chat in a folder nobody said yes to THEN nothing starts before the
+    /// user answers there, and a no leaves it at that.
+    #[gpui::test]
+    fn a_chat_asks_about_the_folder_before_anything_runs(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (view, cx) = window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.start_pane(1, chat("claude", folder.path()), window, cx));
+        });
+        cx.run_until_parked();
+        let shown = cx.update(|_, cx| view.read(cx).chat_in(1, cx)).expect("no chat");
+        cx.update(|_, cx| {
+            let shown = shown.read(cx);
+            assert!(!shown.runs(), "it runs already");
+            let AskKind::Permission { what, .. } = &shown.chat().asks[0].kind else { panic!() };
+            assert_eq!(what, &folder.path().to_string_lossy());
+        });
+        cx.update(|window, cx| {
+            shown.update(cx, |shown, cx| {
+                let number = shown.chat().asks[0].number;
+                let no = Answer::Choice { id: "no".into(), words: String::new() };
+                shown.answer(number, no, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(matches!(shown.read(cx).chat().phase, Phase::Ended(_)));
+            assert!(view.read(cx).trusted.is_empty());
+        });
+    }
+
+    /// WHEN a pane shows as a terminal again THEN its chat is gone and its layout says so.
+    #[gpui::test]
+    fn the_other_view_takes_the_place_of_the_chat(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (view, cx) = window(cx);
+        let leaf = |ws: &Workspace| ws.leaf(1).and_then(|l| l.get("chat").cloned());
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.start_pane(1, chat("codex", folder.path()), window, cx);
+                assert!(ws.chat_in(1, cx).is_some());
+                ws.show_as(1, true, window, cx);
+                assert_eq!(leaf(ws), Some(true.into()));
+                assert!(ws.view_item(1, cx).is_some(), "no way back");
+                ws.end_chats(cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    /// WHEN the start line is no plain agent THEN the pane says why it is a terminal; one that is
+    /// no chat's says nothing.
+    #[test]
+    fn what_cannot_be_a_chat_stays_a_terminal() {
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
+        let launcher = crate::launch::Launcher::new(&file.config, None, None);
+        let here = std::env::temp_dir();
+        let start = |pane: &PaneLaunch, shell| {
+            let launched = launcher.launch_pane(1, pane, &PaneLaunch::default(), &[]);
+            let start = chat_start(pane, shell, &launched);
+            start.map(|s| s.map(|s| s.def.id))
+        };
+        assert_eq!(start(&chat("claude", &here), ShellKind::System), Some(Ok("claude")));
+        assert_eq!(start(&chat("codex", &here), ShellKind::System), Some(Ok("codex")));
+        let wsl = start(&chat("claude", &here), ShellKind::Wsl);
+        assert!(matches!(wsl, Some(Err(_))));
+        let plain = PaneLaunch { chat: false, ..chat("claude", &here) };
+        assert_eq!(start(&plain, ShellKind::System), None);
+        assert_eq!(start(&chat("npm test", &here), ShellKind::System), None);
+    }
+}
