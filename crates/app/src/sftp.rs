@@ -314,6 +314,14 @@ impl SftpWindow {
             let (me, workspace, ask_tx) = (me.clone(), workspace.clone(), ask_tx.clone());
             cx.new(|cx| Column::new(side, me, ask_tx, workspace, cx))
         });
+        // Each side's button to copy names the other one.
+        for (side, column) in columns.iter().enumerate() {
+            cx.observe(column, move |w: &mut Self, _, cx| {
+                let label = w.other_label(1 - side, cx);
+                w.columns[1 - side].update(cx, |c, cx| c.set_other(label, cx));
+            })
+            .detach();
+        }
         // The left side starts on this device; the right on the host asked for, or the hosts.
         columns[0].update(cx, |c, cx| c.show_local(None, cx));
         if !embedded {

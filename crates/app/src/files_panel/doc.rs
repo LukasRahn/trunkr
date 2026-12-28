@@ -33,6 +33,7 @@ use crate::find_bar::{FindPress, Over, find_bar};
 use crate::icons;
 use crate::theme::ActiveTheme;
 use crate::workspace::nav_button;
+use crate::workspace::side_panel::DrawnAt;
 
 actions!(files, [Save, LeaveFile, InsertTab, FindInFile, CloseFind, FindPrev]);
 
@@ -127,6 +128,8 @@ pub struct FileDoc {
     /// The colours follow a theme switched while the file is open.
     _theme: Subscription,
     find: Option<FindBar>,
+    /// Where it lies over the panes.
+    pub at: DrawnAt,
 }
 
 impl EventEmitter<DocOut> for FileDoc {}
@@ -156,6 +159,7 @@ impl FileDoc {
             _input: events,
             _theme: theme,
             find: None,
+            at: DrawnAt::default(),
         }
     }
 
@@ -482,7 +486,8 @@ impl FileDoc {
         let path = self.path().unwrap_or_default().to_owned();
         let cut_off = self.open.as_ref().is_some_and(|open| open.cut_off.is_some());
         let this = cx.weak_entity();
-        ask_over(&visible_name(&path), cut_off, window, cx, move |choice, window, cx| {
+        let within = Some(self.at.within());
+        ask_over(&visible_name(&path), cut_off, within, window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |doc, cx| doc.resolve(choice, &path, window, cx));
         });
     }

@@ -15,11 +15,13 @@ pub enum DocKind {
     Diff,
 }
 
-/// What a document's row says: its name, and the tooltip that carries it whole.
+/// What a document's row says: its name, the tooltip that carries it whole, and whether it has
+/// unsaved changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocInfo {
     pub title: String,
     pub tip: String,
+    pub unsaved: bool,
 }
 
 /// An open document, as its chip in the tab strip shows it.
@@ -138,7 +140,7 @@ mod tests {
     use super::*;
 
     fn info(title: &str, tip: &str) -> Option<DocInfo> {
-        Some(DocInfo { title: title.into(), tip: tip.into() })
+        Some(DocInfo { title: title.into(), tip: tip.into(), unsaved: false })
     }
 
     fn kinds(docs: &DocTabs) -> Vec<(DocKind, bool)> {
@@ -169,6 +171,9 @@ mod tests {
         assert!(d.report(DocKind::Note, info("Note", "x/Note"), false).changed);
         assert!(d.report(DocKind::Note, info("Other", "x/Note"), false).changed);
         assert_eq!(d.rows()[0].info.title, "Other");
+        let typed = info("Other", "x/Note").map(|info| DocInfo { unsaved: true, ..info });
+        assert!(d.report(DocKind::Note, typed.clone(), false).changed);
+        assert_eq!(d.report(DocKind::Note, typed, false), Effects::default());
     }
 
     #[test]

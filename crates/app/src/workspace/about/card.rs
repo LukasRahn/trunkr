@@ -81,11 +81,11 @@ impl Workspace {
                 "Put on the server when an agent starts there. Other agents do not read it there.",
             ),
             _ if !tools => (
-                "Agent tools are off: no agent reads it",
-                "Agents read it through Trunkr's agent tools: switch them on in Settings, Agent tools",
+                "Agent tools are off",
+                "No agent reads it: that goes through Trunkr's agent tools. Switch them on in Settings, Agent tools",
             ),
             _ => (
-                "Agents start with it, Codex asks",
+                "Agents start with it",
                 "Claude Code and OpenCode start with the note. Codex has to ask for it.",
             ),
         };

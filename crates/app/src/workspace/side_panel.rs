@@ -31,7 +31,7 @@ use trunkr_core::sidebar::{
     PANEL_UNSET, PanelDrag, chosen_panel_width, panel_beside, panel_width_in, stored_panel_width,
 };
 use trunkr_core::window_layout::Block;
-use trunkr_ui::{HoverLook, RowKey, flash_refused, hovering, hsla};
+use trunkr_ui::{HoverLook, RowKey, Within, flash_refused, hovering, hsla};
 
 use super::agent_place::BY_AGENT;
 use super::messages::Message;
@@ -106,10 +106,10 @@ impl SideTab {
 
 /// What a tab's view tells the window about its one document.
 pub enum DocEvent {
-    /// Open as `title` (`tip`: the whole of it), again whenever either changes. `front`: the user
+    /// Open as `title` (`tip`: the whole of it), again whenever one of them changes. `front`: the user
     /// opened it, so it comes in front of the panes and takes the keyboard; a watcher's refresh
     /// says `false` and never pulls a document over a terminal someone types in.
-    Open { title: String, tip: String, front: bool },
+    Open { title: String, tip: String, unsaved: bool, front: bool },
     /// It closed.
     Closed,
     /// It stays, and the keyboard goes to its tab's list.
@@ -178,8 +178,28 @@ pub trait SideTabView: Render + EventEmitter<DocEvent> {
     /// Close the document, asking first about unsaved changes, and emit [`DocEvent::Closed`]
     /// once it is gone. A user who keeps editing keeps it, and nothing is emitted.
     fn close_doc(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// Told once where its document will be, for the questions about it.
+    fn set_doc_at(&mut self, _: DrawnAt, _: &mut Context<Self>) {}
     /// What to look at now.
     fn set_context(&mut self, context: &SideContext, window: &mut Window, cx: &mut Context<Self>);
+}
+
+/// Where a part of the window is drawn, so that a question about it stands there; empty while it is
+/// not on screen, and the question is the window's.
+#[derive(Clone, Default)]
+pub struct DrawnAt(Rc<Cell<Bounds<Pixels>>>);
+
+impl DrawnAt {
+    pub fn within(&self) -> Within {
+        let at = self.0.clone();
+        Within { bounds: Rc::new(move || at.get()), radius: CARD_RADIUS }
+    }
+
+    /// Notes where the element is that this lies in, which is `relative`.
+    pub fn note(&self) -> impl IntoElement + use<> {
+        let at = self.0.clone();
+        canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| {}).absolute().inset_0()
+    }
 }
 
 type CloseDoc = Box<dyn Fn(&mut Window, &mut App)>;
@@ -199,6 +219,7 @@ struct MountedDoc {
     view: Box<dyn Fn(&App) -> AnyView>,
     focus: Box<dyn Fn(&App) -> FocusHandle>,
     close: CloseDoc,
+    at: DrawnAt,
     _events: Subscription,
 }
 
@@ -405,7 +426,7 @@ impl Workspace {
         let events =
             cx.subscribe_in(&view, window, move |this, _, event: &DocEvent, window, cx| {
                 let doc = match event {
-                    DocEvent::Open { title, tip, front } => {
+                    DocEvent::Open { title, tip, unsaved, front } => {
                         if list.contains_focused(window, cx) {
                             this.side.from_list = Some(kind);
                         } else if !this.side.docs.has(kind) {
@@ -415,7 +436,8 @@ impl Workspace {
                             let place = this.chosen_place();
                             this.side.docs_at.insert(kind, place);
                         }
-                        let info = DocInfo { title: title.clone(), tip: tip.clone() };
+                        let (title, tip) = (title.clone(), tip.clone());
+                        let info = DocInfo { title, tip, unsaved: *unsaved };
                         this.side.docs.report(kind, Some(info), *front)
                     }
                     DocEvent::Closed => {
@@ -426,6 +448,8 @@ impl Workspace {
                 };
                 this.doc_effects(kind, doc, window, cx);
             });
+        let at = DrawnAt::default();
+        view.update(cx, |view, cx| view.set_doc_at(at.clone(), cx));
         let (a, b, c, tell) = (view.clone(), view.clone(), view.clone(), view.clone());
         let doc = MountedDoc {
             view: Box::new(move |cx: &App| a.read(cx).doc_view()),
@@ -433,6 +457,7 @@ impl Workspace {
             close: Box::new(move |window: &mut Window, cx: &mut App| {
                 c.update(cx, |v, cx| v.close_doc(window, cx))
             }),
+            at,
             _events: events,
         };
         let set_context = move |context: &SideContext, window: &mut Window, cx: &mut App| {
@@ -1024,6 +1049,11 @@ impl Workspace {
     pub(super) fn render_doc_cover(&self, t: &ChromeTheme, cx: &App) -> Option<AnyElement> {
         let room = self.doc_room(self.side.panes_at.get());
         self.side.cover_at.set(room);
+        let (front, over) = (self.side.front(), self.doc_over().unwrap_or_default());
+        for mount in &self.side.mounts {
+            let shows = front.is_some_and(|kind| SideTab::of(kind) == mount.tab);
+            mount.doc.at.0.set(if shows { over } else { Bounds::default() });
+        }
         let doc = self.side.mounted_doc(self.side.front()?)?;
         let cover = div().id("doc-cover").debug_selector(|| "doc-cover".into()).absolute();
         let cover = cover.track_focus(&self.side.cover_focus);
@@ -1211,7 +1241,7 @@ impl Workspace {
         let tab = cx.new(|cx| TestTab { focus: cx.focus_handle(), page });
         self.mount_side_tab(DocKind::Note, tab.clone(), window, cx);
         let (title, tip) = ("Test note".to_owned(), "A note for checking the cover".to_owned());
-        tab.update(cx, |_, cx| cx.emit(DocEvent::Open { title, tip, front: true }));
+        tab.update(cx, |_, cx| cx.emit(DocEvent::Open { title, tip, unsaved: false, front: true }));
     }
 }
 
@@ -1367,6 +1397,53 @@ mod tests {
             let doc = front.and_then(|kind| ws.side.mounted_doc(kind)).map(|doc| (doc.focus)(cx));
             (front, doc.is_some_and(|doc| doc.contains_focused(window, cx)))
         })
+    }
+
+    /// WHEN a file is changed THEN its tab has the dot, also behind the panes, until it is saved. WHEN
+    /// it is closed in front THEN the question stands in it, else in the middle of the window.
+    #[gpui::test]
+    fn an_unsaved_file_says_so_on_its_tab_and_asks_where_it_lies(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        let (view, cx) = with_a_file(shop, cx);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        let dot = |cx: &mut gpui::VisualTestContext| {
+            draw(cx);
+            cx.debug_bounds("doc-chip-unsaved-0").is_some()
+        };
+        let close = |cx: &mut gpui::VisualTestContext| {
+            change(&view, cx, |ws, window, cx| ws.close_doc(DocKind::File, window, cx));
+            draw(cx);
+            let title = cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_title(cx));
+            assert_eq!(title.as_deref(), Some("Save changes to \u{201c}a.txt\u{201d}?"));
+        };
+        assert!(!dot(cx));
+        cx.simulate_input("two");
+        assert!(dot(cx));
+        close(cx);
+        let cover = cx.debug_bounds("doc-cover").expect("the file");
+        assert_eq!(cx.debug_bounds("dialog-within"), Some(cover));
+        cx.simulate_keystrokes("escape");
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(1, window, cx));
+        assert!(dot(cx), "behind the panes nothing says it");
+        close(cx);
+        assert!(cx.debug_bounds("dialog-within").is_none(), "over panes it is not about");
+        cx.simulate_keystrokes("escape");
+        let doc = cx.update(|_, cx| view.read(cx).files.clone().unwrap().read(cx).doc_for_test());
+        cx.update(|window, cx| doc.update(cx, |doc, cx| doc.save_then(window, cx, |_, _| {})));
+        for _ in 0..200 {
+            if !dot(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("saved, and the dot stays");
     }
 
     /// Esc in a file one writes in hands the keyboard to the list it came from: it closes nothing

@@ -5,9 +5,9 @@ use gpui::{Context, Div, Window, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_git::graph::Oid;
 use trunkr_git::service::{Git, RepoAt};
-use trunkr_ui::{MenuItem, agree};
+use trunkr_ui::{ChoiceKind, DialogOptions, MenuItem};
 
-use super::{GitPanel, Job, Open, Part, Shows};
+use super::{Asked, GitPanel, Job, Open, Part, Shows};
 use crate::icons;
 use crate::workspace::git_on;
 
@@ -82,7 +82,9 @@ impl GitPanel {
         }
         let this = cx.weak_entity();
         let (title, body) = ("Change a pushed commit?", "The next push has to overwrite it.");
-        agree(window, cx, title, body, "Change it", "Cancel", move |yes, window, cx| {
+        let yes = ("Change it", ChoiceKind::Primary);
+        let question = DialogOptions::yes_no(title, body, yes, "Cancel");
+        self.ask(question, window, cx, move |yes, window, cx| {
             if yes {
                 let _ = this.update(cx, |this, cx| this.fill_amend(at, head, window, cx));
             }
@@ -142,35 +144,48 @@ impl GitPanel {
     /// the field.
     pub(super) fn undo_commit(&mut self, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.may_change(window, cx) else { return };
-        let (what, yes) = ("This takes its last commit back.", "Undo anyway");
-        self.past_agent(&at, what, yes, window, cx, move |this, window, cx| {
-            let Some(at) = this.may_change(window, cx) else { return };
-            let key = at.key();
-            this.stop_writing(&key);
-            let work = move |git: &Git, at: &RepoAt| git.undo_commit(at, id);
-            let job = Job::new(Shows::Late, "Undoing\u{2026}");
-            this.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
-                Ok(message) => {
-                    if here {
-                        // Undo in the field brings back what stood there.
-                        this.message.update(cx, |area, cx| area.replace_text(&message, cx));
-                    } else {
-                        let draft = this.drafts.entry(key).or_default();
-                        if draft.text.trim().is_empty() {
-                            draft.text = message;
+        let (title, what) = ("Undo the last commit?", "Its changes stay.");
+        self.past_agent(
+            &at,
+            Asked { title, what, yes: "Undo" },
+            window,
+            cx,
+            move |this, window, cx| {
+                let Some(at) = this.may_change(window, cx) else { return };
+                let key = at.key();
+                this.stop_writing(&key);
+                let work = move |git: &Git, at: &RepoAt| git.undo_commit(at, id);
+                let job = Job::new(Shows::Late, "Undoing\u{2026}");
+                this.run(
+                    at,
+                    job,
+                    window,
+                    cx,
+                    work,
+                    move |this, done, here, window, cx| match done {
+                        Ok(message) => {
+                            if here {
+                                // Undo in the field brings back what stood there.
+                                this.message.update(cx, |area, cx| area.replace_text(&message, cx));
+                            } else {
+                                let draft = this.drafts.entry(key).or_default();
+                                if draft.text.trim().is_empty() {
+                                    draft.text = message;
+                                }
+                            }
+                            this.worked(
+                                "Undo",
+                                "Took the commit back. Its changes are here",
+                                here,
+                                window,
+                                cx,
+                            )
                         }
-                    }
-                    this.worked(
-                        "Undo",
-                        "Took the commit back. Its changes are here",
-                        here,
-                        window,
-                        cx,
-                    )
-                }
-                Err(why) => this.failed("Undo", why, here, window, cx),
-            });
-        });
+                        Err(why) => this.failed("Undo", why, here, window, cx),
+                    },
+                );
+            },
+        );
     }
 
     /// The keyboard in the message, for Ctrl+K's Commit: once there is something to commit, as far as

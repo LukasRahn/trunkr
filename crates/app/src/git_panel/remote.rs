@@ -13,9 +13,7 @@ use trunkr_git::remote::{Apart, Ended, Overwrites, Pushed, Standing, There};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_git::steps::{Join, Order};
-use trunkr_ui::{
-    Choice, ChoiceKind, DialogOptions, MenuItem, chrome, cut_text, hsla, mono_ms, open_dialog,
-};
+use trunkr_ui::{Choice, ChoiceKind, DialogOptions, MenuItem, chrome, cut_text, hsla, mono_ms};
 
 use super::next::Until;
 use super::{GitPanel, Job, Open, Shows};
@@ -303,9 +301,9 @@ impl GitPanel {
             let mut ask = DialogOptions::new(title, choices);
             ask.body = Some(lost_line(lost.commits).into());
             ask.content = Some(cx.new(|_| Lost(lost.clone())).into());
-            let (this, upstream) = (cx.weak_entity(), standing.set_upstream);
-            open_dialog(window, cx, ask, move |yes, window, cx| {
-                let _ = this.update(cx, |this, cx| {
+            let (panel, upstream) = (cx.weak_entity(), standing.set_upstream);
+            this.ask(ask, window, cx, move |yes, window, cx| {
+                let _ = panel.update(cx, |this, cx| {
                     if yes && this.epoch == epoch {
                         this.force_push(branch, to, upstream, lost, window, cx);
                     }

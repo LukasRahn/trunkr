@@ -408,16 +408,15 @@ impl GitPanel {
         let end = match entry.conflict {
             Some(conflict) => {
                 let during = open.operation.as_ref().map(|open| open.kind);
-                div().text_color(hsla(t.text_dim)).child(conflict_text(conflict, during))
+                let what = conflict_text(conflict, during);
+                self.resolve_button(id("resolve"), entry, what, cx).into_any_element()
             }
-            None => lines(self.lines_of(open, entry), t),
-        };
-        let end = end.whitespace_nowrap().text_size(px(tokens::UI_FONT_SM));
-        let end = if entry.conflict.is_some() {
-            let resolve = self.resolve_button(id("resolve"), entry, cx);
-            swap(RESOLVE, div().px(px(tokens::SPACE_XS)).child(end), resolve)
-        } else {
-            swap(BUTTON, end, self.discard_button(id("discard"), entry, t, cx))
+            None => {
+                let end = lines(self.lines_of(open, entry), t);
+                let end = end.whitespace_nowrap().text_size(px(tokens::UI_FONT_SM));
+                let discard = self.discard_button(id("discard"), entry, t, cx);
+                swap(BUTTON, end, discard).into_any_element()
+            }
         };
         let tick = entry
             .conflict
@@ -730,8 +729,6 @@ impl GitPanel {
     }
 }
 
-/// The room "Resolve" takes.
-const RESOLVE: f32 = 56.0;
 /// The room of a tick, which takes a press on all of it.
 const TICK: f32 = 32.0;
 /// How many rows of the list show at least.

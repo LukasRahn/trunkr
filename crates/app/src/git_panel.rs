@@ -55,13 +55,13 @@ use trunkr_git::steps::{After, Next, next};
 use trunkr_git::ticks::{Tick, Ticked, Ticks};
 use trunkr_git::unpushed::Unpushed;
 use trunkr_ui::{
-    AreaLook, Button, Size, TextArea, TextFieldEvent, Tip, agree, chrome, cut_text, flash_by,
-    flash_refused, hsla, mono_ms, motion, tabbing_in,
+    AreaLook, Button, ChoiceKind, DialogOptions, Size, TextArea, TextFieldEvent, Tip, chrome,
+    cut_text, flash_by, flash_refused, hsla, mono_ms, motion, open_dialog, tabbing_in,
 };
 
 use crate::list_keys::ListKeys;
 use crate::servers::Servers;
-use crate::workspace::side_panel::{DocEvent, GitWhere, SideContext, SideTabView};
+use crate::workspace::side_panel::{DocEvent, DrawnAt, GitWhere, SideContext, SideTabView};
 use crate::workspace::{Message, Workspace, git_on, say};
 use branch_list::BranchList;
 use changes::{Group, Later, Row};
@@ -361,6 +361,8 @@ pub struct GitPanel {
     button_at: Rc<Cell<Bounds<Pixels>>>,
     /// The same for the branch's name.
     name_at: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the panel was drawn last.
+    drawn_at: DrawnAt,
     /// There is no room for the pictures of its parts.
     narrow: bool,
     list: UniformListScrollHandle,
@@ -374,6 +376,14 @@ pub struct GitPanel {
 }
 
 impl EventEmitter<DocEvent> for GitPanel {}
+
+/// What a step is asked with while an agent works in the checkout.
+struct Asked {
+    title: &'static str,
+    /// What it does to the files.
+    what: &'static str,
+    yes: &'static str,
+}
 
 impl SideTabView for GitPanel {
     fn focus(&self) -> FocusHandle {
@@ -501,6 +511,7 @@ impl GitPanel {
             committed: false,
             button_at: Rc::default(),
             name_at: Rc::default(),
+            drawn_at: DrawnAt::default(),
             narrow: false,
             list: UniformListScrollHandle::new(),
             keys: ListKeys::new(cx),
@@ -976,7 +987,7 @@ impl GitPanel {
         self.shows_log = false;
         self.doc.update(cx, |doc, cx| doc.open(subject, place, tick, cx));
         self.mark_file(cx);
-        cx.emit(DocEvent::Open { title, tip, front: true });
+        cx.emit(DocEvent::Open { title, tip, unsaved: false, front: true });
         cx.notify();
     }
 
@@ -993,7 +1004,7 @@ impl GitPanel {
         self.doc.update(cx, |doc, cx| doc.follow(entry, place, tick, cx));
         // A new file became a changed one, for example.
         if let Some((title, tip)) = self.doc.read(cx).subject().map(named) {
-            cx.emit(DocEvent::Open { title, tip, front: false });
+            cx.emit(DocEvent::Open { title, tip, unsaved: false, front: false });
         }
     }
 
@@ -1201,13 +1212,23 @@ impl GitPanel {
         self.tell(Err("Another folder shows by now"), window, cx);
     }
 
-    /// Runs `go` in the checkout `at`, after a question while an agent works in it. `what`: what it
-    /// does to the files.
+    /// Asks in the panel while that is on screen, as the question is about what stands there.
+    fn ask<T: Clone + 'static>(
+        &self,
+        mut question: DialogOptions<T>,
+        window: &mut Window,
+        cx: &mut App,
+        then: impl FnOnce(T, &mut Window, &mut App) + 'static,
+    ) {
+        question.within = self.in_panel.then(|| self.drawn_at.within());
+        open_dialog(window, cx, question, then);
+    }
+
+    /// Runs `go` in the checkout `at`, after the question `step` while an agent works in it.
     fn past_agent(
         &mut self,
         at: &RepoAt,
-        what: &'static str,
-        yes: &'static str,
+        step: Asked,
         window: &mut Window,
         cx: &mut Context<Self>,
         go: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -1216,8 +1237,10 @@ impl GitPanel {
             return go(self, window, cx);
         }
         let (this, at) = (cx.weak_entity(), at.clone());
-        let title = "An agent is working here";
-        agree(window, cx, title, what, yes, "Cancel", move |sure, window, cx| {
+        let body = format!("{} An agent is working here.", step.what);
+        let yes = (step.yes, ChoiceKind::Primary);
+        let question = DialogOptions::yes_no(step.title, body, yes, "Cancel");
+        self.ask(question, window, cx, move |sure, window, cx| {
             if sure {
                 let _ = this.update(cx, |this, cx| {
                     if this.still_at(&at, window, cx) {
@@ -1543,9 +1566,11 @@ impl Render for GitPanel {
             .track_focus(&focus)
             .tab_group()
             .on_key_down(cx.listener(Self::list_key))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
+            .child(self.drawn_at.note())
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text))
             .font_weight(FontWeight::NORMAL)

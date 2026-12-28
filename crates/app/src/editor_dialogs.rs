@@ -4,7 +4,7 @@
 
 use gpui::{App, Entity, Window};
 use trunkr_core::workspace_files::Unreadable;
-use trunkr_ui::{Choice, ChoiceKind, DialogOptions, TextInput, open_dialog};
+use trunkr_ui::{Choice, ChoiceKind, DialogOptions, TextInput, Within, open_dialog};
 
 /// Why a file did not open (`readErrorMessage`).
 pub fn unreadable(why: Unreadable) -> &'static str {
@@ -28,14 +28,15 @@ pub enum Conflict {
 }
 
 /// The file `name` changed on disk since it was opened (`conflictDialog`): Cancel is the default,
-/// so Esc, Enter and the backdrop leave both copies as they are.
+/// so Esc, Enter and the backdrop leave both copies as they are. It stands `within` the document.
 pub fn ask_conflict(
     name: &str,
+    within: Option<Within>,
     window: &mut Window,
     cx: &mut App,
     then: impl FnOnce(Conflict, &mut Window, &mut App) + 'static,
 ) {
-    ask_over(name, false, window, cx, then);
+    ask_over(name, false, within, window, cx, then);
 }
 
 /// [`ask_conflict`]. `cut_off`: the user's own last save broke off, so the text in the editor may be
@@ -43,6 +44,7 @@ pub fn ask_conflict(
 pub fn ask_over(
     name: &str,
     cut_off: bool,
+    within: Option<Within>,
     window: &mut Window,
     cx: &mut App,
     then: impl FnOnce(Conflict, &mut Window, &mut App) + 'static,
@@ -64,6 +66,7 @@ pub fn ask_over(
     opts.dismiss = cancel;
     opts.focus = cancel;
     opts.width = 500.0;
+    opts.within = within;
     open_dialog(window, cx, opts, then);
 }
 
@@ -79,10 +82,11 @@ pub enum Leave {
 /// The text `name` has unsaved changes and is about to go. Save is the main answer, and Ctrl+S is
 /// too; Esc and a click beside the question stay. `follows`: it only follows on something else, a
 /// change of tab say, so the user may be typing elsewhere: it waits for a pause, and Enter and Space
-/// stay.
+/// stay. It stands `within` the text while that is on screen.
 pub fn ask_save(
     name: &str,
     follows: bool,
+    within: Option<Within>,
     window: &mut Window,
     cx: &mut App,
     then: impl FnOnce(Leave, &mut Window, &mut App) + 'static,
@@ -97,6 +101,7 @@ pub fn ask_save(
     opts.focus = 2;
     opts.guarded = follows;
     opts.save = Some(2);
+    opts.within = within;
     open_dialog(window, cx, opts, then);
 }
 

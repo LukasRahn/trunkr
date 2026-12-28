@@ -25,7 +25,7 @@ use trunkr_ui::{
 };
 
 use super::remote::{both_sides, why_not_force};
-use super::{CANCELLED, GitPanel, Job, NOT_READ, Open, Part, SAID_FOR, Shows, keeps_keys};
+use super::{Asked, CANCELLED, GitPanel, Job, NOT_READ, Open, Part, SAID_FOR, Shows, keeps_keys};
 use crate::icons::{self, icon};
 use crate::workspace::branch_check;
 use crate::workspace::onboarding::probe;
@@ -39,6 +39,9 @@ const ARROW: f32 = 36.0;
 const LINE: f32 = 32.0;
 /// How long what was done is said where something can be pressed for it.
 const OFFER_FOR: Duration = Duration::from_secs(12);
+
+/// Its own commits and theirs come together.
+const PULL: Asked = Asked { title: "Pull now?", what: "It changes files.", yes: "Pull" };
 
 const NO_MESSAGE: &str = "Write a message first";
 const NEW_BRANCH: &str = "On a new branch, whose name you give it";
@@ -237,8 +240,7 @@ impl GitPanel {
         // Its own commits and theirs come together: the files change under whoever works here.
         let ahead = standing.target.and_then(|there| there.apart).is_some_and(|it| it.ahead > 0);
         if order.pull && (order.commit || ahead) {
-            let (what, yes) = ("Pulling changes its files.", "Pull anyway");
-            return self.past_agent(&at.clone(), what, yes, window, cx, |this, window, cx| {
+            return self.past_agent(&at.clone(), PULL, window, cx, |this, window, cx| {
                 if this.may_start(&at, window, cx) {
                     this.run_plan(at, press, window, cx)
                 }
@@ -377,8 +379,7 @@ impl GitPanel {
             if !this.still_at(&at, window, cx) {
                 return;
             }
-            let (what, yes) = ("Pulling changes its files.", "Pull anyway");
-            this.past_agent(&at.clone(), what, yes, window, cx, |this, window, cx| {
+            this.past_agent(&at.clone(), PULL, window, cx, |this, window, cx| {
                 if this.may_start(&at, window, cx) {
                     this.run_plan(at, again, window, cx)
                 }

@@ -2437,7 +2437,7 @@ mod tests {
         assert!(cx.debug_bounds("git-all-done").is_none(), "it looks done");
         pull(cx);
         assert_eq!(overlay(|host, _| host.last_flash(), cx).unwrap(), "Finish the merge first");
-        hover("git-row-a.txt", cx);
+        // Its button is there without the pointer on the row.
         click("button:git-resolve-a.txt", cx);
         click("menu-row-1", cx);
         assert_eq!(std::fs::read_to_string(PathBuf::from(shop).join("a.txt")).unwrap(), "theirs\n");
@@ -2582,14 +2582,14 @@ mod tests {
         assert_eq!((head(shop), says(&view, cx)), (before, Vec::new()));
         rebase(cx);
         // Marked resolved with the marks still in it: that is asked.
-        hover("git-row-a.txt", cx);
+        // Its button is there without the pointer on the row.
         click("button:git-resolve-a.txt", cx);
         click("menu-row-2", cx);
         assert_eq!(question(cx).as_deref(), Some("Conflict marks are still in a.txt"));
         cx.simulate_keystrokes("escape");
         assert_eq!(says(&view, cx), ["Conflicts 1", "a.txt"]);
         // My commit's side.
-        hover("git-row-a.txt", cx);
+        // Its button is there without the pointer on the row.
         click("button:git-resolve-a.txt", cx);
         click("menu-row-1", cx);
         click("button:git-continue", cx);
@@ -2619,7 +2619,7 @@ mod tests {
         for row in ["menu-row-0", "menu-row-1"] {
             click("git-ways", cx);
             click(row, cx);
-            assert_eq!(question(cx).as_deref(), Some("An agent is working here"));
+            assert_eq!(question(cx).as_deref(), Some("Pull now?"));
             cx.simulate_keystrokes("escape");
             draw(cx);
             assert_eq!((question(cx), head(shop)), (None, mine.clone()));
@@ -2780,7 +2780,7 @@ mod tests {
             }
             assert_eq!(cx.update(|_, cx| view.read(cx).panes[&1].git.root().is_some()), told);
             pick(login, cx);
-            assert_eq!(question(cx).as_deref(), Some("An agent is working here"));
+            assert_eq!(question(cx).as_deref(), Some("Switch the branch?"));
             cx.simulate_keystrokes("escape");
             draw(cx);
             assert_eq!((question(cx), on().as_str()), (None, "main"));
@@ -2859,8 +2859,8 @@ mod tests {
         let listed = "stash@{0}: On main: a.txt and 1 more";
         assert_eq!(git(shop, &["stash", "list"]), listed);
         works_here(&view, shop, cx);
-        let asked = |yes: &'static str, cx: &mut VisualTestContext| {
-            assert_eq!(question(cx).as_deref(), Some("An agent is working here"));
+        let asked = |title: &str, yes: &'static str, cx: &mut VisualTestContext| {
+            assert_eq!(question(cx).as_deref(), Some(title));
             match yes {
                 "" => cx.simulate_keystrokes("escape"),
                 yes => click(yes, cx),
@@ -2868,16 +2868,49 @@ mod tests {
         };
         stashes(cx);
         click("submenu-row-0", cx);
-        asked("", cx);
+        let back = "Bring the changes back?";
+        asked(back, "", cx);
         assert_eq!((says(&view, cx), git(shop, &["stash", "list"])), (Vec::new(), listed.into()));
         stashes(cx);
         click("submenu-row-0", cx);
-        asked("button:dialog-choice-1", cx);
+        asked(back, "button:dialog-choice-1", cx);
         assert_eq!(says(&view, cx), changed);
         click("git-more", cx);
         click("menu-row-2", cx);
-        asked("", cx);
+        asked("Put the changes aside?", "", cx);
         assert_eq!(says(&view, cx), changed);
+    }
+
+    /// WHEN the last commit is undone while an agent works in the checkout THEN the question names
+    /// that and stands in the panel, and a no keeps the commit. WHEN the panel is shut THEN a
+    /// question of it is the window's.
+    #[gpui::test]
+    fn undo_asks_in_the_panel_while_an_agent_works(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        commit(shop, "a.txt", "b\n", "Login");
+        let (view, cx) = tabs_in(&[shop], cx);
+        works_here(&view, shop, cx);
+        let before = head(shop);
+        click("git-undo-commit", cx);
+        assert_eq!(question(cx).as_deref(), Some("Undo the last commit?"));
+        let body = overlay(|host, cx| host.top_dialog_body(cx).map(|body| body.to_string()), cx);
+        assert_eq!(body.as_deref(), Some("Its changes stay. An agent is working here."));
+        let within = cx.debug_bounds("dialog-within").expect("in the middle of the window");
+        let undo = cx.debug_bounds("git-undo-commit").unwrap();
+        assert!(within.contains(&undo.center()), "elsewhere: {within:?} {undo:?}");
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert_eq!((question(cx), head(shop)), (None, before.clone()));
+        click("git-undo-commit", cx);
+        click("button:dialog-choice-1", cx);
+        assert_ne!(head(shop), before);
+        change(&view, cx, |ws, window, cx| {
+            ws.toggle_side_panel(&crate::workspace::ToggleSidePanel, window, cx)
+        });
+        change(&view, cx, |ws, window, cx| ws.git_pull(&GitPull, window, cx));
+        assert!(cx.debug_bounds("dialog-within").is_none(), "in a panel that is shut");
     }
 
     /// Claude sits at its empty prompt in pane 1, and what was typed there so far is forgotten.

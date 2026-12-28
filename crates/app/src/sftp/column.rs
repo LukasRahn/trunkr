@@ -220,6 +220,8 @@ pub struct Column {
     /// What the last action on this side's files failed at, said until the next one.
     problem: Problem,
     scroll: ScrollHandle,
+    /// What the other side is called, while it can take a copy.
+    other: Option<String>,
     /// How wide it was drawn last: which columns of the table have room.
     width: Rc<StdCell<Pixels>>,
     focus: FocusHandle,
@@ -333,6 +335,7 @@ impl Column {
             unlisted: Problem::default(),
             problem: Problem::default(),
             scroll: ScrollHandle::new(),
+            other: None,
             width: Rc::default(),
             focus: cx.focus_handle(),
             _subs: subs,
@@ -632,6 +635,14 @@ impl Column {
 
     pub fn can_receive(&self) -> bool {
         matches!(self.view, View::List) && self.place.is_some() && !self.at_drive_list()
+    }
+
+    /// The other side is `other` now, or takes no copy.
+    pub fn set_other(&mut self, other: Option<String>, cx: &mut Context<Self>) {
+        if self.other != other {
+            self.other = other;
+            cx.notify();
+        }
     }
 
     fn at_drive_list(&self) -> bool {
@@ -1687,6 +1698,15 @@ impl Column {
                 div().debug_selector(|| "sftp-stop-delete".into()).child(button),
             )
         });
+        let picked = !deleting && !self.sel.selected.is_empty();
+        let copy = self.other.as_ref().filter(|_| picked).map(|other| {
+            let label = format!("Copy to {other}");
+            let button =
+                Button::new(("sftp-copy", self.side), label).variant(ButtonVariant::Text).on_press(
+                    cx.listener(|this, _: &Pressed, window, cx| this.copy_to_other(window, cx)),
+                );
+            div().flex_none().debug_selector(|| "sftp-copy".into()).child(button)
+        });
         div()
             .flex()
             .flex_none()
@@ -1697,6 +1717,7 @@ impl Column {
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_faint))
             .child(trunkr_ui::cut_text(("sftp-foot", self.side), text).flex_1())
+            .children(copy)
             .children(stop)
     }
 }
@@ -1897,6 +1918,30 @@ mod tests {
         cx.update(|window, cx| left.update(cx, |c, cx| c.copy_to_other(window, cx)));
         cx.run_until_parked();
         assert!(landed(&dirs[1].path().join("a.txt")), "the copy never started");
+    }
+
+    /// WHEN something is selected and the other side can take it THEN the foot has a button that
+    /// copies it there; else it has none.
+    #[gpui::test]
+    fn the_foot_copies_the_selection_to_the_other_side(cx: &mut TestAppContext) {
+        let (win, cx, dirs) = two_sides(cx);
+        let left = column(&win, 0, cx);
+        let shown = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| left.update(cx, |_, cx| cx.notify()));
+            draw(cx);
+            cx.debug_bounds("sftp-copy")
+        };
+        assert_eq!(shown(cx), None);
+        select(&left, "a.txt", cx);
+        let button = shown(cx).expect("no button to copy with");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(landed(&dirs[1].path().join("a.txt")), "the copy never started");
+        // The hosts show over there: nowhere to copy to.
+        let right = column(&win, 1, cx);
+        cx.update(|_, cx| right.update(cx, |c, cx| c.show_hosts(cx)));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), None);
     }
 
     #[gpui::test]

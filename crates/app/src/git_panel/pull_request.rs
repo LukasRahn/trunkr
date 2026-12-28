@@ -36,10 +36,10 @@ use trunkr_git::run::{Watch, gh_program};
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_git::steps;
 use trunkr_ui::{
-    AreaLook, Button, ButtonVariant, Checkbox, MenuFamily, MenuItem, Pressed, ReadText, ScrollArea,
-    Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, agree, chrome, cut_text,
-    flash, flash_by, flash_refused, hsla, menu_anchor, mono_ms, motion, open_dropdown, open_menu,
-    pressable,
+    AreaLook, Button, ButtonVariant, Checkbox, ChoiceKind, DialogOptions, MenuFamily, MenuItem,
+    Pressed, ReadText, ScrollArea, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions,
+    Tip, chrome, cut_text, flash, flash_by, flash_refused, hsla, menu_anchor, mono_ms, motion,
+    open_dropdown, open_menu, pressable,
 };
 
 use super::next::Until;
@@ -741,11 +741,14 @@ impl PullRequests {
             Some(doubts) => format!("{into} {doubts}"),
             None => into,
         };
+        let question = DialogOptions::yes_no(title, body, (name, ChoiceKind::Primary), "Cancel");
         let this = cx.weak_entity();
-        agree(window, cx, title, body, name, "Cancel", move |yes, _, cx| {
-            if yes {
-                let _ = this.update(cx, |this, cx| this.merge(target, pull, way, cx));
-            }
+        let _ = self.panel.update(cx, |panel, cx| {
+            panel.ask(question, window, cx, move |yes, _, cx| {
+                if yes {
+                    let _ = this.update(cx, |this, cx| this.merge(target, pull, way, cx));
+                }
+            })
         });
     }
 
@@ -975,7 +978,7 @@ impl GitPanel {
             self.mark_file(cx);
         }
         self.shows_log = true;
-        cx.emit(DocEvent::Open { title, tip, front: true });
+        cx.emit(DocEvent::Open { title, tip, unsaved: false, front: true });
         cx.notify();
     }
 
