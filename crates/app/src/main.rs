@@ -20,6 +20,7 @@ mod holders;
 mod icons;
 mod launch;
 mod library_items;
+mod library_pictures;
 mod list_keys;
 mod mac_menu;
 mod mcp_library;

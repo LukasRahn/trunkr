@@ -32,6 +32,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::home::NavKey;
 use trunkr_core::library_items::{Installed, Item, Kind};
+use trunkr_core::library_look::{Look, Topic, look};
 use trunkr_core::library_scope::{ForProjects, Scope};
 use trunkr_core::mcp_import::{merged, own_entries};
 use trunkr_core::mcp_library::{Entry, Server};
@@ -52,6 +53,7 @@ use crate::config::AppConfig;
 use crate::helpers::Program;
 use crate::icons::{self, icon};
 use crate::library_items::{self as lib, Lists};
+use crate::library_pictures::picture;
 use crate::mcp_library::{self as app, McpCatalog, McpTests};
 use crate::shared_skills::{self, Copied};
 
@@ -132,6 +134,17 @@ impl Part {
     }
 }
 
+/// What a part's list shows while nothing is searched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Shelf {
+    /// Its topics, and a few entries to begin with.
+    #[default]
+    Start,
+    /// All of it, or all of one publisher.
+    All,
+    Topic(Topic),
+}
+
 /// Something installed here.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Mine {
@@ -178,7 +191,8 @@ pub(super) struct LibraryPage {
     /// switches.
     project: Option<Vec<String>>,
     search: Entity<TextField>,
-    /// The one category of the part's list that shows.
+    shelf: Shelf,
+    /// The one publisher whose skills show.
     category: Option<String>,
     /// How many of its entries are drawn at most.
     limit: usize,
@@ -260,6 +274,7 @@ impl LibraryPage {
             detail: None,
             project: None,
             search,
+            shelf: Shelf::Start,
             category: None,
             limit: SHOWN,
             width: f32::from(window.viewport_size().width),
@@ -300,9 +315,9 @@ impl LibraryPage {
     /// Shows `part`; the search keeps its text.
     fn go(&mut self, part: Part, cx: &mut Context<Self>) {
         if self.part != part {
-            (self.part, self.category, self.limit) = (part, None, SHOWN);
+            self.part = part;
             self.registry_open = false;
-            self.scroll.set_offset(Point::default());
+            self.turn_shelf(Shelf::Start, cx);
         }
         self.unmark();
         self.detail = None;
@@ -311,7 +326,11 @@ impl LibraryPage {
     }
 
     /// A click on `part`: it shows, and the keyboard is in the search, wherever the click was.
+    /// The one that shows goes back to its topics.
     fn turn_to(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        if self.part == part {
+            self.turn_shelf(Shelf::Start, cx);
+        }
         self.go(part, cx);
         window.focus(&self.search.focus_handle(cx), cx);
     }
@@ -404,7 +423,8 @@ impl LibraryPage {
         }));
     }
 
-    /// Esc: back from an entry's details, else the search empties, else the page goes. What is typed
+    /// Esc: back from an entry's details, else the search empties, else a list goes back to the
+    /// topics, else the page goes. What is typed
     /// goes into the search, wherever on the page the keyboard is.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if e.keystroke.key != "escape" || e.keystroke.modifiers.modified() {
@@ -426,6 +446,8 @@ impl LibraryPage {
             cx.notify();
         } else if !self.query(cx).is_empty() {
             self.search.update(cx, |search, cx| search.set_text("", cx));
+        } else if self.part != Part::Installed && !self.at_start(cx) {
+            self.turn_shelf(Shelf::Start, cx);
         } else {
             // Later: what comes back may be this page's own window at work.
             let workspace = self.workspace.clone();
@@ -684,7 +706,7 @@ impl LibraryPage {
     }
 
     /// The parts: Installed with how many there are, the others with how many of theirs a search
-    /// found, and of the registry's beside them. A list's categories stand beside them, and the
+    /// found, and of the registry's beside them. The skills' publishers stand beside them, and the
     /// project whose entries are ticked and which an install is for.
     fn render_parts(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let query = self.query(cx);
@@ -711,15 +733,14 @@ impl LibraryPage {
         let parts = segmented("library-part", &options, t, move |i, window, cx| {
             let _ = page.update(cx, |page, cx| page.turn_to(Part::ALL[i], window, cx));
         });
-        let categories = (self.part != Part::Installed && query.is_empty()).then(|| {
-            let all = catalog::everything(self.part);
-            let label = self.category.as_deref().map_or(all.to_owned(), catalog::caption);
-            let button = Button::new("library-category", label)
+        let publishers = (self.part == Part::Skills && query.is_empty()).then(|| {
+            let label = self.category.clone().unwrap_or_else(|| catalog::EVERYBODY.to_owned());
+            let button = Button::new("library-publisher", label)
                 .menu(true)
                 .size(Size::Compact)
                 .variant(ButtonVariant::Ghost)
-                .on_press(cx.listener(|page, _, window, cx| page.category_menu(window, cx)));
-            tagged("library-category", button).relative().child(menu_anchor(Align::Right))
+                .on_press(cx.listener(|page, _, window, cx| page.publisher_menu(window, cx)));
+            tagged("library-publisher", button).relative().child(menu_anchor(Align::Right))
         });
         let project = self.project_place(cx);
         let project = project.map(|place| self.project_chip(&place.name, t, cx));
@@ -736,7 +757,7 @@ impl LibraryPage {
                     .items_center()
                     .min_w(px(0.0))
                     .gap(px(tokens::SPACE_SM))
-                    .children(categories)
+                    .children(publishers)
                     .children(project),
             )
     }
@@ -949,6 +970,21 @@ fn tile(name: &str, side: f32, t: &ChromeTheme) -> Div {
         .line_height(px(side))
         .text_color(hsla(colour))
         .child(letter)
+}
+
+/// The picture of an entry that shows as `look`; without one, its letter.
+fn tile_of(look: Option<&Look>, name: &str, side: f32, t: &ChromeTheme) -> Div {
+    look.map_or_else(|| tile(name, side, t), |look| picture(look, side, t))
+}
+
+/// How installed `mine` shows, where it is from a list this build knows: one the user added, or
+/// of the MCP Registry, has its letter.
+fn look_of(mine: &Mine, cx: &App) -> Option<Look> {
+    let look = match mine {
+        Mine::Server(id) => look("server", &server_of(id, cx)?.catalog?, ""),
+        Mine::Item(kind, id) => look(kind.word(), id, ""),
+    };
+    look.words.is_some().then_some(look)
 }
 
 /// The square an entry's letter or an icon stands in.

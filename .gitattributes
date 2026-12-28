@@ -20,3 +20,6 @@ crates/core/src/library_*.json text eol=lf
 crates/remote/src/loop.sh text eol=lf
 # A release's own file, carried on unchanged.
 ci/installer/older-app/** -text
+# Read line by line into the app: LF everywhere.
+/crates/core/src/library_looks.txt text eol=lf
+/crates/app/src/library_pictures.txt text eol=lf

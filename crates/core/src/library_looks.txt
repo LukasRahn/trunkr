@@ -1,0 +1,713 @@
+server|filesystem|files|folder||Read and write one folder
+server|git|files|git-branch|git|Search and change a repository
+server|memory|files|brain||Remembers between sessions
+server|time|files|clock||Time and time zones
+server|desktop-commander|files|terminal||Commands and files on this computer
+server|markitdown|files|file-text||Office and PDF to Markdown
+server|sequential-thinking|code|list-ordered||Thinks step by step
+server|github|code|git-pull-request|github|Issues, pull requests, Actions
+server|github-docker|code|git-pull-request|github|The same, in Docker
+server|gitlab|code|git-merge||Issues, merges, pipelines
+server|context7|code|book-open||Current docs for libraries
+server|deepwiki|code|book-open||Ask about any public repository
+server|microsoft-learn|code|graduation-cap||Microsoft's docs and samples
+server|sentry|code|bug||Errors in your projects
+server|postman|code|send||Your API collections
+server|serena|code|scan-search||Finds and edits code by meaning
+server|shadcn|code|layout-grid||Ready-made UI components
+server|huggingface|code|sparkles|huggingface|Models, datasets and papers
+server|docker-toolkit|code|container||Your Docker Desktop servers
+server|playwright|web|mouse-pointer-click||Clicks and types in a browser
+server|chrome-devtools|web|gauge||Debug and measure a page
+server|fetch|web|download||Reads a web page
+server|brave-search|web|search||Web, news and images
+server|duckduckgo|web|search||Web search, no account
+server|exa|web|search||Search built for agents
+server|tavily|web|search||Search and read websites
+server|firecrawl|web|radar||Whole sites as clean text
+server|perplexity|web|search||Answers with sources
+server|arxiv|web|graduation-cap||Research papers
+server|obsidian|work|notebook-text||The notes in your vault
+server|notion|work|notebook-text||Pages and databases
+server|basic-memory|work|notebook-text||Notes as Markdown files
+server|linear|work|list-checks||Issues and projects
+server|atlassian|work|list-checks|atlassian|Jira and Confluence
+server|asana|work|list-checks||Tasks, projects and goals
+server|todoist|work|list-checks|todoist|Tasks and projects
+server|monday|work|layout-grid||Boards and updates
+server|slack|work|message-circle||Read and send messages
+server|intercom|work|message-circle||Conversations with customers
+server|pagerduty|work|siren||Incidents and on-call
+server|zapier|work|zap||Actions in your other apps
+server|postgres|data|database||Ask a database
+server|sqlite|data|hard-drive||One database file
+server|mongodb|data|leaf||Collections and clusters
+server|redis|data|layers||Keys, streams and search
+server|qdrant|data|share-2||Memories in a vector database
+server|supabase|data|zap||Tables, SQL and logs
+server|neon|data|database|neon|Postgres without a server
+server|airtable|data|table||Records in your bases
+server|cloudflare|cloud|cloud||Workers, KV, R2 and D1
+server|cloudflare-docs|cloud|book-open||Cloudflare's docs
+server|vercel|cloud|rocket|vercel|Deployments and logs
+server|netlify|cloud|rocket||Build and deploy sites
+server|heroku|cloud|server||Apps, add-ons and logs
+server|aws-docs|cloud|book-open||AWS's docs
+server|aws-api|cloud|terminal||Runs AWS commands
+server|azure|cloud|cloud||Your Azure resources
+server|kubernetes|cloud|container||Pods, logs and Helm
+server|terraform|cloud|layers||Providers and modules
+server|grafana|cloud|chart-line||Dashboards and alerts
+server|figma|design|pen-tool|figma|Your designs, into code
+server|figma-desktop|design|pen-tool|figma|The file open in Figma
+server|canva|design|image||Create and edit designs
+server|magic|design|wand-sparkles||UI from a description
+server|webflow|design|panels-top-left||Sites, pages and content
+server|blender|design|box||Build 3D scenes
+server|unity|design|gamepad-2||Scenes and scripts
+server|stripe|biz|credit-card||Customers and payments
+server|paypal|biz|credit-card||Invoices and orders
+server|square|biz|store||Payments and orders
+server|hubspot|biz|users||Contacts and deals
+server|box|biz|folder||The files in your Box
+server|apify|biz|bot||Thousands of ready scrapers
+server|elevenlabs|biz|audio-lines||Voices and transcription
+skill|anthropics-academy-guide|work|graduation-cap||Finds the right Claude course
+skill|anthropics-algorithmic-art|design|shapes||Art made by code
+skill|anthropics-brand-guidelines|design|swatch-book||Anthropic's colours and fonts
+skill|anthropics-claude-api|ai|plug||Build with the Claude API
+skill|anthropics-discernment-nudge|work|lightbulb||A second look at an answer
+skill|anthropics-doc-coauthoring|files|users||Write a document together
+skill|anthropics-docx|files|file-pen-line#5b9dff||Word documents
+skill|anthropics-frontend-design|design|palette||Web pages that look good
+skill|anthropics-internal-comms|files|mail||News for your team
+skill|anthropics-mcp-builder|ai|plug||Build an MCP server
+skill|anthropics-pdf|files|file-text#ff6b5e||Read, fill and create PDFs
+skill|anthropics-pptx|files|presentation#f0b13c||Slides
+skill|anthropics-skill-creator|ai|wand-sparkles||Make a skill of your own
+skill|anthropics-slack-gif-creator|design|clapperboard||Moving pictures for Slack
+skill|anthropics-theme-factory|design|swatch-book||A look for slides and pages
+skill|anthropics-web-artifacts-builder|design|panels-top-left||Bigger pages for claude.ai
+skill|anthropics-webapp-testing|code|flask-conical||Try out a web app
+skill|anthropics-xlsx|files|table#4cc38a||Spreadsheets
+skill|anthropics-template|ai|puzzle||An empty skill to start from
+skill|openai-aspnet-core|code|code||Web apps with ASP.NET Core
+skill|openai-chatgpt-apps|ai|message-circle||Apps inside ChatGPT
+skill|openai-cli-creator|code|terminal||A command line tool from an API
+skill|openai-define-goal|work|target||A clear goal before work
+skill|openai-figma|design|pen-tool|figma|Designs from Figma
+skill|openai-figma-code-connect-components|design|pen-tool|figma|Link designs to code
+skill|openai-figma-create-design-system-rules|design|pen-tool|figma|Design rules for your project
+skill|openai-figma-create-new-file|design|pen-tool|figma|A new Figma file
+skill|openai-figma-generate-design|design|pen-tool|figma|A page, drawn in Figma
+skill|openai-figma-generate-library|design|pen-tool|figma|A design system from code
+skill|openai-figma-implement-design|design|pen-tool|figma|A Figma design as code
+skill|openai-figma-use|design|pen-tool|figma|Basics for every Figma step
+skill|openai-gh-address-comments|code|git-pull-request|github|Answer review comments
+skill|openai-gh-fix-ci|code|git-pull-request|github|Fix failing checks
+skill|openai-hatch-pet|design|egg||An animated pet for Codex
+skill|openai-jupyter-notebook|data|notebook-text||Jupyter notebooks
+skill|openai-linear|work|list-checks||Issues in Linear
+skill|openai-migrate-to-codex|ai|arrow-right-left||Bring your setup to Codex
+skill|openai-netlify-deploy|cloud|rocket||Put a site on Netlify
+skill|openai-notion-knowledge-capture|work|notebook-text||Chats into Notion pages
+skill|openai-notion-meeting-intelligence|work|notebook-text||Prepare a meeting
+skill|openai-notion-research-documentation|work|notebook-text||Research across Notion
+skill|openai-notion-spec-to-implementation|work|notebook-text||From spec to tasks
+skill|openai-openai-docs|ai|book-open||OpenAI's docs
+skill|openai-pdf|files|file-text#ff6b5e||PDFs with the right layout
+skill|openai-playwright|code|mouse-pointer-click||Drives a real browser
+skill|openai-playwright-interactive|code|mouse-pointer-click||Debug a page as it runs
+skill|openai-render-deploy|cloud|rocket||Put an app on Render
+skill|openai-screenshot|work|camera||Pictures of the screen
+skill|openai-security-best-practices|sec|shield-check||Safer code, by language
+skill|openai-security-ownership-map|sec|users||Who knows the risky code
+skill|openai-security-threat-model|sec|shield-alert||What could be attacked
+skill|openai-sentry|mon|bug||Errors from Sentry
+skill|openai-speech|design|audio-lines||Text read aloud
+skill|openai-transcribe|files|mic||Speech into text
+skill|openai-vercel-deploy|cloud|rocket|vercel|Put a site on Vercel
+skill|openai-winui-app|code|app-window||Windows apps
+skill|openai-yeet|code|git-pull-request|github|Commit, push, pull request
+skill|openai-imagegen|design|image||Make and edit pictures
+skill|openai-plugin-creator|ai|puzzle||Make a Codex plugin
+skill|openai-skill-creator|ai|wand-sparkles||Make a skill of your own
+skill|openai-skill-installer|ai|download||Add skills to Codex
+skill|microsoft-aks-cost-optimization|cloud|coins||Cheaper AKS clusters
+skill|microsoft-aks-gpu-inference|cloud|cpu||GPU problems on AKS
+skill|microsoft-aks-known-issues|cloud|book-open||Known AKS problems
+skill|microsoft-aks-network-capture|cloud|network||Record AKS network traffic
+skill|microsoft-aks-troubleshooting|cloud|wrench||Find what is wrong on AKS
+skill|microsoft-azure-search-nav|cloud|compass||The right Azure portal page
+skill|microsoft-azure-advisor|cloud|lightbulb||Azure's own advice
+skill|microsoft-azure-advisor-actionability|cloud|lightbulb||Act on Azure's advice
+skill|microsoft-azure-advisor-cost-optimization|cloud|coins||Find idle resources
+skill|microsoft-cost-analysis|cloud|coins||What Azure costs you
+skill|microsoft-cost-estimation|cloud|coins||What Azure will cost
+skill|microsoft-cost-governance|cloud|coins||Budgets and alerts
+skill|microsoft-cost-optimization|cloud|coins||Spend less on Azure
+skill|microsoft-azure-kusto-graph|data|share-2||Graphs in Kusto
+skill|microsoft-azure-kusto-irql|sec|shield-alert||Security queries in Kusto
+skill|microsoft-azure-kusto-irql-graph|sec|share-2||Security graphs in Kusto
+skill|microsoft-azure-local|cloud|server||Azure in your own rooms
+skill|microsoft-azure-local-multi-rack|cloud|server||Azure Local, many racks
+skill|microsoft-azure-ai-agents-persistent-dotnet|ai|bot||Agents that remember, .NET
+skill|microsoft-azure-ai-document-intelligence-dotnet|ai|file-text||Read forms, .NET
+skill|microsoft-azure-ai-openai-dotnet|ai|sparkles||OpenAI on Azure, .NET
+skill|microsoft-azure-ai-projects-dotnet|ai|sparkles||AI projects, .NET
+skill|microsoft-azure-ai-voicelive-dotnet|ai|mic||Talk with a model, .NET
+skill|microsoft-azure-eventgrid-dotnet|cloud|send||Events, .NET
+skill|microsoft-azure-eventhub-dotnet|cloud|send||Event streams, .NET
+skill|microsoft-azure-identity-dotnet|sec|key-round||Sign-in, .NET
+skill|microsoft-azure-maps-search-dotnet|code|map-pin||Maps, .NET
+skill|microsoft-azure-mgmt-apicenter-dotnet|cloud|book-open||A list of your APIs, .NET
+skill|microsoft-azure-mgmt-apimanagement-dotnet|cloud|waypoints||Manage your APIs, .NET
+skill|microsoft-azure-mgmt-applicationinsights-dotnet|mon|activity||Set up monitoring, .NET
+skill|microsoft-azure-mgmt-arizeaiobservabilityeval-dotnet|mon|activity||Watch AI with Arize, .NET
+skill|microsoft-azure-mgmt-botservice-dotnet|ai|bot||Bots, .NET
+skill|microsoft-azure-mgmt-fabric-dotnet|data|layers||Microsoft Fabric, .NET
+skill|microsoft-azure-mgmt-mongodbatlas-dotnet|data|database||MongoDB Atlas, .NET
+skill|microsoft-azure-mgmt-weightsandbiases-dotnet|ai|chart-line||Weights & Biases, .NET
+skill|microsoft-azure-resource-manager-cosmosdb-dotnet|data|database||Set up Cosmos DB, .NET
+skill|microsoft-azure-resource-manager-durabletask-dotnet|cloud|workflow||Long tasks, .NET
+skill|microsoft-azure-resource-manager-mysql-dotnet|data|database||Set up MySQL, .NET
+skill|microsoft-azure-resource-manager-playwright-dotnet|code|mouse-pointer-click||Browser tests, .NET
+skill|microsoft-azure-resource-manager-postgresql-dotnet|data|database||Set up Postgres, .NET
+skill|microsoft-azure-resource-manager-redis-dotnet|data|database||Set up Redis, .NET
+skill|microsoft-azure-resource-manager-sql-dotnet|data|database||Set up SQL, .NET
+skill|microsoft-azure-search-documents-dotnet|data|search||Search your data, .NET
+skill|microsoft-azure-security-keyvault-keys-dotnet|sec|key-round||Keys in Key Vault, .NET
+skill|microsoft-azure-servicebus-dotnet|cloud|send||Message queues, .NET
+skill|microsoft-m365-agents-dotnet|ai|bot||Agents for Microsoft 365, .NET
+skill|microsoft-microsoft-azure-webjobs-extensions-authentication-even|sec|key-round||Your own sign-in steps, .NET
+skill|microsoft-azure-ai-agents-persistent-java|ai|bot||Agents that remember, Java
+skill|microsoft-azure-ai-anomalydetector-java|ai|activity||Spot odd values, Java
+skill|microsoft-azure-ai-contentsafety-java|ai|shield-check||Filter harmful content, Java
+skill|microsoft-azure-ai-formrecognizer-java|ai|file-text||Read forms, Java
+skill|microsoft-azure-ai-projects-java|ai|sparkles||AI projects, Java
+skill|microsoft-azure-ai-vision-imageanalysis-java|ai|eye||Understand pictures, Java
+skill|microsoft-azure-ai-voicelive-java|ai|mic||Talk with a model, Java
+skill|microsoft-azure-appconfiguration-java|cloud|sliders-horizontal||App settings, Java
+skill|microsoft-azure-communication-callautomation-java|work|phone||Automatic calls, Java
+skill|microsoft-azure-communication-callingserver-java|work|phone||Calls, the old way, Java
+skill|microsoft-azure-communication-chat-java|work|message-circle||Chat, Java
+skill|microsoft-azure-communication-common-java|work|message-circle||Calls and chat, Java
+skill|microsoft-azure-communication-sms-java|work|message-circle||Text messages, Java
+skill|microsoft-azure-compute-batch-java|cloud|cpu||Many jobs at once, Java
+skill|microsoft-azure-cosmos-java|data|database||Cosmos DB, Java
+skill|microsoft-azure-data-tables-java|data|table||Tables, Java
+skill|microsoft-azure-eventgrid-java|cloud|send||Events, Java
+skill|microsoft-azure-eventhub-java|cloud|send||Event streams, Java
+skill|microsoft-azure-identity-java|sec|key-round||Sign-in, Java
+skill|microsoft-azure-messaging-webpubsub-java|cloud|send||Live messages, Java
+skill|microsoft-azure-monitor-ingestion-java|mon|activity||Send logs, Java
+skill|microsoft-azure-monitor-opentelemetry-exporter-java|mon|activity||Send traces, Java
+skill|microsoft-azure-monitor-query-java|mon|chart-line||Ask your logs, Java
+skill|microsoft-azure-security-keyvault-keys-java|sec|key-round||Keys in Key Vault, Java
+skill|microsoft-azure-security-keyvault-secrets-java|sec|lock||Secrets in Key Vault, Java
+skill|microsoft-azure-storage-blob-java|cloud|hard-drive||Store files, Java
+skill|microsoft-agent-framework-azure-ai-py|ai|bot||Build agents, Python
+skill|microsoft-azure-ai-contentsafety-py|ai|shield-check||Filter harmful content, Python
+skill|microsoft-azure-ai-contentunderstanding-py|ai|scan-search||Read any content, Python
+skill|microsoft-azure-ai-language-conversations-py|ai|message-circle||Understand sentences, Python
+skill|microsoft-azure-ai-ml-py|ai|cpu||Machine learning, Python
+skill|microsoft-azure-ai-projects-py|ai|sparkles||AI projects, Python
+skill|microsoft-azure-ai-textanalytics-py|ai|file-text||Understand text, Python
+skill|microsoft-azure-ai-transcription-py|ai|mic||Speech into text, Python
+skill|microsoft-azure-ai-translation-document-py|ai|languages||Translate documents, Python
+skill|microsoft-azure-ai-translation-text-py|ai|languages||Translate text, Python
+skill|microsoft-azure-ai-vision-imageanalysis-py|ai|eye||Understand pictures, Python
+skill|microsoft-azure-ai-voicelive-py|ai|mic||Talk with a model, Python
+skill|microsoft-azure-appconfiguration-py|cloud|sliders-horizontal||App settings, Python
+skill|microsoft-azure-containerregistry-py|cloud|container||Container images, Python
+skill|microsoft-azure-cosmos-db-py|data|database||Cosmos DB apps, Python
+skill|microsoft-azure-cosmos-py|data|database||Cosmos DB, Python
+skill|microsoft-azure-data-tables-py|data|table||Tables, Python
+skill|microsoft-azure-eventgrid-py|cloud|send||Events, Python
+skill|microsoft-azure-eventhub-py|cloud|send||Event streams, Python
+skill|microsoft-azure-identity-py|sec|key-round||Sign-in, Python
+skill|microsoft-azure-keyvault-py|sec|lock||Key Vault, Python
+skill|microsoft-azure-messaging-webpubsubservice-py|cloud|send||Live messages, Python
+skill|microsoft-azure-mgmt-apicenter-py|cloud|book-open||A list of your APIs, Python
+skill|microsoft-azure-mgmt-apimanagement-py|cloud|waypoints||Manage your APIs, Python
+skill|microsoft-azure-mgmt-botservice-py|ai|bot||Bots, Python
+skill|microsoft-azure-mgmt-fabric-py|data|layers||Microsoft Fabric, Python
+skill|microsoft-azure-monitor-ingestion-py|mon|activity||Send logs, Python
+skill|microsoft-azure-monitor-opentelemetry-exporter-py|mon|activity||Send traces, Python
+skill|microsoft-azure-monitor-opentelemetry-py|mon|activity||Measure an app, Python
+skill|microsoft-azure-monitor-query-py|mon|chart-line||Ask your logs, Python
+skill|microsoft-azure-search-documents-py|data|search||Search your data, Python
+skill|microsoft-azure-servicebus-py|cloud|send||Message queues, Python
+skill|microsoft-azure-speech-to-text-rest-py|ai|mic||Speech into text, Python
+skill|microsoft-azure-storage-blob-py|cloud|hard-drive||Store files, Python
+skill|microsoft-azure-storage-file-datalake-py|data|hard-drive||Data lakes, Python
+skill|microsoft-azure-storage-file-share-py|cloud|folder||Shared folders, Python
+skill|microsoft-azure-storage-queue-py|cloud|send||Simple queues, Python
+skill|microsoft-fastapi-router-py|code|route||Web APIs, FastAPI
+skill|microsoft-m365-agents-py|ai|bot||Agents for Microsoft 365, Python
+skill|microsoft-pydantic-models-py|code|braces||Checked data models
+skill|microsoft-azure-cosmos-rust|data|database||Cosmos DB, Rust
+skill|microsoft-azure-eventhub-rust|cloud|send||Event streams, Rust
+skill|microsoft-azure-identity-rust|sec|key-round||Sign-in, Rust
+skill|microsoft-azure-keyvault-certificates-rust|sec|badge-check||Certificates, Rust
+skill|microsoft-azure-keyvault-keys-rust|sec|key-round||Keys in Key Vault, Rust
+skill|microsoft-azure-keyvault-secrets-rust|sec|lock||Secrets in Key Vault, Rust
+skill|microsoft-azure-storage-blob-rust|cloud|hard-drive||Store files, Rust
+skill|microsoft-azure-storage-queue-rust|cloud|send||Simple queues, Rust
+skill|microsoft-applicationinsights-web-ts|mon|activity||Measure a website, TypeScript
+skill|microsoft-azure-ai-contentsafety-ts|ai|shield-check||Filter harmful content, TypeScript
+skill|microsoft-azure-ai-document-intelligence-ts|ai|file-text||Read forms, TypeScript
+skill|microsoft-azure-ai-projects-ts|ai|sparkles||AI projects, TypeScript
+skill|microsoft-azure-ai-translation-ts|ai|languages||Translate, TypeScript
+skill|microsoft-azure-ai-voicelive-ts|ai|mic||Talk with a model, TypeScript
+skill|microsoft-azure-appconfiguration-ts|cloud|sliders-horizontal||App settings, TypeScript
+skill|microsoft-azure-cosmos-ts|data|database||Cosmos DB, TypeScript
+skill|microsoft-azure-eventhub-ts|cloud|send||Event streams, TypeScript
+skill|microsoft-azure-identity-ts|sec|key-round||Sign-in, TypeScript
+skill|microsoft-azure-keyvault-keys-ts|sec|key-round||Keys in Key Vault, TypeScript
+skill|microsoft-azure-keyvault-secrets-ts|sec|lock||Secrets in Key Vault, TypeScript
+skill|microsoft-azure-microsoft-playwright-testing-ts|code|mouse-pointer-click||Browser tests, TypeScript
+skill|microsoft-azure-monitor-opentelemetry-ts|mon|activity||Measure an app, TypeScript
+skill|microsoft-azure-postgres-ts|data|database||Postgres, TypeScript
+skill|microsoft-azure-search-documents-ts|data|search||Search your data, TypeScript
+skill|microsoft-azure-servicebus-ts|cloud|send||Message queues, TypeScript
+skill|microsoft-azure-storage-blob-ts|cloud|hard-drive||Store files, TypeScript
+skill|microsoft-azure-storage-file-share-ts|cloud|folder||Shared folders, TypeScript
+skill|microsoft-azure-storage-queue-ts|cloud|send||Simple queues, TypeScript
+skill|microsoft-azure-web-pubsub-ts|cloud|send||Live messages, TypeScript
+skill|microsoft-frontend-ui-dark-ts|design|palette||Dark web pages
+skill|microsoft-m365-agents-ts|ai|bot||Agents for Microsoft 365, TypeScript
+skill|microsoft-react-flow-node-ts|design|share-2||Boxes and arrows
+skill|microsoft-zustand-store-ts|code|braces||State in React apps
+skill|microsoft-airunway-aks-setup|ai|cpu||Run models on AKS
+skill|microsoft-appinsights-instrumentation|mon|activity||Measure your web app
+skill|microsoft-azure-ai|ai|sparkles||Search, speech and documents
+skill|microsoft-azure-aigateway|ai|waypoints||One gate for AI models
+skill|microsoft-azure-app-onboard|cloud|rocket||From an idea to Azure
+skill|microsoft-azure-app-onboard-prereq|cloud|list-checks||Is it ready for Azure?
+skill|microsoft-azure-cloud-migrate|cloud|arrow-right-left||Move to Azure
+skill|microsoft-azure-compliance|sec|shield-check||Azure security check
+skill|microsoft-azure-compute|cloud|server||Virtual machines
+skill|microsoft-azure-deploy|cloud|rocket||Deploy to Azure
+skill|microsoft-azure-diagnostics|mon|stethoscope||Find problems on Azure
+skill|microsoft-azure-enterprise-infra-planner|cloud|layers||Plan a large setup
+skill|microsoft-azure-kubernetes|cloud|container||Kubernetes on Azure
+skill|microsoft-azure-kubernetes-app-deploy|cloud|container||Your app on Kubernetes
+skill|microsoft-azure-kubernetes-automatic-readiness|cloud|container||Ready for AKS Automatic?
+skill|microsoft-azure-kusto|data|database||Ask Azure Data Explorer
+skill|microsoft-azure-messaging|cloud|send||Fix message queues
+skill|microsoft-azure-prepare|cloud|list-checks||Get a project ready
+skill|microsoft-azure-quotas|cloud|gauge||Limits and usage
+skill|microsoft-azure-reliability|cloud|heart-pulse||Fewer outages
+skill|microsoft-azure-resource-lookup|cloud|search||Find Azure resources
+skill|microsoft-azure-resource-visualizer|cloud|share-2||Draws your resources
+skill|microsoft-azure-storage|cloud|hard-drive||Files, blobs and queues
+skill|microsoft-azure-upgrade|cloud|circle-arrow-up||Move to a newer plan
+skill|microsoft-azure-validate|cloud|list-checks||Check before you deploy
+skill|microsoft-discover-azure-skills|cloud|compass||Find the right Azure skill
+skill|microsoft-entra-agent-id|sec|key-round||Identities for agents
+skill|microsoft-entra-app-registration|sec|key-round||Sign-in with Microsoft
+skill|microsoft-finetuning|ai|sliders-horizontal||Train a model further
+skill|microsoft-deploy-model|ai|rocket||Put a model online
+skill|microsoft-capacity|ai|gauge||Where models have room
+skill|microsoft-customize|ai|sliders-horizontal||Deploy a model your way
+skill|microsoft-preset|ai|rocket||Deploy where it is best
+skill|microsoft-python-appservice-deploy|cloud|rocket||Python apps on Azure
+skill|microsoft-wiki-ado-convert|files|arrow-right-left||Wikis for Azure DevOps
+skill|microsoft-wiki-agents-md|files|bot||Notes for coding agents
+skill|microsoft-wiki-architect|files|book-open||Plan a project's docs
+skill|microsoft-wiki-changelog|files|history||What changed, from Git
+skill|microsoft-wiki-llms-txt|files|bot||Docs that AI can read
+skill|microsoft-wiki-onboarding|files|graduation-cap||Guides for new people
+skill|microsoft-wiki-page-writer|files|file-pen-line||Pages with diagrams
+skill|microsoft-wiki-qa|files|message-circle||Ask about a project
+skill|microsoft-wiki-researcher|files|search||Dig into a topic
+skill|microsoft-wiki-vitepress|files|panels-top-left||A website from your wiki
+skill|microsoft-foundry-iq|ai|brain||Search your documents
+skill|microsoft-declarative-agent-developer|ai|bot||Agents for Copilot
+skill|microsoft-install-atk|ai|download||Tools for Copilot agents
+skill|microsoft-m365-agent-evaluator|ai|flask-conical||Test a Copilot agent
+skill|microsoft-teams-app-developer|work|message-circle||Apps for Teams
+skill|microsoft-slack-to-teams|work|arrow-right-left||From Slack to Teams
+skill|microsoft-ui-widget-developer|ai|layout-grid||Widgets for Copilot Chat
+skill|microsoft-cloud-solution-architect|cloud|layers||Design a cloud system
+skill|microsoft-continual-learning|ai|brain||Agents that learn
+skill|microsoft-copilot-sdk|ai|bot||Build with Copilot
+skill|microsoft-debugview|mon|bug||Windows debug output
+skill|microsoft-frontend-design-review|design|palette||Review a design
+skill|microsoft-github-issue-creator|work|circle-dot|github|Notes into GitHub issues
+skill|microsoft-kql|data|database||Kusto queries
+skill|microsoft-mcp-builder|ai|plug||Build an MCP server
+skill|microsoft-microsoft-docs|code|book-open||Microsoft's docs
+skill|microsoft-podcast-generation|ai|mic||Text into a podcast
+skill|microsoft-skill-creator|ai|wand-sparkles||Make a skill for Azure
+skill|huggingface-hf-mcp|ai|sparkles|huggingface|Models, datasets, papers
+skill|huggingface-hf-cli|ai|terminal|huggingface|The Hub from the terminal
+skill|huggingface-hf-cloud-aws-context-discovery|ai|cloud|huggingface|Reads your AWS setup
+skill|huggingface-hf-cloud-python-env-setup|ai|terminal|huggingface|Python for SageMaker
+skill|huggingface-hf-cloud-sagemaker-deployment-planner|ai|list-checks|huggingface|Plan a model on SageMaker
+skill|huggingface-hf-cloud-sagemaker-iam-preflight|ai|key-round|huggingface|Rights for SageMaker
+skill|huggingface-hf-cloud-sagemaker-production-defaults|ai|server|huggingface|A model that scales
+skill|huggingface-hf-cloud-serving-image-selection|ai|container|huggingface|The right container
+skill|huggingface-hf-mem|ai|memory-stick|huggingface|Memory a model needs
+skill|huggingface-huggingface-best|ai|trophy|huggingface|The best model for a task
+skill|huggingface-huggingface-community-evals|ai|flask-conical|huggingface|Test a model yourself
+skill|huggingface-huggingface-datasets|data|table|huggingface|Look into datasets
+skill|huggingface-huggingface-gradio|ai|panels-top-left|huggingface|A demo page in Python
+skill|huggingface-huggingface-llm-trainer|ai|dumbbell|huggingface|Train a language model
+skill|huggingface-huggingface-local-models|ai|cpu|huggingface|Models on your own computer
+skill|huggingface-huggingface-lora-space-builder|ai|image|huggingface|A demo for your LoRA
+skill|huggingface-huggingface-paper-publisher|ai|graduation-cap|huggingface|Publish a paper
+skill|huggingface-huggingface-papers|ai|graduation-cap|huggingface|Read research papers
+skill|huggingface-huggingface-spaces|ai|rocket|huggingface|Put an app on Spaces
+skill|huggingface-huggingface-tool-builder|ai|wrench|huggingface|Scripts for the Hub
+skill|huggingface-huggingface-trackio|ai|chart-line|huggingface|Follow a training
+skill|huggingface-huggingface-vision-trainer|ai|eye|huggingface|Train on pictures
+skill|huggingface-huggingface-zerogpu|ai|cpu|huggingface|Free GPU for demos
+skill|huggingface-train-sentence-transformers|ai|dumbbell|huggingface|Train text search
+skill|huggingface-transformers-js|ai|braces|huggingface|Models in the browser
+skill|huggingface-trl-training|ai|dumbbell|huggingface|Teach a model by feedback
+skill|cloudflare-agents-sdk|ai|bot||Agents on Cloudflare
+skill|cloudflare-basin|data|database||Analytics on Cloudflare
+skill|cloudflare-cf-cli|cloud|terminal||The cf command line
+skill|cloudflare-cloudflare|cloud|cloud||Which product fits
+skill|cloudflare-cloudflare-app-bootstrap|cloud|rocket||A first running Worker
+skill|cloudflare-cloudflare-email-service|cloud|mail||Send and route email
+skill|cloudflare-cloudflare-one|sec|shield-check||Safe access for a team
+skill|cloudflare-cloudflare-one-migrations|sec|arrow-right-left||Replace an old VPN
+skill|cloudflare-durable-objects|cloud|box||State that lasts
+skill|cloudflare-frameworks-on-cloudflare|cloud|panels-top-left||Web apps on Workers
+skill|cloudflare-gateway-workers|sec|waypoints||Workers behind Gateway
+skill|cloudflare-k2|data|database||Logs that last
+skill|cloudflare-nextjs-on-cloudflare|cloud|panels-top-left||Next.js on Workers
+skill|cloudflare-sandbox-migrate-to-next|cloud|circle-arrow-up||Sandbox, to the next version
+skill|cloudflare-sandbox-next|cloud|container||Sandbox, the preview
+skill|cloudflare-sandbox-stable|cloud|container||Run code in a sandbox
+skill|cloudflare-turnstile-spin|sec|bot||Keeps bots out
+skill|cloudflare-web-perf|mon|gauge||Faster web pages
+skill|cloudflare-workers-best-practices|cloud|list-checks||Workers done right
+skill|cloudflare-workers-development|cloud|code||Workers on your computer
+skill|cloudflare-workers-profiling|mon|gauge||Find slow Workers
+skill|cloudflare-wrangler|cloud|terminal||The Wrangler command line
+skill|stripe-connect-recommend|biz|credit-card||Plan a marketplace
+skill|stripe-connect-required-verification-information|biz|credit-card||What sellers must prove
+skill|stripe-metronome|biz|credit-card||Bill by usage
+skill|stripe-stripe-apps|biz|credit-card||Apps inside Stripe
+skill|stripe-stripe-best-practices|biz|credit-card||Payments done right
+skill|stripe-stripe-docs|biz|credit-card||Stripe's docs
+skill|stripe-stripe-implementation-planner|biz|credit-card||Plan your payments
+skill|stripe-stripe-pay|biz|credit-card||Pay another business
+skill|stripe-upgrade-stripe|biz|credit-card||Move to a newer version
+skill|vercel-labs-deploy-to-vercel|cloud|rocket|vercel|Put a site on Vercel
+skill|vercel-labs-react-best-practices|code|braces|vercel|Faster React apps
+skill|vercel-labs-react-view-transitions|design|wand-sparkles|vercel|Smooth page changes
+skill|vercel-labs-vercel-cli-with-tokens|cloud|terminal|vercel|Vercel by token
+skill|vercel-labs-vercel-optimize|cloud|gauge|vercel|Faster and cheaper sites
+skill|vercel-labs-web-design-guidelines|design|palette|vercel|Checks your web page
+skill|vercel-labs-writing-guidelines|files|file-pen-line|vercel|Checks your writing
+skill|supabase-supabase|data|zap||Everything in Supabase
+skill|supabase-supabase-postgres-best-practices|data|database||Postgres done right
+skill|expo-expo-skill-eval|code|flask-conical||Tests Expo's skills
+skill|expo-expo-migrate-module|code|circle-arrow-up||Update a native module
+skill|expo-eas-app-stores|code|store||Into the app stores
+skill|expo-eas-hosting|cloud|rocket||Put an Expo site online
+skill|expo-eas-observe|mon|activity||How fast your app is
+skill|expo-eas-simulator|code|smartphone||A phone in the cloud
+skill|expo-eas-update|code|download||Updates without a store
+skill|expo-eas-update-insights|mon|heart-pulse||Did the update work?
+skill|expo-eas-workflows|code|workflow||Builds that run by themselves
+skill|expo-expo-animation|design|wand-sparkles||Things that move
+skill|expo-expo-app-clip|code|smartphone||A small app for iPhone
+skill|expo-expo-brownfield|code|smartphone||Expo in an existing app
+skill|expo-expo-data-fetching|code|download||Load data in an app
+skill|expo-expo-design-system|design|swatch-book||One look for your app
+skill|expo-expo-dev-client|code|smartphone||A test app for your team
+skill|expo-expo-dom|code|panels-top-left||Web parts in an app
+skill|expo-expo-examples|code|book-open||About 70 examples
+skill|expo-expo-module|code|puzzle||Native modules
+skill|expo-expo-overview|code|compass||Where to start with Expo
+skill|expo-expo-project-structure|code|folder||Folders of a new app
+skill|expo-expo-router|code|route||Pages and links
+skill|expo-expo-ui|design|smartphone||Real native buttons
+skill|expo-expo-upgrade|code|circle-arrow-up||To a newer Expo
+skill|expo-expo-web-to-native|code|smartphone||A web app as a phone app
+skill|google-gemini-gemini-api-cli|ai|terminal||Gemini from the terminal
+skill|google-gemini-gemini-api-dev|ai|sparkles||Build with Gemini
+skill|google-gemini-gemini-live-api-dev|ai|mic||Talk with Gemini live
+skill|google-gemini-gemini-omni-flash-api|ai|clapperboard||Make and edit videos
+skill|obra-brainstorming|work|lightbulb||From an idea to a plan
+skill|obra-diagnosing-superpowers|work|stethoscope||Why a session went wrong
+skill|obra-dispatching-parallel-agents|work|users||Several agents at once
+skill|obra-executing-plans|work|list-checks||Work through a plan
+skill|obra-finishing-a-development-branch|code|git-merge||Finish a branch
+skill|obra-receiving-code-review|code|message-circle||Take in a review
+skill|obra-requesting-code-review|code|scan-search||Ask for a review
+skill|obra-subagent-driven-development|work|users||A plan, done by helpers
+skill|obra-systematic-debugging|code|bug||Find the real cause
+skill|obra-test-driven-development|code|flask-conical||Tests first, then code
+skill|obra-using-git-worktrees|code|git-branch||A folder per task
+skill|obra-using-superpowers|work|sparkles||How the skills fit together
+skill|obra-verification-before-completion|code|badge-check||Proof before "done"
+skill|obra-writing-plans|work|list-ordered||Write a good plan
+skill|obra-writing-skills|ai|wand-sparkles||Make and test a skill
+plugin|42crunch-api-security-testing|sec|shield-check||Finds holes in your APIs
+plugin|adobe-for-creativity|design|image||Edit pictures with Adobe
+plugin|agent-sdk-dev|ai|bot||Build with the Agent SDK
+plugin|agentforce-adlc|ai|bot||Agents for Salesforce
+plugin|ai-plugins|sec|shield-check||Finds risks in your code
+plugin|aikido|sec|shield-check||Finds leaks and weak spots
+plugin|airtable|data|table||Records in your bases
+plugin|airwallex-agentos|biz|coins||Money across borders
+plugin|aiven|data|layers||Databases, ready to use
+plugin|alloydb|data|database||Ask an AlloyDB database
+plugin|alloydb-omni|data|hard-drive||AlloyDB on your own server
+plugin|altimate-code|data|workflow||dbt and warehouse work
+plugin|amazon-location-service|code|map-pin||Maps, places and routes
+plugin|amplitude|mon|chart-line||How people use your product
+plugin|apollo|biz|users||Find new customers
+plugin|appwrite|code|server||A ready backend for apps
+plugin|asana|work|list-checks||Tasks, projects and goals
+plugin|astronomer-data-agents|data|workflow||Data pipelines with Airflow
+plugin|atlan|data|book-open||Find your company's data
+plugin|atlassian|work|list-checks|atlassian|Jira and Confluence
+plugin|atlassian-twg-cli|work|terminal|atlassian|Atlassian by command line
+plugin|atomic-agents|ai|bot||Build with Atomic Agents
+plugin|auth0|sec|key-round||Sign-in for your app
+plugin|aws-agents|ai|bot||Agents on AWS
+plugin|aws-agents-for-devsecops|sec|siren||Incidents and reviews on AWS
+plugin|aws-amplify|cloud|layers||Whole apps on AWS
+plugin|aws-data-analytics|data|chart-line||Data lakes on AWS
+plugin|aws-serverless|cloud|zap||Apps without a server
+plugin|aws-transform|cloud|arrow-right-left||Move old code to AWS
+plugin|azure-cosmos-db-assistant|data|database||Help with Cosmos DB
+plugin|azure-sql-developer|data|hard-drive||Azure SQL on your computer
+plugin|base44|code|layers||Build apps with Base44
+plugin|bigdata-com|biz|chart-line||Financial research
+plugin|bigquery-data-analytics|data|chart-column||Ask BigQuery
+plugin|boltz|ai|atom||Proteins and molecules
+plugin|blackrock-advisor-center-plugin|biz|chart-pie||For financial advisors
+plugin|box|files|folder||The files in your Box
+plugin|brightdata-plugin|web|radar||Collects data from the web
+plugin|browser-use|web|mouse-pointer-click||Gives Claude a real browser
+plugin|buildkite|code|workflow||Builds and pipelines
+plugin|canva|design|image||Create and edit designs
+plugin|carbone-skill|files|file-text||Documents from templates
+plugin|catalyst-by-zoho|cloud|cloud||Apps on Zoho's cloud
+plugin|cds-mcp|code|braces||Apps for SAP
+plugin|champion-kit|work|users||Teach Claude Code to a team
+plugin|chronograph-gp|biz|chart-pie||For fund managers
+plugin|chronograph-lp|biz|chart-pie||For fund investors
+plugin|circleback|work|mic||Your meetings and calls
+plugin|ckeditor|code|file-pen-line||A text editor for your site
+plugin|clangd-lsp|code|braces||Understands C and C++
+plugin|claude-code-setup|work|sliders-horizontal||Tips for your setup
+plugin|claude-md-management|work|file-pen-line||Keeps CLAUDE.md in shape
+plugin|claude-security|sec|shield-check||Deep security check
+plugin|clay|biz|users||Your Clay tables
+plugin|clickhouse|data|chart-column||Ask ClickHouse
+plugin|clickhouse-best-practices|data|chart-column||ClickHouse done right
+plugin|cloud-sql-mysql|data|database||MySQL on Google Cloud
+plugin|cloud-sql-postgresql|data|database||Postgres on Google Cloud
+plugin|cloud-sql-sqlserver|data|database||SQL Server on Google Cloud
+plugin|cloudflare|cloud|cloud||Workers and more
+plugin|cloudinary|design|image||Pictures and videos
+plugin|cockroachdb|data|database||Ask CockroachDB
+plugin|code-review|code|scan-search||Reviews a pull request
+plugin|code-simplifier|code|wand-sparkles||Makes code simpler
+plugin|coderabbit|code|scan-search||A second review
+plugin|commit-commands|code|git-commit-horizontal||Commit, push, pull request
+plugin|confidence|code|flask-conical||Feature flags and tests
+plugin|context7|code|book-open||Current docs for libraries
+plugin|convex|data|zap||A backend that is live
+plugin|crowdsec|sec|shield-alert||Blocks attackers
+plugin|crowdstrike-falcon-foundry|sec|shield-check||Apps for Falcon
+plugin|crowdstrike-falcon-fusion|sec|workflow||Falcon workflows
+plugin|csharp-lsp|code|braces||Understands C#
+plugin|cwc-makers|work|cpu||Set up a Cardputer
+plugin|dash0|mon|activity||Watch your sessions
+plugin|data|data|workflow||Data pipelines with Airflow
+plugin|data-agent-kit|data|workflow||For data engineers
+plugin|data-engineering|data|workflow||Explore a data warehouse
+plugin|databases-on-aws|data|layers||AWS databases
+plugin|databricks|data|layers||Work in Databricks
+plugin|datadog|mon|activity||Logs, metrics and traces
+plugin|datahub-skills|data|book-open||Your data catalog
+plugin|dataproc|data|cpu||Big data on Google Cloud
+plugin|datarobot-agent-skills|ai|bot||Train and run models
+plugin|dataverse|data|boxes||Microsoft Dataverse
+plugin|deploy-on-aws|cloud|rocket||Put an app on AWS
+plugin|discord|work|message-circle||Talk to Claude in Discord
+plugin|dominodatalab|ai|flask-conical||Models and experiments
+plugin|dropbox|files|folder|dropbox|The files in your Dropbox
+plugin|duckdb-skills|data|file-text||Ask any data file
+plugin|exa|web|search||Search built for agents
+plugin|explanatory-output-style|work|graduation-cap||Explains why, as it works
+plugin|expo|code|smartphone|expo|Phone apps
+plugin|fakechat|code|message-circle||A chat to test with
+plugin|fastly-agent-toolkit|cloud|zap||Work with Fastly
+plugin|feature-dev|code|hammer||A feature from start to end
+plugin|fiftyone|ai|eye||Better picture datasets
+plugin|figma|design|pen-tool|figma|Your designs, into code
+plugin|firebase|data|flame||Google's app backend
+plugin|firecrawl|web|radar||Whole sites as clean text
+plugin|firestore-native|data|file-text||Firestore documents
+plugin|forge-skills|code|hammer|atlassian|Apps for Atlassian
+plugin|frontend-design|design|palette||Web pages that look good
+plugin|fullstory|mon|eye||How people use your site
+plugin|gc-ai|biz|scale||Legal work
+plugin|github|code|git-pull-request|github|Issues and pull requests
+plugin|gitkraken|code|git-branch|gitkraken|All of your Git work
+plugin|gitlab|code|git-merge||Issues, merges, pipelines
+plugin|google-cloud-storage|cloud|hard-drive||Files on Google Cloud
+plugin|gopls-lsp|code|braces||Understands Go
+plugin|grafana-assistant|mon|chart-line||The Grafana Assistant
+plugin|grafana-cloud-mcp|mon|chart-line||Grafana in the cloud
+plugin|grafana-mcp|mon|chart-line||Dashboards and alerts
+plugin|growthbook|code|flask-conical||Feature flags and tests
+plugin|honeycomb|mon|activity||Find slow requests
+plugin|hookify|work|shield-alert||Stops what you do not want
+plugin|hostinger|cloud|server||Your Hostinger services
+plugin|huggingface-skills|ai|sparkles|huggingface|Models, datasets, Spaces
+plugin|hunter|biz|mail||Find business emails
+plugin|idmp-plugin|data|factory||Data from machines
+plugin|imessage|work|message-circle||Talk to Claude in iMessage
+plugin|incident-io|mon|siren||Incidents and on-call
+plugin|informatica-for-claude-platform|data|book-open||Find your company's data
+plugin|intercom|work|message-circle||Conversations with customers
+plugin|intuit-quickbooks|biz|chart-pie||How your business does
+plugin|jdtls-lsp|code|braces||Understands Java
+plugin|jfrog|sec|package||Packages and their risks
+plugin|knowledge-catalog|data|book-open||Google's data catalog
+plugin|kotlin-lsp|code|braces||Understands Kotlin
+plugin|langfuse-observability|mon|activity||Follow what agents do
+plugin|laravel-boost|code|braces||Laravel apps
+plugin|leadfeeder|biz|users||Who visits your site
+plugin|learning-output-style|work|graduation-cap||Lets you write parts yourself
+plugin|legalzoom|biz|scale||Legal help and documents
+plugin|linear|work|list-checks||Issues and projects
+plugin|linq-alpha|biz|chart-line||Financial research
+plugin|liquid-lsp|code|braces||Understands Liquid
+plugin|liquid-skills|code|braces||Better Liquid themes
+plugin|logfire|mon|activity||Watch Python apps
+plugin|logrocket|mon|eye||Replays of user sessions
+plugin|looker|data|chart-pie||Ask Looker
+plugin|lovable|code|heart||Your Lovable apps
+plugin|lua-lsp|code|braces|lua|Understands Lua
+plugin|lusha|biz|users||Contacts for sales
+plugin|mapbox|code|map-pin||Maps for your app
+plugin|math-olympiad|work|sigma||Hard maths problems
+plugin|math-proof|work|sigma||Proofs, checked
+plugin|mattpocock-skills|code|hammer||One engineer's own skills
+plugin|mcp-apps|ai|layout-grid||Apps for MCP
+plugin|mcp-server-dev|ai|plug||Build an MCP server
+plugin|mcp-tunnels|ai|waypoints||Reach a private server
+plugin|mercadopago|biz|credit-card||Payments with Mercado Pago
+plugin|mergify|code|git-merge||Queues for merging
+plugin|microsoft-docs|code|book-open||Microsoft's docs
+plugin|mintlify|files|book-open||Beautiful docs
+plugin|miro|design|presentation||Your Miro boards
+plugin|modern-web-guidance|code|panels-top-left||The web's best practices
+plugin|mlflow|ai|activity||Test and follow agents
+plugin|monday-crm|biz|users||Sales in monday
+plugin|mongodb|data|leaf||Collections and clusters
+plugin|mongodb-atlas|data|leaf||Atlas clusters
+plugin|neon|data|database|neon|Postgres without a server
+plugin|netsuite-ai-companion|biz|calculator||Help with NetSuite
+plugin|netsuite-finance-analyst|biz|chart-pie||Finance reports
+plugin|newrelic|mon|activity|newrelic|How your apps perform
+plugin|nightvision|sec|shield-alert||Finds holes in your APIs
+plugin|nimble|web|radar||Search and read the web
+plugin|noibu|mon|bug||Errors that cost sales
+plugin|notion|work|notebook-text||Pages and databases
+plugin|oracledb|data|database||Ask an Oracle database
+plugin|paypal|biz|credit-card||Payments with PayPal
+plugin|pendo-analytics|mon|chart-line||How people use your product
+plugin|pendo-guides|mon|compass||Tours inside your app
+plugin|pendo-orchestrate|mon|mail||Email journeys
+plugin|php-lsp|code|braces||Understands PHP
+plugin|pigment|biz|chart-pie||Plan with your numbers
+plugin|pinecone|data|share-2||A vector database
+plugin|pixeltable|ai|table||Data for AI apps
+plugin|planetscale|data|git-branch||Your databases and branches
+plugin|playground|design|sliders-horizontal||Small pages to play with
+plugin|playwright|web|mouse-pointer-click||Clicks and types in a browser
+plugin|plugin-dev|ai|puzzle||Make a plugin of your own
+plugin|postiz|biz|send||Plan social media posts
+plugin|pr-review-toolkit|code|scan-search||Six reviewers at once
+plugin|preset-cli-skills|data|chart-pie||Preset by command line
+plugin|prisma|data|database|prisma|Your database, from code
+plugin|project-artifact|work|presentation||A status page
+plugin|pydantic-ai|ai|bot||Agents in Python
+plugin|pyright-lsp|code|braces||Understands Python
+plugin|qdrant-skills|data|share-2||Better vector search
+plugin|qodo|code|scan-search||Reviews and code standards
+plugin|qodo-standards|code|list-checks||Your team's code rules
+plugin|qt-development-skills|code|app-window||Qt apps
+plugin|ralph-loop|work|repeat||Goes on until it is done
+plugin|rc|biz|credit-card||In-app purchases
+plugin|receipts|work|receipt||What Claude did for you
+plugin|redis-development|data|layers||Redis done right
+plugin|render|cloud|rocket||Put an app on Render
+plugin|resend|code|mail||Send and receive email
+plugin|revenuecat|biz|credit-card||In-app purchases
+plugin|rill|data|chart-pie||Dashboards with Rill
+plugin|rootly|mon|siren||Incidents and on-call
+plugin|ruby-lsp|code|braces||Understands Ruby
+plugin|runway-api|design|clapperboard||Make videos and pictures
+plugin|rust-analyzer-lsp|code|braces||Understands Rust
+plugin|sagemaker-ai|ai|cpu||Train models on AWS
+plugin|sanity|code|file-pen-line||Content for websites
+plugin|sap-cds-mcp|code|braces||Apps for SAP
+plugin|sap-hana-cli|data|boxes||SAP HANA databases
+plugin|save-to-spotify|design|mic||Podcasts from text
+plugin|security-guidance|sec|shield-check||Warns of unsafe code
+plugin|sentry-cli|mon|bug||Errors in your projects
+plugin|serena|code|scan-search||Finds and edits code by meaning
+plugin|servicenow-sdk|code|app-window||Apps for ServiceNow
+plugin|session-report|work|chart-line||What your sessions used
+plugin|setup-agent-analytics|mon|chart-line||How your agents are used
+plugin|setup-mcp-agent-analytics|mon|chart-line||How your MCP server is used
+plugin|shippo|biz|truck||Send parcels
+plugin|shopify-ai-toolkit|biz|store||Build for Shopify
+plugin|skill-creator|ai|wand-sparkles||Make a skill of your own
+plugin|slack|work|message-circle||Read and send messages
+plugin|snowflake-cortex-code|data|snowflake||Work in Snowflake
+plugin|sonatype-guide|sec|package||Safe packages
+plugin|sourcegraph|code|scan-search||Search all your code
+plugin|spanner|data|globe||Ask Spanner
+plugin|spotify-ads-api|biz|megaphone||Ads on Spotify
+plugin|stackhawk-hawkscan|sec|shield-alert||Attacks your app, to test it
+plugin|stackhawk-api|sec|shield-check||How safe your apps are
+plugin|streaming-skills-plugin|data|workflow||Kafka and Flink
+plugin|stripe|biz|credit-card||Payments with Stripe
+plugin|supabase|data|zap||Tables, sign-in, storage
+plugin|superdesign|design|palette||Draw a page before building
+plugin|superpowers|work|sparkles||Plan, test and review
+plugin|swift-lsp|code|braces||Understands Swift
+plugin|synthflow|ai|phone||Agents that make calls
+plugin|tavily|web|search||Search and read websites
+plugin|telegram|work|send|telegram|Talk to Claude in Telegram
+plugin|terraform|cloud|layers||Cloud setups as code
+plugin|theme-examples|design|swatch-book||Backdrops behind the chat
+plugin|togetherai-skills|ai|sparkles||Many open models
+plugin|twilio-developer-kit|code|phone||Calls and text messages
+plugin|typescript-lsp|code|braces||Understands TypeScript
+plugin|unity|design|gamepad-2||Make games in Unity
+plugin|unreal-engine-skills-for-claude-code|design|gamepad-2||Drives the Unreal Editor
+plugin|valtown|cloud|rocket||Small programs online
+plugin|vanguard-advisor-tools|biz|chart-pie||Compare funds
+plugin|vanta|sec|badge-check||Security certificates
+plugin|vanta-mcp-plugin|sec|badge-check||Security certificates
+plugin|vsql-extension-builder|data|puzzle||Extend MySQL
+plugin|windsor-ai|biz|chart-line||Marketing and sales data
+plugin|workos|sec|key-round||Sign-in for companies
+plugin|youdotcom-agent-skills|web|search||Search with sources
+plugin|zapier|work|zap||Actions in your other apps
+plugin|zilliz|data|share-2||A vector database
+plugin|zocks-advisor|biz|mic||For financial advisors
+plugin|zoominfo|biz|users||Companies and contacts
+plugin|zyte-web-data|web|radar||Collects data from the web
+plugin|activecampaign|biz|mail||Email marketing
+plugin|hubspot-sales|biz|users||A sales day in HubSpot
+plugin|wingspan|biz|coins||Pay contractors
+plugin|amazon-selling-partner|biz|store||Your Amazon shop

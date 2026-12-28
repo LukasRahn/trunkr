@@ -21,8 +21,8 @@ use trunkr_ui::{
 use super::installed::FILE_TIP;
 use super::scope::{Place, ScopePick};
 use super::{
-    HOST, Mine, address_parts, dim, error_line, field_label, get_link, lacking, set_scope,
-    shown_command, tagged,
+    HOST, Mine, address_parts, dim, error_line, field_label, get_link, lacking, page_link,
+    set_scope, shown_command, shown_page, tagged,
 };
 use crate::agent_files::{self, Seen};
 use crate::mcp_library::{self as app, McpCatalog};
@@ -277,6 +277,12 @@ impl Render for InstallForm {
         let was = was.map(|was| {
             div().debug_selector(|| "mcp-now".into()).child(shown_command("Now", was, &t))
         });
+        // An unreviewed one's line below says whose it is.
+        let reviewed = self.entry.category != mcp_registry::CATEGORY;
+        let from = self.entry.homepage.clone().filter(|_| reviewed).map(|page| {
+            let link = page_link("mcp-from".into(), shown_page(&page), Some(page), &t);
+            div().flex().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child(link)
+        });
         let small = |text: String, color| {
             div().text_size(px(tokens::UI_FONT_XS)).text_color(color).child(text)
         };
@@ -286,6 +292,7 @@ impl Render for InstallForm {
             .gap(px(12.0))
             .mb(px(12.0))
             .child(dim(self.entry.description.clone(), &t))
+            .children(from)
             .children(was)
             .child(shown_command(caption, self.shown(cx), &t))
             .children((self.entry.category == mcp_registry::CATEGORY).then(|| {

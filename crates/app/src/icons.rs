@@ -31,6 +31,12 @@ pub const MINUS: &[u8] = line_icon!(r#"<path d="M5 12h14"/>"#);
 /// An arrow turning back: discard a change.
 pub const DISCARD: &[u8] =
     line_icon!(r#"<path d="M9 14 4 9l5-5"/>"#, r#"<path d="M4 9h10a5.5 5.5 0 0 1 0 11h-3"/>"#);
+/// A warning: what an entry needs is not here.
+pub const ALERT: &[u8] = line_icon!(
+    r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>"#,
+    r#"<path d="M12 9v4"/>"#,
+    r#"<path d="M12 17h.01"/>"#
+);
 /// The diff's steps: to the file before and after, to the change above and below.
 pub const LEFT: &[u8] = line_icon!(r#"<path d="m15 6-6 6 6 6"/>"#);
 pub const UP: &[u8] = line_icon!(r#"<path d="M12 19V5"/>"#, r#"<path d="m6 11 6-6 6 6"/>"#);
