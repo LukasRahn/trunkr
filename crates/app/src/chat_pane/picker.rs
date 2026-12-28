@@ -244,7 +244,8 @@ impl ChatView {
                 }
             }
             "up" => picker.line = line.saturating_sub(1),
-            "down" => picker.line = if here { (line + 1).min(MODE) } else { AGENT },
+            // What the agent may do is a click's to change, so the keys stop above it.
+            "down" => picker.line = if here { (line + 1).min(EFFORTS) } else { AGENT },
             "enter" if !here => return self.start_other(window, cx),
             "enter" => return self.close_card(window, cx),
             "left" | "right" => {
@@ -280,17 +281,7 @@ impl ChatView {
                             self.pick_effort(to, cx);
                         }
                     }
-                    _ => {
-                        // The keys never reach the freest one.
-                        let chat = self.chat();
-                        let all: Vec<&str> =
-                            chat.modes.iter().filter(|m| !m.full).map(|m| m.id.as_str()).collect();
-                        let at = all.iter().position(|id| chat.mode.as_deref() == Some(id));
-                        if let Some(to) = next(at, all.len()) {
-                            let id = all[to].to_owned();
-                            self.pick_mode(&id, false, cx);
-                        }
-                    }
+                    _ => {}
                 }
             }
             _ if here && !e.keystroke.modifiers.control && !e.keystroke.modifiers.platform => {

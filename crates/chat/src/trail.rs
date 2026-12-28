@@ -22,8 +22,9 @@ pub struct Stop {
     /// Its words in one line.
     pub text: String,
     pub pictures: usize,
-    /// How the agent's last words of the stretch begin.
+    /// How the agent's last words of the stretch begin, and their entry.
     pub answer: String,
+    pub answered: Option<u64>,
     /// How long the turn took; `None` while it runs, and for a message sent into one that ran.
     pub ms: Option<u64>,
     /// `None` while the turn runs.
@@ -52,6 +53,7 @@ pub fn stops(chat: &Chat) -> Vec<Stop> {
                 text: one_line(text),
                 pictures: images.len(),
                 answer: String::new(),
+                answered: None,
                 ms: took.filter(|_| begins),
                 outcome: turn.and_then(|t| t.outcome),
                 waited: turn.filter(|_| begins).map_or(0, |t| t.waited),
@@ -68,7 +70,9 @@ pub fn stops(chat: &Chat) -> Vec<Stop> {
 
 fn follow(chat: &Chat, e: &Entry, stop: &mut Stop) {
     match &e.kind {
-        Kind::Text { text, .. } if !text.trim().is_empty() => stop.answer = one_line(text),
+        Kind::Text { text, .. } if !text.trim().is_empty() => {
+            (stop.answer, stop.answered) = (one_line(text), Some(e.id));
+        }
         Kind::Tool(t) => {
             add(e, &mut stop.changed);
             if t.kind == ToolKind::Agent

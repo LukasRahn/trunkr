@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -23,11 +24,14 @@ use trunkr_ui::{Button, Size, Tip, cut_text, hsla};
 use super::ChatView;
 use super::menus::About;
 use super::rich::{Paper, To};
+use crate::workspace::chat_ways::there_without_links;
 
 /// The longer side of a small one, for twice the size it is drawn at.
 const SMALL: u32 = 960;
 /// A file larger than this is not read.
 const FILE: u64 = 40_000_000;
+/// A file that shows is looked at again so long after the last time.
+const LOOKS: Duration = Duration::from_secs(2);
 /// So many small ones are kept.
 const KEPT: usize = 200;
 
@@ -45,24 +49,40 @@ pub(super) enum Shown {
     Gone,
 }
 
-/// The small pictures, and when each was last drawn.
+/// When a file was written and how long it is; `None`: it is not there.
+type Stamp = Option<(SystemTime, u64)>;
+
+struct Kept {
+    shown: Shown,
+    /// When it was last drawn, by the shelf's clock.
+    at: u64,
+    /// A file may be written anew: what it was when it was read, and when that was looked at.
+    stamp: Stamp,
+    looked: Instant,
+}
+
+/// The small pictures.
 #[derive(Default)]
 pub(super) struct Shelf {
-    all: HashMap<Which, (Shown, u64)>,
+    all: HashMap<Which, Kept>,
     clock: u64,
     /// Where those of the last frame lie.
     pub places: Vec<(Bounds<Pixels>, Which)>,
 }
 
 impl Shelf {
+    pub fn clear(&mut self) {
+        self.all.clear();
+    }
+
     fn sweep(&mut self) {
         if self.all.len() <= KEPT {
             return;
         }
-        let mut seen: Vec<u64> = self.all.values().map(|(_, at)| *at).collect();
+        let mut seen: Vec<u64> = self.all.values().map(|kept| kept.at).collect();
         seen.sort_unstable();
         let old = seen[seen.len() - KEPT / 2];
-        self.all.retain(|_, (_, at)| *at >= old);
+        self.all.retain(|_, kept| kept.at >= old);
     }
 }
 
@@ -85,16 +105,21 @@ pub(super) fn file_of(path: &str, folder: &Path) -> Option<PathBuf> {
     (file.is_absolute() && !is_network_path(&file.to_string_lossy())).then_some(file)
 }
 
+/// Reads the disk.
+fn stamp_of(data: &Data, folder: &Path) -> Stamp {
+    let Data::File(path) = data else { return None };
+    let file = file_of(path, folder).filter(|file| there_without_links(file))?;
+    let meta = std::fs::metadata(file).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 /// The bytes of `data`. Reads the disk.
 pub(super) fn bytes_of(data: &Data, folder: &Path) -> Option<Arc<[u8]>> {
     match data {
         Data::Bytes(bytes) => Some(bytes.clone()),
         Data::File(path) => {
             let file = file_of(path, folder)?;
-            // Never through a link, which could lead to a share.
-            let link =
-                |at: &Path| std::fs::symlink_metadata(at).is_ok_and(|m| m.file_type().is_symlink());
-            if file.ancestors().any(link) {
+            if !there_without_links(&file) {
                 return None;
             }
             let meta = std::fs::metadata(&file).ok()?;
@@ -124,23 +149,37 @@ fn look(bytes: &[u8]) -> Option<(image::ImageFormat, ImageFormat, u32, u32)> {
     fits.then_some((format, kind, width, height))
 }
 
+/// Whether pictures of `format` may move. Every frame of one would be held whole, so only its first
+/// is drawn.
+fn may_move(format: image::ImageFormat) -> bool {
+    matches!(format, image::ImageFormat::Gif | image::ImageFormat::WebP)
+}
+
+fn png(picture: &image::DynamicImage) -> Option<Image> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(Image::from_bytes(ImageFormat::Png, out.into_inner()))
+}
+
 /// `bytes` as the whole picture, with its size.
 pub(super) fn whole(bytes: &[u8]) -> Option<(Arc<Image>, u32, u32)> {
-    let (_, kind, width, height) = look(bytes)?;
-    Some((Arc::new(Image::from_bytes(kind, bytes.to_vec())), width, height))
+    let (format, kind, width, height) = look(bytes)?;
+    let whole = match may_move(format) {
+        true => png(&image::load_from_memory_with_format(bytes, format).ok()?)?,
+        false => Image::from_bytes(kind, bytes.to_vec()),
+    };
+    Some((Arc::new(whole), width, height))
 }
 
 /// `bytes` as a small picture. The size is the whole one's.
 fn small(bytes: &[u8]) -> Option<Shown> {
     let (format, kind, width, height) = look(bytes)?;
-    let small = if width.max(height) <= SMALL && format != image::ImageFormat::Gif {
+    let small = if width.max(height) <= SMALL && !may_move(format) {
         Image::from_bytes(kind, bytes.to_vec())
     } else {
         let picture = image::load_from_memory_with_format(bytes, format).ok()?;
-        let picture = picture.thumbnail(SMALL, SMALL);
-        let mut out = std::io::Cursor::new(Vec::new());
-        picture.write_to(&mut out, image::ImageFormat::Png).ok()?;
-        Image::from_bytes(ImageFormat::Png, out.into_inner())
+        let fits = width.max(height) <= SMALL;
+        png(&if fits { picture } else { picture.thumbnail(SMALL, SMALL) })?
     };
     Some(Shown::Here { small: Arc::new(small), width, height })
 }
@@ -341,31 +380,46 @@ impl ChatView {
     pub(super) fn picture(&mut self, which: &Which, data: &Data, cx: &mut Context<Self>) -> Shown {
         self.shelf.clock += 1;
         let now = self.shelf.clock;
-        if let Some((shown, at)) = self.shelf.all.get_mut(which) {
-            *at = now;
-            return shown.clone();
+        let mut was = None;
+        if let Some(kept) = self.shelf.all.get_mut(which) {
+            kept.at = now;
+            let file = matches!(data, Data::File(_));
+            if !file || matches!(kept.shown, Shown::Waits) || kept.looked.elapsed() < LOOKS {
+                return kept.shown.clone();
+            }
+            kept.looked = Instant::now();
+            was = Some((kept.shown.clone(), kept.stamp));
         }
         if *data == Data::Gone {
             return Shown::Gone;
         }
-        self.shelf.sweep();
-        self.shelf.all.insert(which.clone(), (Shown::Waits, now));
+        if was.is_none() {
+            self.shelf.sweep();
+            let kept = Kept { shown: Shown::Waits, at: now, stamp: None, looked: Instant::now() };
+            self.shelf.all.insert(which.clone(), kept);
+        }
         let (data, folder, key) = (data.clone(), self.folder.clone(), which.clone());
+        let known = was.as_ref().map(|(_, stamp)| *stamp);
         let made = cx.background_spawn(async move {
-            bytes_of(&data, &folder).and_then(|bytes| small(&bytes)).unwrap_or(Shown::Gone)
+            let stamp = stamp_of(&data, &folder);
+            if known == Some(stamp) {
+                return None;
+            }
+            let shown = bytes_of(&data, &folder).and_then(|bytes| small(&bytes));
+            Some((shown.unwrap_or(Shown::Gone), stamp))
         });
         cx.spawn(async move |this, cx| {
-            let made = made.await;
+            let Some(made) = made.await else { return };
             let _ = this.update(cx, |this, cx| {
-                if let Some((shown, _)) = this.shelf.all.get_mut(&key) {
-                    *shown = made;
+                if let Some(kept) = this.shelf.all.get_mut(&key) {
+                    (kept.shown, kept.stamp) = made;
                     // Its row may be another height now.
                     this.pictures_came(cx);
                 }
             });
         })
         .detach();
-        Shown::Waits
+        was.map_or(Shown::Waits, |(shown, _)| shown)
     }
 
     /// The pictures of entry `id` of the place that shows.
@@ -477,5 +531,17 @@ mod tests {
         let small = image::load_from_memory(small.bytes()).unwrap();
         assert_eq!(small.width(), SMALL);
         assert!(super::small(b"no picture").is_none() && whole(&bytes).is_some());
+    }
+
+    /// WHEN a picture could move THEN only its first frame is drawn.
+    #[test]
+    fn a_picture_that_moves_is_drawn_as_its_first_frame() {
+        let frame = || image::Frame::new(image::RgbaImage::new(4, 3));
+        let mut bytes = Vec::new();
+        let mut gif = image::codecs::gif::GifEncoder::new(&mut bytes);
+        gif.encode_frames([frame(), frame()]).unwrap();
+        drop(gif);
+        let (picture, width, height) = whole(&bytes).unwrap();
+        assert_eq!((picture.format(), width, height), (ImageFormat::Png, 4, 3));
     }
 }

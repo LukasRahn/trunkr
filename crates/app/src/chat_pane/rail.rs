@@ -59,6 +59,8 @@ pub(super) struct Rail {
     of: Option<u64>,
     /// How high each row was when it was drawn last.
     heights: HashMap<(u8, u64), f32>,
+    /// What the agent's words not drawn yet are about as high as, by their length and the room.
+    guesses: HashMap<(u8, u64), (usize, f32, f32)>,
     lens: Option<Lens>,
     wait: Option<Task<()>>,
     /// The pointer in the lane.
@@ -239,8 +241,22 @@ impl ChatView {
         }
         let wide = f32::from(self.list.viewport_bounds().size.width).min(COLUMN);
         let (chat, known) = (self.talk.chat(), &self.rail.heights);
+        let guesses = &mut self.rail.guesses;
         tops(self.shown.iter().map(|(row, _)| {
-            known.get(&row.key()).copied().unwrap_or_else(|| Self::guess(chat, row, wide))
+            if let Some(high) = known.get(&row.key()) {
+                return *high;
+            }
+            // Its line breaks are counted once, not in every frame.
+            let Row::Text(id) = row else { return Self::guess(chat, row, wide) };
+            let len = match chat.thread.entry(*id).map(|e| &e.kind) {
+                Some(Kind::Text { text, .. }) => text.len(),
+                _ => 0,
+            };
+            let guess = guesses.entry(row.key()).or_insert((usize::MAX, 0.0, 0.0));
+            if (guess.0, guess.1) != (len, wide) {
+                *guess = (len, wide, Self::guess(chat, row, wide));
+            }
+            guess.2
         }))
     }
 
@@ -295,13 +311,17 @@ impl ChatView {
             return;
         }
         self.rail.wait = None;
+        // The pointer alone takes the keys from nothing but the message field.
+        let keys = pointer.is_none() || self.composer.focus_handle(cx).contains_focused(window, cx);
         let tops = self.row_tops();
         let (places, here) = self.places(&stops, &tops);
         let high = f32::from(self.list.viewport_bounds().size.height);
         let at = pointer.map_or(here, |y| nearest(&places, y, high));
         if let Some(lens) = &mut self.rail.lens {
             lens.by_pointer &= pointer.is_some();
-            window.focus(&lens.field.focus_handle(cx), cx);
+            if keys {
+                window.focus(&lens.field.focus_handle(cx), cx);
+            }
             return;
         }
         let field = cx.new(|cx| {
@@ -314,7 +334,9 @@ impl ChatView {
                 TextFieldEvent::Changed => this.look_for(cx),
                 TextFieldEvent::Submit => this.take_stop(window, cx),
             });
-        window.focus(&field.focus_handle(cx), cx);
+        if keys {
+            window.focus(&field.focus_handle(cx), cx);
+        }
         self.popup = None;
         self.rail.lens = Some(Lens {
             field,
@@ -684,10 +706,7 @@ impl ChatView {
 
     /// Whether the message or its answer is pinned.
     fn pinned(&self, chat: &Chat, stop: &Stop) -> bool {
-        self.pins.has(chat, stop.id)
-            || self.answer_of(stop.turn).is_some_and(|(id, _)| {
-                (stop.id..=stop.last).contains(&id) && self.pins.has(chat, id)
-            })
+        self.pins.has(chat, stop.id) || stop.answered.is_some_and(|id| self.pins.has(chat, id))
     }
 
     /// `Yesterday 09:33 · 21m · 14 files +203 −167 · waited`.

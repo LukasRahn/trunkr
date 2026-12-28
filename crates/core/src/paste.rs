@@ -49,6 +49,11 @@ pub fn has_paste_controls(text: &str) -> bool {
     text.contains(is_control_key)
 }
 
+/// `text` without its control keys; tab and the line breaks stay.
+pub fn without_controls(text: &str) -> String {
+    text.chars().filter(|c| !is_control_key(*c)).collect()
+}
+
 /// `text` with its control keys as symbols (U+2400 on: `␛` for ESC), one UTF-16 unit for one, so
 /// the preview shows them; tab and the line breaks stay.
 pub fn show_controls(text: &str) -> String {
@@ -147,5 +152,11 @@ mod tests {
             preview,
             ["a".to_owned(), format!("{}\u{2026}", "x".repeat(69)), "c".to_owned()]
         );
+    }
+
+    /// WHEN an agent's text goes into a prompt THEN none of its control keys do.
+    #[test]
+    fn without_controls_leaves_tabs_and_line_breaks() {
+        assert_eq!(without_controls("a\u{1b}[31m\tb\r\nc\u{3}\u{9b}"), "a[31m\tb\r\nc");
     }
 }

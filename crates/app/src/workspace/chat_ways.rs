@@ -20,10 +20,9 @@ use crate::pane::{FileWay, WebWay};
 /// What the system opens and never runs. Whatever is not here may be a program or a script on one
 /// of the systems (`.js` and `.py` are on Windows), so it only shows in its folder.
 const OPENS: &[&str] = &[
-    "txt", "md", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "html", "htm", "css",
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp",
-    "mp4", "mov", "webm", "mp3", "wav", "rs", "go", "java", "c", "h", "cpp", "hpp", "cs", "tsx",
-    "swift", "kt", "sql",
+    "txt", "md", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "css", "png", "jpg", "jpeg",
+    "gif", "webp", "bmp", "pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "mp4", "mov", "webm",
+    "mp3", "wav", "rs", "go", "java", "c", "h", "cpp", "hpp", "cs", "tsx", "swift", "kt", "sql",
 ];
 
 /// How often a new shell is looked at for its prompt, and how many times at most.
@@ -34,6 +33,15 @@ const PROMPT_LOOKS: usize = 50;
 pub(crate) fn opens(path: &str) -> bool {
     let end = Path::new(path).extension().and_then(|e| e.to_str());
     end.is_some_and(|e| OPENS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Whether `path` is there with no link on the way to it. Looked at from the root down, so a link,
+/// which could lead to a share, is seen before anything behind it is. Reads the disk.
+pub(crate) fn there_without_links(path: &Path) -> bool {
+    let mut way: Vec<&Path> = path.ancestors().collect();
+    way.reverse();
+    way.into_iter()
+        .all(|at| std::fs::symlink_metadata(at).is_ok_and(|m| !m.file_type().is_symlink()))
 }
 
 /// The file or folder on this disk that `path` means for an agent in `base`: never a share, never
@@ -55,11 +63,7 @@ pub(crate) fn on_disk(path: &str, root: &Path, base: &Path) -> Option<PathBuf> {
     if up || !path.is_absolute() || is_network_path(&path.to_string_lossy()) {
         return None;
     }
-    let link = |at: &Path| std::fs::symlink_metadata(at).is_ok_and(|m| m.file_type().is_symlink());
-    if path.ancestors().any(link) {
-        return None;
-    }
-    path.exists().then_some(path)
+    there_without_links(&path).then_some(path)
 }
 
 impl Workspace {
@@ -105,9 +109,9 @@ impl Workspace {
         }
     }
 
-    /// A terminal beside pane `id`, in the folder its agent works in, with `text` typed into it. It
-    /// goes in as a paste of the user's: no Enter follows, and several lines ask where each would
-    /// be sent.
+    /// A terminal beside pane `id`, in the folder its agent works in, with the agent's `text` in its
+    /// prompt: no Enter follows, and several lines ask where each would be sent. Where no prompt
+    /// shows, the text goes on the clipboard.
     pub(super) fn terminal_beside(
         &mut self,
         id: PaneId,
@@ -119,20 +123,30 @@ impl Workspace {
         let cwd = Some(pane.git.works_in(&pane.cwd).to_path_buf());
         let launch = PaneLaunch { cwd, ..self.launcher.fresh() };
         let new = self.open_beside(id, launch, window, cx);
-        let Some((view, text)) =
-            new.and_then(|new| Some((self.panes.get(&new)?.view.clone(), text?)))
+        let Some((new, view, text)) =
+            new.and_then(|new| Some((new, self.panes.get(&new)?.view.clone(), text?)))
         else {
             return;
         };
-        cx.spawn_in(window, async move |_, cx| {
-            // Before its prompt stands the shell would lose what is typed.
+        cx.spawn_in(window, async move |this, cx| {
+            // Before its prompt stands the shell would lose what is typed. One that does not say
+            // where its prompt is asks for pastes at it.
+            let mut stands = false;
             for _ in 0..PROMPT_LOOKS {
                 cx.background_executor().timer(PROMPT_LOOK).await;
-                if view.read_with(cx, |view, _| view.has_prompt()) {
+                stands = view.read_with(cx, |view, _| view.has_prompt() || view.bracketed_paste());
+                if stands {
                     break;
                 }
             }
-            let _ = view.update_in(cx, |view, window, cx| view.paste_text(text, window, cx));
+            if stands {
+                let _ = view.update_in(cx, |view, window, cx| view.paste_agents(&text, window, cx));
+                return;
+            }
+            let _ = this.update(cx, |ws, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                ws.hint(new, "The text is on the clipboard", false, cx);
+            });
         })
         .detach();
     }
@@ -191,9 +205,10 @@ mod tests {
     /// WHEN an agent names something that could run THEN the system does not open it.
     #[test]
     fn what_could_run_is_not_opened() {
-        for no in
-            ["a.exe", "a.bat", "a.js", "a.py", "a.sh", "a.lnk", "a.ps1", "a", "a.url", "a.docm"]
-        {
+        for no in [
+            "a.exe", "a.bat", "a.js", "a.py", "a.sh", "a.lnk", "a.ps1", "a", "a.url", "a.docm",
+            "a.html", "a.htm", "a.xml", "a.svg",
+        ] {
             assert!(!opens(no), "{no}");
         }
         assert!(opens("a.PDF") && opens("src/a.rs"));

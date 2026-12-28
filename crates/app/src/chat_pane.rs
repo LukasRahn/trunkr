@@ -360,6 +360,7 @@ impl ChatView {
         let mut gate = Starting::over(self.chat().clone());
         gate.ask_trust(self.agent.name, &self.folder.to_string_lossy());
         self.talk.adopt(Box::new(gate));
+        self.asked = None;
         self.changed(cx);
     }
 
@@ -376,6 +377,9 @@ impl ChatView {
         let events = started.running.events.clone();
         self.running = Some(started.running);
         self.talk.adopt(started.engine);
+        // It counts its questions and its entries anew.
+        self.asked = None;
+        self.shelf.clear();
         self.said = self
             .chat()
             .thread

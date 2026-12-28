@@ -45,16 +45,20 @@ impl ChatView {
             let placeholder = "Paste the code".into();
             TextField::new(TextFieldOptions { placeholder, ..Default::default() }, cx)
         });
-        let sub = cx.subscribe(&field, |this, field, event: &TextFieldEvent, cx| {
-            if let (TextFieldEvent::Submit, Some(at)) = (event, &this.signing_in) {
-                let code = field.read(cx).text(cx).to_string();
-                let took = at.of.clone().update(cx, |of, cx| of.code(&code, cx));
-                field.update(cx, |field, cx| match took {
-                    true => field.set_text("", cx),
-                    false => field.set_invalid(true, cx),
-                });
-            }
-        });
+        let sub =
+            cx.subscribe_in(&field, window, |this, field, event: &TextFieldEvent, window, cx| {
+                if let (TextFieldEvent::Submit, Some(at)) = (event, &this.signing_in) {
+                    let code = field.read(cx).text(cx).to_string();
+                    let took = at.of.clone().update(cx, |of, cx| of.code(&code, cx));
+                    field.update(cx, |field, cx| match took {
+                        true => field.set_text("", cx),
+                        false => field.set_invalid(true, cx),
+                    });
+                    if took {
+                        window.focus(&this.composer.focus_handle(cx), cx);
+                    }
+                }
+            });
         window.focus(&field.focus_handle(cx), cx);
         if let Some(at) = &mut self.signing_in {
             at.code = Some((field, sub));
@@ -115,10 +119,11 @@ impl ChatView {
                 "chat-sign-in-cancel-tip",
                 "Cancel",
                 IconButton::close("chat-sign-in-cancel", IconKind::Nav).on_press(cx.listener(
-                    |this, _, _, cx| {
+                    |this, _, window, cx| {
                         if let Some(at) = this.signing_in.take() {
                             at.of.update(cx, |of, cx| of.cancel(cx));
                         }
+                        window.focus(&this.composer.focus_handle(cx), cx);
                         cx.notify();
                     },
                 )),

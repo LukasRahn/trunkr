@@ -188,7 +188,10 @@ impl Talk {
     }
 
     fn send(&mut self, message: Message) {
-        self.last = Some(message.clone());
+        // One that goes into a turn does not begin it.
+        if self.chat().phase != Phase::Working {
+            self.last = Some(message.clone());
+        }
         self.engine.send(message);
     }
 
@@ -246,10 +249,12 @@ impl Talk {
             && turn > self.ended
         {
             self.ended = turn;
+            // The message is this turn's alone: none of an earlier one goes out again.
+            let last = self.last.take();
             // Nobody read it: it goes out again once the user is signed in.
             if outcome != Outcome::Done
                 && self.chat().signed_out
-                && let Some(message) = self.last.take()
+                && let Some(message) = last
             {
                 self.next += 1;
                 self.queue.insert(0, Queued { id: self.next, message });
@@ -351,6 +356,25 @@ mod tests {
         talk.note_wait(5_000);
         talk.answer(1, Answer::Dismiss, 9_000);
         assert_eq!(talk.chat().thread.turns()[0].waited, 8_000);
+    }
+
+    /// WHEN a turn ended well and one the agent began by itself then fails signed out THEN the
+    /// message that was answered does not go out again.
+    #[test]
+    fn an_answered_message_never_goes_out_again() {
+        let mut talk = Talk::new(up());
+        talk.submit(says("done already"), false, 0);
+        talk.receive("done", 1);
+        talk.engine.chat_mut().thread.begin(Some(2));
+        talk.engine.chat_mut().signed_out = true;
+        talk.receive("failed", 3);
+        assert_eq!(waits(&talk), Vec::<&str>::new());
+        talk.go_on(4);
+        talk.engine.take_out();
+        talk.submit(says("unread"), false, 5);
+        talk.engine.chat_mut().signed_out = true;
+        talk.receive("failed", 6);
+        assert_eq!(waits(&talk), ["unread"]);
     }
 
     fn says(text: &str) -> Message {

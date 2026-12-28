@@ -15,6 +15,7 @@ use trunkr_chat::model::Kind;
 use trunkr_chat::rows::{self, Row};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::Dir;
+use trunkr_core::markdown::{around_host, link_misleads};
 use trunkr_ui::{
     Checkbox, MarkChoice, MenuFamily, MenuItem, Place, Popup, flash_refused, hsla, mono_font,
     open_menu,
@@ -82,29 +83,6 @@ fn is_page(url: &str) -> bool {
     super::pictures::on_the_web(url.trim())
 }
 
-fn host(url: &str) -> &str {
-    let rest = url.trim().split_once("://").map_or("", |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    // `name@host`: what is before it only looks like one.
-    host.rsplit('@').next().unwrap_or_default()
-}
-
-/// Whether the words on a link name another host than the one it leads to.
-fn misleads(label: &str, url: &str) -> bool {
-    let label = label.trim().to_lowercase();
-    let named = match label.split_once("://") {
-        Some(_) => host(&label).to_owned(),
-        None if label.contains('.') && !label.contains(char::is_whitespace) => {
-            label.split('/').next().unwrap_or_default().to_owned()
-        }
-        None => return false,
-    };
-    let bare = |h: &str| h.trim_start_matches("www.").to_owned();
-    // `main.rs` is no host.
-    let page = named.contains('.') && (label.contains("://") || label.starts_with("www."));
-    page && bare(&named) != bare(&host(url).to_lowercase())
-}
-
 /// The ways a file or a page can go, each with its letter.
 fn ways(to: &To, gone: bool) -> Vec<(Go, &'static str, &'static str)> {
     let here = if cfg!(target_os = "macos") { "\u{2318}+Click" } else { "Ctrl+Click" };
@@ -152,13 +130,13 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.modifiers().secondary() {
-            return self.go_way(to, Go::Here, window, cx);
-        }
         let kind = if matches!(to, To::Url(_)) { "web" } else { "file" };
         let kept = setting_value(cx, CHAT_LINKS).and_then(|v| v.get(kind)?.as_str());
         let kept = kept.and_then(Go::read);
-        let honest = !matches!(to, To::Url(url) if misleads(label, url) || !is_page(url));
+        let honest = !matches!(to, To::Url(url) if link_misleads(label, url) || !is_page(url));
+        if honest && window.modifiers().secondary() {
+            return self.go_way(to, Go::Here, window, cx);
+        }
         if let Some(go) = kept.filter(|_| honest) {
             return self.go_way(to, go, window, cx);
         }
@@ -268,12 +246,8 @@ impl ChatView {
         // Where it leads reads bright, the way there does not.
         let (before, bright, after) = match &way.to {
             To::Url(url) => {
-                let url = url.trim();
-                let host = host(url);
-                let at = url.find("://").map_or(0, |i| i + 3);
-                let from = url[at..].find(host).map_or(at, |i| at + i);
-                let to = (from + host.len()).min(url.len());
-                (url[..from].to_owned(), url[from..to].to_owned(), url[to..].to_owned())
+                let whole = || (url.trim().to_owned(), String::new(), String::new());
+                around_host(url).unwrap_or_else(whole)
             }
             To::File(path, line) => {
                 let short = self.short(path);
@@ -437,8 +411,8 @@ impl ChatView {
         let items = if let Some((_, which)) = place {
             self.about = Some(About::Picture(which.clone()));
             self.picture_menu(which, cx)
-        } else if let Some((to, _)) = link {
-            self.link_menu(to, cx)
+        } else if let Some((to, label)) = link {
+            self.link_menu(to, label, cx)
         } else if let Some(text) = picked {
             self.pick_menu(text, cx)
         } else if let Some((at, text)) = code {
@@ -605,7 +579,7 @@ impl ChatView {
         ]
     }
 
-    fn link_menu(&self, to: To, cx: &Context<Self>) -> Vec<MenuItem> {
+    fn link_menu(&self, to: To, label: String, cx: &Context<Self>) -> Vec<MenuItem> {
         let goes = |go: Go| {
             let to = to.clone();
             self.does(cx, move |this, window, cx| this.go_way(&to, go, window, cx))
@@ -613,6 +587,17 @@ impl ChatView {
         let copy = |label: &'static str| MenuItem::item(label, goes(Go::Copy)).icon(icons::COPY);
         match &to {
             To::Url(url) if !is_page(url) => vec![copy("Copy link")],
+            // Its words name another page: the card says where it leads first.
+            To::Url(url) if link_misleads(&label, url) => {
+                let to = to.clone();
+                let asks =
+                    self.does(cx, move |this, window, cx| this.follow(&to, &label, window, cx));
+                vec![
+                    MenuItem::item("Open\u{2026}", asks).icon(icons::GLOBE),
+                    MenuItem::Separator,
+                    copy("Copy link"),
+                ]
+            }
             To::Url(_) => vec![
                 MenuItem::item("Open", goes(Go::Here))
                     .icon(icons::GLOBE)
@@ -753,15 +738,14 @@ impl ChatView {
 mod tests {
     use super::*;
 
-    /// WHEN a link's words name another host than its address THEN a click asks, whatever was kept.
+    /// WHEN a link opens a card THEN the host that shows is the one a browser goes to.
     #[test]
-    fn a_link_that_misleads_is_told_from_an_honest_one() {
-        assert!(misleads("https://bank.example", "https://evil.example/bank.example"));
-        assert!(misleads("www.bank.example/login", "https://evil.example"));
-        assert!(misleads("https://bank.example", "https://bank.example@evil.example/"));
-        assert!(!misleads("the docs", "https://example.org/a"));
-        assert!(!misleads("https://example.org/a", "https://www.example.org/a"));
-        assert!(!misleads("main.rs", "https://example.org/main.rs"));
+    fn the_host_that_shows_is_the_one_it_leads_to() {
+        let host = |url| around_host(url).unwrap().1;
+        assert_eq!(host("https://bank.example@evil.example/"), "evil.example");
+        assert_eq!(host("https://evil.example\\@bank.example/"), "evil.example");
+        assert!(link_misleads("See https://bank.example now", "https://evil.example"));
+        assert!(around_host("vscode://x").is_none());
     }
 
     #[test]

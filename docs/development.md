@@ -70,6 +70,8 @@ Node.js 22 with npm.
 A run ends with exit code 1 when a check failed. Its lines, pictures and logs are in a folder of its
 name where it was started, and the top of its `run.sh` says what is played. A scenario is a text
 file of steps (`ci/scenarios/projects.txt`): `ci/scenarios/run.sh <app> <file>` plays that one alone.
+Beside it may lie its config (`.json`) or a script that makes its home (`.sh`), and more words for the
+app (`.args`).
 
 ## The UI gallery
 

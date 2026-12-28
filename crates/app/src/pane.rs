@@ -2660,11 +2660,31 @@ impl TerminalView {
         if text.is_empty() || self.in_chat(window, cx, |chat, _, cx| chat.insert(&text, cx)) {
             return;
         }
+        let asks = crate::config::setting(cx, "warnMultilinePaste", true);
+        self.paste_asking(text, asks, window, cx);
+    }
+
+    /// Pastes what an agent wrote: without its control keys, and where a line break would be an
+    /// Enter it asks whatever the user chose for their own pastes.
+    pub fn paste_agents(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = trunkr_core::paste::without_controls(text);
+        let text = text.trim_end().to_owned();
+        if !text.is_empty() {
+            let asks = !self.terminal.bracketed_paste();
+            self.paste_asking(text, asks, window, cx);
+        }
+    }
+
+    fn paste_asking(
+        &mut self,
+        text: String,
+        asks: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Inside bracketed paste control keys arrive as pasted text (ESC and ^C taken out).
         let controls = !self.terminal.bracketed_paste() && has_paste_controls(&text);
-        if !(crate::config::setting(cx, "warnMultilinePaste", true)
-            && (controls || needs_multiline_paste_warning(&text)))
-        {
+        if !(asks && (controls || needs_multiline_paste_warning(&text))) {
             // Input from the user as much as a key: a pane an agent started is theirs now
             // (#439). Only once it is sent: a paste cancelled at the question takes nothing (#892).
             cx.emit(PaneEvent::Typed);
