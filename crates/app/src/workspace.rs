@@ -110,6 +110,7 @@ use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_core::sidebar::{PanelDrag, SidebarDrag};
 use trunkr_core::timers::{EscPair, EscPress};
 use trunkr_core::tree::{self, Node};
+use trunkr_core::window_place::WindowPlace;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
 use trunkr_discord::View;
 use trunkr_pulse::agent_session::{Thread, with_agent_sessions, with_left_states};
@@ -479,6 +480,8 @@ pub struct Workspace {
     /// The pages, windows and dialogs that are open.
     open: Open,
     autosave: Autosave,
+    /// Where this window stands, for the next start (`ui.window`).
+    window_place: Option<Value>,
     quit: Quit,
     /// Whether the account was signed in at the last state seen; `None` before the first, which
     /// never says "signed out".
@@ -913,6 +916,7 @@ impl Workspace {
             numbers: Default::default(),
             open: Open::default(),
             autosave: Autosave { saver, ..Default::default() },
+            window_place: Self::kept_window_place(cx),
             quit: Quit::default(),
             signed_in: None,
             saved: saved::Saved::default(),
@@ -986,6 +990,7 @@ impl Workspace {
         this.mount_side_tabs(window, cx);
         this.refresh_missing(cx);
         Self::observe_app(window, cx);
+        cx.observe_window_bounds(window, Self::note_window_place).detach();
         Self::watch_keys(window, cx);
         this.watch_focus(window, cx);
         this.watch_list_keys(window, cx);
@@ -1095,6 +1100,7 @@ impl Workspace {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.window_activated();
+                this.note_window_place(window, cx);
                 crate::account::window_focused(cx);
                 crate::sync::window_focused(cx);
                 crate::updates::window_focused(cx);
@@ -1488,7 +1494,35 @@ impl Workspace {
         if let Some((key, kept)) = self.projects.worktrees_to_save() {
             ui[key] = kept;
         }
+        if let Some(place) = &self.window_place {
+            ui["window"] = place.clone();
+        }
         (snap, ui)
+    }
+
+    fn kept_window_place(cx: &gpui::App) -> Option<Value> {
+        let kept = cx.try_global::<AppConfig>()?.0.config.get("ui")?.get("window")?;
+        WindowPlace::parse(kept).map(|_| kept.clone())
+    }
+
+    /// Takes where the window stands. Not while another one is in front: a minimised window no
+    /// longer says that it was maximised.
+    fn note_window_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            return;
+        }
+        let (bounds, view) = (window.window_bounds(), window.viewport_size());
+        let at = bounds.get_bounds();
+        let place = WindowPlace {
+            rect: crate::screen_rect(at),
+            maximised: matches!(bounds, gpui::WindowBounds::Maximized(_)),
+            screen: window.display(cx).and_then(|screen| crate::screen_name(&*screen)),
+            view: (view.width.into(), view.height.into()),
+        };
+        let place = place.to_value();
+        if WindowPlace::parse(&place).is_some() {
+            self.window_place = Some(place);
+        }
     }
 
     /// Takes the state as already saved when the config holds exactly it, so a start that
@@ -3543,6 +3577,25 @@ impl Render for Workspace {
 #[cfg(test)]
 mod autosave_tests {
     use super::*;
+
+    /// WHEN the window's size changes THEN the next save has it, and WHEN another window is in
+    /// front THEN what was known stays.
+    #[gpui::test]
+    fn the_save_has_where_the_window_stands(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = onboarding::bare_window(cx);
+        let kept = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| WindowPlace::parse(&view.read(cx).session_state().1["window"]))
+        };
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(gpui::size(px(1500.0), px(900.0)));
+        let place = kept(cx).expect("nothing is kept");
+        assert_eq!((place.rect.w, place.rect.h, place.maximised), (1500.0, 900.0, false));
+        assert_eq!(place.view, (1500.0, 900.0));
+        cx.deactivate_window();
+        cx.simulate_resize(gpui::size(px(1000.0), px(700.0)));
+        assert_eq!(kept(cx), Some(place));
+    }
 
     #[gpui::test]
     fn a_change_whose_save_failed_is_written_by_the_next_tick(cx: &mut gpui::TestAppContext) {

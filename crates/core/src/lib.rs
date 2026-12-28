@@ -130,6 +130,7 @@ pub mod tree;
 pub mod typeahead;
 pub mod web_history;
 pub mod window_layout;
+pub mod window_place;
 pub mod wizard;
 pub mod workspace_about;
 pub mod workspace_files;

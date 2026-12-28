@@ -34,7 +34,8 @@ pub fn search_pill(space: f32) -> bool {
 
 /// The chips a strip `avail` wide shows, in their order, and how wide each is. `wants`: how wide each
 /// is with its whole name; `front`: the one in front, which never folds. While there is room each has
-/// up to `spare` more, for the button that comes under the pointer.
+/// up to `spare` more, for the button that comes under the pointer; the one in front, whose button is
+/// always there, has that in its `wants`.
 pub fn chips(wants: &[f32], front: Option<usize>, spare: f32, avail: f32) -> Vec<(usize, f32)> {
     let want = |i: usize| wants[i].min(CHIP_MAX);
     let least = |i: usize| want(i).min(if Some(i) == front { CHIP_FRONT } else { CHIP_MIN });
@@ -60,7 +61,8 @@ pub fn chips(wants: &[f32], front: Option<usize>, spare: f32, avail: f32) -> Vec
     let left = room - sum(&shown, &want);
     if left >= 0.0 {
         let more = (left / shown.len().max(1) as f32).min(spare).floor();
-        return shown.into_iter().map(|i| (i, want(i) + more)).collect();
+        let more = |i: usize| if Some(i) == front { 0.0 } else { more };
+        return shown.into_iter().map(|i| (i, want(i) + more(i))).collect();
     }
     // The width at which the longest are cut, so that all of them fit.
     let (mut low, mut high) = (0.0, CHIP_MAX);
@@ -111,7 +113,7 @@ mod tests {
     fn a_name_is_cut_only_where_there_is_no_room_for_it() {
         let wide = [250.0, 90.0, 400.0];
         let shown = |avail| chips(&wide, Some(1), 28.0, avail);
-        assert_eq!(shown(1000.0), [(0, 278.0), (1, 118.0), (2, 348.0)]);
+        assert_eq!(shown(1000.0), [(0, 278.0), (1, 90.0), (2, 348.0)]);
         // The longest first, and a short one never.
         assert_eq!(shown(596.0), [(0, 250.0), (1, 90.0), (2, 250.0)]);
         assert_eq!(shown(321.0), [(0, 112.0), (1, 90.0), (2, 112.0)]);

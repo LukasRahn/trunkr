@@ -19,9 +19,10 @@ use trunkr_ui::{
 };
 
 use super::block_pane::stays;
+use super::names::split_number;
 use super::pulse::mark_shape;
 use super::sidebar::{
-    BUTTON, Cut, DraggedTab, END as BEHIND, MARK_ROOM, ROW, Said, body, hover_on, item, name,
+    BUTTON, Cut, DraggedTab, END as BEHIND, MARK_ROOM, ROW, Said, body_that, hover_on, item, name,
     nav_button, row_button, says, tab_fill,
 };
 use super::{EditWorkspace, NewTab, PaneDrag, RenameAt, Renamed, Workspace};
@@ -33,7 +34,7 @@ pub(super) const HEIGHT: f32 = CHIP_H + 8.0;
 const CHIP_H: f32 = tokens::SIDE_ROW_H;
 
 /// The arrow beside ＋.
-const ARROW: f32 = 18.0;
+const ARROW: f32 = 28.0;
 
 /// What the strip's right end takes: ＋ and the arrow, with the gap before each.
 const END: f32 = CHIP_H + ARROW + 2.0 * GAP;
@@ -41,7 +42,10 @@ const END: f32 = CHIP_H + ARROW + 2.0 * GAP;
 /// Between a chip's icon and its name.
 const ICON_GAP: f32 = 6.0;
 
-/// The icons a tab's chip has before its name, and a document's.
+/// What × takes behind a name.
+const CLOSE: f32 = BUTTON + tokens::SPACE_XS;
+
+/// The signs a tab's chip has before its name; and the icon of its only pane, or of a document.
 const SIGN: f32 = 12.0;
 const DOC_ICON: f32 = 14.0;
 
@@ -86,22 +90,30 @@ impl Workspace {
         let (icons, text) = match chip {
             Chip::Tab { index, .. } if self.renamed_in_chip(*index).is_some() => return FIELD,
             Chip::Tab { index, .. } => {
-                let signs = self.tab_signs(*index).count() as f32;
-                (signs * (SIGN + ICON_GAP), self.tab_label(*index, cx))
+                let signs = self.tab_signs(*index).count() as f32 * (SIGN + ICON_GAP);
+                let mark = self.lone_pane(*index).map_or(0.0, |_| DOC_ICON + ICON_GAP);
+                let close = if self.is_front_tab(*index) { CLOSE } else { 0.0 };
+                (signs + mark + close, self.tab_label(*index, cx))
             }
-            Chip::Doc(doc) => (DOC_ICON + ICON_GAP, SharedString::from(doc.info.title.clone())),
+            Chip::Doc(doc) => {
+                let close = if doc.active { CLOSE } else { 0.0 };
+                (DOC_ICON + ICON_GAP + close, SharedString::from(doc.info.title.clone()))
+            }
         };
-        let text = SharedString::from(text.lines().next().unwrap_or_default().to_owned());
-        let run = TextRun {
-            len: text.len(),
-            font: font(ui_font()),
-            color: Default::default(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
+        let wide = |text: &str| {
+            let run = TextRun {
+                len: text.len(),
+                font: font(ui_font()),
+                color: Default::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let (text, size) = (SharedString::from(text.to_owned()), px(tokens::UI_FONT_MD));
+            f32::from(window.text_system().shape_line(text, size, &[run], None).width).ceil()
         };
-        let shaped = window.text_system().shape_line(text, px(tokens::UI_FONT_MD), &[run], None);
-        tokens::SPACE_MD + icons + f32::from(shaped.width).ceil() + 1.0 + MARK_ROOM + BEHIND
+        let (own, number) = split_number(text.lines().next().unwrap_or_default());
+        tokens::SPACE_MD + icons + wide(own) + wide(number) + 1.0 + MARK_ROOM + BEHIND
     }
 
     /// The strip, as wide as the body has it.
@@ -120,8 +132,7 @@ impl Workspace {
             Chip::Doc(doc) => doc.active,
         });
         let wants: Vec<f32> = chips.iter().map(|chip| self.chip_width(chip, window, cx)).collect();
-        let spare = BUTTON + tokens::SPACE_XS;
-        let fit = header_fit::chips(&wants, front, spare, self.strip_width - END);
+        let fit = header_fit::chips(&wants, front, CLOSE, self.strip_width - END);
         let (mut shown, mut folded) = (Vec::new(), Vec::new());
         for (i, chip) in chips.into_iter().enumerate() {
             let width = fit.iter().find(|(shown, _)| *shown == i).map(|(_, width)| px(*width));
@@ -225,6 +236,12 @@ impl Workspace {
         signs.into_iter().flatten()
     }
 
+    /// The only pane of a tab without a sign: its chip shows what that is.
+    fn lone_pane(&self, index: usize) -> Option<PaneId> {
+        let plain = self.tab_signs(index).next().is_none();
+        self.panes_in_tab(index).first().copied().filter(|_| plain)
+    }
+
     /// The field over the name of tab `index`, while it is up in its chip.
     fn renamed_in_chip(&self, index: usize) -> Option<AnyElement> {
         let rename = self.renaming.as_ref().filter(|rename| rename.at == RenameAt::Strip)?;
@@ -234,8 +251,8 @@ impl Workspace {
         here.then(|| field().into_any_element())
     }
 
-    /// A tab's chip: its signs, its name, its panes' most urgent state, and × before that while the
-    /// mouse is on it.
+    /// A tab's chip: its signs or its only pane's icon, its name, its panes' most urgent state, and ×
+    /// before that on the tab in front, and while the mouse is on it.
     fn tab_chip(
         &self,
         index: usize,
@@ -260,6 +277,14 @@ impl Workspace {
         let signs = signs.into_iter().map(|(glyph, _)| {
             icon(glyph, SIGN).flex_none().text_color(hsla(t.text_faint)).into_any_element()
         });
+        let lone = self.lone_pane(index).map(|pane| {
+            let mark = self.pane_mark(pane, cx).draw_own(DOC_ICON, t.text_faint, t);
+            div()
+                .debug_selector(move || format!("tab-mark-{index}"))
+                .flex_none()
+                .size(px(DOC_ICON))
+                .child(mark)
+        });
         let close = row_button(("close-chip", index), icons::CLOSE, t)
             .debug_selector(move || format!("close-chip-{index}"))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -272,7 +297,7 @@ impl Workspace {
         let mark = self.rolled_up(&own, fill.unwrap_or(t.ground), t, cx);
         let name = self.renamed_in_chip(index).unwrap_or_else(|| {
             let label = |_| name(title.clone(), &cut, false, t);
-            body(label, false, None, Some(close), mark)
+            body_that(active, label, false, None, Some(close), mark)
                 .id(("tab-chip-title", index))
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     if e.click_count() == 2 {
@@ -322,6 +347,7 @@ impl Workspace {
                 },
             )
             .children(signs)
+            .children(lone)
             .child(name);
         Tip::made(("tab-chip-tip", index), chip.w_full(), says(tip))
     }
@@ -355,7 +381,7 @@ impl Workspace {
                 }
             }))
             .child(icon(doc_icon(kind), DOC_ICON).flex_none().text_color(hsla(t.text_faint)))
-            .child(body(label, false, None, Some(close), None));
+            .child(body_that(doc.active, label, false, None, Some(close), None));
         // Its path.
         Tip::new(("doc-chip-tip", key), doc.info.tip.clone(), chip.w_full())
     }
@@ -684,6 +710,41 @@ mod tests {
         });
     }
 
+    /// WHEN the pointer is elsewhere THEN the tab in front shows its ×, and no other one does.
+    #[gpui::test]
+    fn the_front_tab_always_has_its_cross(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let (view, _, cx) = three_places(&root, cx);
+        let crosses = |cx: &mut VisualTestContext| {
+            draw(cx);
+            ["close-chip-0", "close-chip-2"].map(|id| cx.debug_bounds(id).is_some())
+        };
+        assert_eq!(crosses(cx), [true, false]);
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(3, window, cx));
+        assert_eq!(crosses(cx), [false, true]);
+        click("close-chip-2", cx);
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| view.read(cx).tabs.count()), 3);
+    }
+
+    /// WHEN a tab has one pane THEN its chip shows what that is; WHEN it is saved or has several
+    /// THEN the sign that says so stands there instead.
+    #[gpui::test]
+    fn a_tab_of_one_pane_shows_its_icon(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let (view, _, cx) = three_places(&root, cx);
+        assert!(cx.debug_bounds("tab-mark-0").is_none(), "a saved tab");
+        let (mark, chip) = (at("tab-mark-2", cx), at("tab-chip-2", cx));
+        assert!(chip.contains(&mark.center()), "{mark:?} is not in {chip:?}");
+        change(&view, cx, |ws, window, cx| {
+            ws.select_tab_of(3, window, cx);
+            ws.split_right(&crate::workspace::SplitRight, window, cx);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("tab-mark-2").is_none(), "a tab of two panes");
+    }
+
     /// The next and the previous tab are those of the checkout, whatever lies between them.
     #[gpui::test]
     fn next_and_previous_stay_in_the_checkout(cx: &mut TestAppContext) {
@@ -744,6 +805,24 @@ mod tests {
         at("tab-chip-11", cx);
         click("more-chip", cx);
         at("menu-row-0", cx);
+    }
+
+    /// WHEN a chip has no room for all of its name THEN the number at its end still shows.
+    #[gpui::test]
+    fn a_cut_name_keeps_its_number(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = folders(&root, ["shop"]);
+        let mut tabs = vec![tab(1, "A tab with a rather long name of its own (2)", &shop, None)];
+        tabs.extend((2..=12).map(|pane| tab(pane, "Another tab", &shop, None)));
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (_view, cx) = window(entries, tabs, cx);
+        cx.simulate_resize(size(px(900.0), px(600.0)));
+        draw(cx);
+        let (chip, number) = (at("tab-chip-0", cx), at("name-number", cx));
+        assert!(chip.size.width < px(200.0), "{chip:?} is not cut");
+        let close = at("close-chip-0", cx);
+        assert!(number.left() > chip.left() && number.right() <= close.left(), "{number:?}");
     }
 
     /// A tab is renamed in its chip: the sidebar has no row for a tab of a project.

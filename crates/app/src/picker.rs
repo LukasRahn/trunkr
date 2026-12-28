@@ -475,7 +475,11 @@ impl Render for Picker {
             }))
             .child(field_box(&self.input, focused, &t))
             .child(list_box("picker-list", &self.scroll, list))
-            .children(last.map(|last| div().flex_none().mt(px(8.0)).child(last)));
+            .children(last.map(|last| {
+                // Under a line: it stays while the list scrolls.
+                let foot = div().flex_none().mt(px(8.0)).pt(px(8.0));
+                foot.border_t_1().border_color(hsla(t.border)).child(last)
+            }));
         place_card(card, "picker-in", window, cx)
     }
 }

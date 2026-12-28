@@ -766,24 +766,23 @@ impl Home {
             .variant(ButtonVariant::Primary)
             .focus_handle(&self.first)
             .on_press(|_, window, cx| window.dispatch_action(Box::new(AddProject), cx));
-        let other = |id, label: &'static str| Button::new(id, label).variant(ButtonVariant::Ghost);
-        let resume = other("home-start-resume", "Resume").on_press(
+        let resume = Button::new("home-start-resume", "Resume").on_press(
             cx.listener(|this, _, window, cx| this.in_window(Workspace::resume, window, cx)),
         );
-        let clone = other("home-start-clone", "Clone repository")
+        let clone = Button::new("home-start-clone", "Clone a repository")
             .on_press(|_, window, cx| window.dispatch_action(Box::new(CloneRepository), cx));
-        let terminal = other("home-start-terminal", "Empty terminal").on_press(cx.listener(
+        let terminal = Button::new("home-start-terminal", "Empty terminal").on_press(cx.listener(
             |this, _, window, cx| {
                 this.in_window(|ws, window, cx| ws.new_tab_in(None, window, cx), window, cx)
             },
         ));
-        let server = other("home-start-ssh", "Connect to a server")
+        let server = Button::new("home-start-ssh", "Folder on a server")
             .on_press(|_, window, cx| window.dispatch_action(Box::new(AddServerProject), cx));
         let others = div()
             .flex()
             .flex_wrap()
             .justify_center()
-            .gap(px(tokens::SPACE_XS))
+            .gap(px(tokens::SPACE_SM))
             .children((tabs > 0).then_some(resume))
             .child(clone)
             .child(terminal)
@@ -869,7 +868,7 @@ impl Home {
                 .on_press(round, press(AddProject)),
             )
             .child(
-                row("clone", icons::BRANCH, "Clone repository", "From an address")
+                row("clone", icons::BRANCH, "Clone a repository", "From an address")
                     .on_press(round, press(CloneRepository)),
             )
             .child(row("terminal", icons::SHELL, "Empty terminal", "In your home folder").on_press(
@@ -879,7 +878,7 @@ impl Home {
                 }),
             ))
             .child(
-                row("ssh", icons::SERVER, "Connect to a server", "Work in a folder there")
+                row("ssh", icons::SERVER, "Folder on a server", "Add it as a project")
                     .on_press(round, press(AddServerProject)),
             );
         // A short window scrolls the column, with the slim bar.

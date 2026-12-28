@@ -89,6 +89,7 @@ use trunkr_core::pasted_images;
 use trunkr_core::session;
 use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_core::theme_file::Palette;
+use trunkr_core::window_place::{Rect, Screen, WINDOW_MIN, WindowPlace};
 use trunkr_discord::{
     discord_paths, presence_enabled, resolve_client_id, service, show_tokens, show_workspace,
 };
@@ -754,7 +755,12 @@ fn main() {
     }
     let app = gpui_platform::application();
     timing::mark("platform-ready");
-    let (w, h) = options.window_size.unwrap_or((1280.0, 800.0));
+    // Where the window stood at the last end, for the run that keeps that.
+    let place = (own_session && !options.gallery && options.window_size.is_none())
+        .then(|| WindowPlace::parse(config.config.get("ui")?.get("window")?))
+        .flatten();
+    let kept = place.as_ref().map(|place| place.view);
+    let (w, h) = options.window_size.or(kept).unwrap_or(WINDOW_SIZE);
     if let Some(first) = &start {
         let line = themes.line(theme_file.as_deref());
         let text = app.text_system();
@@ -808,18 +814,19 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+        let (window_bounds, display_id) = window_at(place, options.window_size, cx);
         // The main window has no frame: its title bar is ours (`workspace::titlebar`). The gallery
         // keeps the system's, having none of its own.
         let window = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
+            display_id,
             titlebar: Some(TitlebarOptions {
                 appears_transparent: !options.gallery,
                 ..window_chrome::titlebar("Trunkr")
             }),
             // Everything fits down to there, and Windows Snap halves of a 1280-wide screen still
             // do.
-            window_min_size: Some(size(px(640.0), px(480.0))),
+            window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))),
             app_id: linux_app_id(),
             ..Default::default()
         };
@@ -881,6 +888,44 @@ fn main() {
         }
         timing::boot(BootPhase::Setup);
     });
+}
+
+/// The main window's size when nothing says another.
+const WINDOW_SIZE: (f32, f32) = (1280.0, 800.0);
+
+/// Where the main window opens, and on which screen: at `place`, as far as the screens there are
+/// have room for it, else `asked` or [`WINDOW_SIZE`] big in the middle of the main one.
+fn window_at(
+    place: Option<WindowPlace>,
+    asked: Option<(f32, f32)>,
+    cx: &App,
+) -> (WindowBounds, Option<gpui::DisplayId>) {
+    let main = cx.primary_display().map(|screen| screen.id());
+    let mut screens = cx.displays();
+    screens.sort_by_key(|screen| Some(screen.id()) != main);
+    let there: Vec<Screen> = screens
+        .iter()
+        .map(|s| Screen { name: screen_name(&**s), area: screen_rect(s.visible_bounds()) })
+        .collect();
+    let opens = place.and_then(|place| Some((place.maximised, place.on(&there)?)));
+    let Some((maximised, (Rect { x, y, w, h }, screen))) = opens else {
+        let (w, h) = asked.unwrap_or(WINDOW_SIZE);
+        return (WindowBounds::Windowed(Bounds::centered(None, size(px(w), px(h)), cx)), None);
+    };
+    let at = Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h)));
+    let at = if maximised { WindowBounds::Maximized(at) } else { WindowBounds::Windowed(at) };
+    (at, Some(screens[screen].id()))
+}
+
+/// `bounds` as [`trunkr_core::window_place`] has them.
+fn screen_rect(bounds: Bounds<gpui::Pixels>) -> Rect {
+    let (at, size) = (bounds.origin, bounds.size);
+    Rect { x: at.x.into(), y: at.y.into(), w: size.width.into(), h: size.height.into() }
+}
+
+/// What a screen is known by in the next run.
+fn screen_name(screen: &dyn gpui::PlatformDisplay) -> Option<String> {
+    screen.uuid().ok().map(|id| id.to_string())
 }
 
 /// How the start's shells are made: the launcher, `sshProfiles`, what the restore resumes

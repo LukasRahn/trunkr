@@ -1,6 +1,6 @@
 //! The menus of the sidebar's rows: a new tab in a checkout, a project, a checkout, a closed saved
-//! tab and a tab of no project. No shortcut but Ctrl+T's: a chord acts on what the user is in, not on
-//! this row.
+//! tab and a tab of no project. A chord acts on what the user is in, so a row shows one only where
+//! that is the same.
 
 use gpui::ClipboardItem;
 use trunkr_core::agents::AgentDef;
@@ -41,6 +41,15 @@ pub(in crate::workspace) fn item(
     MenuItem::item(label, move |window, cx| {
         let _ = this.update(cx, |ws, cx| f(ws, window, cx));
     })
+}
+
+/// `row` with the key of `action` at its right end, if it has one.
+fn with_key(row: MenuItem, action: KeyAction, cx: &App) -> MenuItem {
+    let keys = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
+    match keys.chord(action) {
+        Some(chord) => row.right(chord.to_owned()),
+        None => row,
+    }
 }
 
 /// What starts `def` in `place`, under `account` ([`NewAgent`]).
@@ -327,12 +336,7 @@ impl Workspace {
         let mut items = vec![MenuItem::Caption("New agent".into())];
         items.extend(self.start_agent_items(place.as_ref(), cx));
         items.push(MenuItem::Separator);
-        let chord = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
-        let terminal = self.terminal_item(place.as_ref(), cx);
-        items.push(match chord.chord(KeyAction::NewTab) {
-            Some(chord) => terminal.right(chord.to_owned()),
-            None => terminal,
-        });
+        items.push(with_key(self.terminal_item(place.as_ref(), cx), KeyAction::NewTab, cx));
         if Flags::this_build().browser_pane {
             let at = place.clone();
             let act: Act =
@@ -617,15 +621,17 @@ impl Workspace {
         items
     }
 
-    /// The end of a tab's menu: Close for the tab that holds `pane`, and the way back for what
-    /// closed last.
+    /// The end of a tab's menu: Close for the tab that holds `pane`, with its key for the tab in
+    /// front, which is the one that closes; and the way back for what closed last.
     pub(in crate::workspace) fn close_rows(
         &self,
         pane: PaneId,
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
         let close: Act = Box::new(move |ws, window, cx| ws.close_tab_of(pane, window, cx));
-        let close = item("Close tab", close, cx).icon(icons::CLOSE);
+        let close = item("Close tab", close, cx).icon(icons::CLOSE).danger();
+        let front = self.tab_index_of_pane(pane).is_some_and(|index| self.is_front_tab(index));
+        let close = if front { with_key(close, KeyAction::CloseTab, cx) } else { close };
         let mut rows = vec![MenuItem::Separator, close];
         rows.extend(self.reopen_item(cx));
         rows
@@ -636,11 +642,7 @@ impl Workspace {
         let what = if self.tabs.closed_a_pane()? { "pane" } else { "tab" };
         let act: Act = Box::new(|ws, window, cx| ws.reopen_tab(&ReopenTab, window, cx));
         let row = item(format!("Reopen closed {what}"), act, cx).icon(icons::EARLIER);
-        let keys = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
-        Some(match keys.chord(KeyAction::ReopenTab) {
-            Some(chord) => row.right(chord.to_owned()),
-            None => row,
-        })
+        Some(with_key(row, KeyAction::ReopenTab, cx))
     }
 
     /// "Library…" of a project's menu: all that is installed, with a tick for what its agents get.
@@ -907,9 +909,13 @@ mod tests {
         let (view, cx) = window(json!([]), vec![tab(1, "Tab 1", solo, None)], cx);
         let items = change(&view, cx, |ws, _, cx| ws.tab_menu(1, cx));
         let save = "Save tab\u{2026}";
+        let close = change(&view, cx, |_, _, cx| {
+            let keys = crate::resolved_bindings(Some(&cx.global::<AppConfig>().0.config));
+            format!("Close tab [{}] (red)", keys.chord(KeyAction::CloseTab).unwrap())
+        });
         assert_eq!(
             read(items.clone()),
-            ["Rename\u{2026}", save, "Add as project", "--", "Close tab"]
+            ["Rename\u{2026}", save, "Add as project", "--", close.as_str()]
         );
         pick(items, save, cx);
         cx.simulate_input("Solo");
@@ -924,6 +930,18 @@ mod tests {
             assert_eq!(trunkr_core::tree::all_leaf_ids(&saved["tree"]), ["pane-1"]);
             assert_eq!(ws.panes_in_tab(0), [1], "the pane left its tab");
         });
+    }
+
+    /// The key of "Close tab" closes the tab in front: no other tab's row shows it.
+    #[gpui::test]
+    fn only_the_front_tabs_row_has_the_key_that_closes_it(cx: &mut TestAppContext) {
+        let tabs = vec![tab(1, "One", "/x", None), tab(2, "Two", "/x", None)];
+        let (view, cx) = window(json!([]), tabs, cx);
+        let close = |pane, cx: &mut gpui::VisualTestContext| {
+            change(&view, cx, |ws, _, cx| read(ws.close_rows(pane, cx)).pop().unwrap())
+        };
+        assert!(close(1, cx).starts_with("Close tab ["));
+        assert_eq!(close(2, cx), "Close tab (red)");
     }
 
     /// "Add as project" makes the folder a project under its own name, with the tab in it.
