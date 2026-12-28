@@ -85,7 +85,7 @@ impl Workspace {
                 "No agent reads it: that goes through Trunkr's agent tools. Switch them on in Settings, Agent tools",
             ),
             _ => (
-                "Agents start with it",
+                "For your agents",
                 "Claude Code and OpenCode start with the note. Codex has to ask for it.",
             ),
         };
