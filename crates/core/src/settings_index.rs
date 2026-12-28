@@ -461,7 +461,7 @@ pub const ROWS: &[Row] = &[
         "Account",
         "Trunkr account",
         "set-account-logout",
-        "Log out",
+        "Sign out",
         Some("Signs this device out. Sync pauses."),
         None,
     ),
@@ -589,7 +589,7 @@ const WORDS: &[(&str, &str)] = &[
     ("set-ssh-add", "host ssh login key password"),
     ("set-account-signedout", "login log in sign in register"),
     ("set-account-methods", "login log in"),
-    ("set-account-logout", "logout sign out"),
+    ("set-account-logout", "log out logout"),
     ("set-totp", "login 2fa"),
     ("set-update", "upgrade new version"),
 ];

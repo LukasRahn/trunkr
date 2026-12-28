@@ -12,7 +12,7 @@ use gpui::{
     px,
 };
 use trunkr_core::timers::TooltipClock;
-use trunkr_ui::{OverlayHost, ScrollArea, Tip, window_root};
+use trunkr_ui::{OverlayHost, ScrollArea, Tip, info_tip, window_root};
 
 /// A view gpui draws from its cache, as the app draws a terminal pane: it counts its renders. A
 /// label with a tooltip at its top (0–20 px down).
@@ -47,6 +47,7 @@ impl Render for Root {
             .flex()
             .flex_col()
             .child(Tip::new("label", "Explained", div().h(px(20.0)).child("Label")))
+            .child(div().absolute().top(px(INFO.1)).left(px(INFO.0)).child(info_tip("info", "Why")))
             .child(
                 div().h(px(200.0)).child(
                     ScrollArea::new("list", &self.handle)
@@ -62,6 +63,8 @@ impl Render for Root {
 
 const LABEL: (f32, f32) = (20.0, 10.0);
 const LIST: (f32, f32) = (100.0, 100.0);
+/// The top left of what an ⓘ stands in, 6 px left of its icon.
+const INFO: (f32, f32) = (100.0, 400.0);
 const THUMB: (f32, f32) = (195.0, 30.0);
 const BESIDE: (f32, f32) = (100.0, 300.0);
 const IN_PANE: (f32, f32) = (220.0, 10.0);
@@ -101,6 +104,28 @@ fn next_frame(cx: &mut VisualTestContext) {
 
 fn at((x, y): (f32, f32)) -> gpui::Point<gpui::Pixels> {
     point(px(x), px(y))
+}
+
+/// An ⓘ is 12 px large, and explains itself to a pointer up to 6 px beside it.
+#[gpui::test]
+fn an_info_mark_need_not_be_hit_exactly(cx: &mut TestAppContext) {
+    let (root, _, _, cx) = setup(cx);
+    let (left, top) = INFO;
+    for (x, y) in [(left + 2.0, top + 6.0), (left + 22.0, top + 6.0), (left + 12.0, top + 16.0)] {
+        cx.simulate_mouse_move(at((x, y)), None, Modifiers::none());
+        cx.run_until_parked();
+        let delay = Duration::from_millis(TooltipClock::DELAY_MS + 20);
+        std::thread::sleep(delay);
+        cx.executor().advance_clock(delay);
+        cx.run_until_parked();
+        next_frame(cx);
+        let said =
+            cx.update(|_, cx| root.read(cx).overlay.read(cx).tip_text().map(|t| t.to_string()));
+        assert_eq!(said.as_deref(), Some("Why"), "at {x}, {y}");
+        cx.simulate_mouse_move(at(BESIDE), None, Modifiers::none());
+        cx.run_until_parked();
+        next_frame(cx);
+    }
 }
 
 #[gpui::test]

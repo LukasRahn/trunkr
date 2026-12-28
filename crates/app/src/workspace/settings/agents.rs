@@ -28,9 +28,9 @@ use trunkr_pulse::codex;
 use trunkr_pulse::failover::Mark;
 use trunkr_pulse::plugins_copy::CopyResult;
 use trunkr_ui::{
-    Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuItem, OptionLine, Pressed,
-    Problem, Select, SelectEvent, Size, Tip, agree, chrome, confirm, cut_text, flash,
-    flash_refused, hsla, open_dialog, pressable,
+    Button, Choice, ChoiceKind, DialogOptions, MenuItem, OptionLine, Pressed, Problem, Select,
+    SelectEvent, Size, Tip, agree, chrome, confirm, cut_text, flash, flash_refused, hsla,
+    open_dialog, pressable,
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
@@ -861,7 +861,6 @@ impl AgentsPage {
         let looks = looked_at.is_none_or(|at| at < self.asked_at);
         let again = Button::new("set-agents-look", row_of("set-agents-look").label)
             .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
             .busy(looks)
             .disabled(looks)
             .on_press(cx.listener(|page, _: &Pressed, _, cx| {
@@ -874,7 +873,7 @@ impl AgentsPage {
             .items_end()
             .justify_between()
             .child(heading("Other agents", false, t))
-            .child(div().pb(px(tokens::SPACE_XS)).child(spot("set-agents-look", again)));
+            .child(div().pb(px(tokens::SPACE_SM)).child(spot("set-agents-look", again)));
         div().child(title).child(card(rows, t))
     }
 }

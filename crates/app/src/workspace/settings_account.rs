@@ -76,6 +76,8 @@ impl AccountPage {
         if self.email.is_none() {
             return cx.notify();
         }
+        // "Loading…" again, not what the last try said.
+        self.error = None;
         let seq = self.load_seq;
         let methods = account::run(cx, |m| m.account_methods());
         let devices = account::run(cx, |m| m.devices());
@@ -104,6 +106,14 @@ impl AccountPage {
         .detach();
     }
 
+    /// A list was folded or, with `open`, unfolded: one that could not be read is asked for again.
+    fn turned(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open && self.error.is_some() {
+            self.load(cx);
+        }
+        cx.notify();
+    }
+
     /// Runs one of `account_dialogs`' flows; the lists come back fresh once it is over.
     fn change(
         &mut self,
@@ -129,16 +139,15 @@ impl AccountPage {
 
     fn method_row(&self, i: usize, row: MethodRow, cx: &mut Context<Self>) -> AnyElement {
         let t = *chrome(cx);
-        let (label, variant) = match row.action {
-            MethodAction::SetPassword => ("Set\u{2026}", ButtonVariant::Standard),
-            MethodAction::ChangePassword => ("Change\u{2026}", ButtonVariant::Ghost),
-            MethodAction::Add => ("Add\u{2026}", ButtonVariant::Ghost),
-            MethodAction::Remove => ("Remove\u{2026}", ButtonVariant::Ghost),
+        let label = match row.action {
+            MethodAction::SetPassword => "Set\u{2026}",
+            MethodAction::ChangePassword => "Change\u{2026}",
+            MethodAction::Add => "Add\u{2026}",
+            MethodAction::Remove => "Remove\u{2026}",
         };
         let (action, provider) = (row.action, row.provider);
         let button = Button::new(("set-method", i), label)
             .size(Size::Compact)
-            .variant(variant)
             .disabled(self.busy || row.blocked.is_some())
             .on_press(cx.listener(move |page, _, window, cx| {
                 page.change(window, cx, move |done, window, cx| match (action, provider) {
@@ -179,7 +188,6 @@ impl AccountPage {
         let button = (!row.current).then(|| {
             Button::new(("set-device-out", id as usize), "Sign out")
                 .size(Size::Compact)
-                .variant(ButtonVariant::Ghost)
                 .disabled(self.busy)
                 .on_press(cx.listener(move |page, _, window, cx| {
                     page.change(window, cx, move |done, window, cx| {
@@ -202,7 +210,7 @@ impl AccountPage {
         let press = move |_: &mut Window, cx: &mut App| {
             let _ = page.update(cx, |page, cx| {
                 page.methods_open = !page.methods_open;
-                cx.notify();
+                page.turned(page.methods_open, cx);
             });
         };
         let mut rows =
@@ -229,7 +237,7 @@ impl AccountPage {
         let press = move |_: &mut Window, cx: &mut App| {
             let _ = page.update(cx, |page, cx| {
                 page.devices_open = !page.devices_open;
-                cx.notify();
+                page.turned(page.devices_open, cx);
             });
         };
         let mut rows =
@@ -245,15 +253,12 @@ impl AccountPage {
         if self.devices.iter().any(|d| !d.current) {
             let everywhere = Button::new("set-devices-others", "Sign out everywhere else")
                 .size(Size::Compact)
-                .variant(ButtonVariant::Ghost)
                 .disabled(self.busy)
                 .on_press(cx.listener(|page, _, window, cx| {
                     page.change(window, cx, |done, window, cx| {
                         crate::account_dialogs::sign_out_other_devices(window, cx, done)
                     })
                 }));
-            // Its words stand under the rows' above: its padding hangs out.
-            let everywhere = div().ml(px(-tokens::SPACE_MD)).child(everywhere);
             rows.push(row_box().child(everywhere).into_any_element());
         }
         rows
@@ -293,9 +298,8 @@ fn trunkr_account(
         return div().child(title).child(card(vec![irow("set-account-signedout", sign_in, t)], t));
     }
     let email = state.email.clone().unwrap_or_else(|| "\u{2026}".into());
-    let logout = Button::new("set-account-logout", "Log out\u{2026}")
+    let logout = Button::new("set-account-logout", "Sign out\u{2026}")
         .size(Size::Compact)
-        .variant(ButtonVariant::Ghost)
         .on_press(|_, window, cx| crate::account::ask_logout(window, cx));
     let delete = Button::new("set-account-delete", "Delete\u{2026}")
         .size(Size::Compact)
@@ -307,7 +311,6 @@ fn trunkr_account(
     let change =
         Button::new("set-account-username-change", row_of("set-account-username-change").label)
             .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
             .disabled(!known)
             .on_press(move |_, window, cx| {
                 crate::account_dialogs::username(true, &initial, window, cx)
@@ -374,7 +377,6 @@ fn trunkr_account(
             d.child(
                 Button::new("set-totp-disable", "Turn off\u{2026}")
                     .size(Size::Compact)
-                    .variant(ButtonVariant::Ghost)
                     .on_press(|_, window, cx| crate::account_dialogs::disable_totp(window, cx)),
             )
         });
@@ -394,7 +396,6 @@ fn trunkr_account(
     let unconfirmed = address_unconfirmed(&state).then(|| {
         let again = Button::new("set-account-confirm", "Send again")
             .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
             .on_press(|_, window, cx| crate::account_dialogs::resend_confirmation(window, cx));
         card(vec![irow("set-account-confirm", again, t)], t).mb(px(tokens::SPACE_SM))
     });
@@ -409,7 +410,6 @@ fn premium_part(p: &Premium, t: &ChromeTheme) -> AnyElement {
     let redeem = (!p.active).then(|| {
         let redeem = Button::new("set-premium-redeem", "Redeem code\u{2026}")
             .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
             .on_press(|_, window, cx| crate::account_dialogs::redeem_code(window, cx));
         div().debug_selector(|| "set-premium-redeem".into()).child(redeem)
     });
@@ -481,6 +481,35 @@ mod tests {
         assert!(fake.calls().iter().any(|c| c.path == "/v1/sessions/2/revoke"));
         assert_eq!(lists(), 2);
         assert!(cx.update(|_, cx| !page.read(cx).busy));
+    }
+
+    /// Lists that could not be read are asked for again when one is unfolded, not when it is folded.
+    #[gpui::test]
+    fn unfolding_a_list_that_failed_reads_it_again(cx: &mut TestAppContext) {
+        let down = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let gone = down.clone();
+        let (_, _dir, cx) = setup(cx, move |path, _| match path {
+            "/v1/login" => session_with(json!({ "username": "ann" })),
+            _ if gone.load(std::sync::atomic::Ordering::Relaxed) => resp(502, json!({})),
+            "/v1/account/methods" => resp(200, methods()),
+            "/v1/sessions" => resp(200, json!({ "sessions": [] })),
+            "/v1/oauth/providers" => resp(200, json!({ "providers": [] })),
+            _ => resp(200, json!({ "ok": true })),
+        });
+        cx.update(|_, cx| account::run(cx, |m| m.login("ann@b.de", "a-long-password", false)))
+            .detach();
+        settle(cx, |cx| account::state(cx).status == AuthStatus::LoggedIn);
+        let page = cx.update(|_, cx| cx.new(AccountPage::new));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| page.read(cx).error.is_some()));
+        down.store(false, std::sync::atomic::Ordering::Relaxed);
+        page.update(cx, |p, cx| p.turned(false, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| page.read(cx).methods.is_none()), "folding it asked");
+        page.update(cx, |p, cx| p.turned(true, cx));
+        assert_eq!(cx.update(|_, cx| page.read(cx).waiting()), "Loading\u{2026}");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| page.read(cx).methods.is_some()));
     }
 
     /// #708: each way in shows the sign-in card's logo (the password a lock) before its name,

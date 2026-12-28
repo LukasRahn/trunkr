@@ -233,7 +233,7 @@ impl AdminPage {
         let meta = admin_user_meta(u, now(), crate::account::date_label);
         let mut buttons = div().flex().flex_none().gap(px(8.0));
         if !own {
-            // The admin's own row has no actions: Log out covers it, and the server refuses both.
+            // The admin's own row has no actions: Sign out covers it, and the server refuses both.
             let (target, disabled) = (u.clone(), u.disabled);
             buttons = buttons.child(
                 Button::new(
@@ -241,7 +241,6 @@ impl AdminPage {
                     if disabled { "Enable" } else { "Disable" },
                 )
                 .size(Size::Compact)
-                .variant(ButtonVariant::Ghost)
                 .on_press(cx.listener(move |p, _, window, cx| {
                     p.set_disabled(&target, !disabled, window, cx)
                 })),
@@ -253,7 +252,6 @@ impl AdminPage {
                     "Sign out every device of this account",
                     Button::new(("admin-revoke", u.id as usize), "Sign out")
                         .size(Size::Compact)
-                        .variant(ButtonVariant::Ghost)
                         .on_press(
                             cx.listener(move |p, _, window, cx| p.revoke(&target, window, cx)),
                         ),

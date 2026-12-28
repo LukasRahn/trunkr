@@ -39,7 +39,7 @@ pub enum ButtonVariant {
     Danger,
     /// No fill, dim text; filled under the mouse.
     Ghost,
-    /// A row's text button: no border, faint 12 px text, filled under the mouse. Its size is its
+    /// A row's text button: no border, dim 12 px text, filled under the mouse. Its size is its
     /// own.
     Text,
     /// A text link (`ChromeTheme::link`): 13 px, underlined. Its size is its own.
@@ -191,7 +191,7 @@ fn look(variant: ButtonVariant, t: &ChromeTheme) -> Look {
             Look { fg: t.text_dim, ..filled(none, t.hover_step(), t.text, regular) }
         }
         ButtonVariant::Text => {
-            Look { fg: t.text_faint, ..filled(none, t.hover_step(), t.text, regular) }
+            Look { fg: t.text_dim, ..filled(none, t.hover_step(), t.text, regular) }
         }
         ButtonVariant::Link => {
             let (text, line) = t.link();
@@ -212,9 +212,9 @@ fn look(variant: ButtonVariant, t: &ChromeTheme) -> Look {
 fn metrics(variant: ButtonVariant, size: Size) -> (f32, f32, f32, f32) {
     let line = |font: f32| (font * tokens::LINE_HEIGHT).round();
     match (variant, size) {
-        // 2 px above and below, 12 px text.
+        // 4 px above and below, 12 px text.
         (ButtonVariant::Text, _) => {
-            (line(tokens::UI_FONT_XS) + 4.0, 8.0, tokens::RADIUS_XS, tokens::UI_FONT_XS)
+            (line(tokens::UI_FONT_XS) + 8.0, 8.0, tokens::RADIUS_XS, tokens::UI_FONT_XS)
         }
         // No padding, 13 px text; the radius only rounds the focus ring.
         (ButtonVariant::Link, _) => (line(tokens::UI_FONT_SM), 0.0, 4.0, tokens::UI_FONT_SM),
@@ -520,8 +520,10 @@ impl RenderOnce for IconButton {
         let ringed = self.force == ForcedState::Focus || focus_visible(&focus, window);
         let fg = hsla(between(rest, t.text, a));
         let icon = crate::icons::icon(self.icon, tokens::ICON).text_color(fg);
+        let name = self.id.clone();
         div()
             .id(self.id)
+            .debug_selector(move || format!("button:{name}"))
             .key_context(CONTEXT)
             .track_focus(&focus)
             .flex()
@@ -563,6 +565,16 @@ mod tests {
             let (main, delete) = (look(ButtonVariant::Primary, t), look(ButtonVariant::Danger, t));
             assert_eq!((main.bg, delete.bg.a), (t.accent, 0.0), "{}", id.id());
             assert_eq!((delete.fg, main.fg), (t.danger, t.accent_contrast), "{}", id.id());
+        }
+    }
+
+    /// A text button is no fine print: 24 px to hit, and no fainter than a line's other words.
+    #[test]
+    fn a_text_button_can_be_seen_and_hit() {
+        assert_eq!(metrics(ButtonVariant::Text, Size::Compact).0, 24.0);
+        for id in ThemeId::ALL {
+            let t = id.chrome();
+            assert_eq!(look(ButtonVariant::Text, t).fg, t.text_dim, "{}", id.id());
         }
     }
 

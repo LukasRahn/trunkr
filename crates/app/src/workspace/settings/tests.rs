@@ -37,6 +37,19 @@ fn a_tool_row_is_a_plain_name_and_what_it_does() {
     }
 }
 
+/// A button without a fill looks like the state beside it, and nobody finds it: in Settings there
+/// is none.
+#[test]
+fn every_button_of_settings_has_a_fill() {
+    let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/workspace");
+    let own = ["settings_account.rs", "settings_admin.rs", "settings_sync.rs"];
+    let files = std::fs::read_dir(at.join("settings")).unwrap().map(|file| file.unwrap().path());
+    let bare = concat!("ButtonVariant::", "Ghost");
+    for file in files.chain(own.map(|name| at.join(name))) {
+        assert!(!std::fs::read_to_string(&file).unwrap().contains(bare), "{}", file.display());
+    }
+}
+
 /// The window drawn again, and what that started settled.
 pub(super) fn draw_now(cx: &mut gpui::VisualTestContext) {
     cx.update(|window, cx| {

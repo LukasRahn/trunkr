@@ -33,7 +33,7 @@ use trunkr_secrets::{SafeStorage, encrypt_secret};
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton,
     IconKind, MenuItem, Pressed, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip,
-    Validate, agree, chrome, cut_text, flash_refused, hsla, info_tip, open_dialog,
+    Validate, chrome, confirm, cut_text, flash_refused, hsla, info_tip, open_dialog,
     open_dialog_handle, pressable,
 };
 
@@ -121,12 +121,11 @@ impl SettingsPanel {
         let open = {
             let target = serde_json::json!({"kind": "profile", "id": id});
             let to = OpenSsh { target, name: name.clone() };
-            Button::new(("set-ssh-open", hash(&id)), "Open terminal")
-                .size(Size::Compact)
-                .variant(ButtonVariant::Ghost)
-                .on_press(cx.listener(move |panel, _: &Pressed, _, cx| {
+            Button::new(("set-ssh-open", hash(&id)), "Open terminal").size(Size::Compact).on_press(
+                cx.listener(move |panel, _: &Pressed, _, cx| {
                     panel.leave(SettingsEvent::Server(to.clone()), cx);
-                }))
+                }),
+            )
         };
         let more = more(("set-ssh-more", hash(&id)), move |_| {
             let of = id.clone();
@@ -150,7 +149,7 @@ impl SettingsPanel {
                 let on_it = projects_on(&crate::config::list(cx, "workspaces"), &of);
                 let (title, body) = remove_profile_text(&name, in_groups, &on_it);
                 let of = of.clone();
-                agree(window, cx, title, body, "Remove server", "Cancel", move |ok, _, cx| {
+                confirm(window, cx, title, body, "Remove server", "Cancel", move |ok, _, cx| {
                     if ok {
                         crate::config::update(cx, |c| remove_profile(c, &of));
                     }
@@ -181,7 +180,6 @@ impl SettingsPanel {
             let name = name.clone();
             Button::new(("set-sshgrp-open", hash(&id)), "Open terminals")
                 .size(Size::Compact)
-                .variant(ButtonVariant::Ghost)
                 .disabled(targets.is_empty())
                 .on_press(cx.listener(move |panel, _: &Pressed, _, cx| {
                     panel.leave(SettingsEvent::Servers(name.clone(), targets.clone()), cx);
@@ -207,7 +205,7 @@ impl SettingsPanel {
                 let title = format!("Remove group \u{201c}{name}\u{201d}?");
                 let body = "Its servers stay. Only the group goes away.";
                 let of = of.clone();
-                agree(window, cx, title, body, "Remove group", "Cancel", move |ok, _, cx| {
+                confirm(window, cx, title, body, "Remove group", "Cancel", move |ok, _, cx| {
                     if ok {
                         let groups = list(cx, "sshGroups");
                         let kept = groups.into_iter().filter(|g| text(g, "id") != of).collect();
@@ -226,10 +224,7 @@ fn edit_button(
     id: (&'static str, usize),
     press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Button {
-    Button::new(id, "Edit")
-        .size(Size::Compact)
-        .variant(ButtonVariant::Ghost)
-        .on_press(move |_, window, cx| press(window, cx))
+    Button::new(id, "Edit").size(Size::Compact).on_press(move |_, window, cx| press(window, cx))
 }
 
 /// A list entry: its name over what it is, its buttons, and the rest in its ⋯.
@@ -258,7 +253,7 @@ fn entry_row(
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_dim)),
         );
-    let buttons = div().flex_none().flex().gap(px(tokens::SPACE_XS)).children(buttons);
+    let buttons = div().flex_none().flex().gap(px(tokens::SPACE_SM)).children(buttons);
     row_box().child(words).child(buttons).child(more).into_any_element()
 }
 
@@ -988,7 +983,6 @@ impl Render for TestRow {
         let form = self.0.clone();
         let open = Button::new("ssh-test-open", "Open in pane")
             .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
             .on_press(move |_, window, cx| form.update(cx, |f, cx| f.open_in_pane(window, cx)));
         row.child(open)
     }
@@ -1426,6 +1420,41 @@ mod tests {
             servers.sort();
             assert_eq!(servers, ["db", "web"]);
         });
+    }
+
+    /// A server goes only on a press of Remove, as a group does: Enter is the way out of the question.
+    #[gpui::test]
+    fn enter_removes_no_server_and_no_group(cx: &mut TestAppContext) {
+        use crate::workspace::settings::tests::draw_now;
+        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+        cx.update(|window, cx| {
+            let config = &mut cx.global_mut::<AppConfig>().0.config;
+            let server = json!({"id": "web", "name": "web", "host": "h"});
+            config.insert("sshProfiles".into(), json!([server]));
+            let group = json!({"id": "g1", "name": "Farm", "memberIds": ["web"]});
+            config.insert("sshGroups".into(), json!([group]));
+            view.update(cx, |ws, cx| {
+                ws.open_settings_at(super::super::Cat::Servers, None, window, cx)
+            });
+        });
+        let press = |at: String, cx: &mut VisualTestContext| {
+            draw_now(cx);
+            draw_now(cx);
+            let at = at.leak();
+            let bounds = cx.debug_bounds(at).unwrap_or_else(|| panic!("{at} is not drawn"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            draw_now(cx);
+        };
+        for (key, row, more) in [("sshGroups", 2, ("grp", "g1")), ("sshProfiles", 4, ("", "web"))] {
+            let more = format!("button:set-ssh{}-more-{}-button", more.0, hash(more.1));
+            for (answer, left) in [("enter", 1), ("tab enter", 0)] {
+                press(more.clone(), cx);
+                press(format!("menu-row-{row}"), cx);
+                cx.simulate_keystrokes(answer);
+                draw_now(cx);
+                assert_eq!(cx.update(|_, cx| list(cx, key).len()), left, "{key}: {answer}");
+            }
+        }
     }
 
     /// #550: the form says when a synced profile's key file is not on this device, and only where

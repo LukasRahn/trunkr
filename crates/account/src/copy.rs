@@ -578,7 +578,7 @@ pub struct DeviceRow {
     pub id: i64,
     pub name: String,
     pub detail: String,
-    /// This device: no Sign out (that is Log out).
+    /// This device: no Sign out here (it has a row of its own).
     pub current: bool,
 }
 

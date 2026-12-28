@@ -21,8 +21,8 @@ use trunkr_core::window_layout::Block;
 use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{
     Button, ButtonVariant, MenuFamily, MenuItem, Pressed, ScrollArea, Select, SelectEvent, Size,
-    Switch, TextField, TextFieldEvent, TextFieldOptions, Tip, agree, chrome, confirm, cut_text,
-    hsla, open_dropdown, pressable,
+    Switch, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, confirm, cut_text, hsla,
+    open_dropdown, pressable,
 };
 
 use super::{Cat, card, icheck, more, page_failed, section};
@@ -195,7 +195,7 @@ pub(super) fn ask_discard(
     then: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) {
     let body = "The open forward's changes are not saved.";
-    confirm(window, cx, "Unsaved changes", body, "Discard", "Cancel", then);
+    confirm(window, cx, "Discard unsaved changes?", body, "Discard", "Keep editing", then);
 }
 
 impl ForwardsEditor {
@@ -492,7 +492,7 @@ impl ForwardsEditor {
         };
         let me = cx.weak_entity();
         let body = "It stops if it is on, and goes from your other devices with the next sync.";
-        agree(window, cx, "Delete this forward?", body, "Delete", "Cancel", move |yes, _, cx| {
+        confirm(window, cx, "Delete this forward?", body, "Delete", "Cancel", move |yes, _, cx| {
             if !yes {
                 return;
             }
@@ -737,7 +737,6 @@ impl ForwardsEditor {
         let new = d.id.is_none();
         let delete = Button::new("pf-delete", if new { "Discard" } else { "Delete" })
             .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.delete(window, cx)));
         let save = Button::new("pf-save", if new { "Add" } else { "Save" })
             .size(Size::Compact)
@@ -835,7 +834,6 @@ fn open_button(d: &Draft, cx: &App) -> Option<Div> {
     let url = format!("http://localhost:{}", f.port);
     let button = Button::new("pf-open", format!("Open localhost:{}", f.port))
         .size(Size::Compact)
-        .variant(ButtonVariant::Ghost)
         .on_press(move |_, _, cx| cx.open_url(&url));
     Some(div().debug_selector(|| "pf-open".into()).child(button))
 }
@@ -1786,8 +1784,25 @@ mod tests {
         draw(cx);
     }
 
+    /// A forward goes only on a press of Delete: Enter is the way out of the question.
+    #[gpui::test]
+    fn enter_deletes_no_forward(cx: &mut TestAppContext) {
+        let (view, cx) = main_on(two(), cx);
+        let win = editor(&view, cx);
+        let ask = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| win.update(cx, |w, cx| w.delete(window, cx)));
+            draw(cx);
+        };
+        ask(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.update(|_, cx| forwards(cx).len()), 2, "Enter deleted it");
+        ask(cx);
+        click("button:dialog-choice-1", cx);
+        assert_eq!(cx.update(|_, cx| forwards(cx).len()), 1);
+    }
+
     /// #894: switching to another forward asks first while the open one has unsaved edits:
-    /// Cancel keeps them, Discard drops them and opens the other.
+    /// Keep editing keeps them, Discard drops them and opens the other.
     #[gpui::test]
     fn switching_away_from_unsaved_edits_asks_first(cx: &mut TestAppContext) {
         let (view, cx) = main_on(two(), cx);
@@ -1797,7 +1812,7 @@ mod tests {
         cx.update(|window, cx| win.update(cx, |w, cx| w.pick("b2".into(), window, cx)));
         assert_eq!(open_and_asked(&win, cx), (Some("a1".into()), true), "asked first");
         click("button:dialog-choice-0", cx);
-        assert_eq!(open_and_asked(&win, cx), (Some("a1".into()), false), "Cancel keeps it");
+        assert_eq!(open_and_asked(&win, cx), (Some("a1".into()), false), "Keep editing keeps it");
         let name = cx.update(|_, cx| text_of(&win.read(cx).draft.as_ref().unwrap().name, cx));
         assert_eq!(name, "Renamed", "with what was typed");
         cx.update(|window, cx| win.update(cx, |w, cx| w.pick("b2".into(), window, cx)));
@@ -1825,7 +1840,7 @@ mod tests {
     }
 
     /// Every way off the page asks first while the open forward has changes, once however often it
-    /// is tried: Cancel stays with them, Discard drops them and goes.
+    /// is tried: Keep editing stays with them, Discard drops them and goes.
     #[gpui::test]
     fn leaving_the_page_with_unsaved_edits_asks_once(cx: &mut TestAppContext) {
         let (view, cx) = main_on(two(), cx);
@@ -1849,7 +1864,7 @@ mod tests {
         assert_eq!(dialogs(cx), 1, "a second question over the first");
         click("button:dialog-choice-0", cx);
         assert_eq!((settings_page(&view, cx), dialogs(cx)), (Some(Cat::Servers), 0));
-        assert_eq!(name(cx), "Renamed", "Cancel dropped it");
+        assert_eq!(name(cx), "Renamed", "Keep editing dropped it");
         settings(&view, cx, |p, cx| p.show_cat(Cat::Terminal, cx));
         click("button:dialog-choice-1", cx);
         assert_eq!(settings_page(&view, cx), Some(Cat::Terminal), "Discard did not go on");

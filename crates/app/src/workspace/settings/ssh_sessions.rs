@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::ssh::identity_file_on_disk;
 use trunkr_core::ssh_tmux::{self, RemoteSession};
-use trunkr_ui::{Button, ButtonVariant, Pressed, Size, Tip, confirm, hsla};
+use trunkr_ui::{Button, Pressed, Size, Tip, confirm, hsla};
 
 use super::rows::{hash, note_row, row_box};
 use super::{SettingsPanel, config_of};
@@ -171,13 +171,12 @@ fn session_row(
     let meta = format!("{} \u{b7} {state}", created_text(s.created));
     let end = (!live).then(|| {
         let (profile, session) = (profile.to_owned(), s.clone());
-        let end = Button::new(("set-ssh-sess-end", key), "End")
-            .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
-            .on_press(cx.listener(move |_, _: &Pressed, window, cx| {
+        let end = Button::new(("set-ssh-sess-end", key), "End").size(Size::Compact).on_press(
+            cx.listener(move |_, _: &Pressed, window, cx| {
                 let panel = cx.entity().downgrade();
                 ask_end(panel, &profile, &session, window, cx);
-            }));
+            }),
+        );
         Tip::new(("set-ssh-sess-end-tip", key), "End this terminal on the server", end)
     });
     row_box()

@@ -12,10 +12,10 @@ gone "Create account" 20s
 picture signed-up
 
 action settings::OpenAccountSettings
-wait "Log out…"
-click "Log out…"
+wait "Sign out…"
+click "Sign out…"
 wait "Sync pauses on this device."
-click "Log out"
+click "Sign out"
 wait "Optional" 20s
 picture signed-out
 
@@ -25,7 +25,7 @@ type "flow@example.test"
 keys tab
 type "first-pass-1234"
 keys enter
-wait "Log out…" 20s
+wait "Sign out…" 20s
 see "flowrunner"
 picture signed-in
 
@@ -35,13 +35,13 @@ wait "Password" 20s
 click "Devices"
 wait "This device" 20s
 picture devices
-# Folded again, or Log out lies below the window.
+# Folded again, or Sign out lies below the window.
 click "Devices"
 click "Sign-in methods"
 
-click "Log out…"
+click "Sign out…"
 wait "Sync pauses on this device."
-click "Log out"
+click "Sign out"
 wait "Optional" 20s
 
 click "Sign in"
@@ -55,7 +55,7 @@ type "{reset-code}"
 keys tab
 type "second-pass-5678"
 keys enter
-wait "Log out…" 20s
+wait "Sign out…" 20s
 picture password-reset
 
 click "Delete…"

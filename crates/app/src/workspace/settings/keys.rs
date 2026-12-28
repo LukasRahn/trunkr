@@ -11,8 +11,7 @@ use trunkr_core::keybindings::{
 };
 use trunkr_core::settings_index::row_of;
 use trunkr_ui::{
-    Button, ButtonVariant, IconButton, IconKind, Pressed, Size, Tip, agree, hsla, info_tip,
-    pressable,
+    Button, IconButton, IconKind, Pressed, Size, Tip, agree, hsla, info_tip, pressable,
 };
 
 use super::rows::{card, heading, icheck, irow, note_row, seg, spot};
@@ -75,9 +74,8 @@ impl SettingsPanel {
         let rows = fixed.filter_map(|(chord, does)| Some(fixed_row(does.name()?, chord, t)));
         page = page.child(heading("Fixed", false, t)).child(card(rows.collect(), t));
         let foot = div().flex().items_center().gap(px(tokens::SPACE_SM)).mt(px(tokens::SPACE_LG));
-        let button = |id: &'static str, label: &'static str| {
-            Button::new(id, label).size(Size::Compact).variant(ButtonVariant::Ghost)
-        };
+        let button =
+            |id: &'static str, label: &'static str| Button::new(id, label).size(Size::Compact);
         if has_own_chords(cx) {
             let reset = row_of("set-keys-reset");
             let press = cx.listener(|this, _, _, cx| this.reset_chords(cx));

@@ -2242,7 +2242,7 @@ mod tests {
     }
 
     /// #394: a sign-out by the server comes on its own and stays until the user is signed in
-    /// again; a click opens the account's page. The user's own Log out needs no word.
+    /// again; a click opens the account's page. The user's own Sign out needs no word.
     #[gpui::test]
     fn a_sign_out_by_the_server_stays_and_ones_own_says_nothing(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 1);
@@ -2250,7 +2250,7 @@ mod tests {
         sign_in(cx);
         sign_out(cx);
         assert_eq!(lines(&view, cx), [said]);
-        // Log out clicked once the server had signed this device out: its mark goes with it.
+        // Sign out clicked once the server had signed this device out: its mark goes with it.
         cx.update(|_, cx| crate::account::mark_logout_by_hand(cx));
         sign_out(cx);
         sign_in(cx);
@@ -2258,10 +2258,10 @@ mod tests {
         sign_in(cx);
         cx.update(|_, cx| crate::account::mark_logout_by_hand(cx));
         sign_out(cx);
-        assert!(lines(&view, cx).is_empty(), "the user's own Log out is told");
+        assert!(lines(&view, cx).is_empty(), "the user's own Sign out is told");
         sign_in(cx);
         sign_out(cx);
-        assert_eq!(lines(&view, cx), [said], "the old Log out hid the server's");
+        assert_eq!(lines(&view, cx), [said], "the old Sign out hid the server's");
         click_on("message-0", cx);
         cx.update(|_, cx| assert!(view.read(cx).open.settings.is_some(), "it leads nowhere"));
     }

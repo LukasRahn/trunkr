@@ -59,7 +59,7 @@ pub(super) fn open(id: &str, at: &ServerPlace, window: &mut Window, cx: &mut Con
         width: WIDTH,
         form: true,
         can_dismiss: None,
-        close_button: false,
+        close_button: true,
     };
     let card = open_card(window, cx, opts, |_, _| {});
     view.update(cx, |view, _| view.card = card);
@@ -132,6 +132,13 @@ impl Render for ChangeServer {
             .gap(px(tokens::SPACE_SM))
             .child(self.there.clone())
             .child(self.problem.line(&t).mb(px(0.0)))
-            .child(div().flex().gap(px(10.0)).child(div().flex_1()).child(cancel).child(change))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(tokens::SPACE_SM))
+                    .child(div().flex_1())
+                    .child(cancel)
+                    .child(change),
+            )
     }
 }

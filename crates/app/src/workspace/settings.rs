@@ -182,7 +182,7 @@ impl Cat {
         match self {
             Cat::Terminal => "Shell, font, scrolling and the clipboard.",
             Cat::Appearance => "Theme, pane headers and motion.",
-            Cat::Keys => "Shortcuts for panes and the app.",
+            Cat::Keys => "Click a shortcut to change it.",
             Cat::Agents => "Their accounts, what they may do, and how they reach you.",
             Cat::Tools => "What agents can ask Trunkr for.",
             Cat::Servers => "Computers you reach over SSH, groups of them, and port forwards.",

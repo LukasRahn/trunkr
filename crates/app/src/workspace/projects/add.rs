@@ -741,7 +741,7 @@ impl Workspace {
             width: WIDTH,
             form: true,
             can_dismiss: None,
-            close_button: false,
+            close_button: true,
         };
         let card = open_card(window, cx, opts, |_, _| {});
         if let Some(card) = &card {
@@ -1093,6 +1093,7 @@ mod tests {
             draw(cx);
         };
         open(cx);
+        assert!(cx.debug_bounds("button:dialog-close").is_some(), "no \u{d7}");
         cx.simulate_input("sho");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

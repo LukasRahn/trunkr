@@ -1536,6 +1536,8 @@ fn a_rows_cross_removes_and_the_inert_row_does_nothing(cx: &mut TestAppContext) 
     click(cx, row.origin + point(px(12.0), row.size.height / 2.0));
     assert_eq!(removed.get(), 0, "a click on the prompt removed it");
     let cross = bounds(cx, "menu-remove-0");
+    assert_eq!(cross.size, gpui::size(px(24.0), px(24.0)), "too small to hit");
+    assert!(cross.top() >= row.top() && cross.bottom() <= row.bottom(), "over the next row");
     click(cx, cross.center());
     assert_eq!(removed.get(), 1, "the \u{d7} did not remove it");
     assert!(cx.debug_bounds("menu-row-0").is_none(), "the menu stayed open");

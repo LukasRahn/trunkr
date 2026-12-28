@@ -1060,6 +1060,7 @@ mod tests {
         assert_eq!(title(&view, cx).as_deref(), Some("Change server"));
         let lines = shown(cx);
         assert!(has(&lines, API) && offers("button:server-folder-again", cx), "{lines:?}");
+        assert!(offers("button:dialog-close", cx), "no \u{d7}");
         cx.update(|_, cx| {
             let chosen: Vec<_> = view.read(cx).servers_in_use().collect();
             assert_eq!(chosen, ["p1"], "its server may go while the card is up");

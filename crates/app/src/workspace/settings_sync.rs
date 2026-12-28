@@ -40,7 +40,7 @@ fn edit_config(cx: &mut App, change: impl FnOnce(&Config) -> Config) {
 }
 
 fn link(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> Button {
-    Button::new(id, label).size(Size::Compact).variant(ButtonVariant::Ghost)
+    Button::new(id, label).size(Size::Compact)
 }
 
 /// A text link: the reset.

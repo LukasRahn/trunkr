@@ -697,7 +697,7 @@ impl Render for NewDialog {
                 div()
                     .flex()
                     .justify_end()
-                    .gap(px(10.0))
+                    .gap(px(tokens::SPACE_SM))
                     .mt(px(tokens::SPACE_MD))
                     .child(cancel)
                     .child(create),
@@ -785,7 +785,7 @@ impl Workspace {
             width: WIDTH,
             form: true,
             can_dismiss: None,
-            close_button: false,
+            close_button: true,
         };
         let card = open_card(window, cx, opts, |_, _| {});
         dialog.update(cx, |dialog, _| dialog.card = card);
@@ -1016,6 +1016,7 @@ mod tests {
         ask(&view, "fix/login", cx);
         assert!(has(&in_worktrees("fix-login"), cx), "{:?}", shown(cx));
         assert!(!has("Message", cx), "a terminal is told nothing");
+        assert!(cx.debug_bounds("button:dialog-close").is_some(), "no \u{d7}");
         enter(cx);
         assert_eq!(title(&view, cx), None, "the dialog stays while git works");
         assert_eq!(says(&view, cx), ["Creating\u{2026}"]);
