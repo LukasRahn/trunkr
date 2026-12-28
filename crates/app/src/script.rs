@@ -194,7 +194,7 @@ async fn step(
             let at = locate(target, handle, cx).await?;
             mouse_move(at, None, handle, cx)
         }
-        Step::Drag(from, to) => {
+        Step::Drag(from, to, held) => {
             let from = locate(from, handle, cx).await?;
             let to = locate(to, handle, cx).await?;
             mouse_move(from, None, handle, cx)?;
@@ -207,6 +207,10 @@ async fn step(
                 let at = point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
                 mouse_move(at, Some(MouseButton::Left), handle, cx)?;
                 cx.background_executor().timer(Duration::from_millis(30)).await;
+            }
+            if let Some(name) = held {
+                cx.background_executor().timer(SETTLE).await;
+                shot.take(&out.join(format!("{name}.png")))?;
             }
             mouse_button(to, MouseButton::Left, 1, false, handle, cx)
         }

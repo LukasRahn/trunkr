@@ -18,6 +18,7 @@
 //! double-click "notes.md"
 //! hover "a long workspace name"           # a cut name is found by its start
 //! drag "Tab 1" to "Tab 2"
+//! drag "Tab 1" to 300,200 picture held     # and a picture before it is let go
 //! wait "Done" 20s                         # until all of it shows (10 s when no time is given)
 //! see "Done"                              # it shows, within 1 s
 //! gone "Loading" 5s                       # until it no longer shows
@@ -74,7 +75,7 @@ pub enum Step {
     Type(String),
     Click(Click, Target),
     Hover(Target),
-    Drag(Target, Target),
+    Drag(Target, Target, Option<String>),
     Wait(String, Duration),
     See(String),
     Gone(String, Duration),
@@ -166,8 +167,11 @@ fn parse_step(source: &str) -> Result<Step, String> {
             let (from, left) = target(rest)?;
             let left = left.trim_start().strip_prefix("to").ok_or("drag needs `to`")?;
             let (to, left) = target(left)?;
-            nothing_left(left)?;
-            Step::Drag(from, to)
+            let held = match left.trim().strip_prefix("picture ") {
+                Some(name) => Some(picture_name(name)?),
+                None => nothing_left(left).map(|()| None)?,
+            };
+            Step::Drag(from, to, held)
         }
         "wait" | "gone" => {
             let (text, left) = quoted(rest)?;
@@ -183,16 +187,17 @@ fn parse_step(source: &str) -> Result<Step, String> {
             Step::See(text)
         }
         "pause" => Step::Pause(duration(rest)?),
-        "picture" => {
-            let ok = !rest.is_empty()
-                && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-            if !ok {
-                return Err("picture needs a name of letters, digits, - and _".into());
-            }
-            Step::Picture(rest.to_owned())
-        }
+        "picture" => Step::Picture(picture_name(rest)?),
         _ => return Err(format!("unknown step `{verb}`")),
     })
+}
+
+fn picture_name(name: &str) -> Result<String, String> {
+    let ok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if name.is_empty() || !name.chars().all(ok) {
+        return Err("picture needs a name of letters, digits, - and _".into());
+    }
+    Ok(name.to_owned())
 }
 
 fn nothing_left(left: &str) -> Result<(), String> {
@@ -484,7 +489,10 @@ pub fn run_limit(lines: &[Line]) -> Duration {
             VALUE_LIMIT + TYPE_PAUSE * chars as u32
         }
         Step::Click(_, target) | Step::Hover(target) => finds(&[target]),
-        Step::Drag(from, to) => finds(&[from, to]) + Duration::from_secs(1),
+        Step::Drag(from, to, held) => {
+            let picture = held.as_ref().map_or(Duration::ZERO, |_| PICTURE_LIMIT);
+            finds(&[from, to]) + Duration::from_secs(1) + picture
+        }
         Step::Picture(_) => PICTURE_LIMIT,
         Step::Action(_) => ACTION_LIMIT,
     };
@@ -519,7 +527,7 @@ mod tests {
             right-click 12,34.5
             double-click "a \"quoted\" name"
             hover "long name"
-            drag "Tab 1" to 300,10
+            drag "Tab 1" to 300,10 picture held
             wait "Done" 20s
             wait "Ready"
             see "Done"
@@ -540,7 +548,7 @@ mod tests {
                 Step::Click(Click::Right, Target::Point(12.0, 34.5)),
                 Step::Click(Click::Double, text(r#"a "quoted" name"#)),
                 Step::Hover(text("long name")),
-                Step::Drag(text("Tab 1"), Target::Point(300.0, 10.0)),
+                Step::Drag(text("Tab 1"), Target::Point(300.0, 10.0), Some("held".into())),
                 Step::Wait("Done".into(), Duration::from_secs(20)),
                 Step::Wait("Ready".into(), DEFAULT_LIMIT),
                 Step::See("Done".into()),
