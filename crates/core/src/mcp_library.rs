@@ -60,7 +60,8 @@ pub use crate::names::SEAL_LIBRARY_KEY as SEAL_TAG;
 /// from the website. Off: only the lists this build ships are offered, which come signed with
 /// the release; the website's are not signed (#630).
 /// shortcut: a new entry needs an app update; sign the lists with the release key and check
-/// them through `trunkr_update` before this goes back on.
+/// them through `trunkr_update` before this goes back on, and show our words and logo
+/// (`library_look`) only for an entry that is the bundled one.
 pub const FETCH_LISTS: bool = false;
 
 /// Where the catalog is fetched from (`public/mcp-catalog.json` in the site's repository).

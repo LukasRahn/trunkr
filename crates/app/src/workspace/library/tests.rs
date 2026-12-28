@@ -244,6 +244,9 @@ fn the_search_finds_in_every_part(cx: &mut gpui::TestAppContext) {
     search(&page, "git", cx);
     let at = first(cx).unwrap_or_default();
     assert!(at.starts_with("server-git"), "{at} before the ones called Git");
+    // By the words its card shows, which its list does not have.
+    search(&page, "clicks browser", cx);
+    assert!(drawn(cx, "lib-card-server-playwright"));
     search(&page, "pdf", cx);
     go(&page, Part::Skills, cx);
     assert!(drawn(cx, "lib-card-skill-anthropics-pdf"), "another part has the search no more");

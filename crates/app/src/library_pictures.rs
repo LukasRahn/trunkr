@@ -46,7 +46,9 @@ const GROUND: f32 = 0.17;
 
 /// The picture of an entry that shows as `look`, `side` wide.
 pub fn picture(look: &Look, side: f32, t: &ChromeTheme) -> Div {
-    let logo = look.logo.and_then(|name| PICTURES.logos.get(name));
+    // A colourful logo nobody would see here gives way to the symbol.
+    let shows = |c: Rgba| grey(c) || seen(c, c.mix(t.bg_elev, GROUND));
+    let logo = look.logo.and_then(|name| PICTURES.logos.get(name)).filter(|(c, _)| shows(*c));
     let (colour, shape) = match logo {
         Some((colour, shape)) => (*colour, *shape),
         None => {
@@ -55,7 +57,7 @@ pub fn picture(look: &Look, side: f32, t: &ChromeTheme) -> Div {
         }
     };
     let ground = colour.mix(t.bg_elev, GROUND);
-    // A symbol's colour moves until it can be seen. A logo's is never changed: one that cannot be
+    // A symbol's colour moves until it can be seen. A logo keeps its own; a black one that cannot be
     // seen is in the text's colour, on a ground of that.
     let (ground, colour) = match logo {
         None => (ground, colour.visible_on(ground)),
@@ -71,6 +73,11 @@ pub fn picture(look: &Look, side: f32, t: &ChromeTheme) -> Div {
         .rounded(trunkr_ui::rpx(side * 0.22))
         .bg(hsla(ground))
         .child(icon(shape, side * SHAPE).text_color(hsla(colour)))
+}
+
+/// Whether `c` is black, white or a grey, which a logo may be in on any ground.
+fn grey(c: Rgba) -> bool {
+    c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b) < 24
 }
 
 /// Whether a logo's own colour stands out from `ground`.

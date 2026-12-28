@@ -129,11 +129,16 @@ impl Listed<'_> {
         }
     }
 
+    /// Whether every word of `query` is in what its list or its card says of it.
     fn matches(&self, query: &str) -> bool {
-        match self {
-            Listed::Server(entry) => entry.matches(query),
-            Listed::Item(item) => item.matches(query),
-        }
+        let shown = self.look().words.unwrap_or_default().to_lowercase();
+        query.to_lowercase().split_whitespace().all(|word| {
+            shown.contains(word)
+                || match self {
+                    Listed::Server(entry) => entry.matches(word),
+                    Listed::Item(item) => item.matches(word),
+                }
+        })
     }
 
     fn offer(&self) -> Offer {

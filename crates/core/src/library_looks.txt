@@ -1,12 +1,12 @@
 server|filesystem|files|folder||Read and write one folder
-server|git|files|git-branch|git|Search and change a repository
+server|git|code|git-branch|git|Search and change a repository
 server|memory|files|brain||Remembers between sessions
 server|time|files|clock||Time and time zones
 server|desktop-commander|files|terminal||Commands and files on this computer
 server|markitdown|files|file-text||Office and PDF to Markdown
 server|sequential-thinking|code|list-ordered||Thinks step by step
 server|github|code|git-pull-request|github|Issues, pull requests, Actions
-server|github-docker|code|git-pull-request|github|The same, in Docker
+server|github-docker|code|git-pull-request|github|GitHub's server, in Docker
 server|gitlab|code|git-merge||Issues, merges, pipelines
 server|context7|code|book-open||Current docs for libraries
 server|deepwiki|code|book-open||Ask about any public repository
@@ -40,12 +40,12 @@ server|intercom|work|message-circle||Conversations with customers
 server|pagerduty|work|siren||Incidents and on-call
 server|zapier|work|zap||Actions in your other apps
 server|postgres|data|database||Ask a database
-server|sqlite|data|hard-drive||One database file
+server|sqlite|data|hard-drive||Query and change one database
 server|mongodb|data|leaf||Collections and clusters
 server|redis|data|layers||Keys, streams and search
 server|qdrant|data|share-2||Memories in a vector database
 server|supabase|data|zap||Tables, SQL and logs
-server|neon|data|database|neon|Postgres without a server
+server|neon|data|database|neon|Postgres in the cloud
 server|airtable|data|table||Records in your bases
 server|cloudflare|cloud|cloud||Workers, KV, R2 and D1
 server|cloudflare-docs|cloud|book-open||Cloudflare's docs
@@ -171,7 +171,7 @@ skill|microsoft-azure-mgmt-weightsandbiases-dotnet|ai|chart-line||Weights & Bias
 skill|microsoft-azure-resource-manager-cosmosdb-dotnet|data|database||Set up Cosmos DB, .NET
 skill|microsoft-azure-resource-manager-durabletask-dotnet|cloud|workflow||Long tasks, .NET
 skill|microsoft-azure-resource-manager-mysql-dotnet|data|database||Set up MySQL, .NET
-skill|microsoft-azure-resource-manager-playwright-dotnet|code|mouse-pointer-click||Browser tests, .NET
+skill|microsoft-azure-resource-manager-playwright-dotnet|code|mouse-pointer-click||Set up browser tests, .NET
 skill|microsoft-azure-resource-manager-postgresql-dotnet|data|database||Set up Postgres, .NET
 skill|microsoft-azure-resource-manager-redis-dotnet|data|database||Set up Redis, .NET
 skill|microsoft-azure-resource-manager-sql-dotnet|data|database||Set up SQL, .NET
@@ -343,10 +343,10 @@ skill|microsoft-podcast-generation|ai|mic||Text into a podcast
 skill|microsoft-skill-creator|ai|wand-sparkles||Make a skill for Azure
 skill|huggingface-hf-mcp|ai|sparkles|huggingface|Models, datasets, papers
 skill|huggingface-hf-cli|ai|terminal|huggingface|The Hub from the terminal
-skill|huggingface-hf-cloud-aws-context-discovery|ai|cloud|huggingface|Reads your AWS setup
-skill|huggingface-hf-cloud-python-env-setup|ai|terminal|huggingface|Python for SageMaker
+skill|huggingface-hf-cloud-aws-context-discovery|ai|cloud||Reads your AWS setup
+skill|huggingface-hf-cloud-python-env-setup|ai|terminal||Python for SageMaker
 skill|huggingface-hf-cloud-sagemaker-deployment-planner|ai|list-checks|huggingface|Plan a model on SageMaker
-skill|huggingface-hf-cloud-sagemaker-iam-preflight|ai|key-round|huggingface|Rights for SageMaker
+skill|huggingface-hf-cloud-sagemaker-iam-preflight|ai|key-round||Rights for SageMaker
 skill|huggingface-hf-cloud-sagemaker-production-defaults|ai|server|huggingface|A model that scales
 skill|huggingface-hf-cloud-serving-image-selection|ai|container|huggingface|The right container
 skill|huggingface-hf-mem|ai|memory-stick|huggingface|Memory a model needs
@@ -399,12 +399,12 @@ skill|stripe-stripe-implementation-planner|biz|credit-card||Plan your payments
 skill|stripe-stripe-pay|biz|credit-card||Pay another business
 skill|stripe-upgrade-stripe|biz|credit-card||Move to a newer version
 skill|vercel-labs-deploy-to-vercel|cloud|rocket|vercel|Put a site on Vercel
-skill|vercel-labs-react-best-practices|code|braces|vercel|Faster React apps
-skill|vercel-labs-react-view-transitions|design|wand-sparkles|vercel|Smooth page changes
+skill|vercel-labs-react-best-practices|code|braces||Faster React apps
+skill|vercel-labs-react-view-transitions|design|wand-sparkles||Smooth page changes
 skill|vercel-labs-vercel-cli-with-tokens|cloud|terminal|vercel|Vercel by token
 skill|vercel-labs-vercel-optimize|cloud|gauge|vercel|Faster and cheaper sites
-skill|vercel-labs-web-design-guidelines|design|palette|vercel|Checks your web page
-skill|vercel-labs-writing-guidelines|files|file-pen-line|vercel|Checks your writing
+skill|vercel-labs-web-design-guidelines|design|palette||Checks your web page
+skill|vercel-labs-writing-guidelines|files|file-pen-line||Checks your writing
 skill|supabase-supabase|data|zap||Everything in Supabase
 skill|supabase-supabase-postgres-best-practices|data|database||Postgres done right
 skill|expo-expo-skill-eval|code|flask-conical||Tests Expo's skills
@@ -477,7 +477,7 @@ plugin|aws-agents|ai|bot||Agents on AWS
 plugin|aws-agents-for-devsecops|sec|siren||Incidents and reviews on AWS
 plugin|aws-amplify|cloud|layers||Whole apps on AWS
 plugin|aws-data-analytics|data|chart-line||Data lakes on AWS
-plugin|aws-serverless|cloud|zap||Apps without a server
+plugin|aws-serverless|cloud|zap||Serverless apps on AWS
 plugin|aws-transform|cloud|arrow-right-left||Move old code to AWS
 plugin|azure-cosmos-db-assistant|data|database||Help with Cosmos DB
 plugin|azure-sql-developer|data|hard-drive||Azure SQL on your computer
@@ -519,12 +519,12 @@ plugin|commit-commands|code|git-commit-horizontal||Commit, push, pull request
 plugin|confidence|code|flask-conical||Feature flags and tests
 plugin|context7|code|book-open||Current docs for libraries
 plugin|convex|data|zap||A backend that is live
-plugin|crowdsec|sec|shield-alert||Blocks attackers
+plugin|crowdsec|sec|shield-alert||Set up and run CrowdSec
 plugin|crowdstrike-falcon-foundry|sec|shield-check||Apps for Falcon
 plugin|crowdstrike-falcon-fusion|sec|workflow||Falcon workflows
 plugin|csharp-lsp|code|braces||Understands C#
 plugin|cwc-makers|work|cpu||Set up a Cardputer
-plugin|dash0|mon|activity||Watch your sessions
+plugin|dash0|mon|activity||Sends session data to Dash0
 plugin|data|data|workflow||Data pipelines with Airflow
 plugin|data-agent-kit|data|workflow||For data engineers
 plugin|data-engineering|data|workflow||Explore a data warehouse
@@ -579,7 +579,7 @@ plugin|jdtls-lsp|code|braces||Understands Java
 plugin|jfrog|sec|package||Packages and their risks
 plugin|knowledge-catalog|data|book-open||Google's data catalog
 plugin|kotlin-lsp|code|braces||Understands Kotlin
-plugin|langfuse-observability|mon|activity||Follow what agents do
+plugin|langfuse-observability|mon|activity||Sends session data to Langfuse
 plugin|laravel-boost|code|braces||Laravel apps
 plugin|leadfeeder|biz|users||Who visits your site
 plugin|learning-output-style|work|graduation-cap||Lets you write parts yourself
@@ -592,7 +592,7 @@ plugin|logfire|mon|activity||Watch Python apps
 plugin|logrocket|mon|eye||Replays of user sessions
 plugin|looker|data|chart-pie||Ask Looker
 plugin|lovable|code|heart||Your Lovable apps
-plugin|lua-lsp|code|braces|lua|Understands Lua
+plugin|lua-lsp|code|braces||Understands Lua
 plugin|lusha|biz|users||Contacts for sales
 plugin|mapbox|code|map-pin||Maps for your app
 plugin|math-olympiad|work|sigma||Hard maths problems
@@ -611,7 +611,7 @@ plugin|mlflow|ai|activity||Test and follow agents
 plugin|monday-crm|biz|users||Sales in monday
 plugin|mongodb|data|leaf||Collections and clusters
 plugin|mongodb-atlas|data|leaf||Atlas clusters
-plugin|neon|data|database|neon|Postgres without a server
+plugin|neon|data|database|neon|Postgres in the cloud
 plugin|netsuite-ai-companion|biz|calculator||Help with NetSuite
 plugin|netsuite-finance-analyst|biz|chart-pie||Finance reports
 plugin|newrelic|mon|activity|newrelic|How your apps perform
@@ -696,8 +696,8 @@ plugin|unity|design|gamepad-2||Make games in Unity
 plugin|unreal-engine-skills-for-claude-code|design|gamepad-2||Drives the Unreal Editor
 plugin|valtown|cloud|rocket||Small programs online
 plugin|vanguard-advisor-tools|biz|chart-pie||Compare funds
-plugin|vanta|sec|badge-check||Security certificates
-plugin|vanta-mcp-plugin|sec|badge-check||Security certificates
+plugin|vanta|sec|badge-check||Compliance checks
+plugin|vanta-mcp-plugin|sec|badge-check||Compliance checks
 plugin|vsql-extension-builder|data|puzzle||Extend MySQL
 plugin|windsor-ai|biz|chart-line||Marketing and sales data
 plugin|workos|sec|key-round||Sign-in for companies
@@ -709,5 +709,5 @@ plugin|zoominfo|biz|users||Companies and contacts
 plugin|zyte-web-data|web|radar||Collects data from the web
 plugin|activecampaign|biz|mail||Email marketing
 plugin|hubspot-sales|biz|users||A sales day in HubSpot
-plugin|wingspan|biz|coins||Pay contractors
+plugin|wingspan|biz|coins||Contractors and what you owe
 plugin|amazon-selling-partner|biz|store||Your Amazon shop

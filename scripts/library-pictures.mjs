@@ -39,7 +39,8 @@ for (const name of [...wanted.symbol].sort()) {
   lines.push(`symbol|${name}||${svg}`);
 }
 for (const name of [...wanted.logo].sort()) {
-  const colour = colours.get(name);
+  // Figma's comes in its own colours or in black and white: white or black it is.
+  const colour = name === 'figma' ? '000000' : colours.get(name);
   if (!colour) throw new Error(`no colour for ${name}`);
   const svg = readFileSync(join(logos, 'icons', `${name}.svg`), 'utf8')
     .replace(/<title>.*?<\/title>/, '')
