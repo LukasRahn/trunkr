@@ -1451,7 +1451,8 @@ mod tests {
     fn a_pane_kept_can_be_closed_after_all(cx: &mut TestAppContext) {
         let (view, cx) = crate::workspace::pulse::tests::setup(cx, 2);
         draw(cx);
-        cx.simulate_mouse_move(bounds("pane-title", 2, cx).center(), None, NONE);
+        let name = bounds("pane-title", 2, cx).center();
+        cx.simulate_mouse_move(name, None, NONE);
         draw(cx);
         let close = button("close", 2, cx).expect("no close under the pointer").center();
         for (key, left) in [("escape", vec![1, 2]), ("enter", vec![1])] {
