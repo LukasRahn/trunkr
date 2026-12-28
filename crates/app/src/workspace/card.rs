@@ -975,11 +975,11 @@ impl Workspace {
         }
         // It stayed for a pane that is out in its own window: no longer what was saved, which would
         // else lose the panes that joined.
-        if let Some(left) = self.tabs.index_of_key(key) {
-            if self.tabs.tab(left).is_some_and(|tab| tab.workspace_id.is_some()) {
-                self.tabs.set_place(left, place);
-                self.tabs.set_workspace(left, None);
-            }
+        if let Some(left) = self.tabs.index_of_key(key)
+            && self.tabs.tab(left).is_some_and(|tab| tab.workspace_id.is_some())
+        {
+            self.tabs.set_place(left, place);
+            self.tabs.set_workspace(left, None);
         }
         for pane in &moved {
             self.maximized.remove(pane);
