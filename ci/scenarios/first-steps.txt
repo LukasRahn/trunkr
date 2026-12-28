@@ -1,0 +1,79 @@
+# The introduction from its first step to the last, and the tour of the window after it. A scripted
+# run is nobody's first start, so Ctrl+K opens it.
+
+wait "Projects" 30s
+keys ctrl-k
+type "First steps"
+pause 1s
+keys enter
+wait "Make it yours" 5s
+pause 1s
+picture look
+
+# A theme shows as soon as it is clicked, and Enter goes on.
+click "Solarized"
+pause 1s
+picture look-light
+click "Graphite Dark"
+pause 1s
+keys enter
+wait "How it fits together" 5s
+pause 1s
+picture basics
+click "A worktree is a second copy"
+pause 1s
+picture basics-worktree
+keys enter
+wait "Who works with you" 5s
+wait "Check again" 20s
+pause 1s
+picture agent
+click "Continue"
+wait "While you are away" 5s
+pause 1s
+picture away
+click "Continue"
+wait "Take it with you" 5s
+pause 1s
+picture account
+click "Not now"
+wait "Start with a project" 5s
+pause 1s
+picture project
+
+# Past the last step the tour shows what the window has.
+click "Later"
+wait "Your projects" 5s
+pause 1s
+picture tour-projects
+click "Next"
+wait "Terminals and agents" 5s
+pause 1s
+picture tour-tabs
+keys right
+wait "Files, Git and memory" 5s
+pause 1s
+picture tour-panel
+keys right
+wait "Find anything" 5s
+pause 1s
+picture tour-search
+keys right
+wait "Who needs you" 5s
+pause 1s
+picture tour-bell
+keys right
+wait "Account and settings" 5s
+pause 1s
+picture tour-account
+click "Done"
+gone "Account and settings" 5s
+
+# It starts again from Ctrl+K, and Esc ends it.
+keys ctrl-k
+type "Tour of the window"
+pause 1s
+keys enter
+wait "Your projects" 5s
+keys escape
+gone "Your projects" 5s

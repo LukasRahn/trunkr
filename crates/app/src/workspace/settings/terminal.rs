@@ -22,14 +22,9 @@ use crate::workspace::Workspace;
 const SCROLLBACK: [(&str, u64); 4] =
     [("1k", 1_000), ("5k", 5_000), ("10k", 10_000), ("25k", 25_000)];
 
-/// #765: "Keep terminals running" when Trunkr quits (the device-local `settings.keepTerminals`),
-/// and under it the button that ends them all, which asks first. Without the program that keeps
-/// them the row says so.
-fn keep_terminals_rows(
-    t: &ChromeTheme,
-    workspace: WeakEntity<Workspace>,
-    cx: &App,
-) -> Vec<AnyElement> {
+/// #765: "Keep terminals running" when Trunkr quits (the device-local `settings.keepTerminals`).
+/// Without the program that keeps them the row says so.
+pub(in crate::workspace) fn keep_row(t: &ChromeTheme, cx: &App) -> AnyElement {
     use trunkr_core::keep_terminals::{self, KeepTerminals};
     const CHOICES: [(&str, KeepTerminals); 3] = [
         ("Keep", KeepTerminals::Always),
@@ -46,7 +41,16 @@ fn keep_terminals_rows(
         Some(gone) => Line::wrong_whole(gone),
         None => row_of("set-keep-terminals").desc.expect("its line").into(),
     };
-    let mut rows = vec![irow_with("set-keep-terminals", Some(line), keep, t)];
+    irow_with("set-keep-terminals", Some(line), keep, t)
+}
+
+/// [`keep_row`], and under it the button that ends them all, which asks first.
+fn keep_terminals_rows(
+    t: &ChromeTheme,
+    workspace: WeakEntity<Workspace>,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let mut rows = vec![keep_row(t, cx)];
     if crate::holders::of(cx).is_some() {
         let end = Button::new("set-end-terminals-button", "End all\u{2026}")
             .size(Size::Compact)
@@ -57,8 +61,15 @@ fn keep_terminals_rows(
 }
 
 /// Whether the page has "Keep terminals running".
-pub(super) fn keeps_terminals(cx: &App) -> bool {
+pub(in crate::workspace) fn keeps_terminals(cx: &App) -> bool {
     crate::holders::of(cx).is_some() || Program::Terminals.is_gone(cx)
+}
+
+/// The font size, with its − and +.
+pub(in crate::workspace) fn font_row(t: &ChromeTheme, cx: &App) -> AnyElement {
+    let font = setting_value(cx, "fontSize").and_then(Value::as_f64);
+    let font = font.map_or(DEFAULT_FONT_SIZE, clamp_to_range);
+    irow("set-font-size", stepper(font, t), t)
 }
 
 /// "End all terminals?": every kept terminal ends, those no tab shows too, after one confirm. A
@@ -93,14 +104,12 @@ impl SettingsPanel {
     /// Terminal's Shell & rendering: the shell, the font size, the zoom, the scrollback and the
     /// wheel in full-screen apps.
     fn shell_rows(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let font = setting_value(cx, "fontSize").and_then(Value::as_f64);
-        let font = font.map_or(DEFAULT_FONT_SIZE, clamp_to_range);
         let per_pane = setting_value(cx, "zoomScope").and_then(Value::as_str) == Some("pane");
         let lines = setting_value(cx, "scrollback").and_then(Value::as_u64).unwrap_or(10_000);
         let page = setting_value(cx, "fullscreenWheel").and_then(Value::as_str) == Some("page");
         let mut rows = vec![
             irow("set-shell", div().w(px(220.0)).child(self.shell.clone()), t),
-            irow("set-font-size", stepper(font, t), t),
+            font_row(t, cx),
             irow(
                 "set-zoom",
                 seg(

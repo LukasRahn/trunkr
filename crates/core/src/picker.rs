@@ -851,7 +851,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 66] = [
+pub static ACTIONS: [ActionDef; 68] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
@@ -930,6 +930,8 @@ pub static ACTIONS: [ActionDef; 66] = [
     ),
     act("settings", "Settings", "preferences options", Needs::Nothing, None),
     act("home", "Home", "start screen projects", Needs::Nothing, None),
+    act("first-steps", "First steps", "tutorial introduction welcome", Needs::Nothing, None),
+    act("tour", "Tour of the window", "tutorial introduction", Needs::Nothing, None),
     act("messages", "Messages", "bell notices notifications", Needs::Nothing, None),
     act("rename-project", "Rename project\u{2026}", "name sidebar", Needs::Project, None),
     act("hide-project", "Hide project", "sidebar", Needs::Project, None),

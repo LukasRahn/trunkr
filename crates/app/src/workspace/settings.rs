@@ -58,14 +58,17 @@ mod tests;
 mod theme_history;
 mod tools;
 
-pub(super) use agents::FAILOVER;
-use appearance::{ThemeRows, theme_rows};
+pub(super) use agents::{FAILOVER, freedom_row, install_link};
+use appearance::ThemeRows;
+pub(super) use appearance::{ThemePick, cat_row, colours, group_of, short, theme_rows, use_theme};
+pub(super) use needs_you::alert_rows;
 use rows::Spots;
 pub(super) use rows::{
     card, cards, check, fold_box, fold_row, heading, icheck, irow, more, note_row, row, row_box,
     section, spot, value,
 };
 pub(crate) use search::found_settings;
+pub(super) use terminal::{font_row, keep_row, keeps_terminals};
 #[cfg(test)]
 pub(super) use tools::seal_allow;
 pub(super) use tools::{allow_sealed, servers_trusted, trust_servers};
@@ -227,6 +230,9 @@ pub(super) enum SettingsEvent {
     SignIn(agents::SignIn),
     /// Updates & help's "Restart & update": the panel closes and the restart is asked.
     RestartToUpdate,
+    /// The introduction again, and its tour of the window.
+    FirstSteps,
+    Tour,
     /// A search found the Library, which is a page of the window.
     Library,
     /// A server's "Open terminal": a tab on it.
@@ -1218,6 +1224,8 @@ impl Workspace {
         cx.notify();
         match event {
             SettingsEvent::Closed => {}
+            SettingsEvent::FirstSteps => self.show_first_steps(window, cx),
+            SettingsEvent::Tour => self.start_tour(window, cx),
             SettingsEvent::Library => {
                 self.show_library(None, window, cx);
             }

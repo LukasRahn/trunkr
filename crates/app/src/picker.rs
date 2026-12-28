@@ -37,9 +37,11 @@ use trunkr_ui::{
 
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
+use crate::workspace::first_steps::ShowFirstSteps;
 use crate::workspace::library;
 use crate::workspace::page_icon;
 use crate::workspace::projects::{Picture, ShowProject, ShowWorktree, shown_folder};
+use crate::workspace::tour::ShowTour;
 use crate::workspace::{
     AddProject, AddServer, AddServerProject, CloneRepository, ConnectServer, FindInPane, GitFetch,
     GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder,
@@ -624,6 +626,8 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "library-skills" => Box::new(library::OpenSkills),
         "library-plugins" => Box::new(library::OpenPlugins),
         "library-import" => Box::new(library::ImportServers),
+        "first-steps" => Box::new(ShowFirstSteps),
+        "tour" => Box::new(ShowTour),
         id => return Some(crate::key_action(KeyAction::from_id(id)?)?.0),
     };
     Some(action)
@@ -665,6 +669,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "settings" => icons::GEAR,
         "home" => icons::HOME,
         "messages" | "next-waiting" => icons::BELL,
+        "first-steps" | "tour" => icons::NAV_HELP,
         "hide-project" => icons::HIDE,
         "remove-worktree" => icons::TRASH,
         "sftp" => icons::TRANSFER,

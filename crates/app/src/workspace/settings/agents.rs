@@ -134,6 +134,32 @@ fn save_mode(def: &AgentDef, command: &str, mode: &str, cx: &mut App) {
     }
 }
 
+/// How freely `def`, started as `command`, works: its own default or [`Mode::Auto`], and the mode that
+/// is set where that is another. The ones that ask for nothing are the Agents page's, behind a
+/// question. `None` for an agent without Auto.
+pub(in crate::workspace) fn freedom_row(
+    def: &'static AgentDef,
+    command: &'static str,
+    t: &ChromeTheme,
+    cx: &App,
+) -> Option<AnyElement> {
+    let set = setting_value(cx, "agentModes").and_then(|modes| modes.get(def.id)?.as_str());
+    let set = set.unwrap_or_default();
+    let mut modes = modes_of(def);
+    modes.retain(|(mode, _)| ["", Mode::Auto.id(), set].contains(mode));
+    if !modes.iter().any(|(mode, _)| *mode == Mode::Auto.id()) {
+        return None;
+    }
+    let at = modes.iter().position(|(mode, _)| *mode == set).unwrap_or(0);
+    let line = mode_lines(def, &modes)[at].text;
+    let options: Vec<_> =
+        modes.iter().map(|(mode, label)| (*label, *mode == modes[at].0)).collect();
+    let pick = super::rows::seg("first-steps-freedom", &options, t, move |i, cx| {
+        save_mode(def, command, modes[i].0, cx)
+    });
+    Some(super::row("Permissions", Some(line), None, pick, t))
+}
+
 /// An account's faint second line: who is signed in, and on which plan: what its login says, else
 /// what the agent does (`said`). An API key the switch at a limit passes over (`left_out`) says why.
 fn who(status: &AccountStatus, said: Option<&String>, left_out: bool) -> String {
@@ -917,7 +943,11 @@ fn resets_link(n: usize, resets: CardResets, t: &ChromeTheme) -> Tip {
 }
 
 /// The way to the agent's own page about installing it.
-fn install_link(def: &AgentDef, page: &'static str, t: &ChromeTheme) -> Tip {
+pub(in crate::workspace) fn install_link(
+    def: &AgentDef,
+    page: &'static str,
+    t: &ChromeTheme,
+) -> Tip {
     let id = SharedString::from(format!("set-agent-install-{}", def.id));
     let selector = id.to_string();
     let link = trunkr_ui::link(div().id(id.clone()), t)
