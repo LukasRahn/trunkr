@@ -1,0 +1,11 @@
+-- 1 Some(Failed)
+Error API Error: Repeated 529 Overloaded errors. The API is at cap
+-- 2 Some(Failed)
+Warning Switched to Opus 5.5 because Opus 5.6 returned an error that
+Warning Switched to Opus 5 because Opus 5.5 returned an error that c
+Error API Error: 400 fake: this request is invalid
+-- 3 Some(Done)
+text Close to the limit.
+-- 4 Some(Failed)
+Error API Error: Request rejected (429) · This request would excee
+Ready context=false

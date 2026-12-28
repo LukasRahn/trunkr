@@ -123,6 +123,9 @@ pub struct Keep {
 /// Why a pane whose folder is not there does not start: its commands would run in the home folder.
 pub const NOT_HERE: &str = concat!("The folder is not on ", trunkr_core::here!());
 
+/// The setting "Open agents as a chat": absent means off.
+pub const AGENT_CHAT: &str = "agentChat";
+
 type Which = Box<dyn Fn(&str) -> Option<PathBuf>>;
 /// Opens a stored secret (`apiKeyEnc`, `passwordEnc`). Shared with askpass, which opens a
 /// password on its own thread at the moment of the answer.
@@ -205,6 +208,8 @@ pub struct Launcher {
     agents: Vec<(&'static AgentDef, &'static str)>,
     /// `settings.agentModes`: how much an agent may do without asking, by its id.
     agent_modes: Map<String, Value>,
+    /// `settings.agentChat`: an agent opens as a chat where it can be one.
+    agent_chat: bool,
     /// The data folder of the library's skills and plugins ([`Machine::library`]), and what is
     /// installed there (#637): a local pane's Claude Code loads what its project gets.
     library: Option<PathBuf>,
@@ -326,6 +331,7 @@ impl Launcher {
             confirmed: Vec::new(),
             agents: Vec::new(),
             agent_modes: Map::new(),
+            agent_chat: false,
             library: machine.library,
             skills: Vec::new(),
             plugins: Vec::new(),
@@ -353,6 +359,7 @@ impl Launcher {
         self.pulse = Pulse { enabled: pulse.unwrap_or(false) };
         self.agent_modes =
             setting("agentModes").and_then(Value::as_object).cloned().unwrap_or_default();
+        self.agent_chat = setting(AGENT_CHAT).and_then(Value::as_bool).unwrap_or(false);
         // Settings' switch for the agent tools (#472), on unless switched off.
         if let Some(tools) = &self.tools {
             tools.set_on(setting("agentTools").and_then(Value::as_bool).unwrap_or(true));
@@ -508,6 +515,7 @@ impl Launcher {
             start_command: Some(start_line_as_set(def, command, mode)),
             cwd: Some(cwd.to_path_buf()),
             account: account.filter(|_| def.home.is_some()).map(str::to_owned),
+            chat: self.agent_chat && trunkr_chat::command::protocol(def).is_some(),
             ..PaneLaunch::default()
         }
     }

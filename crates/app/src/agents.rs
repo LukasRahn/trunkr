@@ -373,6 +373,26 @@ pub fn claude_alone(account: Vars) -> Option<(PathBuf, Vars)> {
     Some((on_whole_path("claude")?, env))
 }
 
+/// The program of an agent that shows as a chat, and its environment: that of its pane, but for what
+/// ties a terminal to the app's hook, which would speak for the chat a second time. `None`: it is
+/// not installed.
+pub fn for_chat(start: &trunkr_chat::command::Start, pane: Vars) -> Option<(PathBuf, Vars)> {
+    // A test starts nothing of the user's.
+    if cfg!(test) {
+        return None;
+    }
+    let mut env = pane;
+    let hooks =
+        [names::PANE_ID_VAR, names::QUEUE_DIR_VAR, names::USAGE_VAR, names::FILE_MENTIONS_VAR];
+    env.retain(|(key, _)| !hooks.contains(&key.as_str()));
+    env.extend(hooks.map(|key| (key.to_owned(), None)));
+    if !env.iter().any(|(key, path)| key == "PATH" && path.is_some()) {
+        env.push(("PATH".to_owned(), Some(whole_path())));
+    }
+    env.extend(start.env.iter().map(|(key, value)| ((*key).to_owned(), Some((*value).to_owned()))));
+    Some((on_whole_path(&start.command)?, env))
+}
+
 /// What the Codex installed here says that the account in `folder` has used. Blocks for up to
 /// [`CODEX_WAIT`]; what it started has ended by then.
 fn ask_codex_here(folder: &Path) -> Option<Used> {

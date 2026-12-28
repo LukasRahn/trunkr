@@ -497,7 +497,30 @@ fn trust_claude(from: &Path, to: &Path, asked: impl Fn(&str) -> bool) -> io::Res
     if trusted.is_empty() || !with_trust(&mut read_object(&file)?, &trusted) {
         return Ok(());
     }
-    let lock = with_end(&file, ".lock");
+    note_trust(&file, &trusted)
+}
+
+/// Whether the user said that Claude Code may work in `folder`, as its `.claude.json` (`config`)
+/// has it. Without a terminal it does not ask, so the app has to.
+pub fn claude_trusts(config: &Path, folder: &str) -> bool {
+    let asked = asked_for(folder);
+    let given = read_json(config).unwrap_or_default();
+    let mut projects = given.get("projects").and_then(Value::as_object).into_iter().flatten();
+    projects.any(|(key, project)| project[TRUSTED] == true && asked(key))
+}
+
+/// The user's yes for `folder`, given in the app, where Claude Code keeps it. A `.claude.json` that
+/// is not there yet is not made.
+pub fn trust_for_claude(config: &Path, folder: &str) -> io::Result<()> {
+    let Ok(file) = fs::canonicalize(config) else { return Ok(()) };
+    // As Claude Code writes them, on Windows too.
+    let folder = if cfg!(windows) { folder.replace('\\', "/") } else { folder.to_owned() };
+    note_trust(&file, &[&folder])
+}
+
+/// Notes `folders` as trusted in `file`, under Claude Code's own lock.
+fn note_trust(file: &Path, folders: &[&String]) -> io::Result<()> {
+    let lock = with_end(file, ".lock");
     let since = Instant::now();
     while let Err(e) = fs::create_dir(&lock) {
         if since.elapsed() >= LOCK {
@@ -505,9 +528,9 @@ fn trust_claude(from: &Path, to: &Path, asked: impl Fn(&str) -> bool) -> io::Res
         }
         std::thread::sleep(POLL);
     }
-    let written = read_object(&file).and_then(|mut config| {
-        with_trust(&mut config, &trusted);
-        write_atomic(&file, to_pretty(&config).as_bytes())
+    let written = read_object(file).and_then(|mut config| {
+        with_trust(&mut config, folders);
+        write_atomic(file, to_pretty(&config).as_bytes())
     });
     let _ = fs::remove_dir(&lock);
     written

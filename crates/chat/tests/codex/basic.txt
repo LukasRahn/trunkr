@@ -1,0 +1,5 @@
+-- 1 Some(Done)
+user Read [[text]] hi
+thought The user wants a short invented answer.
+text Here is **markdown** with `code` and a list:||- one|- two|
+Ready context=true

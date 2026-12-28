@@ -1,0 +1,30 @@
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Permission { kind: Edit, title: "Change this file?", what: "
+-- 1 Some(Done)
+user Read go
+thought The user wants a short invented answer.
+text Here is **markdown** with `code` and a list:||- one|- two
+-- 2 Some(Done)
+user Read go
+thought Thinking.
+text I will run it.
+Shell Done echo hello => hello [0]
+text OpenCode went on.
+-- 3 Some(Done)
+user Read go
+thought Thinking.
+text I will run it.
+Shell Failed echo hello => The user rejected permission to use this specific tool call. [0]
+Edit Done C:\demo\work\note.txt => Wrote file successfully. [1]
+text Wrote it.
+Todo Done 2 todos => [|  {|    "content": "First thing",|    "status": "in_progre [0]
+text Todos set.
+Agent Failed Count files => Task cancelled [0]
+text… word1 word2
+task Agent Failed "Count files" background=false
+    -- 1 Some(Failed)
+    user Read [[oc-sub]] Count the files.
+    text Task cancelled
+ask Permission { kind: Edit, title: "Change this file?", what: "C:\\demo\\work\\note.txt", reason: None, changes: [FileChange { path: "C:\\demo\\work\\note.txt", lines: [DiffLine { kind: Hunk, text: "@@ -0,0 +1,2 @@", old_line: None, new_line: None }, DiffLine { kind: Add, text: "+line one", old_line: None, new_line: Some(1) }, DiffLine { kind: Add, text: "+line two", old_line: None, new_line: Some(2) }], added: 2, removed: 0, cut: false }], choices: [Choice { id: "once", label: "Allow once", about: None, allows: true }, Choice { id: "always", label: "Always allow", about: Some("Not asked again for the same"), allows: true }, Choice { id: "reject", label: "Reject", about: None, allows: false }], words: false }
+Ready context=true

@@ -1,0 +1,95 @@
+# An agent as a chat, as a user works with one: a made-up agent (bin/claude) plays the other side.
+
+wait "Shop" 30s
+click "Shop"
+# Without a terminal the agent does not ask about the folder itself, so the app does.
+wait "Do you trust this folder?" 20s
+picture trust
+pause 1s
+click "Trust folder"
+wait "Message Claude Code" 20s
+picture empty
+
+# A turn: what it did folds up, its answer stays, the changed file stands under it.
+type "Fix the cart total"
+keys enter
+wait "All 14 cart tests pass" 20s
+pause 1s
+picture answer
+click "cart.txt"
+pause 1s
+picture diff
+
+# The commands of the agent.
+type "/"
+wait "Review the changes on this branch" 5s
+picture commands
+keys escape, backspace
+
+# Three subagents and a server at once, and a message that waits.
+type "Search for prices"
+keys enter
+wait "3 subagents" 20s
+type "Then sum it up"
+keys enter
+pause 1s
+picture working
+click "3 subagents"
+wait "Look through the mails" 5s
+pause 1s
+picture subagents
+click "Look through the mails"
+wait "I start with the templates." 5s
+pause 500ms
+picture subagent
+keys escape
+pause 500ms
+click "3 subagents"
+click "npm run dev"
+wait "Listening on" 5s
+picture output
+keys escape
+pause 500ms
+
+# A stop holds back what waits.
+keys escape
+wait "What waits is not sent yet" 10s
+picture stopped
+click "Send it"
+wait "You said: Then sum it up" 10s
+
+# A question of the agent's, answered with a click and nothing else.
+type "Release it"
+keys enter
+wait "Run this command?" 10s
+picture permission
+pause 1s
+click "Allow"
+wait "Version 2.1 is pushed." 10s
+
+type "One question"
+keys enter
+wait "Which currency should new shops start with?" 10s
+picture questions
+pause 1s
+click "Euro"
+click "Next"
+wait "Where may prices be rounded?" 5s
+click "Cart"
+click "Send"
+wait "Thanks, I go on with that." 10s
+
+type "Plan the coupons"
+keys enter
+wait "Its plan" 10s
+picture plan
+pause 1s
+click "Keep planning"
+wait "Kept planning" 10s
+
+# The other view: the same conversation, in the terminal.
+right-click "claude"
+wait "Show as terminal" 5s
+picture menu
+click "Show as terminal"
+wait "made-up agent, terminal view" 20s

@@ -1,0 +1,14 @@
+-- 1 Some(Done)
+text I will run a command.
+Shell Done echo hello from bash => hello from bash [0]
+text The command printed a greeting.
+-- 2 Some(Done)
+thought The user wants a short invented answer.
+text Here is **markdown** with `code` and a list:||- one|- two
+-- 3 Some(Done)
+compacted Some(6556) Some(2640)
+-- 4 Some(Done)
+text ## Context Usage||**Model:** claude-opus-5-6  |**Tokens:** 1
+Ready context=false
+cleared
+Ready context=false

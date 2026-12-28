@@ -1,0 +1,614 @@
+//! What the agent asks, as a card over the message field: may it do this, which of these, is the
+//! plan good. A permission is answered by the mouse alone: its buttons take no key, a press counts
+//! only once the card has stood there for a moment with the window in front, and a yes only once
+//! all of what it allows was on screen.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, AppContext, Context, Entity, FontWeight, HitboxBehavior, InteractiveElement,
+    IntoElement, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Window, canvas, div, px,
+};
+use trunkr_chat::model::{Answer, Ask, AskKind, Chat, Choice, FileChange, Question, ToolKind};
+use trunkr_chat::text;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::seen_text::SeenText;
+use trunkr_ui::{
+    Button, ButtonVariant, GUARD, ScrollArea, Size, TextField, TextFieldOptions, Tip,
+    flash_refused, hsla, mono_font,
+};
+
+use super::rich::Paper;
+use super::{ChatView, entry};
+use crate::icons;
+
+/// The most of a card's text that shows at once; the rest scrolls.
+const TEXT_H: f32 = 220.0;
+const PLAN_H: f32 = 380.0;
+
+pub(super) struct AskState {
+    number: Option<u64>,
+    /// Since when the card stands there, uncovered, with the window in front.
+    since: Rc<Cell<Instant>>,
+    /// Something lay over it, or the window was not in front, when it was drawn last.
+    blocked: Rc<Cell<bool>>,
+    seen: Rc<RefCell<SeenText>>,
+    scroll: ScrollHandle,
+    /// The question that shows, and what is picked in each.
+    page: usize,
+    picks: Vec<Vec<usize>>,
+    /// The user's own words: one field for each question, one for a no.
+    fields: Vec<Entity<TextField>>,
+}
+
+impl Default for AskState {
+    fn default() -> AskState {
+        AskState {
+            number: None,
+            since: Rc::new(Cell::new(Instant::now())),
+            blocked: Rc::default(),
+            seen: Rc::default(),
+            scroll: ScrollHandle::new(),
+            page: 0,
+            picks: Vec::new(),
+            fields: Vec::new(),
+        }
+    }
+}
+
+impl AskState {
+    /// The card waits again: a press now may be meant for what was there before.
+    pub(super) fn again(&self) {
+        self.since.set(Instant::now());
+    }
+
+    /// Follows the first open question of `chat`.
+    pub(super) fn follow(&mut self, chat: &Chat) {
+        let first = chat.asks.first();
+        if first.map(|a| a.number) == self.number {
+            return;
+        }
+        *self = AskState { number: first.map(|a| a.number), ..AskState::default() };
+        if let Some(Ask { kind: AskKind::Questions(all), .. }) = first {
+            self.picks = vec![Vec::new(); all.len()];
+        }
+    }
+
+    /// Whether a press on the card is meant for it.
+    fn meant(&self, window: &Window) -> bool {
+        !self.blocked.get()
+            && self.since.get().elapsed() >= GUARD
+            && window.is_window_active()
+            && crate::global_key::app_in_front()
+    }
+}
+
+impl ChatView {
+    pub(super) fn render_ask(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ask = self.chat().asks.first()?.clone();
+        let waiting = self.chat().asks.len();
+        let fields = match &ask.kind {
+            AskKind::Questions(all) => all.len(),
+            _ => 1,
+        };
+        while self.ask.fields.len() < fields {
+            let words = match ask.kind {
+                AskKind::Questions(_) => "Or in your own words",
+                AskKind::Plan { .. } => "What should change",
+                _ => "What to do instead",
+            };
+            self.ask.fields.push(cx.new(|cx| {
+                TextField::new(
+                    TextFieldOptions { placeholder: words.into(), ..Default::default() },
+                    cx,
+                )
+            }));
+        }
+        // The base theme's colours and font: a theme file cannot hide what is asked.
+        let t = crate::theme::asking_chrome(cx);
+        self.ask.fields.iter().for_each(|f| f.update(cx, |f, cx| f.set_chrome(t, cx)));
+        let from = ask
+            .task
+            .as_deref()
+            .and_then(|id| self.chat().task(id))
+            .map(|task| (task.id.clone(), task.title.clone()));
+        let body = match &ask.kind {
+            AskKind::Permission { kind, title, what, reason, changes, choices, words } => self
+                .render_permission(
+                    ask.number,
+                    (*kind, title, what),
+                    reason.as_deref(),
+                    changes,
+                    choices,
+                    *words,
+                    &t,
+                    cx,
+                ),
+            AskKind::Questions(all) => self.render_questions(ask.number, all, &t, cx),
+            AskKind::Plan { text, choices } => self.render_plan(ask.number, text, choices, &t, cx),
+            AskKind::SignIn { choices } => self.render_sign_in(ask.number, choices, &t, cx),
+        };
+        let (since, blocked) = (self.ask.since.clone(), self.ask.blocked.clone());
+        // Under a menu or a dialog, and behind another window, the time does not run.
+        let sight = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                let now = window.is_covered(&hitbox) || !window.is_window_active();
+                if blocked.replace(now) || now {
+                    since.set(Instant::now());
+                }
+            },
+        );
+        let head = (from.is_some() || waiting > 1).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_SM))
+                .mb(px(tokens::SPACE_SM))
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_dim))
+                .children(from.map(|(id, title)| {
+                    div()
+                        .id("ask-from")
+                        .flex()
+                        .min_w(px(0.0))
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(hsla(t.text)))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.go_to(Some(id.clone()), cx)),
+                        )
+                        .child(icons::icon(icons::AGENT, 13.0).text_color(hsla(t.text_dim)))
+                        .child(trunkr_ui::cut_text("ask-from-title", title))
+                }))
+                .child(div().flex_1())
+                .when(waiting > 1, |d| {
+                    d.child(div().flex_none().child(format!("1 of {waiting} questions")))
+                })
+        });
+        let card = div()
+            .id(("ask", ask.number))
+            .debug_selector(|| "chat-ask".into())
+            .relative()
+            .w_full()
+            .p(px(tokens::SPACE_MD))
+            .rounded(px(tokens::RADIUS_MD))
+            .border_1()
+            .border_color(hsla(t.warning))
+            .bg(hsla(t.bg_elev))
+            .text_color(hsla(t.text))
+            .text_size(px(tokens::UI_FONT_SM))
+            .occlude()
+            .children(head)
+            .child(body)
+            // Last, so that nothing of the card itself lies over it.
+            .child(sight.absolute().inset_0());
+        Some(trunkr_ui::plain_font(card).into_any_element())
+    }
+
+    fn card_paper<'a>(&self, t: &'a ChromeTheme, cx: &mut Context<Self>) -> Paper<'a> {
+        Paper {
+            t,
+            size: tokens::UI_FONT_SM,
+            view: cx.weak_entity(),
+            texts: Rc::default(),
+            row: (u8::MAX, 0),
+            index: usize::MAX,
+            span: None,
+            find: None,
+            part: Cell::new(0),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_permission(
+        &self,
+        number: u64,
+        (kind, title, what): (ToolKind, &str, &str),
+        reason: Option<&str>,
+        changes: &[FileChange],
+        choices: &[Choice],
+        words: bool,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let seen = self.ask.seen.clone();
+        let probe = canvas(
+            move |area, window, _| {
+                let shown = window.content_mask().bounds.intersect(&area);
+                let top = f32::from(shown.top() - area.top());
+                let bottom = top + f32::from(shown.size.height);
+                if seen.borrow_mut().saw(top, bottom, f32::from(area.size.height)) {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        );
+        let lasting = choices.iter().filter(|c| c.allows).filter_map(|c| {
+            match c.about.as_deref() {
+                Some(about) => Some(format!("\u{201c}{}\u{201d}: {about}", c.label)),
+                // Too long for its button.
+                None => (c.label.chars().count() > 32).then(|| c.label.clone()),
+            }
+        });
+        let lasting: Vec<String> = lasting.collect();
+        let paper = self.card_paper(t, cx);
+        // All that a yes allows, in one box: it counts as read once all of it was in view.
+        let all = div()
+            .relative()
+            .w_full()
+            .child(probe.absolute().size_full())
+            .when(!what.is_empty(), |d| {
+                d.child(div().font_family(mono_font()).child(plain_lines(what)))
+            })
+            .when_some(reason, |d, why| {
+                d.child(div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(why)))
+            })
+            .children(lasting.into_iter().map(|line| {
+                div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(&line))
+            }));
+        let whole = self.ask.seen.borrow().whole();
+        div()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM))
+                    .mb(px(tokens::SPACE_SM))
+                    .child(icons::icon(entry::tool_icon(kind), 15.0).text_color(hsla(t.warning)))
+                    .child(
+                        trunkr_ui::cut_text("ask-title", title.to_owned())
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
+            )
+            .child(
+                div()
+                    .max_h(px(TEXT_H))
+                    .flex()
+                    .p(px(10.0))
+                    .rounded(px(tokens::RADIUS_SM))
+                    .bg(hsla(t.bg))
+                    .child(
+                        ScrollArea::new("ask-text", &self.ask.scroll).chrome(*t).fit().child(all),
+                    ),
+            )
+            .children(changes.iter().map(|change| {
+                div()
+                    .mt(px(tokens::SPACE_SM))
+                    .rounded(px(tokens::RADIUS_SM))
+                    .border_1()
+                    .border_color(hsla(t.border))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(tokens::SPACE_SM))
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .text_size(px(tokens::UI_FONT_XS))
+                            .child(trunkr_ui::cut_text("ask-file", self.short(&change.path)))
+                            .child(entry::counts(change.added, change.removed, t)),
+                    )
+                    .child(
+                        div()
+                            .id("ask-diff")
+                            .max_h(px(TEXT_H))
+                            .overflow_y_scroll()
+                            .child(paper.diff(change, usize::MAX, cx)),
+                    )
+            }))
+            .when(words, |d| {
+                d.children(
+                    self.ask
+                        .fields
+                        .first()
+                        .map(|field| div().mt(px(tokens::SPACE_SM)).child(field.clone())),
+                )
+            })
+            .child(self.render_choices(number, choices, whole, t, cx))
+            .into_any_element()
+    }
+
+    /// The buttons of a permission: plain boxes, so no key and no focus ever presses one.
+    fn render_choices(
+        &self,
+        number: u64,
+        choices: &[Choice],
+        whole: bool,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let first = choices.iter().position(|c| c.allows);
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(tokens::SPACE_SM))
+            .mt(px(tokens::SPACE_MD))
+            .children(choices.iter().enumerate().map(|(i, choice)| {
+                let main = Some(i) == first;
+                let ready = whole || !choice.allows;
+                let (id, allows) = (choice.id.clone(), choice.allows);
+                let (bg, fg) = match main {
+                    true => (t.accent, t.accent_contrast),
+                    false => (t.bg_active, t.text),
+                };
+                let button = div()
+                    .id(("ask-choice", i))
+                    .debug_selector(move || format!("chat-choice-{i}"))
+                    .flex()
+                    .items_center()
+                    .h(px(tokens::CTL_H_SM))
+                    .max_w(px(320.0))
+                    .px(px(14.0))
+                    .rounded(px(tokens::CTL_RADIUS_SM))
+                    .bg(hsla(bg))
+                    .text_color(hsla(fg))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.88))
+                    .when(!ready, |d| d.opacity(0.45))
+                    .child(trunkr_ui::cut_text(("ask-label", i), choice.label.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if allows && !this.ask.seen.borrow().whole() {
+                            return flash_refused(window, cx, "Read it to the end first");
+                        }
+                        this.choose(number, id.clone(), window, cx);
+                    }));
+                match ready {
+                    true => button.into_any_element(),
+                    false => Tip::new(("ask-tip", i), "Read it to the end first", button)
+                        .into_any_element(),
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn choose(&mut self, number: u64, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ask.meant(window) || self.ask.number != Some(number) {
+            return;
+        }
+        let words = self.ask.fields.first().map(|f| f.read(cx).text(cx).trim().to_owned());
+        let words = words.unwrap_or_default();
+        self.answer(number, Answer::Choice { id, words }, window, cx);
+    }
+
+    fn render_plan(
+        &self,
+        number: u64,
+        plan: &str,
+        choices: &[Choice],
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let paper = self.card_paper(t, cx);
+        let blocks = text::parse(plan);
+        div()
+            .child(
+                div().mb(px(tokens::SPACE_SM)).font_weight(FontWeight::SEMIBOLD).child("Its plan"),
+            )
+            // Without one, the plan is the message right above.
+            .children((!plan.is_empty()).then(|| {
+                div()
+                    .max_h(px(PLAN_H))
+                    .flex()
+                    .p(px(tokens::SPACE_MD))
+                    .rounded(px(tokens::RADIUS_SM))
+                    .bg(hsla(t.bg))
+                    .child(
+                        ScrollArea::new("ask-plan", &self.ask.scroll)
+                            .chrome(*t)
+                            .fit()
+                            .child(paper.blocks(&blocks, cx)),
+                    )
+            }))
+            .children(
+                self.ask.fields.first().map(|f| div().mt(px(tokens::SPACE_SM)).child(f.clone())),
+            )
+            .child(self.render_choices(number, choices, true, t, cx))
+            .into_any_element()
+    }
+
+    fn render_sign_in(
+        &self,
+        number: u64,
+        choices: &[Choice],
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("It wants you to sign in"))
+            .child(self.render_choices(number, choices, true, t, cx))
+            .into_any_element()
+    }
+
+    fn render_questions(
+        &self,
+        number: u64,
+        all: &[Question],
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let page = self.ask.page.min(all.len().saturating_sub(1));
+        let Some(q) = all.get(page) else { return div().into_any_element() };
+        let picked = self.ask.picks.get(page).cloned().unwrap_or_default();
+        let last = page + 1 == all.len();
+        // One question with one answer needs no second press.
+        let at_once = all.len() == 1 && !q.multi;
+        let multi = q.multi;
+        let options = q.options.iter().enumerate().map(|(i, (label, about))| {
+            let on = picked.contains(&i);
+            div()
+                .id(("ask-option", i))
+                .debug_selector(move || format!("chat-option-{i}"))
+                .flex()
+                .gap(px(10.0))
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(tokens::RADIUS_XS))
+                .border_1()
+                .border_color(hsla(if on { t.accent } else { t.border }))
+                .cursor_pointer()
+                .hover(|s| s.bg(hsla(t.bg_active)))
+                .when(multi, |d| {
+                    let state = match on {
+                        true => trunkr_ui::BoxState::Yes,
+                        false => trunkr_ui::BoxState::No,
+                    };
+                    d.child(trunkr_ui::tick_box(state, t))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(div().font_weight(FontWeight::MEDIUM).child(plain_lines(label)))
+                        .when(!about.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(tokens::UI_FONT_XS))
+                                    .text_color(hsla(t.text_dim))
+                                    .child(plain_lines(about)),
+                            )
+                        }),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_option(number, page, i, multi, at_once, window, cx)
+                }))
+        });
+        let options: Vec<_> = options.collect();
+        let head = match all.len() {
+            1 => q.header.clone(),
+            n if q.header.is_empty() => format!("{} of {n}", page + 1),
+            n => format!("{} \u{b7} {} of {n}", q.header, page + 1),
+        };
+        let go = if last { "Send" } else { "Next" };
+        div()
+            .when(!head.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(tokens::UI_FONT_XS))
+                        .text_color(hsla(t.text_dim))
+                        .child(SharedString::from(head)),
+                )
+            })
+            .child(
+                div()
+                    .mb(px(tokens::SPACE_SM))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(plain_lines(&q.text)),
+            )
+            .child(
+                div().max_h(px(PLAN_H)).flex().child(
+                    ScrollArea::new(("ask-options", page), &self.ask.scroll)
+                        .chrome(*t)
+                        .fit()
+                        .child(div().flex().flex_col().gap(px(6.0)).children(options)),
+                ),
+            )
+            .children(
+                self.ask.fields.get(page).map(|f| div().mt(px(tokens::SPACE_SM)).child(f.clone())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(tokens::SPACE_SM))
+                    .mt(px(tokens::SPACE_MD))
+                    .child(
+                        Button::new("ask-send", go)
+                            .variant(ButtonVariant::Primary)
+                            .size(Size::Compact)
+                            .chrome(*t)
+                            .on_press(cx.listener(move |this, _, window, cx| {
+                                this.next_question(number, window, cx)
+                            })),
+                    )
+                    .when(page > 0, |d| {
+                        d.child(
+                            Button::new("ask-back", "Back")
+                                .size(Size::Compact)
+                                .chrome(*t)
+                                .on_press(cx.listener(move |this, _, _, cx| {
+                                    this.ask.page = page - 1;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("ask-skip", "Skip")
+                            .variant(ButtonVariant::Ghost)
+                            .size(Size::Compact)
+                            .chrome(*t)
+                            .on_press(cx.listener(move |this, _, window, cx| {
+                                if this.ask.meant(window) {
+                                    this.answer(number, Answer::Dismiss, window, cx);
+                                }
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pick_option(
+        &mut self,
+        number: u64,
+        page: usize,
+        option: usize,
+        multi: bool,
+        at_once: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ask.meant(window) || self.ask.number != Some(number) {
+            return;
+        }
+        let Some(picks) = self.ask.picks.get_mut(page) else { return };
+        match picks.iter().position(|p| *p == option) {
+            Some(at) if multi => drop(picks.remove(at)),
+            _ if multi => picks.push(option),
+            _ => *picks = vec![option],
+        }
+        cx.notify();
+        if at_once {
+            self.next_question(number, window, cx);
+        }
+    }
+
+    fn next_question(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ask.meant(window) || self.ask.number != Some(number) {
+            return;
+        }
+        let Some(Ask { kind: AskKind::Questions(all), .. }) = self.chat().asks.first() else {
+            return;
+        };
+        if self.ask.page + 1 < all.len() {
+            self.ask.page += 1;
+            self.ask.again();
+            return cx.notify();
+        }
+        let answers = all.iter().enumerate().map(|(i, q)| {
+            let own = self.ask.fields.get(i).map(|f| f.read(cx).text(cx).trim().to_owned());
+            let own = own.filter(|words| !words.is_empty());
+            let mut picks = self.ask.picks.get(i).cloned().unwrap_or_default();
+            picks.sort_unstable();
+            let labels = picks.iter().filter_map(|p| q.options.get(*p).map(|o| o.0.clone()));
+            match (own, q.multi) {
+                (Some(words), false) => vec![words],
+                (own, _) => labels.chain(own).collect(),
+            }
+        });
+        let answers: Vec<Vec<String>> = answers.collect();
+        if answers.iter().all(Vec::is_empty) {
+            return flash_refused(window, cx, "Pick an answer, or skip");
+        }
+        self.answer(number, Answer::Questions(answers), window, cx);
+    }
+}
+
+/// `text` as it is, with what would hide in it made visible.
+fn plain_lines(text: &str) -> SharedString {
+    trunkr_chat::claude::visible(text).into()
+}

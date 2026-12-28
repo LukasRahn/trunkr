@@ -363,6 +363,11 @@ pub const NAV_TERMINAL: &[u8] = nav_icon!(
     r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2"/>"#,
     r#"<path d="M4.5 6l2.5 2-2.5 2M8.5 10.5h3"/>"#
 );
+/// A speech bubble with two lines: an agent shown as a chat.
+pub const CHAT: &[u8] = nav_icon!(
+    r#"<path d="M3.5 2.5h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H8l-3.5 2.6v-2.6h-1a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z"/>"#,
+    r#"<path d="M5 5.8h6M5 8.3h3.5"/>"#
+);
 pub const NAV_APPEARANCE: &[u8] = nav_icon!(
     r#"<circle cx="8" cy="8" r="6"/>"#,
     r#"<path d="M8 2a6 6 0 0 1 0 12z" fill="black" stroke="none" opacity=".45"/>"#

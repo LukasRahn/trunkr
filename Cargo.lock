@@ -6481,6 +6481,7 @@ dependencies = [
  "tempfile",
  "trunkr_account",
  "trunkr_askpass",
+ "trunkr_chat",
  "trunkr_config",
  "trunkr_core",
  "trunkr_discord",
@@ -6537,6 +6538,17 @@ dependencies = [
  "ureq",
  "windows-sys 0.59.0",
  "zeroize",
+]
+
+[[package]]
+name = "trunkr_chat"
+version = "0.0.0"
+dependencies = [
+ "diffy",
+ "serde_json",
+ "trunkr_core",
+ "trunkr_pulse",
+ "uuid",
 ]
 
 [[package]]

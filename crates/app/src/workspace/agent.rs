@@ -227,7 +227,9 @@ impl Workspace {
     pub(super) fn model_item(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<MenuItem> {
         let p = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none())?;
         let info = p.view.read(cx).pulse()?;
-        if info.agent != Agent::Claude || info.status == Status::Exited {
+        // A chat has it under its field.
+        let chat = p.view.read(cx).chat().is_some();
+        if chat || info.agent != Agent::Claude || info.status == Status::Exited {
             return None;
         }
         let this = cx.entity().downgrade();
@@ -260,6 +262,10 @@ impl Workspace {
     ) {
         // Another model may have a limit of its own: the pane is the user's.
         self.typed_at_limit(pane, window, cx);
+        if let Some(chat) = self.chat_in(pane, cx) {
+            chat.update(cx, |chat, cx| chat.set_model(alias, cx));
+            return self.activate_unless_detached(pane, window, cx);
+        }
         let Some(p) = self.panes.get_mut(&pane) else { return };
         if p.view.read(cx).switch_model(alias) {
             let choice = MODEL_CHOICES.iter().find(|c| c.alias == alias);

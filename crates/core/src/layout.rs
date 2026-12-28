@@ -576,6 +576,12 @@ impl Tabs {
         }
     }
 
+    /// Shows the agent in `pane` as a chat, or in its terminal.
+    pub fn set_chat(&mut self, pane: PaneId, chat: bool) {
+        let value = if chat { Value::Bool(true) } else { Value::Null };
+        self.set_meta(pane, Map::from_iter([("chat".to_owned(), value)]));
+    }
+
     /// Gives `pane` a shell of its own (a `ShellKind` id), or back to the default.
     pub fn set_shell(&mut self, pane: PaneId, shell: Option<&str>) {
         let value = shell.map_or(Value::Null, Value::from);
@@ -2248,6 +2254,7 @@ mod tests {
             ssh_folder: Some("/srv/api".into()),
             project: Vec::new(),
             note: None,
+            chat: true,
         };
         let mut tabs = Tabs::new(&[(1, own.clone())]);
         // The number comes last: it is added after the leaf is made.
@@ -2255,10 +2262,13 @@ mod tests {
             tabs.active(),
             &json!({"type": "leaf", "id": "pane-1", "cwd": "C:\\x", "accountId": "acc-1",
                 "ssh": {"kind": "config-host", "host": "box"}, "sshSession": "abcd1234",
-                "sshFolder": "/srv/api", "startCommand": "ls", "shell": "cmd", "number": 1})
+                "sshFolder": "/srv/api", "startCommand": "ls", "shell": "cmd", "chat": true,
+                "number": 1})
         );
         // A split takes the folder, the account and the shell, not the command.
         assert!(tabs.split(1, Dir::Row, 2, &own.split()));
+        tabs.set_chat(1, false);
+        assert_eq!(tabs.leaf(1).unwrap().get("chat"), None);
         let want = json!({"type": "leaf", "id": "pane-2", "cwd": "C:\\x", "accountId": "acc-1",
             "shell": "cmd", "number": 2});
         assert_eq!(tabs.leaf(2), Some(&want));

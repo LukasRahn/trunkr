@@ -281,6 +281,8 @@ pub enum AreaLook {
     /// Prose in a side panel (a commit's message): the UI font at 13 px, padding 6 px 8 px, the
     /// compact radius.
     Panel,
+    /// A message to an agent: the UI font at 14 px and line height 1.5, a large radius.
+    Chat,
 }
 
 /// What one look sets.
@@ -332,6 +334,15 @@ impl AreaLook {
                 pad_y: 6.0,
                 pad_x: 8.0,
                 radius: tokens::CTL_RADIUS_SM,
+                min_h: 0.0,
+            },
+            AreaLook::Chat => AreaMetrics {
+                mono: false,
+                font: tokens::UI_FONT_MD,
+                line_height: 1.5,
+                pad_y: 10.0,
+                pad_x: 14.0,
+                radius: tokens::RADIUS_MD,
                 min_h: 0.0,
             },
         }
@@ -411,6 +422,11 @@ impl TextArea {
 
     pub fn refused(&self) -> Option<&str> {
         self.refused.why.text()
+    }
+
+    /// The text itself, for an owner that completes words at the caret.
+    pub fn input(&self) -> &Entity<TextInput> {
+        &self.input
     }
 
     /// The IME holds marked (not yet committed) text.

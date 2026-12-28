@@ -1,0 +1,37 @@
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Questions([Question { header: "Colour", text: "Which colour 
+asked Questions([Question { header: "Colour", text: "Which colour 
+asked Questions([Question { header: "Colour", text: "Which colour 
+-- 1 Some(Done)
+Shell Stopped mkdir made-by-probe && echo made => Not this folder, use another name. [0]
+text Went on after the permission answer.
+-- 2 Some(Stopped)
+Shell Stopped mkdir made-by-probe && echo made => The user doesn't want to proceed with this tool use. The too [0]
+-- 3 Some(Done)
+Shell Done mkdir made-by-probe && echo made => changed [0]
+text Went on after the permission answer.
+-- 4 Some(Done)
+Shell Done mkdir made-by-probe && echo made => made [0]
+text Went on after the permission answer.
+-- 5 Some(Done)
+Shell Failed mkdir made-by-probe && echo made => mkdir: cannot create directory 'made-by-probe': File exists [0]
+text Went on after the permission answer.
+-- 6 Some(Done)
+Other Done Which colour should the button have? => Your questions have been answered: "Which colour should the  [0]
+text Thanks for the answers.
+-- 7 Some(Done)
+Other Done Which colour should the button have? => The user answered: "Which colour should the button have?"="S [0]
+text Thanks for the answers.
+-- 8 Some(Done)
+Other Stopped Which colour should the button have? => The user declined to answer. [0]
+text Thanks for the answers.
+-- 9 Some(Done)
+Other Failed The plan => <tool_use_error>The user was not shown your plan: this tool  [0]
+text The plan was answered.
+-- 10 Some(Done)
+Other Failed The plan => <tool_use_error>The user was not shown your plan: this tool  [0]
+text The plan was answered.
+Ready context=false

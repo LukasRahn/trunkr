@@ -224,6 +224,17 @@ pub const ROWS: &[Row] = &[
     row(
         "Agents",
         "",
+        "set-agent-chat",
+        "Open agents as a chat",
+        None,
+        Some(
+            "New agent panes show the conversation instead of the terminal. A pane's menu switches \
+             between both.",
+        ),
+    ),
+    row(
+        "Agents",
+        "",
         "set-failover",
         "Switch at a limit",
         None,
@@ -610,7 +621,7 @@ pub fn row_of(id: &str) -> &'static Row {
 }
 
 /// The settings by their name in the config, each with the row that shows it.
-const SETTING_ROWS: [(&str, &str); 19] = [
+const SETTING_ROWS: [(&str, &str); 20] = [
     ("fontSize", "set-font-size"),
     ("zoomScope", "set-zoom"),
     ("fullscreenWheel", "set-wheel"),
@@ -623,6 +634,7 @@ const SETTING_ROWS: [(&str, &str); 19] = [
     (crate::motion::SPEED_KEY, "set-motion"),
     ("chordHints", "set-chord-hints"),
     ("defaultAgent", "set-default-agent"),
+    ("agentChat", "set-agent-chat"),
     ("agentTools", "set-agent-tools"),
     (crate::sound::KEY, "set-sounds"),
     ("resumeAgentSessions", "set-resume-sessions"),

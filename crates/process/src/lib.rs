@@ -53,6 +53,11 @@ pub struct Running {
 }
 
 impl Running {
+    /// The program's process, for whoever has to know it again.
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
     /// Writes `line` (one message, no newline) to the program, never waiting for it.
     pub fn send(&self, line: String) {
         if let Err(mpsc::TrySendError::Full(_)) = self.stdin.try_send(line)

@@ -12,6 +12,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use serde_json::{Value, json};
+use trunkr_chat::command::protocol;
 use trunkr_config::paths::trunkr_home;
 use trunkr_core::agents::{
     AGENTS, AgentDef, Home, Mode, install_page, is_bare_line, start_line_as_set,
@@ -43,6 +44,7 @@ use super::{
 use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full};
 use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons::{self, agent_colour, agent_mark};
+use crate::launch::AGENT_CHAT;
 use crate::workspace::projects::shown_folder;
 
 /// How often the page looks whether a sign-in is through.
@@ -91,6 +93,7 @@ pub(super) fn row_shown(id: &str, cx: &App) -> bool {
     let found = found(cx);
     match id {
         "set-default-agent" => !found.is_empty(),
+        "set-agent-chat" => found.iter().any(|(def, _)| protocol(def).is_some()),
         "set-failover" => found.iter().any(|(def, _)| def.home.is_some()),
         _ => AGENTS
             .iter()
@@ -660,6 +663,15 @@ impl AgentsPage {
         .into_any_element()
     }
 
+    /// Whether an agent opens as a chat or in a terminal; a pane's own menu switches it there.
+    fn chat_row(&self, cx: &App) -> AnyElement {
+        let r = row_of("set-agent-chat");
+        check(r.id, setting(cx, AGENT_CHAT, false), r.label, r.desc, r.tip, |on, _, cx| {
+            set_setting(cx, AGENT_CHAT, json!(on))
+        })
+        .into_any_element()
+    }
+
     /// An agent with accounts: how much it may do, which account new panes use, and the accounts.
     fn section(&self, agent: &Installed, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         let def = agent.def;
@@ -892,6 +904,9 @@ impl Render for AgentsPage {
                 let line = if looked { "No agents found" } else { "Looking for agents\u{2026}" };
                 top.push(note_row(line, &t));
             }
+        }
+        if self.installed.iter().any(|agent| protocol(agent.def).is_some()) {
+            top.push(self.chat_row(cx));
         }
         if self.installed.iter().any(|agent| agent.def.home.is_some()) {
             top.push(self.failover_row(cx));

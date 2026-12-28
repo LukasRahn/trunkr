@@ -1,0 +1,43 @@
+asked Permission { kind: Shell, title: "Run this command?", what: 
+asked Permission { kind: Shell, title: "Run this command?", what: 
+-- 1 Some(Stopped)
+user Read [[slow]] stream
+text word1
+user Read steered
+user Read second start
+text word1 word2 word3 word4
+-- 2 Some(Done)
+user Read [[cx-bg]]
+Shell Failed 1..30 | % { Write-Output "tick $_"; Start-Sleep 1 } => tick 1
+|tick 2
+|tick 3
+|tick 4
+|tick 5
+|tick 6
+|tick 7
+|tick [0]
+text It runs on.
+-- 3 Some(Done)
+user Read queued [[cx-exec]]
+text I will run a command.
+Shell Done Write-Output hello => hello
+| [0]
+user Read [[cx-agent]]
+Agent Done count files =>  [0]
+Agent Done Waits for its subagents =>  [0]
+text The helper is done.
+-- 4 Some(Failed)
+user Read [[cx-err]]
+Error fake: invalid request
+-- 5 Some(Failed)
+user Read [[cx-limit]]
+Error You’ve hit your usage limit. Upgrade to Pro (https://chatgpt
+-- 6 Some(Failed)
+user Read [[cx-auth]]
+Error unexpected status 401 Unauthorized: fake: wrong key, url: ht
+-- 7 Some(Done)
+compacted None None
+task Agent Done "count files" background=true
+    -- 1 Some(Done)
+    text The helper is done.
+Ready context=true

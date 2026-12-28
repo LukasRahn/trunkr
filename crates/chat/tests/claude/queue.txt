@@ -1,0 +1,16 @@
+asked Permission { kind: Shell, title: "Run this command?", what: 
+-- 1 Some(Done)
+Shell Done sleep 5; echo slept => slept [0]
+text The sleep is over.
+-- 2 Some(Stopped)
+text word1 word2 word3 word4 word5 word6 word7
+-- 3 Some(Stopped)
+text word1 word2 word3 word4 word5 word6 word7 word8 word9 word10
+-- 4 Some(Stopped)
+text word1 word2 word3
+-- 5 Some(Done)
+text word1 word2 word3 word4 word5 word6 word7 word8 word9 word10
+-- 6 Some(Stopped)
+Shell Stopped mkdir made-by-probe && echo made => The user doesn't want to proceed with this tool use. The too [0]
+task Command Done "sleep 5; echo slept" background=false
+Ready context=false

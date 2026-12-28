@@ -1,0 +1,161 @@
+//! An ACP agent's side of real conversations, captured from the program talking to a made-up model
+//! (`tests/acp/*.jsonl`, its lines only), and what the view shows of them.
+
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use serde_json::{Value, json};
+use trunkr_chat::acp::Acp;
+use trunkr_chat::engine::{Engine, Message};
+use trunkr_chat::model::{Answer, AskKind, Phase};
+
+mod outline;
+use outline::{outline, short};
+
+fn play(file: &str, resume: Option<&str>) -> String {
+    let path = format!("{}/tests/acp/{file}.jsonl", env!("CARGO_MANIFEST_DIR"));
+    let mut c = Acp::new("C:/demo/work", resume);
+    let (mut now, mut seen, mut asked) = (1_000, 0, String::new());
+    // The capture's ids are its own: an answer goes to the oldest request of ours that waits.
+    let mut waiting: Vec<Value> = Vec::new();
+    for line in std::fs::read_to_string(path).unwrap().lines() {
+        now += 100;
+        c.set_now(now);
+        let ours = c.take_out().into_iter().map(|l| serde_json::from_str::<Value>(&l).unwrap());
+        waiting.extend(ours.filter(|m| m.get("method").is_some() && m.get("id").is_some()));
+        let mut m: Value = serde_json::from_str(line).unwrap();
+        if m.get("method").is_none() {
+            // Prompts are what the capture's user typed; which words does not matter here.
+            if waiting.is_empty() && m.pointer("/result/stopReason").is_some() {
+                continue;
+            }
+            if waiting.is_empty() {
+                continue;
+            }
+            m["id"] = waiting.remove(0)["id"].clone();
+        } else if c.chat().phase == Phase::Ready && line.contains("agent_thought_chunk") {
+            c.send(Message { text: "go".into(), images: Vec::new() });
+        }
+        c.receive(&m.to_string());
+        for a in &c.chat().asks {
+            if a.number > seen {
+                seen = a.number;
+                let _ = writeln!(asked, "asked {}", short(&format!("{:?}", a.kind)));
+            }
+        }
+    }
+    asked + &outline(c.chat())
+}
+
+macro_rules! plays {
+    ($($name:ident $file:literal $resume:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let want = include_str!(concat!("acp/", $file, ".txt"));
+            let got = play($file, $resume);
+            assert_eq!(got.trim(), want.replace("\r\n", "\n").trim(), "\n--- got\n{got}\n---");
+        }
+    )*};
+}
+
+plays! {
+    a_conversation "basic" None;
+    a_conversation_from_before "load" Some("ses_d41a3568effeiTGvaegNPLFUsh");
+}
+
+/// What the agent was asked, by method.
+fn asks(c: &mut Acp) -> HashMap<String, Value> {
+    let out = c.take_out().into_iter().map(|l| serde_json::from_str::<Value>(&l).unwrap());
+    out.map(|m| (m["method"].as_str().unwrap_or("answer").to_owned(), m)).collect()
+}
+
+fn reply(c: &mut Acp, asked: &Value, result: Value) {
+    c.receive(&json!({"jsonrpc": "2.0", "id": asked["id"], "result": result}).to_string());
+}
+
+fn greeted() -> Acp {
+    let mut c = Acp::new("C:/demo/work", None);
+    let init = asks(&mut c)["initialize"].clone();
+    let methods = json!([{"id": "web", "name": "Sign in"}, {"id": "key", "type": "env_var"}]);
+    reply(&mut c, &init, json!({"protocolVersion": 1, "authMethods": methods}));
+    c
+}
+
+fn ready() -> Acp {
+    let mut c = greeted();
+    let new = asks(&mut c)["session/new"].clone();
+    let modes = json!({"currentModeId": "default", "availableModes":
+        [{"id": "default", "name": "Default"}, {"id": "yolo", "name": "YOLO"}]});
+    reply(&mut c, &new, json!({"sessionId": "s", "modes": modes}));
+    c
+}
+
+fn permission(c: &mut Acp) -> u64 {
+    let call = json!({"toolCallId": "t", "kind": "execute", "rawInput": {"command": "rm x"}});
+    let options = json!([{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]);
+    let p = json!({"sessionId": "s", "toolCall": call, "options": options});
+    c.receive(&json!({"id": 5, "method": "session/request_permission", "params": p}).to_string());
+    c.chat().asks.last().unwrap().number
+}
+
+#[test]
+fn a_permission_goes_back_as_picked_or_as_cancelled() {
+    let mut c = ready();
+    c.send(Message { text: "go".into(), images: Vec::new() });
+    c.take_out();
+    let n = permission(&mut c);
+    let AskKind::Permission { what, choices, .. } = &c.chat().asks[0].kind else { panic!() };
+    assert_eq!((what.as_str(), choices.len()), ("rm x", 2), "a no is always there");
+    let pick = |id: &str| Answer::Choice { id: id.into(), words: String::new() };
+    c.answer(n, pick("other"));
+    assert!(c.take_out().is_empty());
+    c.answer(n, pick("yes"));
+    assert!(c.take_out()[0].contains(r#""optionId":"yes""#));
+    permission(&mut c);
+    c.interrupt();
+    let out = c.take_out().join("\n");
+    assert!(out.contains("session/cancel") && out.contains(r#""outcome":"cancelled""#), "{out}");
+    assert!(c.chat().asks.is_empty());
+}
+
+#[test]
+fn a_sign_in_is_offered_and_goes_on() {
+    let mut c = greeted();
+    let new = asks(&mut c)["session/new"].clone();
+    let error = json!({"code": -32000, "message": "Authentication required"});
+    c.receive(&json!({"id": new["id"], "error": error}).to_string());
+    assert!(c.chat().signed_out);
+    let ask = c.chat().asks[0].clone();
+    let AskKind::SignIn { choices } = &ask.kind else { panic!() };
+    assert_eq!(choices.len(), 1, "only what a click can do");
+    c.answer(ask.number, Answer::Choice { id: "web".into(), words: String::new() });
+    let auth = asks(&mut c)["authenticate"].clone();
+    reply(&mut c, &auth, json!({}));
+    assert!(asks(&mut c).contains_key("session/new") && !c.chat().signed_out);
+}
+
+#[test]
+fn its_modes_can_be_switched_and_the_one_that_never_asks_is_marked() {
+    let mut c = ready();
+    let full: Vec<bool> = c.chat().modes.iter().map(|m| m.full).collect();
+    assert_eq!(full, [false, true]);
+    c.set_mode("yolo");
+    let set = asks(&mut c)["session/set_mode"].clone();
+    assert_eq!(set["params"]["modeId"], "yolo");
+    c.receive(&json!({"id": set["id"], "error": {"message": "no"}}).to_string());
+    assert_eq!(c.chat().mode.as_deref(), Some("default"), "back to what it was");
+}
+
+#[test]
+fn it_does_nothing_for_the_agent_here() {
+    let mut c = ready();
+    for method in ["fs/write_text_file", "fs/read_text_file", "terminal/create", "never/heard"] {
+        c.receive(&json!({"id": 9, "method": method, "params": {"path": "x"}}).to_string());
+        assert!(c.take_out()[0].contains("\"error\""), "{method}");
+    }
+    for line in ["", "x", "[]", "{}", "null", r#"{"id":77,"result":{}}"#] {
+        c.receive(line);
+    }
+    assert_eq!(c.chat().phase, Phase::Ready);
+    assert!(c.chat().thread.entries().is_empty());
+}

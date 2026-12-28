@@ -16,6 +16,7 @@ trunkr_account = { path = "../account" }
 # The test of a Library server at an address.
 trunkr_mcp = { path = "../mcp" }
 trunkr_askpass = { path = "../askpass" }
+trunkr_chat = { path = "../chat" }
 trunkr_config = { path = "../config" }
 trunkr_core = { path = "../core" }
 trunkr_discord = { path = "../discord" }
@@ -36,6 +37,8 @@ gpui = { package = "gpui-pre", version = "=0.3.9" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", features = ["wayland", "x11"] }
 anyhow = "1"
 async-channel = "2"
+# A picture in a message to an agent, a page's picture (`browser_pane/cdp.rs`).
+base64 = "0.22"
 # The account's times in the user's zone ("Synced · 14:02"); gpui builds it already.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "5"
@@ -88,8 +91,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
 ] }
 webview2-com = "0.39"
-# A page's picture comes as base64 (`browser_pane/cdp.rs`). Already built (trunkr_pulse).
-base64 = "0.22"
 # Also Bring to front's system-wide shortcut (`global_key`, #618): `RegisterHotKey` and its thread's
 # message loop. And the agents' sounds (`sound`, #758): `PlaySoundW`. A picture of the app's window
 # for an agent and a scripted run (`window_picture`): `PrintWindow`, GDI and `DwmFlush`.

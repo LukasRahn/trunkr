@@ -7,6 +7,7 @@ mod agent_files;
 mod agent_tools;
 mod agents;
 mod browser_pane;
+mod chat_pane;
 mod config;
 mod doc_head;
 mod editor_dialogs;
@@ -835,7 +836,7 @@ fn main() {
                 .expect("could not open a window")
                 .into()
         } else {
-            let FirstPanes { tabs, shells, starts } =
+            let FirstPanes { tabs, shells, starts, chats } =
                 start.expect("not the gallery, so the panes were started");
             let workspace = cx
                 .open_window(window, |window, cx| {
@@ -845,6 +846,9 @@ fn main() {
                             Workspace::new(tabs, shells, launcher, own_session, window, cx);
                         for (id, starting) in starts {
                             ws.follow_start(id, starting, cx);
+                        }
+                        if !chats.is_empty() {
+                            ws.begin_chats(chats, cx);
                         }
                         ws
                     })
@@ -946,6 +950,8 @@ struct FirstPanes {
     tabs: Tabs,
     shells: Vec<(PaneId, PaneLaunch, pane::Shell)>,
     starts: Vec<(PaneId, Starting)>,
+    /// The panes whose agent shows as a chat: they start once the window is there.
+    chats: Vec<(PaneId, launch::Launch, workspace::chat::ChatStart)>,
 }
 
 impl FirstPanes {
@@ -972,7 +978,8 @@ fn start_panes(
         return start_shells(restored, start, theme);
     }
     if count == 0 {
-        return FirstPanes { tabs: Tabs::empty(), shells: Vec::new(), starts: Vec::new() };
+        let (shells, starts, chats) = (Vec::new(), Vec::new(), Vec::new());
+        return FirstPanes { tabs: Tabs::empty(), shells, starts, chats };
     }
     let picks: Vec<(PaneId, PaneLaunch)> = (1..=count).map(|id| (id, own.clone())).collect();
     // Fresh panes resume nothing.
@@ -1007,7 +1014,7 @@ fn start_shells(
             })
         });
     let mut left = trunkr_pulse::agent_session::left_states(config.get("lastLayout"));
-    let (mut shells, mut starts) = (Vec::new(), Vec::new());
+    let (mut shells, mut starts, mut chats) = (Vec::new(), Vec::new(), Vec::new());
     for id in ids {
         let mut launch = tabs.leaf(id).map(PaneLaunch::of_leaf).unwrap_or_default();
         if let Some(session) = launch::give_ssh_session(&mut launch) {
@@ -1049,10 +1056,16 @@ fn start_shells(
         let label = launcher.ssh_label(&launch, profiles);
         let pending = pane::Shell::pending(&launched, label.clone(), theme);
         shells.push((id, launch.clone(), pending.named(&launch).resumed(resumed)));
+        let kind = launcher.shell_kind(&launch, &workspace);
+        let chat = workspace::chat::chat_start(&launch, kind, &launched).and_then(Result::ok);
+        if let (Some(chat), Ok(_)) = (chat, &launched) {
+            chats.extend(launched.ok().map(|launch| (id, launch, chat)));
+            continue;
+        }
         let start = pane::Shell::start_pane;
         starts.push((id, Starting::begin(id, launched, label, theme, None, start)));
     }
-    FirstPanes { tabs, shells, starts }
+    FirstPanes { tabs, shells, starts, chats }
 }
 
 /// `--actions`, then `--keys`, into `handle`'s window.

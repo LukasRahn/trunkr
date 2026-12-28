@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+// A made-up Claude Code for chat.txt: it speaks the program's `stream-json` on its pipes and plays
+// one scene per message, picked by a word in it. No model, no network, nothing is changed.
+'use strict'
+const args = process.argv.slice(2)
+if (args.includes('--version')) { console.log('2.1.358 (Claude Code)'); process.exit(0) }
+if (!args.includes('stream-json')) { console.log('made-up agent, terminal view'); setInterval(() => {}, 1e6); return }
+const session = '11111111-2222-4333-8444-555555555555'
+const model = 'claude-opus-5-6'
+const say = (m) => process.stdout.write(JSON.stringify({ session_id: session, ...m }) + '\n')
+const pause = (ms) => new Promise((go) => setTimeout(go, ms))
+let n = 0
+const id = (what) => `${what}_${++n}`
+const answers = new Map()
+let stopped = false
+
+const ask = (request) => new Promise((go) => {
+  const request_id = id('ask')
+  answers.set(request_id, go)
+  say({ type: 'control_request', request_id, request: { subtype: 'can_use_tool', ...request } })
+})
+const block = (content, of = {}) =>
+  say({ type: 'assistant', message: { id: id('msg'), role: 'assistant', model, content: [content] }, parent_tool_use_id: null, ...of })
+const think = (thinking, of) => block({ type: 'thinking', thinking }, of)
+async function write(text) {
+  const message = { id: id('msg'), role: 'assistant', model }
+  const event = (event) => say({ type: 'stream_event', event, parent_tool_use_id: null })
+  event({ type: 'message_start', message })
+  event({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })
+  for (const part of text.match(/[\s\S]{1,24}/g)) {
+    event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: part } })
+    await pause(8)
+  }
+  say({ type: 'assistant', message: { ...message, content: [{ type: 'text', text }] }, parent_tool_use_id: null })
+  event({ type: 'content_block_stop', index: 0 })
+  event({ type: 'message_stop' })
+}
+const start = (name, input, of) => { const tool = id('toolu'); block({ type: 'tool_use', id: tool, name, input }, of); return tool }
+const done = (tool, content, more = {}, of = {}) => say({
+  type: 'user', parent_tool_use_id: null, ...of, ...more,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: tool, content, is_error: !!more.failed }] },
+})
+async function call(name, input, output, more, of) { const tool = start(name, input, of); await pause(120); done(tool, output, more, of); return tool }
+const system = (subtype, m) => say({ type: 'system', subtype, ...m })
+const end = () => say({ type: 'result', subtype: 'success', is_error: false, result: '' })
+
+const scenes = {
+  async cart() {
+    think('The total ignores the coupon. I should look at the cart first.')
+    await write("I'll look at how the cart adds up its total.")
+    await call('Read', { file_path: 'src/cart.txt' }, 'one\ntwo\nthree')
+    await call('Read', { file_path: 'src/coupon.txt' }, 'new')
+    await call('Grep', { pattern: 'coupon', path: 'src' }, 'src/coupon.txt')
+    const cwd = process.cwd()
+    await call('Edit', { file_path: `${cwd}/src/cart.txt`, old_string: 'total = sum(items)', new_string: 'total = sum(items) - coupon' }, 'The file was updated.', {
+      tool_use_result: { filePath: `${cwd}/src/cart.txt`, structuredPatch: [{ oldStart: 11, oldLines: 5, newStart: 11, newLines: 6, lines: [' fn total(items) {', '-  return sum(items)', '+  const before = sum(items)', '+  return Math.max(0, before - coupon)', ' }', ' '] }] },
+    })
+    await call('Bash', { command: 'npm test -- cart', description: 'Run the cart tests' }, '14 passed, 0 failed\nTime 1.2 s')
+    await write('The total now takes the coupon off, and never falls below zero.\n\n| Case | Before | After |\n|---|---:|---:|\n| No coupon | 40 | 40 |\n| 10 off | 40 | **30** |\n| Larger than the cart | 40 | 0 |\n\nThe rule is one line in `src/cart.txt`:\n\n```js\nreturn Math.max(0, before - coupon)\n```\n\n- All 14 cart tests pass\n- The header still shows the old total until the page loads again')
+    end()
+  },
+  async search() {
+    await write("I'll split this: three helpers look, and the server stays up meanwhile.")
+    await call('TodoWrite', { todos: [
+      { content: 'Find every place that shows a price', status: 'in_progress' },
+      { content: 'Compare the rounding', status: 'pending' },
+      { content: 'Write down what differs', status: 'pending' }] }, 'ok')
+    const server = start('Bash', { command: 'npm run dev', run_in_background: true })
+    system('task_started', { task_id: 'b1', tool_use_id: server, task_type: 'local_bash', description: 'npm run dev', is_backgrounded: true })
+    done(server, 'Running in the background')
+    const helpers = [['a1', 'Look through the shop pages', 'Explore'], ['a2', 'Look through the mails', 'Explore'], ['a3', 'Check the invoices', 'general-purpose']]
+    for (const [task, title, role] of helpers) {
+      const tool = start('Agent', { description: title, subagent_type: role, prompt: `${title} for prices and how they are rounded.` })
+      const of = { parent_tool_use_id: tool, agent_id: task }
+      system('task_started', { task_id: task, tool_use_id: tool, task_type: 'local_agent', description: title, subagent_type: role, is_backgrounded: true })
+      say({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: `${title} for prices and how they are rounded.` }] }, ...of })
+      block({ type: 'text', text: 'I start with the templates.' }, of)
+      await call('Grep', { pattern: 'price', path: 'src' }, 'src/cart.txt', {}, of)
+      await call('Read', { file_path: 'src/cart.txt' }, 'one\ntwo', {}, of)
+      system('task_progress', { task_id: task, description: 'Reading src/cart.txt', usage: { total_tokens: 8400 + n * 37, tool_uses: 2 } })
+    }
+    system('background_tasks_changed', { tasks: ['b1', 'a1', 'a2', 'a3'].map((task_id) => ({ task_id })) })
+    for (let i = 0; i < 600 && !stopped; i++) await pause(100)
+    say({ type: 'result', subtype: 'error_during_execution', terminal_reason: 'aborted_streaming', is_error: true })
+  },
+  async release() {
+    const input = { command: 'git push origin main --tags', description: 'Publish the release' }
+    const tool = start('Bash', input)
+    const a = await ask({ tool_name: 'Bash', input, tool_use_id: tool, permission_suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'localSettings', rules: [{ toolName: 'Bash', ruleContent: 'git push:*' }] }] })
+    if (a.behavior !== 'allow') { done(tool, 'The user said no', { failed: true }); return end() }
+    done(tool, 'To example.test:shop.git\n * [new tag] v2.1 -> v2.1')
+    await write('Version 2.1 is pushed.')
+    end()
+  },
+  async question() {
+    const input = { questions: [
+      { header: 'Currency', question: 'Which currency should new shops start with?', multiSelect: false, options: [{ label: 'Euro', description: 'As the shop has now' }, { label: 'By country', description: 'Picked from the address' }] },
+      { header: 'Rounding', question: 'Where may prices be rounded?', multiSelect: true, options: [{ label: 'Cart', description: 'The total' }, { label: 'Invoice', description: 'Each line' }] }] }
+    const a = await ask({ tool_name: 'AskUserQuestion', input, tool_use_id: start('AskUserQuestion', input) })
+    await write(a.behavior === 'allow' ? 'Thanks, I go on with that.' : 'Then I leave it.')
+    end()
+  },
+  async plan() {
+    const input = { plan: '# Coupons\n\n1. Add a `coupon` field to the cart\n2. Take it off the total\n3. Show it on the invoice\n\nNothing else changes.' }
+    await ask({ tool_name: 'ExitPlanMode', input, tool_use_id: start('ExitPlanMode', input) })
+    await write('I start with the cart.')
+    end()
+  },
+  async other(text) { await pause(400); await write(`You said: ${text}`); end() },
+}
+
+let busy = Promise.resolve()
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line)
+  if (m.type === 'control_response') {
+    const r = m.response
+    answers.get(r.request_id)?.(r.response)
+    return
+  }
+  if (m.type === 'control_request') {
+    const { subtype } = m.request
+    const response = {
+      initialize: {
+        commands: [{ name: 'compact', description: 'Free up context by summarizing the conversation', argumentHint: '<what to keep>' }, { name: 'review', description: 'Review the changes on this branch', argumentHint: '' }, { name: 'init', description: 'Write a guide for this project', argumentHint: '' }],
+        models: [{ value: 'default', displayName: 'Default', description: 'Opus 5.6', resolvedModel: model, supportedEffortLevels: ['low', 'medium', 'high'] }, { value: 'sonnet', displayName: 'Sonnet 5.6', description: 'For everyday work', resolvedModel: 'claude-sonnet-5-6', supportedEffortLevels: ['low', 'medium', 'high'] }],
+        current_permission_mode: 'default', account: { tokenSource: 'oauth' },
+      },
+      get_context_usage: { totalTokens: 61000, maxTokens: 200000 },
+      generate_session_title: { title: 'Coupons in the cart' },
+      get_task_output: { output: '> shop@2.1 dev\n> serve\n\nListening on http://localhost:5173\nGET /cart 200 12 ms' },
+    }[subtype] ?? {}
+    if (subtype === 'interrupt') stopped = true
+    say({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response } })
+    return
+  }
+  if (m.type !== 'user') return
+  const text = m.message.content.filter((c) => c.type === 'text').map((c) => c.text).join(' ')
+  busy = busy.then(async () => {
+    stopped = false
+    say({ type: 'command_lifecycle', command_uuid: m.uuid, state: 'started' })
+    system('init', { model, permissionMode: 'default', cwd: process.cwd() })
+    const scene = Object.keys(scenes).find((s) => text.toLowerCase().includes(s)) ?? 'other'
+    await scenes[scene](text)
+  })
+}).on('close', () => process.exit(0))

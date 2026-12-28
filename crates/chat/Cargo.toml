@@ -1,0 +1,14 @@
+[package]
+name = "trunkr_chat"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+trunkr_core = { path = "../core" }
+trunkr_pulse = { path = "../pulse" }
+serde_json = { version = "1", features = ["preserve_order"] }
+# The change an agent describes as an old and a new text, as a diff.
+diffy = { version = "0.5", default-features = false }
+uuid = { version = "1", features = ["v4"] }

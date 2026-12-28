@@ -135,7 +135,10 @@ impl Workspace {
     fn auto_value(&self, pane: PaneId, name: &str, cx: &App) -> Option<String> {
         match name {
             CLIPBOARD => cx.read_from_clipboard().as_ref().and_then(clipboard_text),
-            SELECTION => self.panes.get(&pane)?.view.read(cx).selection_text(),
+            SELECTION => match self.chat_in(pane, cx) {
+                Some(chat) => chat.read(cx).picked(),
+                None => self.panes.get(&pane)?.view.read(cx).selection_text(),
+            },
             _ => None,
         }
     }

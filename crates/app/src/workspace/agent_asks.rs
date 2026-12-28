@@ -3690,7 +3690,9 @@ impl Workspace {
                 ("block", false)
             } else {
                 let ssh = self.panes.get(&id).is_some_and(|p| p.launch.ssh.is_some());
-                (if ssh { "ssh" } else { "terminal" }, !self.is_live(id))
+                let chat = self.chat_in(id, cx).is_some();
+                let kind = if ssh { "ssh" } else { "terminal" };
+                (if chat { "chat" } else { kind }, !self.is_live(id))
             };
             let current = active == Some(id);
             serde_json::json!({
@@ -3786,7 +3788,10 @@ impl Workspace {
             .started_by(pane)
             .into_iter()
             .filter_map(|(id, s)| {
-                let tail = self.panes.get(id)?.view.read(cx).tail_text(lines);
+                let tail = match self.chat_in(*id, cx) {
+                    Some(chat) => chat.read(cx).tail(lines),
+                    None => self.panes.get(id)?.view.read(cx).tail_text(lines),
+                };
                 let place = match &s.on {
                     Some(server) => format!("an SSH pane on {server}"),
                     None => s.cwd.display().to_string(),
