@@ -544,7 +544,7 @@ impl Workspace {
         let front = self.page.is_some() || self.open.settings.is_some() || self.veils(cx);
         let lined = self.messages.lined.get();
         let stays = |c: &&Card<Run>| lined == Some((c.id, c.at));
-        (front && self.notice_counts(cx)) || self.messages.stack.visible().last().is_some_and(stays)
+        (front && self.notice_counts()) || self.messages.stack.visible().last().is_some_and(stays)
     }
 
     /// Whether what is drawn after the messages is open: a list over the window or a dialog.
@@ -555,8 +555,8 @@ impl Workspace {
     }
 
     /// Whether one of the messages is an agent's notice, whose time runs while it can be read.
-    fn notice_counts(&self, cx: &App) -> bool {
-        let counts = |key: &str| self.question_line(key, cx).is_some();
+    fn notice_counts(&self) -> bool {
+        let counts = |key: &str| self.question_read(key).is_some();
         self.messages.stack.cards().iter().any(|card| card.key.as_deref().is_some_and(counts))
     }
 
@@ -601,7 +601,7 @@ impl Workspace {
         let high = self.messages.column.borrow().high();
         let lies = Bounds::new(gpui::point(px(left), px(top)), gpui::size(px(wide), px(high)));
         let covers = |rows: &[Bounds<Pixels>]| rows.iter().any(|row| row.intersects(&lies));
-        let makes_way = !pointed && self.notice_counts(cx);
+        let makes_way = !pointed && self.notice_counts();
         if makes_way && covers(&self.typing_rows(window, cx)) {
             return self.message_in_line(t, window, cx);
         }
@@ -1131,7 +1131,9 @@ impl Workspace {
         cx: &App,
     ) -> Option<(f32, bool)> {
         let asks = self.asks_at_panes().chain(self.asks_stack_at());
-        let there = asks.chain(self.update_notice_at(cx)).filter(|b| {
+        // Nor on a dialog, whose question is read and answered under them.
+        let there = asks.chain(self.update_notice_at(cx));
+        let there = there.chain(self.overlay.read(cx).top_dialog_card()).filter(|b| {
             !b.is_empty() && f32::from(b.left()) < left + wide && f32::from(b.right()) > left
         });
         let taken: Vec<(f32, f32)> =

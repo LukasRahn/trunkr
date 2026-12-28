@@ -576,6 +576,11 @@ impl OverlayHost {
         self.dialogs.len()
     }
 
+    /// Where the top dialog's card was drawn last.
+    pub fn top_dialog_card(&self) -> Option<Bounds<Pixels>> {
+        self.card.filter(|(id, _)| self.is_top_dialog(*id)).map(|(_, card)| card)
+    }
+
     /// The top dialog's title: what a question asks, for a check of its words.
     pub fn top_dialog_title(&self, cx: &App) -> Option<SharedString> {
         self.dialogs.last().map(|(_, dialog)| dialog.read(cx).title.clone())
@@ -744,7 +749,7 @@ impl OverlayHost {
         if let Some(at) = self.last_press {
             return Bounds::new(at, gpui::size(px(0.0), px(POINTER)));
         }
-        let card = self.card.filter(|(id, _)| self.is_top_dialog(*id)).map(|(_, card)| card);
+        let card = self.top_dialog_card();
         card.or(by).or_else(|| self.home.as_ref()?()).unwrap_or_else(|| {
             let bar = gpui::size(px(0.0), px(self.title_bar));
             Bounds::new(gpui::point(window.viewport_size().width / 2.0, px(0.0)), bar)

@@ -956,7 +956,7 @@ impl Workspace {
 
     /// A tab let go on pane `target`: its panes join at the side the preview showed, their programs
     /// running on, and the tab is gone. The one that was active in it is the active one here.
-    fn drop_tab_on_pane(
+    pub(super) fn drop_tab_on_pane(
         &mut self,
         key: TabKey,
         target: PaneId,
@@ -969,8 +969,17 @@ impl Workspace {
         let Some(from) = self.tabs.index_of_key(key) else { return };
         let Some(tab) = self.tabs.tab(from) else { return };
         let (moved, first) = (layout::panes(&tab.tree), self.last_active(&tab.tree));
+        let place = self.place_of_tab(from);
         if !self.tabs.join_tab(from, target, edge) {
             return trunkr_ui::flash_refused(window, cx, super::NO_ROOM);
+        }
+        // It stayed for a pane that is out in its own window: no longer what was saved, which would
+        // else lose the panes that joined.
+        if let Some(left) = self.tabs.index_of_key(key) {
+            if self.tabs.tab(left).is_some_and(|tab| tab.workspace_id.is_some()) {
+                self.tabs.set_place(left, place);
+                self.tabs.set_workspace(left, None);
+            }
         }
         for pane in &moved {
             self.maximized.remove(pane);
@@ -1456,6 +1465,8 @@ mod tests {
         draw(cx);
         let close = button("close", 2, cx).expect("no close under the pointer").center();
         for (key, left) in [("escape", vec![1, 2]), ("enter", vec![1])] {
+            cx.simulate_mouse_move(close, None, NONE);
+            draw(cx);
             cx.simulate_click(close, NONE);
             cx.simulate_keystrokes(key);
             draw(cx);
@@ -1463,6 +1474,32 @@ mod tests {
             panes.sort_unstable();
             assert_eq!(panes, left, "after {key}");
         }
+    }
+
+    /// WHEN an agent begins to work while its pane is asked about THEN the yes asks again and says so.
+    #[gpui::test]
+    fn what_begins_while_it_asks_is_asked_about(cx: &mut TestAppContext) {
+        use crate::workspace::pulse::tests::{set_status, setup};
+        let (view, cx) = setup(cx, 2);
+        draw(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.ssh_panes.clear();
+                ws.panes.get_mut(&2).unwrap().refusal = None;
+                ws.close_pane_of(2, window, cx);
+            })
+        });
+        let body = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_body(cx))
+        };
+        assert_eq!(body(cx), None);
+        set_status(&view, 2, trunkr_pulse::Status::Working, cx);
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        let said = body(cx).expect("it closed over the agent's work");
+        assert!(said.contains("working"), "{said}");
+        assert!(cx.update(|_, cx| view.read(cx).panes.contains_key(&2)));
     }
 
     /// WHEN a pane's name fills its header THEN what the pane has to say still shows whole, and the

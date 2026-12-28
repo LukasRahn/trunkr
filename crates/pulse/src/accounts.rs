@@ -300,6 +300,9 @@ pub fn fullscreen_env(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
         Err(_) => return None,
     };
+    if CHOSEN.iter().any(|key| settings["env"].get(key).is_some()) {
+        return None;
+    }
     let fullscreen = settings.get("tui").is_none_or(|tui| tui == "fullscreen");
     fullscreen.then(|| (FULLSCREEN_VAR.to_owned(), Some("1".to_owned())))
 }
@@ -716,6 +719,8 @@ mod tests {
             (r#"{"model": "x"}"#, true),
             (r#"{"tui": "fullscreen"}"#, true),
             (r#"{"tui": "default"}"#, false),
+            (r#"{"env": {"CLAUDE_CODE_NO_FLICKER": "0"}}"#, false),
+            (r#"{"env": {"OTHER": "1"}}"#, true),
             ("{ half", false),
         ] {
             fs::write(dir.path().join("settings.json"), text).unwrap();

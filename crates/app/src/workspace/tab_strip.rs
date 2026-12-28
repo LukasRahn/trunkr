@@ -643,6 +643,37 @@ mod tests {
         assert_eq!(cx.update(|_, cx| view.read(cx).tabs.count()), 4);
     }
 
+    /// WHEN a saved tab is dragged into the panes while a pane of it is out in a window of its own THEN
+    /// what stays behind is no longer the saved one, whose entry keeps all its panes.
+    #[gpui::test]
+    fn a_saved_tab_that_joins_leaves_its_entry_whole(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop, _] = folders(&root, ["shop", "docs"]);
+        let entries = json!([
+            {"id": "shop", "name": "Shop", "rootCwd": shop, "grid": {"rows": 1, "cols": 1}}]);
+        let mut both = tab(1, "Shop", &shop, Some("shop"));
+        let leaves = [both.tree.clone(), tab(2, "", &shop, None).tree];
+        both.tree = json!({"type": "split", "id": "split-1", "direction": "row",
+            "sizes": [0.5, 0.5], "children": leaves});
+        let (view, cx) = window(entries, vec![both, tab(3, "Logs", &shop, None)], cx);
+        cx.simulate_resize(size(px(1400.0), px(800.0)));
+        draw(cx);
+        crate::workspace::tearoff::tests::tear_off(&view, 2, cx);
+        change(&view, cx, |ws, window, cx| {
+            ws.select_tab_of(3, window, cx);
+            let (key, place) = (ws.tabs.tab_key(0).unwrap(), ws.place_of_tab(0));
+            assert!(place.is_some());
+            ws.drags.drop_hint =
+                Some((3, trunkr_core::pane_drop::DropZone::Edge(trunkr_core::tree::Edge::Right)));
+            ws.drop_tab_on_pane(key, 3, window, cx);
+            assert_eq!(panes(ws.tabs.active()), [3, 1]);
+            let left = ws.tabs.index_of_key(key).expect("pane 2 comes back to it");
+            assert_eq!(ws.tabs.tab(left).unwrap().workspace_id, None);
+            let folder = |place: Option<trunkr_core::projects::Place>| place.map(|p| p.folder);
+            assert_eq!(folder(ws.place_of_tab(left)), folder(place), "it went elsewhere");
+        });
+    }
+
     /// The strip has the tabs of the checkout the user is in and no others, and follows the user to
     /// the next one; the tabs of no project are a place of their own.
     #[gpui::test]

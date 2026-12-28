@@ -105,7 +105,7 @@ pub struct Within {
 
 impl Within {
     /// The least a part must measure for a question to stand in it.
-    pub const LEAST: (f32, f32) = (260.0, 170.0);
+    pub const LEAST: (f32, f32) = (260.0, 230.0);
     /// Between the card and the edge of its part.
     const MARGIN: f32 = 12.0;
 

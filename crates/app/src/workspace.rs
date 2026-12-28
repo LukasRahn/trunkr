@@ -355,6 +355,12 @@ struct Pane {
 }
 
 impl Pane {
+    /// Whether it is on the terminal `session` of server `profile`.
+    fn is_on(&self, profile: &str, session: &str) -> bool {
+        self.launch.ssh_session.as_deref() == Some(session)
+            && self.launch.server_place().is_some_and(|at| at.profile == profile)
+    }
+
     /// The SSH profile it is on, if it is on a saved one.
     fn server(&self) -> Option<String> {
         match trunkr_core::ssh::SshRef::from_json(self.launch.ssh.as_ref()?)? {
@@ -450,6 +456,8 @@ pub struct Workspace {
     memory: Option<Entity<memory::MemoryPanel>>,
     /// What floats over the window: flashes, tooltips, menus, dialogs.
     overlay: Entity<OverlayHost>,
+    /// The pane a question stands in that asks whether to close it, and that question.
+    closing: Option<(PaneId, trunkr_ui::CardHandle)>,
     /// The pane whose menu was opened last in this window, and that menu: its header's buttons
     /// stay while it is open.
     menu_of: Option<(PaneId, usize)>,
@@ -888,6 +896,7 @@ impl Workspace {
             git_panel: None,
             files: None,
             memory: None,
+            closing: None,
             overlay: {
                 let overlay = OverlayHost::install(window, cx);
                 let bar = crate::window_chrome::TITLE_BAR_HEIGHT;
@@ -1949,7 +1958,6 @@ impl Workspace {
     /// itself where that is on screen, then closed with the way back offered.
     fn close_pane_of(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.pane_label(id, cx);
-        let within = self.question_in(id);
         let close = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             let Some(index) = ws.tab_index_of_pane(id) else { return };
             let (name, kept) = (ws.pane_label(id, cx), ws.kept_of(&[id]));
@@ -1961,7 +1969,17 @@ impl Workspace {
             ws.close_pane(id, window, cx);
             ws.say_closed("Pane closed", name.to_string(), cx);
         };
-        self.ask_to_close(("pane", &name), &[id], within, close, window, cx);
+        self.ask_to_close(("pane", &name), &[id], Some(id), close, window, cx);
+    }
+
+    /// The question that stands in a pane goes once that is no longer in view: over another one it
+    /// would seem to ask about that.
+    fn drop_stray_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pane, _)) = &self.closing else { return };
+        if self.question_in(*pane).is_none() {
+            let (_, card) = self.closing.take().expect("just looked at");
+            window.defer(cx, move |window, cx| card.close(window, cx));
+        }
     }
 
     /// Where the question about pane `id` stands in it: `None` while the pane is not on screen, lies
@@ -1984,21 +2002,28 @@ impl Workspace {
         &mut self,
         (what, name): (&str, &str),
         panes: &[PaneId],
-        within: Option<trunkr_ui::Within>,
+        pane: Option<PaneId>,
         close: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use trunkr_ui::{Choice, ChoiceKind, DialogOptions};
-        let name = within.is_none().then_some(name);
-        let asked = close_question(what, name, self.ends_in(panes, cx));
+        let within = pane.and_then(|id| self.question_in(id));
+        let asked = close_question(what, within.is_none().then_some(name), self.ends_in(panes, cx));
         // The chord that asks is over, and what it did is on screen.
         self.hud_reset(cx);
         let this = cx.entity().downgrade();
+        let (loses, stands) = (asked.loses, within.as_ref().and(pane));
+        let (what, name, panes) = (what.to_owned(), name.to_owned(), panes.to_vec());
         let answer = move |yes: bool, window: &mut Window, cx: &mut gpui::App| {
-            if yes {
-                let _ = this.update(cx, |ws, cx| close(ws, window, cx));
-            }
+            let _ = this.update(cx, |ws, cx| match yes {
+                // Something began in it meanwhile that the question did not speak of.
+                true if !loses && ws.ends_in(&panes, cx).said().is_some() => {
+                    ws.ask_to_close((&what, &name), &panes, pane, close, window, cx);
+                }
+                true => close(ws, window, cx),
+                false => {}
+            });
         };
         let yes = if asked.loses { ChoiceKind::Danger } else { ChoiceKind::Primary };
         let choices =
@@ -2006,7 +2031,8 @@ impl Workspace {
         let mut opts = DialogOptions::new(asked.title, choices);
         opts.body = asked.body.map(SharedString::from);
         opts.within = within;
-        trunkr_ui::open_dialog(window, cx, opts, answer);
+        let card = trunkr_ui::open_dialog_handle(window, cx, opts, answer);
+        self.closing = stands.zip(card);
     }
 
     /// What comes back with each of `panes` once it closed.
@@ -3416,6 +3442,7 @@ impl Render for Workspace {
         let empty = self.on_empty_place();
         let drawn = self.panes_in_view();
         self.put_on_screen(&drawn, window, cx);
+        self.drop_stray_question(window, cx);
         self.prepare_browsers(&drawn, window, cx);
         self.prepare_block_panes(&drawn);
         self.retain_parts();
@@ -3868,6 +3895,22 @@ mod close_tests {
         };
         assert_eq!(there(cx), panes, "Escape closed it");
         let first = panes[0];
+        // Another tab comes in front: the question does not stay over a pane it is not about.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane_of(first, window, cx)));
+        assert!(asked(cx).0.is_some());
+        let show = |tab: usize, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    ws.tabs.select(tab);
+                    ws.activate_in_tab(window, cx);
+                })
+            });
+            draw(cx);
+        };
+        show(0, cx);
+        assert_eq!(asked(cx), (None, None), "it asks about a pane nobody sees");
+        show(1, cx);
+        assert_eq!(there(cx), panes, "and closed it");
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_tab_of(first, window, cx)));
         let (title, body) = asked(cx);
         assert_eq!(title.as_deref(), Some("Close tab?"));

@@ -233,10 +233,7 @@ impl Workspace {
 
     /// Whether a pane here is on the terminal `session` of server `profile`.
     pub(crate) fn has_terminal(&self, profile: &str, session: &str) -> bool {
-        self.panes.values().any(|pane| {
-            pane.launch.ssh_session.as_deref() == Some(session)
-                && pane.launch.server_place().is_some_and(|at| at.profile == profile)
-        })
+        self.panes.values().any(|pane| pane.is_on(profile, session))
     }
 
     /// The user closes `panes`: what runs on in them on a server ends too, the agents among it. Where
@@ -246,6 +243,13 @@ impl Workspace {
             let Some(pane) = self.panes.get(&id) else { continue };
             let session = pane.launch.ssh_session.clone();
             let Some((at, session)) = pane.launch.server_place().zip(session) else { continue };
+            // A saved tab opened again is on the same terminal, which runs on for that one.
+            let shares = |(other, pane): (&PaneId, &crate::workspace::Pane)| {
+                !panes.contains(other) && pane.is_on(&at.profile, &session)
+            };
+            if self.panes.iter().any(shares) {
+                continue;
+            }
             let title = self.pane_label(id, cx).to_string();
             // Its shell is over already, or never began: nobody has to be told that it runs on.
             let over = pane.refusal.is_some() || self.ssh_panes.get(&id).is_some_and(|s| s.over);
@@ -962,6 +966,22 @@ mod tests {
         assert!(said.iter().all(|line| line == "Still running on build-box until you connect"));
         assert!(!said.is_empty());
         assert_eq!(cx.update(|_, cx| Servers::to_end("p1", cx)), [session(1), session(2)]);
+    }
+
+    /// WHEN two panes are on one terminal of a server (a saved tab opened twice) THEN it ends with the
+    /// last of them.
+    #[gpui::test]
+    fn a_terminal_two_panes_are_on_ends_with_the_last(cx: &mut TestAppContext) {
+        let mut again = there(2, "p1", API);
+        again.tree["sshSession"] = json!(session(1));
+        let tabs = vec![there(1, "p1", API), again, tab(3, "3", "/elsewhere", None)];
+        let (view, cx) = on_a_server(tabs, cx);
+        runs(&view, 1, cx);
+        runs(&view, 2, cx);
+        change(&view, cx, |ws, window, cx| ws.close_pane(1, window, cx));
+        assert_eq!(cx.update(|_, cx| Servers::to_end("p1", cx)), [""; 0], "the other one is on it");
+        change(&view, cx, |ws, window, cx| ws.close_pane(2, window, cx));
+        assert_eq!(cx.update(|_, cx| Servers::to_end("p1", cx)), [session(1)]);
     }
 
     /// Closed while the server could not be told, and opened again: nothing ends it any more.
