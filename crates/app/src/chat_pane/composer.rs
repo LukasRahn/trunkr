@@ -761,7 +761,7 @@ impl ChatView {
             .when(working, |d| {
                 d.child(
                     round("chat-stop", t.bg_active, t)
-                        .child(div().size(px(9.0)).rounded(px(2.0)).bg(hsla(t.text)))
+                        .child(div().size(px(9.0)).rounded(trunkr_ui::rpx(2.0)).bg(hsla(t.text)))
                         .tooltip_of("Stop (Esc)")
                         .on_press(cx.listener(|this, _: &ClickEvent, _, cx| this.stop(cx))),
                 )

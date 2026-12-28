@@ -182,7 +182,7 @@ impl ChatView {
             .relative()
             .w_full()
             .p(px(tokens::SPACE_MD))
-            .rounded(px(tokens::RADIUS_MD))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .border_1()
             .border_color(hsla(t.warning))
             .bg(hsla(t.bg_elev))
@@ -266,7 +266,7 @@ impl ChatView {
             .children(changes.iter().enumerate().map(|(i, change)| {
                 div()
                     .mt(px(tokens::SPACE_SM))
-                    .rounded(px(tokens::RADIUS_SM))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                     .border_1()
                     .border_color(hsla(t.border))
                     .child(
@@ -303,7 +303,7 @@ impl ChatView {
                     .max_h(px(if changes.is_empty() { TEXT_H } else { PLAN_H }))
                     .flex()
                     .p(px(10.0))
-                    .rounded(px(tokens::RADIUS_SM))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                     .bg(hsla(t.bg))
                     .child(
                         ScrollArea::new("ask-text", &self.ask.scroll).chrome(*t).fit().child(all),
@@ -357,7 +357,7 @@ impl ChatView {
                     .h(px(tokens::CTL_H_SM))
                     .max_w(px(320.0))
                     .px(px(14.0))
-                    .rounded(px(tokens::CTL_RADIUS_SM))
+                    .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
                     .bg(hsla(bg))
                     .text_color(hsla(fg))
                     .cursor_pointer()
@@ -409,7 +409,7 @@ impl ChatView {
                     .max_h(px(PLAN_H))
                     .flex()
                     .p(px(tokens::SPACE_MD))
-                    .rounded(px(tokens::RADIUS_SM))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                     .bg(hsla(t.bg))
                     .child(
                         ScrollArea::new("ask-plan", &self.ask.scroll).chrome(*t).fit().child(
@@ -470,7 +470,7 @@ impl ChatView {
                 .gap(px(10.0))
                 .px(px(10.0))
                 .py(px(7.0))
-                .rounded(px(tokens::RADIUS_XS))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
                 .border_1()
                 .border_color(hsla(if on { t.accent } else { t.border }))
                 .cursor_pointer()

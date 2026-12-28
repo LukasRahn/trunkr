@@ -82,7 +82,7 @@ pub fn read(def: &'static AgentDef, lines: &[String]) -> Result<Start, &'static 
     let words: Vec<&str> = words.collect();
     let plain =
         |w: &&str| w.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@+=:,./-".contains(&b));
-    if !words.iter().all(|w| plain(w)) {
+    if !words.iter().all(plain) {
         return Err(NOT_ONE_AGENT);
     }
     let mut start = Start {

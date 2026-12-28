@@ -612,7 +612,7 @@ pub fn build_grid(
         }
         // A cell seldom has an `sshSession` yet (it is added later), but a pane that has one must
         // not lose it here.
-        for key in ["ssh", "sshSession", "sshFolder", "startCommand", "shell"] {
+        for key in ["ssh", "sshSession", "sshFolder", "startCommand", "shell", "chat"] {
             if let Some(v) = cell.get(key).filter(|v| js_truthy(v)) {
                 leaf.insert(key.into(), v.clone());
             }

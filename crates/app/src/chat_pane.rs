@@ -347,7 +347,9 @@ impl ChatView {
 
     /// Whether its program runs.
     pub(crate) fn runs(&self) -> bool {
-        self.running.is_some() || self.chat().phase == Phase::Starting
+        // Asked about its folder first, it does not run yet.
+        let chat = self.chat();
+        self.running.is_some() || chat.phase == Phase::Starting && chat.asks.is_empty()
     }
 
     /// Something of the conversation changed: what there is to write goes out, the rows follow, and

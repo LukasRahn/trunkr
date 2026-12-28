@@ -2,6 +2,9 @@
 
 wait "Shop" 30s
 click "Shop"
+click "New agent"
+wait "Claude Code" 10s
+click "Claude Code"
 # Without a terminal the agent does not ask about the folder itself, so the app does.
 wait "Do you trust this folder?" 20s
 picture trust
