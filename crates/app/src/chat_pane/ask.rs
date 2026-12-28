@@ -81,10 +81,7 @@ impl AskState {
 
     /// Whether a press on the card is meant for it.
     fn meant(&self, window: &Window) -> bool {
-        !self.blocked.get()
-            && self.since.get().elapsed() >= GUARD
-            && window.is_window_active()
-            && crate::global_key::app_in_front()
+        !self.blocked.get() && self.since.get().elapsed() >= GUARD && in_front(window)
     }
 }
 
@@ -142,7 +139,7 @@ impl ChatView {
                 let new = window.with_global_id("ask-sight".into(), |id, window| {
                     window.with_element_state(id, |was: Option<()>, _| (was.is_none(), ()))
                 });
-                let now = window.is_covered(&hitbox) || !window.is_window_active();
+                let now = window.is_covered(&hitbox) || !in_front(window);
                 if blocked.replace(now) || now || new {
                     since.set(Instant::now());
                 }
@@ -633,4 +630,8 @@ impl ChatView {
 /// `text` as it is, with what would hide in it made visible.
 fn plain_lines(text: &str) -> SharedString {
     trunkr_chat::claude::visible(text).into()
+}
+
+fn in_front(window: &Window) -> bool {
+    window.is_window_active() && crate::global_key::app_in_front() || crate::script::plays()
 }

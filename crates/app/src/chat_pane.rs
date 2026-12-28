@@ -56,7 +56,7 @@ const BATCH: usize = 400;
 
 pub(crate) enum ChatEvent {
     /// What the agent does, for all that shows a pane's state.
-    Status(PulseInfo),
+    Status(Box<PulseInfo>),
     /// Something of the user's went to it, or they answered it.
     Typed,
     /// A message of the user's own went to it.
@@ -367,7 +367,7 @@ impl ChatView {
         let info = trunkr_chat::status::pulse(self.chat(), self.kind);
         if self.last.as_ref() != Some(&info) {
             self.last = Some(info.clone());
-            cx.emit(ChatEvent::Status(info));
+            cx.emit(ChatEvent::Status(Box::new(info)));
         }
         self.note_face(cx);
         self.keep_time(cx);
@@ -464,10 +464,10 @@ impl ChatView {
         self.lay_out();
         self.output_scroll.scroll_to_bottom();
         self.read_output(cx);
-        self.to_end(cx);
+        self.go_to_end(cx);
     }
 
-    fn to_end(&mut self, cx: &mut Context<Self>) {
+    fn go_to_end(&mut self, cx: &mut Context<Self>) {
         self.list.set_follow_mode(FollowMode::Tail);
         self.list.scroll_to_end();
         cx.notify();
@@ -712,7 +712,7 @@ impl ChatView {
         let mine = |(i, (row, _)): (usize, &(Row, u64))| matches!(row, Row::User(_)).then_some(i);
         let mut all = self.shown.iter().enumerate().filter_map(mine);
         let to = match back {
-            true => all.filter(|i| *i < top).last(),
+            true => all.rfind(|i| *i < top),
             false => all.find(|i| *i > top),
         };
         match to {
@@ -721,7 +721,7 @@ impl ChatView {
                 self.list.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(0.0) });
                 cx.notify();
             }
-            None if !back => self.to_end(cx),
+            None if !back => self.go_to_end(cx),
             None => {}
         }
     }

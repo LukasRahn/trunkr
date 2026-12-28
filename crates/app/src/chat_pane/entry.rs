@@ -918,10 +918,12 @@ impl ChatView {
     pub(super) fn render_empty(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         use trunkr_chat::model::Phase;
         let chat = self.chat();
-        let starting = chat.phase == Phase::Starting;
+        // Asked about its folder first, it does not start yet.
+        let starting = chat.phase == Phase::Starting && chat.asks.is_empty();
         let words = match (&chat.phase, self.place.is_some()) {
             (_, true) => "Nothing said yet".to_owned(),
-            (Phase::Starting, _) => format!("Starting {}", self.agent.name),
+            (Phase::Starting, _) if starting => format!("Starting {}", self.agent.name),
+            (Phase::Starting, _) => "Waits for your answer".to_owned(),
             (Phase::Ended(_), _) => format!("{} did not start", self.agent.name),
             _ => format!("Ask {} something", self.agent.name),
         };
@@ -977,7 +979,7 @@ impl ChatView {
                     .cursor_pointer()
                     .hover(|s| s.bg(hsla(t.bg_active)))
                     .child(icons::icon(icons::DOWN, 15.0).text_color(hsla(t.text)))
-                    .on_click(cx.listener(|this, _, _, cx| this.to_end(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.go_to_end(cx))),
             )
             .into_any_element()
     }

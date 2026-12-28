@@ -12,6 +12,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,13 @@ const POLL: Duration = Duration::from_millis(100);
 const SETTLE: Duration = Duration::from_millis(100);
 
 /// A read scenario and where its lines and pictures go.
+/// Whether a script plays, in a debug build: its display may have nobody who puts a window in front.
+pub(crate) fn plays() -> bool {
+    cfg!(debug_assertions) && PLAYS.load(Ordering::Relaxed)
+}
+
+static PLAYS: AtomicBool = AtomicBool::new(false);
+
 pub struct Script {
     lines: Vec<Line>,
     out: PathBuf,
@@ -78,6 +86,7 @@ impl Report {
 
 /// Runs `script` on `handle`'s window, then ends the app.
 pub fn run(handle: AnyWindowHandle, script: Script, cx: &mut App) {
+    PLAYS.store(true, Ordering::Relaxed);
     let Script { lines, out } = script;
     let report = Report::new(&out);
     let window = handle.update(cx, |_, window, _| {

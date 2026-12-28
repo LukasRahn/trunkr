@@ -11,7 +11,6 @@ use trunkr_chat::codex::Codex;
 use trunkr_chat::command::{self, Protocol, Start};
 use trunkr_chat::engine::Engine;
 use trunkr_chat::history::Past;
-use trunkr_chat::model::Phase;
 use trunkr_core::agents::{AgentDef, of_line};
 use trunkr_core::layout::{self, PaneId};
 use trunkr_core::shell::{PaneLaunch, ShellKind};
@@ -425,7 +424,7 @@ mod tests {
     use crate::config::AppConfig;
     use crate::pane::Shell;
     use gpui::{TestAppContext, VisualTestContext};
-    use trunkr_chat::model::{Answer, AskKind};
+    use trunkr_chat::model::{Answer, AskKind, Phase};
     use trunkr_core::layout::Tabs;
 
     fn chat(line: &str, folder: &std::path::Path) -> PaneLaunch {

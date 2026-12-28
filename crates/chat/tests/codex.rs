@@ -100,8 +100,9 @@ fn a_conversation_from_before_shows_again() {
     let out = c.take_out();
     reply(&mut c, &out, "initialize", json!({}));
     let out = c.take_out();
-    let answers = lines("resume").into_iter().map(|l| serde_json::from_str::<Value>(&l).unwrap());
-    let past = answers.filter(|m| m.pointer("/result/sandbox").is_some()).next_back().unwrap();
+    let mut answers =
+        lines("resume").into_iter().map(|l| serde_json::from_str::<Value>(&l).unwrap());
+    let past = answers.rfind(|m| m.pointer("/result/sandbox").is_some()).unwrap();
     reply(&mut c, &out, "thread/resume", past["result"].clone());
     let chat = c.chat();
     assert_eq!(chat.phase, Phase::Ready);

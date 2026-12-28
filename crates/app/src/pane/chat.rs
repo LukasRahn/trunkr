@@ -45,7 +45,7 @@ impl TerminalView {
     /// Shows `chat` in place of the terminal, which has the pane's keys from now on.
     pub(crate) fn show_chat(&mut self, chat: Entity<ChatView>, cx: &mut Context<Self>) {
         let events = cx.subscribe(&chat, |this, _, event, cx| match event {
-            ChatEvent::Status(info) => this.set_status(info.clone(), cx),
+            ChatEvent::Status(info) => this.set_status(info.as_ref().clone(), cx),
             ChatEvent::Typed => cx.emit(PaneEvent::Typed),
             ChatEvent::Prompted => cx.emit(PaneEvent::Prompted),
             ChatEvent::Looked => cx.emit(PaneEvent::Looked),

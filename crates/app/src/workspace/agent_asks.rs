@@ -5597,6 +5597,7 @@ pub(super) mod tests {
                 held: None,
                 keep: None,
                 start: crate::pane_start::PaneStart::now(),
+                after: None,
             };
             let shell =
                 Shell::start(launch, trunkr_core::theme_file::Palette::builtin(ThemeId::default()))

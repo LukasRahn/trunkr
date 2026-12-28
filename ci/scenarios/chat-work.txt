@@ -1,0 +1,43 @@
+# Subagents, a command beside them, a message that waits, and a stop (the home is chat.sh's).
+
+wait "Shop" 30s
+click "Shop"
+click "New agent"
+wait "Claude Code" 10s
+click "Claude Code"
+wait "Do you trust this folder?" 20s
+pause 1s
+click "Trust folder"
+wait "Ask first" 20s
+
+# Three subagents and a server at once, and a message that waits.
+type "Search for prices"
+keys enter
+wait "3 subagents" 20s
+type "Then sum it up"
+keys enter
+pause 1s
+picture working
+click "3 subagents"
+wait "Look through the mails" 5s
+pause 1s
+picture subagents
+click "Look through the mails"
+wait "I start with the templates." 5s
+pause 500ms
+picture subagent
+keys escape
+pause 500ms
+click "3 subagents"
+click "npm run dev"
+wait "Listening on" 5s
+picture output
+keys escape
+pause 500ms
+
+# A stop holds back what waits.
+keys escape
+wait "What waits is not sent yet" 10s
+picture stopped
+click "Send it"
+wait "You said: Then sum it up" 10s

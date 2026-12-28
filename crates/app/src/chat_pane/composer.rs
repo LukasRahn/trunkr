@@ -179,7 +179,7 @@ impl ChatView {
             cx.emit(ChatEvent::Restart);
         }
         self.changed(cx);
-        self.to_end(cx);
+        self.go_to_end(cx);
     }
 
     pub(super) fn up(&mut self, _: &text::Up, window: &mut Window, cx: &mut Context<Self>) {

@@ -2269,6 +2269,7 @@ mod tests {
         assert!(tabs.split(1, Dir::Row, 2, &own.split()));
         tabs.set_chat(1, false);
         assert_eq!(tabs.leaf(1).unwrap().get("chat"), None);
+        tabs.set_chat(1, true);
         let want = json!({"type": "leaf", "id": "pane-2", "cwd": "C:\\x", "accountId": "acc-1",
             "shell": "cmd", "number": 2});
         assert_eq!(tabs.leaf(2), Some(&want));
