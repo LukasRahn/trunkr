@@ -45,6 +45,21 @@ pub fn drop_target_for(rect: Rect, x: f32, y: f32) -> DropZone {
     best.map_or(DropZone::Swap, |(edge, _)| DropZone::Edge(edge))
 }
 
+/// The side of a pane at `rect` pointer `(x, y)` is nearest to, for a dragged tab: it joins the
+/// panes and cannot swap with one, so the middle counts for a side too. `None` for a rect without
+/// area or a number that is not finite.
+pub fn nearest_edge(rect: Rect, x: f32, y: f32) -> Option<Edge> {
+    let Rect { x: left, y: top, w: width, h: height } = rect;
+    let finite = [left, top, width, height, x, y].iter().all(|v| v.is_finite());
+    if !finite || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let (fx, fy) = ((x - left) / width, (y - top) / height);
+    let sides =
+        [(Edge::Right, 1.0 - fx), (Edge::Left, fx), (Edge::Bottom, 1.0 - fy), (Edge::Top, fy)];
+    sides.into_iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|(edge, _)| edge)
+}
+
 /// Whether a pane takes a dragged header at all (`acceptsSwapDrop`): not once Shift was held
 /// during the drag (that drag tears the pane off), not its own header, and only from a pane of
 /// the same tab.
@@ -106,6 +121,23 @@ mod tests {
         for (fx, fy, want) in cases {
             assert_eq!(at(fx, fy), want, "{fx} {fy}");
         }
+    }
+
+    /// WHEN the pointer is in the middle of a pane THEN the nearest side counts for a tab.
+    #[test]
+    fn a_tab_always_goes_to_the_nearest_side() {
+        let near = |fx: f32, fy: f32| nearest_edge(R, R.x + fx * R.w, R.y + fy * R.h);
+        for (fx, fy, want) in [
+            (0.45, 0.5, Edge::Left),
+            (0.55, 0.5, Edge::Right),
+            (0.5, 0.4, Edge::Top),
+            (0.5, 0.6, Edge::Bottom),
+            (0.1, 0.5, Edge::Left),
+        ] {
+            assert_eq!(near(fx, fy), Some(want), "{fx} {fy}");
+        }
+        assert_eq!(nearest_edge(Rect { x: 0.0, y: 0.0, w: 0.0, h: 9.0 }, 0.0, 0.0), None);
+        assert_eq!(nearest_edge(R, f32::NAN, 0.0), None);
     }
 
     #[test]

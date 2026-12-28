@@ -164,10 +164,27 @@ impl Ends {
     }
 }
 
-/// What is asked before the user closes `what` ("tab", "pane"), called `name`, that ends something:
-/// a short title, and its whole name over what is lost; `None` when nothing is and it simply closes.
-pub fn close_question(what: &str, name: &str, ends: Ends) -> Option<(String, String)> {
-    Some((format!("Close {what}?"), format!("\u{201c}{name}\u{201d}\n{}", ends.said()?)))
+/// What is asked before the user closes something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloseQuestion {
+    pub title: String,
+    /// What is lost, under its whole name unless the question stands in what closes.
+    pub body: Option<String>,
+    /// Something is lost: the yes is red, and Enter is the no.
+    pub loses: bool,
+}
+
+/// What is asked before the user closes `what` ("tab", "pane"), which `ends` this. `name` is what it
+/// is called, where the question does not stand in the pane itself.
+pub fn close_question(what: &str, name: Option<&str>, ends: Ends) -> CloseQuestion {
+    let title = match name {
+        Some(_) => format!("Close {what}?"),
+        None => format!("Close this {what}?"),
+    };
+    let (name, lost) = (name.map(|name| format!("\u{201c}{name}\u{201d}")), ends.said());
+    let loses = lost.is_some();
+    let lines: Vec<String> = name.into_iter().chain(lost).collect();
+    CloseQuestion { title, body: (!lines.is_empty()).then(|| lines.join("\n")), loses }
 }
 
 /// The body of "Quit Trunkr?" (`onConfirmQuit`): the agents and terminals that end (`live`), and
@@ -220,15 +237,24 @@ mod tests {
     }
 
     #[test]
-    fn closing_asks_only_where_something_is_lost() {
-        assert_eq!(close_question("tab", "Web", Ends::default()), None);
-        let asked = |ends| close_question("tab", "Web", ends).unwrap();
-        let one = Ends { working: 1, ..Ends::default() };
-        let body = "\u{201c}Web\u{201d}\nAn agent in it is still working.";
-        assert_eq!(asked(one), ("Close tab?".to_owned(), body.to_owned()));
-        let more = Ends { working: 2, commands: 1, ..Ends::default() };
+    fn closing_always_asks_and_says_what_is_lost() {
+        let asked = |name, ends| {
+            let q = close_question(if name == Some("Web") { "tab" } else { "pane" }, name, ends);
+            (q.title, q.body, q.loses)
+        };
+        let of = |title: &str, body: &str, loses| (title.to_owned(), Some(body.to_owned()), loses);
+        let nothing = Ends::default();
+        // In the pane itself: which one it is shows.
+        assert_eq!(asked(None, nothing), ("Close this pane?".to_owned(), None, false));
+        assert_eq!(asked(Some("Web"), nothing), of("Close tab?", "\u{201c}Web\u{201d}", false));
+        let one = Ends { working: 1, ..nothing };
+        let works = "An agent in it is still working.";
+        assert_eq!(asked(None, one), of("Close this pane?", works, true));
+        let body = format!("\u{201c}Web\u{201d}\n{works}");
+        assert_eq!(asked(Some("Web"), one), of("Close tab?", &body, true));
+        let more = Ends { working: 2, commands: 1, ..nothing };
         let body = "2 agents in it are still working. A command in it is still running.";
-        assert_eq!(asked(more).1.lines().last(), Some(body));
+        assert_eq!(asked(None, more).1.as_deref(), Some(body));
         let (none, one) = (Running::default(), Running { agents: 0, terminals: 1 });
         assert_eq!(quit_question(none, &[]), None);
         assert_eq!(quit_question(one, &[]).as_deref(), Some("1 terminal will end."));

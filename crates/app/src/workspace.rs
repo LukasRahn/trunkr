@@ -601,8 +601,10 @@ struct Drags {
     divider: Option<Drag>,
     /// The pane-header drag now in flight, until GPUI reports that no drag remains.
     header: Option<tearoff::HeaderDrag>,
-    /// While a pane header is dragged: the pane it would land on and what it would do there, as
-    /// the preview shows it (`dropHint`).
+    /// A tab is being dragged, until GPUI reports that no drag remains.
+    tab: bool,
+    /// While a pane header or a tab is dragged: the pane it would land on and what it would do
+    /// there, as the preview shows it (`dropHint`).
     drop_hint: Option<(PaneId, DropZone)>,
     /// Shift was held at some point of the current header drag: no pane takes it any more.
     shift: bool,
@@ -840,8 +842,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let body = "1 terminal will end.";
-        trunkr_ui::confirm(window, cx, "Close pane?", body, "Close pane", "Cancel", |_, _, _| {});
+        let body = "An agent in it is still working.";
+        trunkr_ui::confirm(window, cx, "Close this pane?", body, "Close", "Cancel", |_, _, _| {});
     }
 
     /// A window showing `tabs` (a fresh grid, or the session restored), each of its panes with
@@ -1943,11 +1945,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The user closes pane `id` (its ×, its row's, its menu, its chord): asked first where that ends
-    /// something that does not come back with it, else at once, with the way back offered.
+    /// The user closes pane `id` (its ×, its row's, its menu, its chord): asked first, in the pane
+    /// itself where that is on screen, then closed with the way back offered.
     fn close_pane_of(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.pane_label(id, cx);
-        let close = move |ws: &mut Self, asked, window: &mut Window, cx: &mut Context<Self>| {
+        let within = self.question_in(id);
+        let close = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             let Some(index) = ws.tab_index_of_pane(id) else { return };
             let (name, kept) = (ws.pane_label(id, cx), ws.kept_of(&[id]));
             let leaf = ws.detached_leaf(id).or_else(|| ws.tabs.leaf(id)).cloned();
@@ -1956,41 +1959,54 @@ impl Workspace {
                 ws.keep_closed(kept);
             }
             ws.close_pane(id, window, cx);
-            ws.closed_by_user(name, asked, cx);
+            ws.say_closed("Pane closed", name.to_string(), cx);
         };
-        self.ask_to_close(("pane", &name), &[id], close, window, cx);
+        self.ask_to_close(("pane", &name), &[id], within, close, window, cx);
     }
 
-    /// Runs `close` (told whether the user was asked): at once where closing `panes`, a "tab" or
-    /// "pane" the sidebar calls `name`, ends nothing, else on the yes to the one question both ask.
+    /// Where the question about pane `id` stands in it: `None` while the pane is not on screen, lies
+    /// under a document or is too small, and the question is the window's.
+    fn question_in(&self, id: PaneId) -> Option<trunkr_ui::Within> {
+        if !self.panes_in_view().contains(&id) || self.doc_over().is_some() {
+            return None;
+        }
+        let spot = self.drags.pane_bounds.get(&id)?.clone();
+        trunkr_ui::Within::fits(spot.bounds.get()).then(|| trunkr_ui::Within {
+            bounds: Rc::new(move || spot.bounds.get()),
+            radius: CARD_RADIUS,
+        })
+    }
+
+    /// Runs `close` on the yes to the one question a tab and a pane ask before `panes` close: `what`
+    /// is a "tab" or a "pane" the sidebar calls `name`, which the question leaves out where it
+    /// stands `within` the pane. Enter is the yes where nothing is lost with it.
     fn ask_to_close(
         &mut self,
         (what, name): (&str, &str),
         panes: &[PaneId],
-        close: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
+        within: Option<trunkr_ui::Within>,
+        close: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((title, body)) = close_question(what, name, self.ends_in(panes, cx)) else {
-            return close(self, false, window, cx);
-        };
+        use trunkr_ui::{Choice, ChoiceKind, DialogOptions};
+        let name = within.is_none().then_some(name);
+        let asked = close_question(what, name, self.ends_in(panes, cx));
+        // The chord that asks is over, and what it did is on screen.
+        self.hud_reset(cx);
         let this = cx.entity().downgrade();
         let answer = move |yes: bool, window: &mut Window, cx: &mut gpui::App| {
             if yes {
-                let _ = this.update(cx, |ws, cx| close(ws, true, window, cx));
+                let _ = this.update(cx, |ws, cx| close(ws, window, cx));
             }
         };
-        trunkr_ui::confirm(window, cx, title, body, "Close", "Cancel", answer);
-    }
-
-    /// What the user closed is gone; Undo and Alt+T bring it back. Nothing is said to one who was
-    /// just `asked`.
-    fn closed_by_user(&mut self, name: SharedString, asked: bool, cx: &mut Context<Self>) {
-        if asked {
-            self.drop_undo();
-        } else {
-            self.say_closed(name.to_string(), cx);
-        }
+        let yes = if asked.loses { ChoiceKind::Danger } else { ChoiceKind::Primary };
+        let choices =
+            vec![Choice::new("Cancel", ChoiceKind::Normal, false), Choice::new("Close", yes, true)];
+        let mut opts = DialogOptions::new(asked.title, choices);
+        opts.body = asked.body.map(SharedString::from);
+        opts.within = within;
+        trunkr_ui::open_dialog(window, cx, opts, answer);
     }
 
     /// What comes back with each of `panes` once it closed.
@@ -2329,17 +2345,6 @@ impl Workspace {
 
     /// Closes tab `index`, its terminals with it.
     fn close_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_tab(index, false, window, cx);
-    }
-
-    /// [`Self::close_tab_at`]; `asked`: the user just said yes to it.
-    fn close_tab(
-        &mut self,
-        index: usize,
-        asked: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let (title, kept) = (self.tab_label(index, cx), self.kept_of(&self.panes_in_tab(index)));
         // The torn-off ones too, while they are still there.
         self.end_there(&self.panes_in_tab(index), cx);
@@ -2353,7 +2358,7 @@ impl Workspace {
         for &id in &closed {
             self.forget_pane(id, cx);
         }
-        self.closed_by_user(title, asked, cx);
+        self.say_closed("Tab closed", title.to_string(), cx);
         let Some(was) = was else { return };
         let behind = !was.front;
         self.after_close(was, window, cx);
@@ -2406,13 +2411,13 @@ impl Workspace {
         // As the sidebar names it.
         let shown = self.tab_label(index, cx);
         let own = panes.clone();
-        let close = move |ws: &mut Self, asked, window: &mut Window, cx: &mut Context<Self>| {
+        let close = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             // By any pane it still holds: the one that named it may have ended meanwhile.
             if let Some(index) = own.iter().find_map(|&p| ws.tab_index_of_pane(p)) {
-                ws.close_tab(index, asked, window, cx);
+                ws.close_tab_at(index, window, cx);
             }
         };
-        self.ask_to_close(("tab", &shown), &panes, close, window, cx);
+        self.ask_to_close(("tab", &shown), &panes, None, close, window, cx);
     }
 
     fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
@@ -3387,6 +3392,7 @@ impl Render for Workspace {
         if !cx.has_active_drag() {
             self.drags.drop_hint = None;
             self.drags.shift = false;
+            self.drags.tab = false;
             self.finish_header_drag(window, cx);
         }
         // Discord shows the counts and the active tab's workspace, and every change of them comes
@@ -3771,7 +3777,7 @@ mod close_tests {
         });
         draw(cx);
         cx.dispatch_action(CloseTab);
-        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
         assert_eq!(tabs(cx), 0, "Ctrl+W did not reach the tab");
     }
 
@@ -3807,12 +3813,73 @@ mod close_tests {
                 (0..ws.tabs.count()).map(|tab| ws.panes_in_tab(tab).len()).collect::<Vec<_>>()
             })
         };
+        let asked = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count())
+        };
         assert_eq!(panes(cx), [1, 2]);
         press(key(KeyAction::CloseTab), cx);
-        assert_eq!(panes(cx), [2], "a held Ctrl+W went on to the next tab");
+        assert_eq!((panes(cx), asked(cx)), (vec![1, 2], 1), "a held Ctrl+W answered itself");
+        cx.simulate_keystrokes("enter");
+        assert_eq!((panes(cx), asked(cx)), (vec![2], 0));
 
         press(key(KeyAction::ClosePane), cx);
-        assert_eq!(panes(cx), [1], "a held close chord went on to the next pane");
+        press(key(KeyAction::ClosePane), cx);
+        assert_eq!((panes(cx), asked(cx)), (vec![2], 1), "the chord answered the question");
+        cx.simulate_keystrokes("enter");
+        assert_eq!((panes(cx), asked(cx)), (vec![1], 0));
+    }
+
+    /// WHEN the user closes a pane THEN a card in that pane asks, which names nothing where nothing
+    /// is lost, and Escape keeps it. WHEN the pane has no room for the card THEN it stands in the
+    /// middle of the window and names the pane, as it does for a whole tab.
+    #[gpui::test]
+    fn closing_asks_in_the_pane_it_closes(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = window_of(cx, true);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        draw(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.tabs.select(1);
+                ws.activate_in_tab(window, cx);
+            })
+        });
+        draw(cx);
+        draw(cx);
+        let asked = |cx: &mut gpui::VisualTestContext| {
+            draw(cx);
+            cx.update(|_, cx| {
+                let overlay = view.read(cx).overlay.read(cx);
+                let text = |t: SharedString| t.to_string();
+                (overlay.top_dialog_title(cx).map(text), overlay.top_dialog_body(cx).map(text))
+            })
+        };
+        let panes = cx.update(|_, cx| layout::panes(view.read(cx).tabs.active()));
+        for &id in &panes {
+            cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane_of(id, window, cx)));
+            assert_eq!(asked(cx), (Some("Close this pane?".into()), None));
+            let card = cx.update(|_, cx| view.read(cx).drags.pane_bounds[&id].bounds.get());
+            assert_eq!(cx.debug_bounds("dialog-within"), Some(card), "elsewhere than pane {id}");
+            assert!(cx.debug_bounds("chord-hud").is_none());
+            cx.simulate_keystrokes("escape");
+            assert_eq!(asked(cx), (None, None));
+        }
+        let there = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| layout::panes(view.read(cx).tabs.active()))
+        };
+        assert_eq!(there(cx), panes, "Escape closed it");
+        let first = panes[0];
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_tab_of(first, window, cx)));
+        let (title, body) = asked(cx);
+        assert_eq!(title.as_deref(), Some("Close tab?"));
+        assert!(body.is_some_and(|body| body.starts_with('\u{201c}')), "it names no tab");
+        assert!(cx.debug_bounds("dialog-within").is_none(), "in a pane");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_resize(gpui::size(px(640.0), px(200.0)));
+        draw(cx);
+        draw(cx);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane_of(first, window, cx)));
+        assert_eq!(asked(cx).0.as_deref(), Some("Close pane?"));
+        assert!(cx.debug_bounds("dialog-within").is_none(), "it has no room there");
     }
 
     /// A key that was held stops nothing once it is let go: what is chosen in a menu or clicked in
@@ -3847,12 +3914,14 @@ mod close_tests {
         assert_eq!(panes(cx), 3, "it is still held");
         cx.simulate_event(gpui::KeyUpEvent { keystroke: down() });
         cx.dispatch_action(ClosePane);
+        cx.simulate_keystrokes("enter");
         assert_eq!(panes(cx), 2, "let go");
 
         // Under Cmd macOS tells only that Cmd is let go.
         hold(cx);
         cx.simulate_modifiers_change(gpui::Modifiers::none());
         cx.dispatch_action(ClosePane);
+        cx.simulate_keystrokes("enter");
         assert_eq!(panes(cx), 1, "let go with Cmd");
 
         // Nothing at all is heard of one let go in a web page. The search lies over the window.
@@ -3863,6 +3932,7 @@ mod close_tests {
         // Its heading is the first row.
         let row = cx.debug_bounds("picker-row-1").expect("the search finds it");
         cx.simulate_click(row.center(), gpui::Modifiers::none());
+        cx.simulate_keystrokes("enter");
         assert_eq!(panes(cx), 0, "clicked in the search");
     }
 }

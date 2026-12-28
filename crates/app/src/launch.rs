@@ -51,7 +51,7 @@ use trunkr_core::ssh_reconnect::ExitReason;
 use trunkr_core::workspace_about::There;
 use trunkr_pulse::accounts::{
     Prepare, SystemHomes, Vars, account_env, accounts_of, agent_of, candidates, default_of,
-    home_has_project_settings, home_settings_win,
+    fullscreen_env, home_has_project_settings, home_settings_win,
 };
 use trunkr_pulse::carry::Side;
 use trunkr_pulse::failover::Candidate;
@@ -642,6 +642,9 @@ impl Launcher {
         let project = &workspace.project;
         let tools = self.tools.as_ref().filter(|t| t.serves_for(project));
         env.extend(tools_env(tools, id, project, &self.library_dirs(project), inherited));
+        let claude = vars.iter().find(|(key, _)| key == "CLAUDE_CONFIG_DIR");
+        let claude = claude.and_then(|(_, dir)| dir.as_deref()).map(Path::new);
+        env.extend(fullscreen_env(claude.unwrap_or(&self.system.claude), inherited));
         let ready = prepare.map(|prepare| {
             let mut without = env.clone();
             self.scrub(&mut without, &[]);

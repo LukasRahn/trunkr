@@ -1316,6 +1316,7 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| ws.close_active(&crate::workspace::ClosePane, window, cx))
         });
+        cx.simulate_keystrokes("enter");
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert!(!ws.panes.contains_key(&1) && ws.panes.contains_key(&2));
@@ -1336,6 +1337,7 @@ pub(super) mod tests {
                 ws.close_active(&crate::workspace::ClosePane, window, cx);
             })
         });
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         cx.update(|_, cx| {
             let ws = view.read(cx);

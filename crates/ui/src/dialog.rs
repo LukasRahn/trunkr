@@ -9,9 +9,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
-    MouseButton, ScrollHandle, SharedString, Task, WeakEntity, WeakFocusHandle, Window, actions,
-    canvas, div, prelude::*, px, relative,
+    AnimationExt, AnyView, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding,
+    KeyDownEvent, MouseButton, Pixels, ScrollHandle, SharedString, Task, WeakEntity,
+    WeakFocusHandle, Window, actions, canvas, div, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_target};
@@ -90,6 +90,34 @@ pub struct DialogOptions<T> {
     /// meant for something else: it gets the keyboard once they paused ([`crate::QUIET`]), or by a
     /// click into it.
     pub guarded: bool,
+    /// A question about one part of the window stands in that part, and only that is dimmed.
+    pub within: Option<Within>,
+}
+
+/// The part of the window a question is about ([`DialogOptions::within`]).
+#[derive(Clone)]
+pub struct Within {
+    /// Where it is now.
+    pub bounds: Rc<dyn Fn() -> Bounds<Pixels>>,
+    /// Its corners.
+    pub radius: f32,
+}
+
+impl Within {
+    /// The least a part must measure for a question to stand in it.
+    pub const LEAST: (f32, f32) = (260.0, 170.0);
+    /// Between the card and the edge of its part.
+    const MARGIN: f32 = 12.0;
+
+    /// Whether a question has room at `bounds`.
+    pub fn fits(bounds: Bounds<Pixels>) -> bool {
+        bounds.size.width >= px(Self::LEAST.0) && bounds.size.height >= px(Self::LEAST.1)
+    }
+
+    /// Where it is, while there is room for the question.
+    fn room(&self) -> Option<Bounds<Pixels>> {
+        Some((self.bounds)()).filter(|b| Self::fits(*b))
+    }
 }
 
 /// How wide a question is.
@@ -119,6 +147,7 @@ impl<T> DialogOptions<T> {
             width: WIDTH,
             chrome: None,
             guarded: false,
+            within: None,
         }
     }
 }
@@ -181,6 +210,7 @@ pub struct DialogView {
     guard: Option<Instant>,
     /// It came up while the user typed, and they did not pause since.
     typing: bool,
+    within: Option<Within>,
 }
 
 impl DialogView {
@@ -353,11 +383,19 @@ impl Render for DialogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.chrome.unwrap_or(*chrome(cx));
         let view = window.viewport_size();
-        // Never wider than the window less 40 px.
-        let width = px(self.width).min(view.width - px(40.0));
-        // Never taller than the window less 2 × 40 px: the title, the text and the buttons keep
-        // their height, and only the content scrolls.
-        let max_height = (view.height - px(80.0)).max(px(0.0));
+        // The part of the window it is about, while there is room in it.
+        let part = self.within.as_ref().and_then(|w| Some((w.room()?, w.radius)));
+        // Never wider than the window less 40 px, nor taller than it less 2 × 40 px: the title, the
+        // text and the buttons keep their height, and only the content scrolls.
+        let (most_width, most_height) = match part {
+            Some((at, _)) => {
+                let margin = px(2.0 * Within::MARGIN);
+                (at.size.width - margin, at.size.height - margin)
+            }
+            None => (view.width - px(40.0), view.height - px(80.0)),
+        };
+        let width = px(self.width).min(most_width);
+        let max_height = most_height.max(px(0.0));
         // Enter does not press the coloured button here: that is seen before, not after.
         let safe = !self.form && self.choices.len() > 1 && self.focus == self.dismiss;
         let buttons = self.choices.iter().enumerate().map(|(i, c)| {
@@ -487,30 +525,44 @@ impl Render for DialogView {
                 motion::animation(cx, tokens::DIALOG_IN_MS, Curve::EASE_OUT),
                 |el, delta| el.opacity(delta).top(px(Side::Above.offset(8.0, delta))),
             );
+        // Dimmed: the window, or the part the question is about.
+        let ground = div()
+            .absolute()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(trunkr_core::chrome::BACKDROP));
+        let ground = match part {
+            Some((at, radius)) => ground
+                .debug_selector(|| "dialog-within".into())
+                .left(at.origin.x)
+                .top(at.origin.y)
+                .w(at.size.width)
+                .h(at.size.height)
+                .rounded(crate::rpx(radius)),
+            None => ground.top_0().left_0().size_full(),
+        };
         div()
             .id(("dialog-backdrop", self.id as usize))
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(hsla(trunkr_core::chrome::BACKDROP))
             // Nothing under the backdrop gets the mouse: no click, right-click (the terminal
             // pastes on it), wheel or hover, and of stacked dialogs only the top one.
             .occlude()
             // Not the click that brings the window forward onto a guarded one: it would lose the
-            // question unseen (Esc and the ✕ still close it).
+            // question unseen (Esc and the ✕ still close it). Nor the second half of a double click
+            // on what asked.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    if !this.form && !this.held(window) {
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    if event.click_count < 2 && !this.form && !this.held(window) {
                         this.choose(this.dismiss, true, window, cx)
                     }
                 }),
             )
-            .child(card)
+            .child(ground.child(card))
             .with_animation(
                 ("dialog-backdrop-in", self.id as usize),
                 motion::animation(cx, tokens::FADE_MS, Curve::EASE_OUT),
@@ -627,6 +679,7 @@ fn open<T: Clone + 'static>(
         restore,
         guard: guarded.then(Instant::now),
         typing: false,
+        within: opts.within,
     });
     let typing = guarded && types_for(cx).is_some();
     if typing {
@@ -817,6 +870,7 @@ pub fn open_card(
         restore,
         guard: None,
         typing: false,
+        within: None,
     });
     keep_keys(&view, window, cx);
     let handle = CardHandle(view.downgrade());

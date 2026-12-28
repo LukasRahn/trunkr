@@ -204,7 +204,8 @@ struct Looked {
 /// The group of a row or a tab's chip, whose buttons show while the mouse is on it.
 pub(crate) const ROW: &str = "nav-row";
 
-/// A tab being dragged to another place among the tabs, by its row or its chip in the strip.
+/// A tab being dragged to another place among the tabs, or into the panes on screen, by its row or
+/// its chip in the strip.
 #[derive(Clone)]
 pub(super) struct DraggedTab {
     /// By key: a tab closing during the drag moves the indices.
@@ -543,9 +544,7 @@ impl Workspace {
             )
             // Not while a name is being typed (`draggable = false`).
             .when_some(key.filter(|_| self.renaming.is_none()), |d, key| {
-                d.on_drag(DraggedTab { key, title: title.clone() }, |tab, grab, _, cx| {
-                    trunkr_ui::drag_chip(tab.clone(), grab, cx)
-                })
+                d.on_drag(DraggedTab { key, title: title.clone() }, Self::tab_chip_in_hand(cx))
             })
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
                 if let Some(from) = this.tabs.index_of_key(dragged.key) {

@@ -1342,16 +1342,72 @@ impl Tabs {
         true
     }
 
+    /// Moves every pane of tab `from` into the tab of `target`, at side `edge` of it (a tab dropped on
+    /// a pane), in the arrangement they had and each with what it carries. Tab `from` goes, unless a
+    /// pane of it is out in a window of its own, and Alt+T does not bring it back; the other tab
+    /// becomes the active one. The one pane of a tab with a title keeps that as its name. False
+    /// (nothing changed) for a tab without panes, the target's own tab, a target in no tab, or where
+    /// a pane would get too small ([`MIN_SPLIT_SHARE`]).
+    pub fn join_tab(&mut self, from: usize, target: PaneId, edge: Edge) -> bool {
+        let Some(to) = self.tab_of(target).filter(|&to| to != from) else { return false };
+        if self.tabs.get(from).is_none_or(|tab| panes(&tab.tree).is_empty()) {
+            return false;
+        }
+        let ids = &mut self.ids;
+        // Fresh ids for its splits: a divider is found by them, within its tab.
+        let joined = tree::remint_split_ids(&self.tabs[from].tree, &mut || ids.next("split"));
+        let split_id = ids.next("split");
+        let target = leaf_id(target);
+        let joins =
+            |into: &Node, tab: &Node| tree::join_at_edge(into, tab, &target, edge, &split_id);
+        let (was_here, was_there) = (&self.tabs[to].tree, &joined);
+        let next = joins(was_here, was_there);
+        // Too small to use, and smaller than it was (a divider may have left one so).
+        let sliver = |leaf: &str, along: Dir| {
+            let now = tree::leaf_share(&next, leaf, along).unwrap_or(0.0);
+            let was = tree::leaf_share(was_here, leaf, along)
+                .or_else(|| tree::leaf_share(was_there, leaf, along));
+            now < MIN_SPLIT_SHARE - 1e-9 && was.is_none_or(|was| now < was - 1e-9)
+        };
+        let leaves = tree::all_leaf_ids(&next);
+        if leaves.iter().any(|leaf| sliver(leaf, Dir::Row) || sliver(leaf, Dir::Column)) {
+            return false;
+        }
+        self.keep_title(from);
+        self.keep_title(to);
+        // Again, over the names they may have got.
+        let mut joined = joined;
+        for leaf in tree::all_leaves(&self.tabs[from].tree) {
+            let named = Map::from_iter(
+                ["name", "nameBy"]
+                    .map(|k| (k.to_owned(), leaf.get(k).cloned().unwrap_or_default())),
+            );
+            joined = tree::set_leaf_meta(&joined, tree::id_of(leaf), &named);
+        }
+        self.tabs[to].tree =
+            tree::join_at_edge(&self.tabs[to].tree, &joined, &target, edge, &split_id);
+        let key = self.keys[to];
+        self.tabs[from].tree = Value::Null;
+        if self.is_empty_tab(from) {
+            self.remove_tab(from);
+        }
+        self.number_new();
+        if let Some(to) = self.index_of_key(key) {
+            self.select(to);
+        }
+        true
+    }
+
     /// Moves `pane` into a new tab of `place`, which becomes the active one (a header dropped on a
-    /// checkout with nothing open). It leaves its tab as in [`Self::move_pane`] and stays as it is.
-    /// False (nothing changed) for a pane in no tab.
-    pub fn move_pane_to_new_tab(&mut self, pane: PaneId, place: Place) -> bool {
+    /// checkout with nothing open, or on the free part of the tab strip). It leaves its tab as in
+    /// [`Self::move_pane`] and stays as it is. False (nothing changed) for a pane in no tab.
+    pub fn move_pane_to_new_tab(&mut self, pane: PaneId, place: Option<Place>) -> bool {
         let Some(from) = self.tab_of(pane) else { return false };
         let leaf = tree::find_leaf(&self.tabs[from].tree, &leaf_id(pane)).cloned();
         let Some(leaf) = leaf else { return false };
         self.take_out(from, pane);
         let tab = plain_tab(new_title(self.tabs.len()), leaf);
-        self.open_tab_as(Tab { place: Some(place), ..tab });
+        self.open_tab_as(Tab { place, ..tab });
         true
     }
 
@@ -2453,21 +2509,95 @@ mod tests {
         assert!(!tabs.has_closed());
     }
 
+    fn shown(tabs: &Tabs) -> Vec<(PaneId, i32, i32)> {
+        let round = |(p, r): (PaneId, Rect)| (p, r.w.round() as i32, r.h.round() as i32);
+        rects(tabs.active(), AREA).into_iter().map(round).collect()
+    }
+
+    /// WHEN a tab is let go on a pane THEN its panes join at that side, and the tab is gone.
+    #[test]
+    fn a_tab_joins_the_panes_of_another() {
+        // Three side by side and a tab of one: four, all as wide.
+        let mut tabs = Tabs::new(&plain(&[1]));
+        assert!(tabs.split(1, Dir::Row, 2, &none()) && tabs.split(2, Dir::Row, 3, &none()));
+        tabs.open_tab(4, &none());
+        assert!(tabs.rename_tab(1, "Backend"));
+        tabs.set_account(4, Some("acc1"));
+        tabs.set_starter(4, Some(1));
+        tabs.select(0);
+        assert!(tabs.join_tab(1, 2, Edge::Left));
+        assert_eq!(shown(&tabs), [(1, 25, 100), (4, 25, 100), (2, 25, 100), (3, 25, 100)]);
+        assert_eq!((tabs.count(), tabs.active_index(), tabs.has_closed()), (1, 0, false));
+        // With what it carries, and by the name its tab had.
+        let leaf = tabs.leaf(4).unwrap();
+        assert_eq!((leaf["accountId"].as_str(), starter_of(leaf)), (Some("acc1"), Some(1)));
+        assert_eq!((tabs.name_of(4), number_of(leaf)), (Some("Backend"), Some(4)));
+
+        // One with an arrangement of its own keeps it, on whichever side; an earlier tab that goes
+        // shifts the one that takes it.
+        let mut tabs = Tabs::new(&plain(&[1]));
+        assert!(tabs.split(1, Dir::Column, 2, &none()));
+        tabs.open_tab(3, &none());
+        assert!(tabs.join_tab(0, 3, Edge::Right));
+        assert_eq!(shown(&tabs), [(3, 50, 100), (1, 50, 50), (2, 50, 50)]);
+        assert_eq!((tabs.count(), tabs.active_index()), (1, 0));
+        // Its row under one pane of them.
+        tabs.open_tab(5, &none());
+        assert!(tabs.split(5, Dir::Row, 6, &none()));
+        assert!(tabs.join_tab(1, 3, Edge::Bottom));
+        assert_eq!(shown(&tabs), [(3, 50, 50), (5, 25, 50), (6, 25, 50), (1, 50, 50), (2, 50, 50)]);
+        let mut splits = tree::all_node_ids(tabs.active());
+        splits.sort_unstable();
+        let all = splits.len();
+        splits.dedup();
+        assert_eq!(splits.len(), all, "an id twice");
+    }
+
+    /// WHEN a pane would get too small, or the tab is the pane's own, THEN nothing moves.
+    #[test]
+    fn a_tab_that_does_not_fit_stays_where_it_is() {
+        let mut tabs = Tabs::new(&plain(&[1]));
+        for p in 2..=12 {
+            assert!(tabs.split(1, Dir::Row, p, &none()));
+        }
+        tabs.open_tab(13, &none());
+        let was = tabs.iter().cloned().collect::<Vec<_>>();
+        assert!(!tabs.join_tab(1, 5, Edge::Left), "a sliver");
+        assert!(!tabs.join_tab(1, 13, Edge::Left), "its own");
+        assert!(!tabs.join_tab(1, 99, Edge::Left) && !tabs.join_tab(7, 1, Edge::Left));
+        assert_eq!(tabs.iter().cloned().collect::<Vec<_>>(), was);
+        // Under one of them there is room.
+        assert!(tabs.join_tab(1, 5, Edge::Bottom));
+        assert_eq!(panes(tabs.active()).len(), 13);
+    }
+
+    /// WHEN a pane of the tab is out in a window of its own THEN its tab stays for it.
+    #[test]
+    fn a_joined_tab_stays_while_a_pane_of_it_is_out() {
+        let mut tabs = Tabs::new(&plain(&[1]));
+        tabs.open_tab(2, &none());
+        assert!(tabs.split(2, Dir::Row, 3, &none()));
+        let (key, _) = tabs.detach_pane(3, 2, "").unwrap();
+        assert!(tabs.join_tab(1, 1, Edge::Right));
+        assert_eq!((tabs.count(), panes(tabs.active())), (2, vec![1, 2]));
+        assert!(tabs.index_of_key(key).is_some());
+    }
+
     /// A pane let go where nothing is open is in a tab of its own there, as it was.
     #[test]
     fn a_pane_moves_to_a_new_tab_of_a_place() {
         let place = Place::here("shop", "/shop-fix");
         let mut tabs = Tabs::new(&plain(&[1, 2]));
         assert!(tabs.rename(1, "Api"));
-        assert!(tabs.move_pane_to_new_tab(1, place.clone()));
+        assert!(tabs.move_pane_to_new_tab(1, Some(place.clone())));
         assert_eq!((tabs.count(), tabs.active_index()), (2, 1));
         assert_eq!((panes(tabs.active()), tabs.name_of(1)), (vec![1], Some("Api")));
         assert!(tabs.place(1).is_some_and(|at| at.same(&place, false)));
         // The last one of its tab takes that along.
-        assert!(tabs.move_pane_to_new_tab(2, place.clone()));
+        assert!(tabs.move_pane_to_new_tab(2, Some(place.clone())));
         assert_eq!(tabs.count(), 2);
         assert!(tabs.place(1).is_some_and(|at| at.same(&place, false)));
-        assert!(!tabs.move_pane_to_new_tab(9, place));
+        assert!(!tabs.move_pane_to_new_tab(9, None));
     }
 
     /// #940: a block pane moved to another tab still shows its block.

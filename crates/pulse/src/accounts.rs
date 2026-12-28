@@ -279,6 +279,31 @@ pub fn home_has_project_settings(home: &Path) -> bool {
     PROJECT_SETTINGS.iter().any(|file| dir.join(file).is_file())
 }
 
+/// What keeps Claude Code in its fullscreen view, whose whole conversation follows the pane's width.
+const FULLSCREEN_VAR: &str = "CLAUDE_CODE_NO_FLICKER";
+
+/// The variable for a pane whose Claude Code reads its settings in `dir`; `None` where the user chose
+/// for themselves, in those settings (`tui`) or in the environment (`var`), or the settings do not
+/// read. Without it Claude Code leaves that view by itself after a start that was cut short, as a
+/// restart of the app cuts it: from then on each line stays broken at the width it was printed at,
+/// also once the pane is wider. Touches the disk.
+pub fn fullscreen_env(
+    dir: &Path,
+    var: impl Fn(&str) -> Option<String>,
+) -> Option<(String, Option<String>)> {
+    const CHOSEN: [&str; 2] = [FULLSCREEN_VAR, "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"];
+    if CHOSEN.iter().any(|key| var(key).is_some()) {
+        return None;
+    }
+    let settings = match std::fs::read(dir.join(PROJECT_SETTINGS[0])) {
+        Ok(text) => serde_json::from_slice::<Value>(&text).ok()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
+        Err(_) => return None,
+    };
+    let fullscreen = settings.get("tui").is_none_or(|tui| tui == "fullscreen");
+    fullscreen.then(|| (FULLSCREEN_VAR.to_owned(), Some("1".to_owned())))
+}
+
 /// Whether a pane under `account` in `folder` runs into that: a login account in the home folder.
 /// System and an API-key account read `~/.claude` as their user settings anyway. No disk access
 /// (it runs at every paint of the pane header): `folder` is `home` as written, a separator at the
@@ -677,6 +702,28 @@ mod tests {
 
     fn vars(vars: &[(&str, Option<&str>)]) -> Vars {
         vars.iter().map(|(k, v)| ((*k).to_owned(), v.map(str::to_owned))).collect()
+    }
+
+    /// Claude Code stays in the view that follows the pane's width, unless the user chose another.
+    #[test]
+    fn claude_code_stays_fullscreen_unless_the_user_chose() {
+        let dir = tempfile::tempdir().unwrap();
+        let on = |set: &[&str]| {
+            fullscreen_env(dir.path(), |key| set.contains(&key).then(|| "0".to_owned())).is_some()
+        };
+        assert!(on(&[]), "no settings yet");
+        for (text, want) in [
+            (r#"{"model": "x"}"#, true),
+            (r#"{"tui": "fullscreen"}"#, true),
+            (r#"{"tui": "default"}"#, false),
+            ("{ half", false),
+        ] {
+            fs::write(dir.path().join("settings.json"), text).unwrap();
+            assert_eq!(on(&[]), want, "{text}");
+        }
+        fs::remove_file(dir.path().join("settings.json")).unwrap();
+        assert!(!on(&["CLAUDE_CODE_NO_FLICKER"]));
+        assert!(!on(&["CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"]));
     }
 
     #[test]

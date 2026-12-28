@@ -434,6 +434,11 @@ impl<A> Stack<A> {
         self.cards.iter().filter(|c| self.shown.contains(&c.id)).collect()
     }
 
+    /// All of them, on screen or waiting for their turn, the newest last.
+    pub fn cards(&self) -> &[Card<A>] {
+        &self.cards
+    }
+
     /// The card kept as `key`, on screen or waiting for its turn.
     pub fn kept(&self, key: &str) -> Option<&Card<A>> {
         self.cards.iter().find(|c| c.key.as_deref() == Some(key))

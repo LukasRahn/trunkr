@@ -9,8 +9,8 @@ use trunkr_core::chrome::{BACKDROP, ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameMetrics;
 use trunkr_core::keybindings::Action as KeyAction;
-use trunkr_core::layout::{self, Dir, PaneId, Rect};
-use trunkr_core::pane_drop::{DropZone, accepts_drop, drop_target_for};
+use trunkr_core::layout::{self, Dir, PaneId, Rect, TabKey};
+use trunkr_core::pane_drop::{DropZone, accepts_drop, drop_target_for, nearest_edge};
 use trunkr_core::picker::label_from_cwd;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::tree::{self, Edge};
@@ -19,6 +19,7 @@ use trunkr_ui::{MenuFamily, MenuItem, Tile, Tip, chrome, hsla, open_dropdown};
 
 use super::hints::HintKind;
 use super::pulse::mark_room;
+use super::sidebar::DraggedTab;
 use super::{
     CARD_RADIUS, EvenPanes, FlipSplit, PaneDrag, Rename, RenameAt, Renamed, SplitBrowser,
     Workspace, ssh_exit,
@@ -47,7 +48,7 @@ struct CardLook {
     /// Its pane; it names the lines for the window tests.
     pane: PaneId,
     active: bool,
-    /// What a pane header dragged over it would do there.
+    /// What a pane header or a tab dragged over it would do there.
     hint: Option<DropZone>,
     /// The colour its frame blinks in while its agent needs the user, a question of its tools
     /// included.
@@ -213,7 +214,7 @@ impl Workspace {
     }
 
     /// What lands on card `id`: a press, which looks at it and makes it the active pane before its
-    /// buttons act; a dragged header; files from the OS.
+    /// buttons act; a dragged header or tab; files from the OS.
     fn card_drops(
         card: Stateful<Div>,
         id: PaneId,
@@ -248,6 +249,12 @@ impl Workspace {
         }))
         .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
             this.drop_on_pane(drag.pane, id, window, cx)
+        }))
+        .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedTab>, _, cx| {
+            this.drag_tab_over_pane(id, e, cx)
+        }))
+        .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| {
+            this.drop_tab_on_pane(tab.key, id, window, cx)
         }))
         // Files from the OS: the frame wears the swap target's look while they are over it, and
         // a drop types their paths. A pane drag is another type, so a file drop can neither swap
@@ -462,13 +469,8 @@ impl Workspace {
         let tip = keys.labeled("Close pane", KeyAction::ClosePane);
         let close = header_button(("close", id), icons::CLOSE, tip, frame, t)
             .debug_selector(move || format!("pane-close-{id}"))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                // Another pane may take the room, its × under the pointer: that takes no click
-                // until the pointer has moved.
-                if event.click_count() < 2 && !trunkr_ui::pointer_rests(window, cx) {
-                    trunkr_ui::rest_pointer(window, cx);
-                    this.close_pane_of(id, window, cx);
-                }
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.close_pane_of(id, window, cx);
             }));
         let right = HEADER_PAD + beside;
         // The theme's fill as it lies under the whole header, seen through this box.
@@ -888,32 +890,96 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.move_header_drag(e.event.position, e.event.modifiers.shift);
-        let b = e.bounds;
-        let over = b.contains(&e.event.position);
+        let over = e.bounds.contains(&e.event.position);
         let dragged = e.drag(cx).pane;
         let tree = self.tabs.active();
         let same_tab = layout::contains(tree, dragged) && layout::contains(tree, target);
         self.drags.shift |= e.event.modifiers.shift;
         let takes = accepts_drop(self.drags.shift, Some(dragged), target, same_tab);
-        let next = if over && takes {
-            let rect = Rect {
-                x: b.origin.x.into(),
-                y: b.origin.y.into(),
-                w: b.size.width.into(),
-                h: b.size.height.into(),
-            };
-            let at = e.event.position;
-            Some((target, drop_target_for(rect, at.x.into(), at.y.into())))
-        } else if self.drags.drop_hint.is_some_and(|(p, _)| p != target) {
+        let at = e.event.position;
+        let zone =
+            (over && takes).then(|| drop_target_for(rect_of(e.bounds), at.x.into(), at.y.into()));
+        self.hint_drop(target, zone, cx);
+    }
+
+    /// What is dragged would do `zone` on pane `target`, or nothing.
+    fn hint_drop(&mut self, target: PaneId, zone: Option<DropZone>, cx: &mut Context<Self>) {
+        if zone.is_none() && self.drags.drop_hint.is_some_and(|(p, _)| p != target) {
             // Another pane holds the hint; this one leaves it alone.
             return;
-        } else {
-            None
-        };
+        }
+        let next = zone.map(|zone| (target, zone));
         if next != self.drags.drop_hint {
             self.drags.drop_hint = next;
             cx.notify();
         }
+    }
+
+    /// How a tab goes with the mouse. The pages of the browser panes make room meanwhile.
+    pub(super) fn tab_chip_in_hand(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(
+        &DraggedTab,
+        gpui::Point<Pixels>,
+        &mut Window,
+        &mut App,
+    ) -> gpui::Entity<trunkr_ui::AtPointer>
+    + 'static {
+        let workspace = cx.weak_entity();
+        move |tab, grab, _, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                this.drags.tab = true;
+                cx.notify();
+            });
+            trunkr_ui::drag_chip(tab.clone(), grab, cx)
+        }
+    }
+
+    /// A dragged tab moves over pane `target`: the side its panes would join at. The tab in front
+    /// has nowhere to go on its own panes, nor has one whose panes are all out in windows of theirs.
+    fn drag_tab_over_pane(
+        &mut self,
+        target: PaneId,
+        e: &DragMoveEvent<DraggedTab>,
+        cx: &mut Context<Self>,
+    ) {
+        let at = e.event.position;
+        let from = self.tabs.index_of_key(e.drag(cx).key);
+        let joins = from.filter(|&from| from != self.tabs.active_index());
+        let joins = joins.and_then(|from| self.tabs.tab(from));
+        let joins = joins.is_some_and(|tab| !layout::panes(&tab.tree).is_empty());
+        let zone = (joins && e.bounds.contains(&at))
+            .then(|| nearest_edge(rect_of(e.bounds), at.x.into(), at.y.into()))
+            .flatten();
+        self.hint_drop(target, zone.map(DropZone::Edge), cx);
+    }
+
+    /// A tab let go on pane `target`: its panes join at the side the preview showed, their programs
+    /// running on, and the tab is gone. The one that was active in it is the active one here.
+    fn drop_tab_on_pane(
+        &mut self,
+        key: TabKey,
+        target: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        let hint = self.drags.drop_hint.take().filter(|(p, _)| *p == target);
+        let Some((_, DropZone::Edge(edge))) = hint else { return };
+        let Some(from) = self.tabs.index_of_key(key) else { return };
+        let Some(tab) = self.tabs.tab(from) else { return };
+        let (moved, first) = (layout::panes(&tab.tree), self.last_active(&tab.tree));
+        if !self.tabs.join_tab(from, target, edge) {
+            return trunkr_ui::flash_refused(window, cx, super::NO_ROOM);
+        }
+        for pane in &moved {
+            self.maximized.remove(pane);
+        }
+        self.restore();
+        if let Some(first) = first {
+            self.activate(first, window, cx);
+        }
+        self.tab_went(cx);
     }
 
     /// A header let go on pane `target`: swap the two, or move `dragged` to the edge the preview
@@ -943,6 +1009,15 @@ impl Workspace {
             self.activate(dragged, window, cx);
         }
         cx.notify();
+    }
+}
+
+fn rect_of(b: Bounds<Pixels>) -> Rect {
+    Rect {
+        x: b.origin.x.into(),
+        y: b.origin.y.into(),
+        w: b.size.width.into(),
+        h: b.size.height.into(),
     }
 }
 
@@ -1329,10 +1404,10 @@ mod tests {
         );
     }
 
-    /// WHEN × is pressed on a pane nothing runs in THEN it closes at once, the pane in front stays
-    /// that, and the way back is offered.
+    /// WHEN × is pressed on a pane and the question's Close THEN it is gone, the pane in front stays
+    /// that, and the way back is offered. A double click on × asks as one does.
     #[gpui::test]
-    fn a_close_closes_at_once_and_offers_the_way_back(cx: &mut TestAppContext) {
+    fn a_close_asks_and_offers_the_way_back(cx: &mut TestAppContext) {
         let (view, cx) = crate::workspace::pulse::tests::setup(cx, 2);
         let front = cx.update(|_, cx| view.read(cx).active);
         let id = 3 - front;
@@ -1342,6 +1417,17 @@ mod tests {
         draw(cx);
         let close = button("close", id, cx).expect("no close under the pointer");
         cx.simulate_click(close.center(), NONE);
+        draw(cx);
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: close.center(),
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_mouse_up(close.center(), gpui::MouseButton::Left, NONE);
+        draw(cx);
+        let asked = cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count());
+        assert_eq!(asked, 1, "a double click took the question away");
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         draw(cx);
         let state = |cx: &mut VisualTestContext| {
@@ -1360,31 +1446,22 @@ mod tests {
         assert_eq!(state(cx).0.len(), 2, "it did not come back");
     }
 
-    /// WHEN a closed pane's × leaves another one's under the pointer THEN a hasty second click
-    /// closes nothing, until the pointer has moved.
+    /// WHEN the user keeps a pane after all THEN its × asks again, the pointer still on it.
     #[gpui::test]
-    fn a_second_click_closes_no_other_pane(cx: &mut TestAppContext) {
+    fn a_pane_kept_can_be_closed_after_all(cx: &mut TestAppContext) {
         let (view, cx) = crate::workspace::pulse::tests::setup(cx, 2);
         draw(cx);
-        let name = bounds("pane-title", 2, cx).center();
-        cx.simulate_mouse_move(name, None, NONE);
+        cx.simulate_mouse_move(bounds("pane-title", 2, cx).center(), None, NONE);
         draw(cx);
         let close = button("close", 2, cx).expect("no close under the pointer").center();
-        let panes = |cx: &mut VisualTestContext| {
+        for (key, left) in [("escape", vec![1, 2]), ("enter", vec![1])] {
+            cx.simulate_click(close, NONE);
+            cx.simulate_keystrokes(key);
             draw(cx);
-            cx.update(|_, cx| view.read(cx).panes_in_tab(0))
-        };
-        cx.simulate_mouse_move(close, None, NONE);
-        cx.simulate_click(close, NONE);
-        assert_eq!(panes(cx), [1]);
-        let next = button("close", 1, cx).expect("pane 1 took its room");
-        assert!(next.contains(&close), "its × is elsewhere: {next:?} {close:?}");
-        cx.simulate_click(close, NONE);
-        assert_eq!(panes(cx), [1], "closed by a click meant for the one before");
-        let there = next.origin + gpui::point(px(2.0), px(2.0));
-        cx.simulate_mouse_move(there, None, NONE);
-        cx.simulate_click(there, NONE);
-        assert_eq!(cx.update(|_, cx| view.read(cx).tabs.count()), 0, "its × is dead");
+            let mut panes = cx.update(|_, cx| view.read(cx).panes_in_tab(0));
+            panes.sort_unstable();
+            assert_eq!(panes, left, "after {key}");
+        }
     }
 
     /// WHEN a pane's name fills its header THEN what the pane has to say still shows whole, and the

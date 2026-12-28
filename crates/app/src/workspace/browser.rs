@@ -276,8 +276,9 @@ impl Workspace {
             || self.open.settings.is_some()
             || self.side.front().is_some()
             || self.boot != Boot::Gone
-            // A header in flight lands on the cards, not in a page.
+            // A header or a tab in flight lands on the cards, not in a page.
             || self.drags.header.is_some()
+            || self.drags.tab
     }
 
     /// Where the cards lie that stay up for long: the messages (#394), the update card (#685),

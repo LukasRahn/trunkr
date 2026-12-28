@@ -1133,7 +1133,7 @@ pub(super) mod tests {
             click_on("pane-row-mark-2", cx);
             assert_eq!(look(cx), (2, true, None));
         }
-        let asked = Some("Close pane?".to_owned());
+        let asked = Some("Close this pane?".to_owned());
         for status in [Status::Waiting, Status::Working] {
             set_status(&view, 2, status, cx);
             cx.simulate_mouse_move(mark.center(), None, gpui::Modifiers::none());

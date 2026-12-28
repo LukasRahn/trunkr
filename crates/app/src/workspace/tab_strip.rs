@@ -139,11 +139,23 @@ impl Workspace {
             });
         }
         let more = (!folded.is_empty()).then(|| self.more_chip(folded, t, cx));
-        let free = div().relative().flex_1().h_full();
+        // A pane's header let go on the free part or on ＋ gets a tab of its own.
+        let lit = hsla(hover_on(None, t));
+        let free = div()
+            .id("strip-free")
+            .debug_selector(|| "strip-free".into())
+            .relative()
+            .flex_1()
+            .h_full()
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .on_drop(Self::own_tab(cx))
+            .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(lit));
         let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let plus = nav_button("strip-new", icons::PLUS, t)
             .debug_selector(|| "strip-new".into())
             .size(px(CHIP_H))
+            .on_drop(Self::own_tab(cx))
+            .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(lit))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.new_tab(&NewTab, window, cx);
             }));
@@ -172,6 +184,31 @@ impl Workspace {
             .child(free.child(super::onboarding::probe(&self.strip_free)))
             .child(Tip::new("strip-new-tip", tip, plus).flex_none())
             .child(Tip::new("strip-menu-tip", "New agent, browser, SSH\u{2026}", arrow).flex_none())
+    }
+
+    fn own_tab(cx: &mut Context<Self>) -> impl Fn(&PaneDrag, &mut Window, &mut App) + 'static {
+        cx.listener(|this, dragged: &PaneDrag, window, cx| {
+            this.drop_pane_on_strip(dragged.pane, window, cx);
+        })
+    }
+
+    /// A pane's header let go on the strip where no chip is: the pane has a tab of its own from now
+    /// on. One that is alone in its tab has that already; a Shift-drag tears it off instead.
+    fn drop_pane_on_strip(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drags.shift || window.modifiers().shift {
+            return;
+        }
+        self.take_header_drop(pane);
+        let Some(index) = self.tabs.tab_of(pane) else { return };
+        if self.panes_in_tab(index).len() < 2 {
+            return;
+        }
+        let place = self.tabs.place(index).cloned();
+        if self.tabs.move_pane_to_new_tab(pane, place) {
+            self.maximized.remove(&pane);
+            self.activate(pane, window, cx);
+            self.tab_went(cx);
+        }
     }
 
     /// What a tab's chip shows of it before its name, each with its words: a bookmark on a saved one,
@@ -266,9 +303,7 @@ impl Workspace {
             )
             // Not while a name is being typed.
             .when_some(self.tabs.tab_key(index).filter(|_| self.renaming.is_none()), |d, key| {
-                d.on_drag(DraggedTab { key, title }, |tab, grab, _, cx| {
-                    trunkr_ui::drag_chip(tab.clone(), grab, cx)
-                })
+                d.on_drag(DraggedTab { key, title }, Self::tab_chip_in_hand(cx))
             })
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
                 if let Some(from) = this.tabs.index_of_key(dragged.key) {
@@ -545,6 +580,69 @@ mod tests {
         cx.update(|_, cx| view.read(cx).tabs.active_index())
     }
 
+    fn drag(
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+        cx: &mut VisualTestContext,
+        held: impl FnOnce(&mut VisualTestContext),
+    ) {
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        // The first move starts the drag, the next one is over where it goes.
+        cx.simulate_mouse_move(from + gpui::point(px(8.0), px(8.0)), MouseButton::Left, none);
+        draw(cx);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        draw(cx);
+        held(cx);
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        draw(cx);
+    }
+
+    /// WHEN a tab's chip is dragged over a pane of the tab in front THEN the half it would take is
+    /// shown, and WHEN it is let go there THEN its panes join and the tab is gone. WHEN a pane's
+    /// header is let go on the free part of the strip THEN it has a tab of its own.
+    #[gpui::test]
+    fn a_tab_is_dragged_into_the_panes_and_a_pane_out_again(cx: &mut TestAppContext) {
+        use trunkr_core::pane_drop::DropZone;
+        use trunkr_core::tree::Edge;
+        let root = tempfile::tempdir().unwrap();
+        let (view, _, cx) = three_places(&root, cx);
+        let card = cx.update(|_, cx| view.read(cx).drags.pane_bounds[&1].bounds.get());
+        let right = gpui::point(card.right() - card.size.width * 0.3, card.center().y);
+        let chip = at("tab-chip-2", cx).center();
+        drag(chip, right, cx, |cx| {
+            let hint = cx.update(|_, cx| view.read(cx).drags.drop_hint);
+            assert_eq!(hint, Some((1, DropZone::Edge(Edge::Right))));
+        });
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!((ws.tabs.count(), panes(ws.tabs.active())), (3, vec![1, 3]));
+            assert_eq!((ws.active, ws.drags.drop_hint, ws.drags.tab), (3, None, false));
+            assert!(ws.panes.contains_key(&3), "its program runs on");
+        });
+        // The front tab on its own panes: nothing.
+        let chip = at("tab-chip-0", cx).center();
+        drag(chip, card.center(), cx, |cx| {
+            assert_eq!(cx.update(|_, cx| view.read(cx).drags.drop_hint), None);
+        });
+        assert_eq!(cx.update(|_, cx| view.read(cx).tabs.count()), 3);
+        // And out again.
+        let header = cx.update(|_, cx| view.read(cx).drags.pane_bounds[&3].bounds.get().origin);
+        let free = at("strip-free", cx).center();
+        drag(header + gpui::point(px(40.0), px(12.0)), free, cx, |_| {});
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!((ws.tabs.count(), panes(ws.tabs.active())), (4, vec![3]));
+            assert!(ws.detached.panes.is_empty(), "torn off");
+            assert_eq!(ws.strip_tabs().len(), 2, "beside the tab it left");
+        });
+        // Alone in its tab it stays there.
+        let header = cx.update(|_, cx| view.read(cx).drags.pane_bounds[&3].bounds.get().origin);
+        let free = at("strip-free", cx).center();
+        drag(header + gpui::point(px(40.0), px(12.0)), free, cx, |_| {});
+        assert_eq!(cx.update(|_, cx| view.read(cx).tabs.count()), 4);
+    }
+
     /// The strip has the tabs of the checkout the user is in and no others, and follows the user to
     /// the next one; the tabs of no project are a place of their own.
     #[gpui::test]
@@ -577,6 +675,8 @@ mod tests {
         cx.simulate_mouse_move(chip, None, Modifiers::none());
         draw(cx);
         click("close-chip-0", cx);
+        cx.simulate_keystrokes("enter");
+        draw(cx);
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert_eq!(ws.tabs.count(), 3);

@@ -679,7 +679,7 @@ impl Workspace {
         if let Some(beside) = self.last_pane_in(Some(&place)) {
             return self.move_pane_to_tab_of(pane, beside, window, cx);
         }
-        if self.tabs.move_pane_to_new_tab(pane, place) {
+        if self.tabs.move_pane_to_new_tab(pane, Some(place)) {
             self.maximized.remove(&pane);
             self.activate(pane, window, cx);
             self.tab_went(cx);

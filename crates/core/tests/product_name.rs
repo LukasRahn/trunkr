@@ -14,6 +14,9 @@ const NAMES: &str = "crates/core/src/names.rs";
 const FOLDERS: &[&str] =
     &[".config", ".github", "assets", "bench", "ci", "crates", "docs", "scripts", "vendor"];
 
+/// Notes for whoever works on this and the tools that go with them: no part of the app.
+const NOTES: &[&str] = &["CLAUDE.md", "ci/publish/"];
+
 /// The words a file may still say, `~` for the former name, in any case. Keep it short: a word
 /// that is no longer there fails too.
 const ALLOWED: &[(&str, &[&str])] = &[
@@ -62,7 +65,7 @@ fn sources() -> Vec<String> {
     let mut all: Vec<String> = all
         .iter()
         .map(|path| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
-        .filter(|path| path != NAMES)
+        .filter(|path| path != NAMES && !NOTES.iter().any(|note| path.starts_with(note)))
         .collect();
     all.sort();
     all

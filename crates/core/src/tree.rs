@@ -49,6 +49,17 @@ pub enum Edge {
     Bottom,
 }
 
+impl Edge {
+    /// The way a split runs that puts something at this side, and whether that comes first in it.
+    fn split(self) -> (Direction, bool) {
+        let direction = match self {
+            Edge::Left | Edge::Right => Direction::Row,
+            Edge::Top | Edge::Bottom => Direction::Column,
+        };
+        (direction, matches!(self, Edge::Left | Edge::Top))
+    }
+}
+
 pub fn is_leaf(node: &Node) -> bool {
     node.get("type").and_then(Value::as_str) == Some("leaf")
 }
@@ -466,11 +477,7 @@ pub fn move_leaf_to_edge(
         return tree.clone();
     };
     let Some(rest) = close_leaf(tree, source) else { return tree.clone() };
-    let direction = match edge {
-        Edge::Left | Edge::Right => Direction::Row,
-        Edge::Top | Edge::Bottom => Direction::Column,
-    };
-    let before = matches!(edge, Edge::Left | Edge::Top);
+    let (direction, before) = edge.split();
     fn insert(
         node: &Node,
         moved: &Node,
@@ -519,6 +526,57 @@ pub fn move_leaf_to_edge(
         spread(node, [("children", Value::Array(kids))])
     }
     insert(&rest, moved, target, direction, before, new_split_id)
+}
+
+/// `joined`, a whole tree, put at side `edge` of leaf `target`, in the arrangement it has. Where a
+/// split runs that way already its panes come in as flat siblings, and that row evens out as
+/// [`split_leaf`] leaves it; else the target is wrapped in a new split `new_split_id`. The same tree
+/// without that target.
+pub fn join_at_edge(
+    tree: &Node,
+    joined: &Node,
+    target: &str,
+    edge: Edge,
+    new_split_id: &str,
+) -> Node {
+    let (direction, before) = edge.split();
+    let even_row = |split: Node| {
+        let flat = flatten(split);
+        let sizes = numbers(&even(children(&flat).len()));
+        spread(&flat, [("sizes", sizes)])
+    };
+    if is_leaf(tree) {
+        if !has_id(tree, target) {
+            return tree.clone();
+        }
+        let pair = if before { [joined, tree] } else { [tree, joined] };
+        return even_row(json!({
+            "type": "split",
+            "id": new_split_id,
+            "direction": direction.as_str(),
+            "children": pair,
+            "sizes": [0.5, 0.5],
+        }));
+    }
+    let mut kids = children(tree).to_vec();
+    let at = kids.iter().position(|c| is_leaf_with(c, target));
+    let runs_that_way = tree.get("direction").and_then(Value::as_str) == Some(direction.as_str());
+    if let Some(at) = at.filter(|_| runs_that_way) {
+        kids.insert(if before { at } else { at + 1 }, joined.clone());
+        return even_row(spread(tree, [("children", Value::Array(kids))]));
+    }
+    let kids = kids.iter().map(|c| join_at_edge(c, joined, target, edge, new_split_id)).collect();
+    spread(tree, [("children", Value::Array(kids))])
+}
+
+/// `tree` with a fresh id from `next` for every split; the leaves stay as they are.
+pub fn remint_split_ids(tree: &Node, next: &mut impl FnMut() -> String) -> Node {
+    if !is_split(tree) {
+        return tree.clone();
+    }
+    let id = Value::String(next());
+    let kids = children(tree).iter().map(|c| remint_split_ids(c, next)).collect();
+    spread(tree, [("id", id), ("children", Value::Array(kids))])
 }
 
 /// A `rows` x `cols` grid of new leaves, row by row: one flat split when either is 1, else a column

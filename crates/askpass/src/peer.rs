@@ -583,8 +583,8 @@ mod tests {
         let found = children(std::process::id(), Instant::now());
         let _ = child.kill();
         let _ = child.wait();
-        let own = found.iter().find(|c| c.line.contains("127.0.0.1")).expect("the sleeper");
-        assert!(own.line.contains("ping") && own.line.ends_with("-n 30 127.0.0.1"), "{}", own.line);
+        let own = found.iter().find(|c| c.line.ends_with("-n 30 127.0.0.1")).expect("the sleeper");
+        assert!(own.line.contains("ping"), "{}", own.line);
         let near = |a: std::time::SystemTime| {
             let gap = a.duration_since(before).unwrap_or_else(|e| e.duration());
             gap < std::time::Duration::from_secs(20)

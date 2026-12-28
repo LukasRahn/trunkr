@@ -49,7 +49,7 @@ pub use button::{Button, ButtonVariant, IconButton, IconKind, Pressable, Pressed
 pub use checkbox::{BoxState, Checkbox, tick_box};
 pub use dialog::{
     CanDismiss, CardHandle, CardOptions, CheckText, Choice, DialogOptions, DialogView, GUARD,
-    OneField, PromptOptions, Validate, agree, agree_later, confirm, one_field, open_card,
+    OneField, PromptOptions, Validate, Within, agree, agree_later, confirm, one_field, open_card,
     open_dialog, open_dialog_handle, open_work, prompt, prompt_saying,
 };
 pub use drag::{AtPointer, drag_chip};

@@ -1332,9 +1332,14 @@ impl Terminal {
     pub fn screen_rows(&self) -> Vec<String> {
         let term = self.term.lock();
         let rows = i32::try_from(term.screen_lines()).unwrap_or(0);
-        let row = |line| {
-            let (start, end) = (Point::new(line, Column(0)), Point::new(line, term.last_column()));
-            term.bounds_to_string(start, end)
+        let row = |line: Line| {
+            let mut last = term.last_column();
+            // The gap a wide character left at the end when it went to the next row: the text ends
+            // before it, or alacritty adds a character of the row above.
+            if term.grid()[line][last].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+                last = Column(last.0.saturating_sub(1));
+            }
+            term.bounds_to_string(Point::new(line, Column(0)), Point::new(line, last))
         };
         (0..rows).map(|i| row(Line(i))).collect()
     }
@@ -2360,6 +2365,16 @@ mod tests {
             Box::new(|_: &[u8]| true)
         });
         String::from_utf8_lossy(&paint).into_owned()
+    }
+
+    /// A row whose end is the gap before a wide character is read as it is, the first one too.
+    #[test]
+    fn a_row_that_ends_before_a_wide_character_is_read_whole() {
+        let pane = read_all("");
+        let cols = pane.term.lock().columns();
+        let short = "a".repeat(cols - 1);
+        let pane = read_all(&format!("{short}\u{4f60}b"));
+        assert_eq!(pane.screen_rows()[..2], [short, "\u{4f60}b".to_owned()]);
     }
 
     /// #857: an attach gets, after the paint, the status a pane on the terminal shows, as the

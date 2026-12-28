@@ -317,9 +317,9 @@ impl Gallery {
         confirm(
             window,
             cx,
-            "Close pane?",
-            "1 terminal will end.",
-            "Close pane",
+            "Close this pane?",
+            "An agent in it is still working.",
+            "Close",
             "Cancel",
             move |yes, _, cx| report(format!("Confirm: {yes}"), cx),
         );

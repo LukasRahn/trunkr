@@ -1,5 +1,5 @@
-//! The chord HUD in the window: hold Alt, Ctrl or Cmd and it shows big at the top, then the
-//! chord typed and what it did. The rules are `trunkr_core::chord_hints`; this feeds them the
+//! The chord HUD in the window: hold Alt, Ctrl or Cmd and it shows in one small line at the bottom,
+//! then the chord typed and what it did. The rules are `trunkr_core::chord_hints`; this feeds them the
 //! window's keys and draws what they say.
 
 use std::time::Duration;
@@ -15,15 +15,14 @@ use trunkr_ui::{between, chrome, hsla, mono_ms, shadow};
 
 use super::Workspace;
 use crate::config::{AppConfig, setting};
-use crate::window_chrome::TITLE_BAR_HEIGHT;
 
 const MAC: bool = cfg!(target_os = "macos");
 /// The HUD's timings: its slide, a key cap's colours, the result's and the count's pop.
 const SLIDE_MS: u64 = 320;
 const KEY_MS: u64 = 250;
 const POP_MS: u64 = 280;
-/// From the title bar down to it.
-const ROOM: f32 = 28.0;
+/// From the window's lower edge up to it.
+const ROOM: f32 = 20.0;
 
 /// The key contexts that have the keys while no chord would fire: a text field, a dialog, a list
 /// box, the picker, the wizard. Settings is checked by the workspace itself.
@@ -60,8 +59,12 @@ impl Workspace {
             }))
     }
 
-    /// The HUD while it shows: over the picker and Settings, which a chord may just have opened.
+    /// The HUD while it shows: over the picker and Settings, which a chord may just have opened, but
+    /// not beside a question.
     pub(super) fn render_hud(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.overlay.read(cx).dialog_count() > 0 {
+            return None;
+        }
         let line = self.hud.hud.line(mono_ms())?;
         Some(render(line, chrome(cx), cx))
     }
@@ -154,17 +157,17 @@ impl Workspace {
     }
 }
 
-/// Top centre, under the title bar. It slides down into view, a typed key's cap eases
-/// into its look, and the result and the count pop in (`chord-pop`).
+/// Bottom centre. It slides up into view, a typed key's cap eases into its look, and the result and
+/// the count pop in (`chord-pop`).
 fn render(line: &HudLine, t: &ChromeTheme, cx: &App) -> Div {
     let ok = line.result.is_some();
     let cap = |text: &str| {
         div()
-            .px(px(12.0))
-            .py(px(4.0))
-            .rounded(trunkr_ui::rpx(6.0))
+            .px(px(6.0))
+            .py(px(1.0))
+            .rounded(trunkr_ui::rpx(4.0))
             .font_family(trunkr_ui::mono_font())
-            .text_size(px(20.0))
+            .text_size(px(12.0))
             .text_color(hsla(t.text))
             .bg(hsla(t.bg_active))
             .border_1()
@@ -174,10 +177,8 @@ fn render(line: &HudLine, t: &ChromeTheme, cx: &App) -> Div {
     // The cap's colours and opacity ease over 250 ms (`.chord kbd`'s transition): a key that
     // comes in from the dashed place, a chord that turns out to do something gets a brighter line.
     let (border, done) = (t.border, t.ring());
-    // An empty cap is `min-width: 1.6em; min-height: 1.4em` of content at 20 px, plus padding and
-    // border: 58 x 38.
     let key: AnyElement = if line.key.is_empty() {
-        cap("").min_w(px(58.0)).min_h(px(38.0)).opacity(0.35).border_dashed().into_any_element()
+        cap("").min_w(px(24.0)).min_h(px(20.0)).opacity(0.35).border_dashed().into_any_element()
     } else {
         let id = SharedString::from(format!("hud-key-{}-{ok}", line.key));
         cap(&line.key)
@@ -195,37 +196,37 @@ fn render(line: &HudLine, t: &ChromeTheme, cx: &App) -> Div {
         let curve = motion::animation(cx, POP_MS, Curve::SNAP);
         move |el: Div| {
             el.with_animation(id, curve, move |el, d| {
-                el.opacity(d).top(px(base_top + 4.0 * (1.0 - d)))
+                el.opacity(d).top(px(base_top + 3.0 * (1.0 - d)))
             })
         }
     };
     let chord = div()
         .flex()
         .items_center()
-        .gap(px(10.0))
-        .text_size(px(22.0))
+        .gap(px(6.0))
+        .text_size(px(tokens::UI_FONT_SM))
         .text_color(hsla(t.text_dim))
         .child(cap(&line.modifier))
         .child("+")
         .child(key)
         .children(line.result.map(|r| {
             let id = SharedString::from(format!("hud-res-{r}"));
-            pop(id, 0.0)(div().relative().text_size(px(16.0)).child(format!("\u{2192} {r}")))
+            pop(id, 0.0)(div().relative().child(format!("\u{2192} {r}")))
         }));
     let count = (line.count > 1).then(|| {
         let id = SharedString::from(format!("hud-count-{}", line.count));
-        pop(id, -9.0)(
+        pop(id, -7.0)(
             div()
                 .absolute()
-                .right(px(-9.0))
-                .min_w(px(22.0))
-                .h(px(22.0))
-                .px(px(6.0))
-                .rounded(trunkr_ui::rpx(11.0))
+                .right(px(-7.0))
+                .min_w(px(16.0))
+                .h(px(16.0))
+                .px(px(4.0))
+                .rounded(trunkr_ui::rpx(8.0))
                 .bg(hsla(t.text))
                 .text_color(hsla(t.bg))
-                .text_size(px(12.0))
-                .line_height(px(22.0))
+                .text_size(px(10.0))
+                .line_height(px(16.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .flex()
                 .justify_center()
@@ -235,8 +236,8 @@ fn render(line: &HudLine, t: &ChromeTheme, cx: &App) -> Div {
     });
     let card = div()
         .debug_selector(|| "chord-hud".into())
-        .px(px(20.0))
-        .py(px(12.0))
+        .px(px(10.0))
+        .py(px(5.0))
         .bg(hsla(t.bg_elev))
         .border_1()
         .border_color(hsla(t.border))
@@ -245,16 +246,9 @@ fn render(line: &HudLine, t: &ChromeTheme, cx: &App) -> Div {
         .child(chord);
     // Beside the card, not in it: gpui draws a border over the children.
     let card = div().relative().child(card).children(count);
-    // It slides down 8 px into view.
-    let card = motion::card_in(card, "hud-in", SLIDE_MS, Side::Above, Curve::SNAP, cx);
-    div()
-        .absolute()
-        .left_0()
-        .top(px(TITLE_BAR_HEIGHT + ROOM))
-        .w_full()
-        .flex()
-        .justify_center()
-        .child(card)
+    // It slides up 8 px into view.
+    let card = motion::card_in(card, "hud-in", SLIDE_MS, Side::Below, Curve::SNAP, cx);
+    div().absolute().left_0().bottom(px(ROOM)).w_full().flex().justify_center().child(card)
 }
 
 #[cfg(test)]
@@ -280,11 +274,12 @@ mod tests {
         cx.simulate_modifiers_change(Modifiers::alt());
         after_the_delay();
         assert_eq!(shown(cx).as_deref(), Some("Alt"));
-        // At the top, where the messages are: nobody sees the window's lower edge.
+        // Small at the bottom, away from the messages.
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let at = cx.debug_bounds("chord-hud").expect("the HUD is drawn");
         let height = cx.update(|window, _| window.viewport_size().height);
-        assert!(at.top() < height / 4.0, "{at:?}");
+        assert!(at.top() > height * 0.75 && at.bottom() < height, "{at:?}");
+        assert!(at.size.height < gpui::px(40.0), "{at:?}");
         cx.simulate_modifiers_change(Modifiers::none());
         cx.dispatch_action(crate::workspace::onboarding::ShowWhatsNew);
         cx.run_until_parked();

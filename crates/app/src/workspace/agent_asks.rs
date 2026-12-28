@@ -11271,18 +11271,22 @@ steps"
         }
     }
 
-    /// #726: closed right away, a tab whose shell and ssh never started asks about no session.
+    /// #726: closed right away, a tab whose shell and ssh never started asks about no session: Enter
+    /// closes it.
     #[gpui::test]
-    fn closing_a_tab_that_never_started_asks_nothing(cx: &mut TestAppContext) {
+    fn closing_a_tab_that_never_started_loses_nothing(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 2, None);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 fail_to_start(ws, window, cx);
                 ws.close_tab_of(1, window, cx);
-                assert!(ws.panes.is_empty(), "asked about a running session");
+                let asked = ws.overlay.read(cx).top_dialog_body(cx).unwrap_or_default();
+                assert_eq!(asked.lines().count(), 1, "about a running session: {asked}");
             })
         });
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| assert!(view.read(cx).panes.is_empty()));
     }
 
     /// #726: `close_tab` right away: the card counts no pane that never started.
