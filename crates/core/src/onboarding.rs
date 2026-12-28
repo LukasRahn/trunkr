@@ -86,6 +86,23 @@ pub struct Release {
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
     Release {
+        version: "0.72.0",
+        notes: &[
+            ReleaseNote {
+                kind: NoteKind::Fix,
+                title: "Removing a worktree keeps the folders it links to",
+                body: Some("On Windows the files in such a folder were deleted with it."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "First steps on a new computer",
+                body: Some(
+                    "A few short pages and a tour of the window. They stay in the account menu.",
+                ),
+            },
+        ],
+    },
+    Release {
         version: "0.71.0",
         notes: &[
             ReleaseNote {
