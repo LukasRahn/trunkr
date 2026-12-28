@@ -60,7 +60,7 @@ impl Step {
         match self {
             Step::Look => "Click a theme, and the whole window wears it.",
             Step::Basics => "Three things are all there is to know.",
-            Step::Agent => "New panes start with this agent.",
+            Step::Agent => "The agent Trunkr starts unless you pick another.",
             Step::Away => "Agents take their time. You need not watch them.",
             Step::Account => "An account syncs your settings. Trunkr works without one.",
             Step::Project => "Any folder will do.",
@@ -135,7 +135,7 @@ impl Sight {
             Sight::NewTab => "The plus opens a terminal. The arrow starts an agent or a browser.",
             Sight::Panel => "This button shows and hides them beside your panes.",
             Sight::Search => "Projects, agents, settings and every command, by a few letters.",
-            Sight::Bell => "Agents that wait for you are counted here. The key goes to the next.",
+            Sight::Bell => "Agents that wait for you are counted here. A click opens the list.",
             Sight::Account => "Your account, Settings and help. The first steps are in there too.",
         }
     }

@@ -9,7 +9,7 @@
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ScrollHandle,
-    SharedString, WeakEntity, Window, actions, div, prelude::*, px,
+    SharedString, Subscription, WeakEntity, Window, actions, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use trunkr_account::AuthStatus;
@@ -54,7 +54,7 @@ const BASICS: [(Part, &str, &str); 3] = [
     (
         Part::Branch,
         "A worktree is a second copy",
-        "On a branch of its own, so two agents never clash.",
+        "On a branch of its own, so each agent has its own files.",
     ),
     (Part::Pane, "A pane is what runs", "Agents, terminals and pages, side by side."),
 ];
@@ -74,6 +74,8 @@ pub(super) struct FirstSteps {
     asked_at: u64,
     /// How many clones ran already as Project came up.
     clones: usize,
+    /// What it draws changed elsewhere: the agents found, a setting.
+    _changed: [Subscription; 2],
 }
 
 impl Focusable for FirstSteps {
@@ -132,6 +134,10 @@ impl Workspace {
             basic: 0,
             asked_at: 0,
             clones: 0,
+            _changed: [
+                cx.observe_global::<Agents>(|_, cx| cx.notify()),
+                cx.observe_global::<AppConfig>(|_, cx| cx.notify()),
+            ],
         });
         self.page = Some(view.clone().into());
         self.first_steps = Some(view.clone());
@@ -154,7 +160,7 @@ impl Workspace {
     }
 
     /// Asked with every frame: once something else shows in its place, the introduction is over. From
-    /// its last step the tour follows. A clone that began there shows its progress in the sidebar, so
+    /// its last step the tour follows, unless the user went to another page than Home. A clone that began there shows its progress in the sidebar, so
     /// that ends it too.
     pub(super) fn follow_first_steps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = &self.first_steps else { return };
@@ -175,8 +181,8 @@ impl Workspace {
             if kept {
                 keep(DONE, cx);
             }
-            if last {
-                ws.start_tour(window, cx);
+            if last && (ws.page.is_none() || ws.on_home()) {
+                ws.tour_here(window, cx);
             }
         });
     }
@@ -344,7 +350,10 @@ impl FirstSteps {
             tiles = tiles.child(self.tile(i, name, pick.clone(), &palette, i == now, t));
         }
         // The last row's tiles are as wide as the others'.
-        tiles = tiles.children((1..TILES).map(|_| div().flex_1().min_w(px(TILE_W)).h(px(0.0))));
+        tiles = tiles.children(
+            (1..TILES)
+                .map(|_| div().flex_1().min_w(px(TILE_W)).max_w(px(TILE_W * 1.4)).px(px(4.0))),
+        );
         let mut rows = vec![settings::font_row(t, cx)];
         let cat = Flags::this_build().title_bar_cat;
         if cat {
@@ -658,7 +667,9 @@ fn account(t: &ChromeTheme, cx: &App) -> Div {
 /// `palette` as a window with a sidebar and a terminal in it.
 fn little_window(palette: &Palette) -> Div {
     let (c, term) = (&palette.chrome, &palette.terminal);
-    let bar = |w: f32, colour: gpui::Hsla| div().h(px(4.0)).w(px(w)).rounded(px(2.0)).bg(colour);
+    let bar = |w: f32, colour: gpui::Hsla| {
+        div().h(px(4.0)).w(px(w)).rounded(trunkr_ui::rpx(2.0)).bg(colour)
+    };
     let ink = |colour: trunkr_core::palette::Rgb| hsla(Rgba::hex(colour.to_hex()));
     let side = div()
         .flex_none()
@@ -667,7 +678,7 @@ fn little_window(palette: &Palette) -> Div {
         .flex()
         .flex_col()
         .gap(px(5.0))
-        .rounded(px(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .bg(hsla(c.bg))
         .child(bar(20.0, hsla(c.text)))
         .child(bar(14.0, hsla(c.text_faint)))
@@ -678,7 +689,7 @@ fn little_window(palette: &Palette) -> Div {
         .flex()
         .flex_col()
         .gap(px(5.0))
-        .rounded(px(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .bg(ink(term.background))
         .child(
             div()
@@ -846,6 +857,22 @@ mod tests {
             let kept = cx.update(|_, cx| cx.global::<AppConfig>().0.config["ui"][KEY].clone());
             assert_eq!(kept, DONE);
         }
+    }
+
+    /// WHEN another page is opened from the last step THEN it stays, without a tour over it.
+    #[gpui::test]
+    fn another_page_stays(cx: &mut TestAppContext) {
+        let (view, cx) = bare_window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_first_steps(Step::Project, false, window, cx))
+        });
+        draw(cx);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_library(None, window, cx)));
+        draw(cx);
+        draw(cx);
+        assert_eq!(step(&view, cx), None);
+        assert!(!tour_is_up(&view, cx));
+        assert!(cx.update(|_, cx| view.read(cx).on_library()));
     }
 
     /// WHEN it is opened again by hand THEN it starts at the first step and the next start of the app

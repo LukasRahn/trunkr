@@ -36,7 +36,7 @@ pub(super) fn window(lit: Option<Part>, project: Option<String>, t: &ChromeTheme
                     .debug_selector(move || format!("lit-{part:?}"))
                     .absolute()
                     .inset_0()
-                    .rounded(px(ROUND))
+                    .rounded(trunkr_ui::rpx(ROUND))
                     .border_2()
                     .border_color(hsla(t.ring())),
             )
@@ -61,7 +61,7 @@ pub(super) fn window(lit: Option<Part>, project: Option<String>, t: &ChromeTheme
         .h(px(HEIGHT))
         .flex()
         .flex_col()
-        .rounded(px(10.0))
+        .rounded(trunkr_ui::rpx(10.0))
         .overflow_hidden()
         .border_1()
         .border_color(hsla(t.border))
@@ -84,7 +84,7 @@ fn title_bar(bell: Div, waits: bool, t: &ChromeTheme) -> Div {
         .px(px(6.0))
         .flex()
         .items_center()
-        .rounded(px(5.0))
+        .rounded(trunkr_ui::rpx(5.0))
         .bg(hsla(t.bg))
         .text_color(hsla(t.text_faint))
         .child("Search\u{2026}");
@@ -139,7 +139,7 @@ fn sidebar(
     };
     let name = SharedString::from(project.unwrap_or_else(|| "shop".to_owned()));
     let project = row()
-        .rounded(px(ROUND))
+        .rounded(trunkr_ui::rpx(ROUND))
         .bg(hsla(t.bg_active))
         .child(icon(icons::FOLDER, 12.0).text_color(hsla(t.text_dim)))
         .child(cut_text("first-steps-small-project", name).flex_1().min_w(px(0.0)));
@@ -155,7 +155,7 @@ fn sidebar(
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .rounded(px(ROUND))
+        .rounded(trunkr_ui::rpx(ROUND))
         .bg(hsla(t.bg))
         .child(ring(Part::Project, project))
         .child(first)
@@ -201,7 +201,7 @@ fn pane(
         .min_w(px(0.0))
         .flex()
         .flex_col()
-        .rounded(px(ROUND))
+        .rounded(trunkr_ui::rpx(ROUND))
         .overflow_hidden()
         .child(header)
         .child(said)

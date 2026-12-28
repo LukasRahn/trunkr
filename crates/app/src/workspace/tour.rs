@@ -3,14 +3,15 @@
 //! last step, and Ctrl+K and Settings start it again.
 //!
 //! It takes the mouse and the keyboard while it is up: Enter and → go on, ← goes back, Esc ends it. A
-//! dialog that comes meanwhile stands alone, and the tour is there again after it.
+//! dialog or an agent's question that comes meanwhile stands alone, and the tour is there again after
+//! it.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, Window,
-    actions, div, prelude::*, px, relative,
+    actions, canvas, div, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{BACKDROP, ChromeTheme, tokens};
 use trunkr_core::first_steps::{Sight, card_at};
@@ -70,8 +71,15 @@ impl Workspace {
                 self.show_home(window, cx);
             }
         }
+        self.tour_here(window, cx);
+    }
+
+    /// The tour over what shows now. A dialog that is open keeps the keyboard until it goes.
+    pub(super) fn tour_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let main = cx.focus_handle().tab_stop(true);
-        window.focus(&main, cx);
+        if !self.overlay.update(cx, |o, cx| o.focus_after_dialogs(&main, cx)) {
+            window.focus(&main, cx);
+        }
         self.tour.up = Some(Up { sight: Sight::ALL[0], focus: cx.focus_handle(), main });
         cx.notify();
     }
@@ -86,6 +94,18 @@ impl Workspace {
     /// What of the tour takes the keyboard while it is up.
     pub(super) fn tour_focus(&self) -> Option<FocusHandle> {
         self.tour.up.as_ref().map(|up| up.main.clone())
+    }
+
+    /// Whether the tour lies over the window now: not under what stands alone, which the user has to
+    /// reach.
+    pub(super) fn tour_shows(&self, cx: &App) -> bool {
+        let open = &self.open;
+        let covered = open.settings.is_some() || open.picker.is_some() || open.prompts.is_some();
+        self.tour.up.is_some()
+            && !covered
+            && self.asks.is_empty()
+            && self.boot == Boot::Gone
+            && self.overlay.read(cx).dialog_count() == 0
     }
 
     /// The places the window has now. A page covers the strip and the panel.
@@ -130,10 +150,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let up = self.tour.up.as_ref()?;
-        let open = &self.open;
-        let covered = open.settings.is_some() || open.picker.is_some() || open.prompts.is_some();
-        if covered || self.boot != Boot::Gone || self.overlay.read(cx).dialog_count() > 0 {
+        if !self.tour_shows(cx) {
             return None;
+        }
+        // What came up under it, a clone's project say, may have taken the keyboard: back to the
+        // card, or Enter would press what nobody sees.
+        if !up.focus.contains_focused(window, cx) {
+            cx.defer_in(window, |this, window, cx| {
+                if let Some(focus) = this.tour_focus().filter(|_| this.tour_shows(cx)) {
+                    window.focus(&focus, cx);
+                }
+            });
         }
         let sights = self.sights();
         let at = shown(&sights, up.sight);
@@ -162,9 +189,18 @@ impl Workspace {
             .line_height(relative(tokens::LINE_HEIGHT))
             .text_color(hsla(t.text));
         let place = self.sight_at(sight);
+        // Drawn elsewhere in this very frame, or for the first time: once more.
+        let ws = cx.weak_entity();
+        let moved = canvas(
+            move |_, window, cx| {
+                if ws.read_with(cx, |ws, _| ws.sight_at(sight)).is_ok_and(|now| now != place) {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        );
+        let over = over.child(moved.absolute().size_0());
         if place.is_empty() {
-            // Drawn for the first time in this very frame: its place is known in the next.
-            window.on_next_frame(|window, _| window.refresh());
             return Some(over.bg(hsla(BACKDROP)).into_any_element());
         }
         let hole = Rect {
@@ -349,5 +385,54 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(sight(&view, cx), Some(Sight::Projects));
         at("tour-card", cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sight(&view, cx), Some(Sight::NewTab));
+    }
+
+    /// WHEN something under the tour takes the keyboard, as a clone's project that opens does, THEN
+    /// the tour has it back: Enter goes on and Esc still ends it.
+    #[gpui::test]
+    fn the_keyboard_stays_with_the_tour(cx: &mut TestAppContext) {
+        let (view, cx) = two_tabs(cx);
+        start(&view, true, cx);
+        cx.update(|window, cx| {
+            let empty = view.read(cx).empty_focus.clone();
+            window.focus(&empty, cx);
+            view.update(cx, |_, cx| cx.notify());
+        });
+        draw(cx);
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sight(&view, cx), Some(Sight::NewTab));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(sight(&view, cx), None);
+    }
+
+    /// WHEN an agent asks something meanwhile THEN its card can be answered, the tour is out of the
+    /// way until then and goes on after it.
+    #[gpui::test]
+    fn a_question_goes_before_the_tour(cx: &mut TestAppContext) {
+        use super::super::agent_asks::tests as asks;
+        let data = tempfile::tempdir().unwrap();
+        cx.update(trunkr_ui::init);
+        let (view, cx) = asks::setup_with(cx, data.path(), 1, None);
+        start(&view, true, cx);
+        draw(cx);
+        at("tour-card", cx);
+        asks::ask(&view, 1, data.path().to_path_buf(), cx);
+        draw(cx);
+        assert!(cx.update(|_, cx| view.read(cx).asking_pane(1)));
+        assert!(cx.debug_bounds("tour-card").is_none());
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.forget_ask(1);
+                cx.notify();
+            })
+        });
+        draw(cx);
+        draw(cx);
+        at("tour-card", cx);
+        cx.simulate_keystrokes("right");
+        assert_eq!(sight(&view, cx), Some(Sight::NewTab));
     }
 }

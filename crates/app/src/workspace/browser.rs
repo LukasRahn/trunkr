@@ -276,6 +276,7 @@ impl Workspace {
             || self.open.settings.is_some()
             || self.side.front().is_some()
             || self.boot != Boot::Gone
+            || self.tour_shows(cx)
             // A header or a tab in flight lands on the cards, not in a page.
             || self.drags.header.is_some()
             || self.drags.tab
@@ -1033,6 +1034,14 @@ mod tests {
                 cx.notify();
             })
         });
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (false, false));
+
+        // The tour of the window.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.start_tour(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (true, false));
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.end_tour(window, cx)));
         cx.run_until_parked();
         assert_eq!(told(&view, 1, cx), (false, false));
 
