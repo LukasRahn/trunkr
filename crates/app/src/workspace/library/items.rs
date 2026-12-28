@@ -92,6 +92,12 @@ impl Render for InstallItem {
         let source = code_box(&t)
             .debug_selector(|| "lib-source".into())
             .child(format!("github.com/{folder}"));
+        let page = github_page(&item.repo, &item.sha, &item.path);
+        let open = page.map(|page| {
+            let link = page_link("lib-source-open".into(), "Open on GitHub".into(), Some(page), &t);
+            let line = div().flex().pt(px(6.0)).text_size(px(tokens::UI_FONT_SM));
+            line.text_color(hsla(t.text_dim)).child(link)
+        });
         let checked = format!("{}, each checked before it is put in place.", size_of(item));
         let files = dim(checked, &t).debug_selector(|| "lib-files".into());
         let brings = item.brings().into_iter().enumerate();
@@ -110,7 +116,7 @@ impl Render for InstallItem {
             .gap(px(12.0))
             .mb(px(12.0))
             .child(dim(item.about(), &t))
-            .child(div().child(field_label("From GitHub", &t)).child(source))
+            .child(div().child(field_label("From GitHub", &t)).child(source).children(open))
             .child(files)
             .children(brought("Brings", brings, &t))
             .child(self.scope.clone())

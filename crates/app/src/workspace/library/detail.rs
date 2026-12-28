@@ -23,8 +23,8 @@ use super::installed::{
 use super::items::said;
 use super::scope::{Place, agents, any_local, not_there, project_choice, readers};
 use super::{
-    LibraryPage, Mine, dialogs, dim, faint, heading, installed_of, page_link, quiet_icon,
-    server_of, set_scope, shown_page, tagged, tile,
+    LibraryPage, Mine, dialogs, dim, faint, heading, installed_of, look_of, page_link, quiet_icon,
+    server_of, set_scope, shown_page, tagged, tile_of,
 };
 use crate::agent_files::{self, Holds, Seen};
 use crate::icons;
@@ -122,7 +122,7 @@ impl LibraryPage {
             .flex()
             .items_center()
             .gap(px(tokens::SPACE_MD))
-            .child(tile(&shown.name, TILE, t))
+            .child(tile_of(look_of(mine, cx).as_ref(), &shown.name, TILE, t))
             .child(title)
             .children(switch)
             .child(more);

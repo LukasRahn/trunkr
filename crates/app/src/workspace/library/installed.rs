@@ -22,8 +22,8 @@ use super::catalog::Offer;
 use super::marked::{drawn, look, row_tag};
 use super::scope::{Place, here, narrower};
 use super::{
-    LibraryPage, Mine, Part, dialogs, dim, faint, heading, lacking, lacks_line, quiet_icon,
-    server_of, set_scope, sign_in, tagged, tile, tile_with,
+    LibraryPage, Mine, Part, dialogs, dim, faint, heading, lacking, lacks_line, look_of,
+    quiet_icon, server_of, set_scope, sign_in, tagged, tile_of, tile_with,
 };
 use crate::agent_files::{self, Holds, Seen};
 use crate::config::setting;
@@ -402,6 +402,7 @@ impl LibraryPage {
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(if state.bad { t.warning } else { t.text_dim })),
             );
+        let shown = look_of(&mine, cx);
         let (opened, menu_of) = (mine.clone(), mine);
         let line = line(&tag)
             .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| page.open(opened.clone(), cx)))
@@ -413,7 +414,9 @@ impl LibraryPage {
                 }),
             )
             .children(tick)
-            .child(tile(&name, TILE, t).when(on == Some(false), |d| d.opacity(0.5)))
+            .child(
+                tile_of(shown.as_ref(), &name, TILE, t).when(on == Some(false), |d| d.opacity(0.5)),
+            )
             .child(text)
             .child(swap(room, rest, acts))
             .children(wants)
@@ -663,7 +666,7 @@ impl LibraryPage {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Nothing installed yet"),
             )
-            .child(dim("Pick one, click Install, and the next agent you start has it.", t));
+            .child(dim("Click one to install it: the next agent you start has it.", t));
         let servers = Button::new("lib-browse-servers", "Browse MCP servers")
             .variant(ButtonVariant::Primary)
             .on_press(cx.listener(|page, _, window, cx| page.turn_to(Part::Servers, window, cx)));

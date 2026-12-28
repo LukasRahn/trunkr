@@ -11,6 +11,7 @@ use trunkr_core::mcp_probe::{Tools, Verdict};
 use trunkr_mcp::testing::{Server as FakeServer, come_back, with_sign_in};
 use trunkr_pulse::{PulseInfo, Status};
 
+use super::catalog::Offer;
 use super::dialogs::CustomForm;
 use super::installed::{State, Wants, item_state, server_state};
 use super::*;
@@ -191,7 +192,7 @@ fn an_empty_library_says_what_there_is_to_have(cx: &mut gpui::TestAppContext) {
     });
     click(cx, "lib-browse-servers");
     assert_eq!(cx.update(|_, cx| page.read(cx).part), Part::Servers);
-    assert!(drawn(cx, "lib-card-server-filesystem") && !drawn(cx, "library-empty"));
+    assert!(drawn(cx, "library-topic-data") && !drawn(cx, "library-empty"));
     // Once something is here, it is what the first part shows.
     install("time", cx);
     go(&page, Part::Installed, cx);
@@ -215,6 +216,9 @@ fn esc_goes_back_a_level_at_a_time(cx: &mut gpui::TestAppContext) {
     press(cx, "escape");
     assert_eq!(cx.update(|_, cx| page.read(cx).query(cx)), "");
     go(&page, Part::Plugins, cx);
+    click(cx, "library-topic-data");
+    press(cx, "escape");
+    assert!(on(cx) && drawn(cx, "library-topic-data"), "not back to the topics");
     press(cx, "escape");
     assert!(!on(cx), "the page stayed");
     change(&view, cx, |ws, window, cx| ws.show_library(None, window, cx));
@@ -313,25 +317,39 @@ fn a_click_on_a_part_leaves_the_keyboard_in_the_search(cx: &mut gpui::TestAppCon
     assert_eq!(now, (Part::Servers, "time".to_owned()));
 }
 
-/// Each category stands in one piece with the rest last, and one alone can be picked; a long list
-/// draws its first entries and more on a click.
+/// A part begins with its topics, the fullest first, and a few entries; a topic shows its own
+/// entries alone, all of them stand topic by topic, a long list draws its first entries and more on
+/// a click, and the part's own tab leads back.
 #[gpui::test]
-fn a_list_stands_in_its_categories(cx: &mut gpui::TestAppContext) {
+fn a_part_begins_with_its_topics(cx: &mut gpui::TestAppContext) {
     let (_view, page, cx) = library(cx);
-    go(&page, Part::Plugins, cx);
-    let categories = |cx: Cx| -> Vec<String> {
+    let topics = |part: Part, cx: Cx| -> Vec<Topic> {
         cx.update(|_, cx| {
-            let page = page.read(cx);
-            let listed = page.matching(Part::Plugins, cx);
-            let mut all: Vec<String> = listed.iter().map(|e| e.category().to_owned()).collect();
+            let listed = page.read(cx).matching(part, cx);
+            let mut all: Vec<Topic> = listed.iter().map(|e| e.look().topic).collect();
             all.dedup();
             all
         })
     };
-    let all = categories(cx);
-    let once: HashSet<&String> = all.iter().collect();
-    assert_eq!(once.len(), all.len(), "a category stands twice: {all:?}");
-    assert_eq!(all.last().map(String::as_str), Some("other"));
+    for part in [Part::Servers, Part::Skills, Part::Plugins] {
+        go(&page, part, cx);
+        let first = cx.update(|_, cx| page.read(cx).groups(cx));
+        assert_eq!((first.len(), first[0].1.len()), (1, 9), "{part:?} begins with too little");
+        for topic in topics(part, cx) {
+            assert!(drawn(cx, &format!("library-topic-{}", topic.word())), "{part:?} {topic:?}");
+        }
+    }
+    click(cx, "library-topic-data");
+    assert_eq!(topics(Part::Plugins, cx), [Topic::Data]);
+    assert!(drawn(cx, "library-back") && !drawn(cx, "library-topic-data"));
+    cx.simulate_input("x");
+    assert_eq!(cx.update(|_, cx| page.read(cx).query(cx)), "x", "the keyboard went with the tile");
+    search(&page, "", cx);
+    click(cx, "library-back");
+    click(cx, "library-all");
+    let all = topics(Part::Plugins, cx);
+    let once: HashSet<&Topic> = all.iter().collect();
+    assert!(all.len() > 1 && once.len() == all.len(), "a topic stands twice: {all:?}");
     let total = bundled(Kind::Plugin).items.len();
     assert!(total > SHOWN && drawn(cx, "library-more"));
     cx.update(|_, cx| {
@@ -341,30 +359,65 @@ fn a_list_stands_in_its_categories(cx: &mut gpui::TestAppContext) {
         })
     });
     assert!(!drawn(cx, "library-more"), "all of them show and there is more");
-    cx.update(|_, cx| page.update(cx, |page, _| page.category = Some("design".into())));
-    assert_eq!(categories(cx), ["design"]);
-    go(&page, Part::Skills, cx);
-    assert_eq!(cx.update(|_, cx| page.read(cx).category.clone()), None, "it is not a skill's");
+    cx.update(|window, cx| page.update(cx, |page, cx| page.turn_to(Part::Plugins, window, cx)));
+    assert!(drawn(cx, "library-topic-data"), "the tab does not lead back");
 }
 
-/// Where an entry is from is a link: a skill's opens its folder on GitHub at the list's commit, a
-/// server's its page; the card under it stays closed.
+/// The skills can be those of one publisher, which another part does not keep.
 #[gpui::test]
-fn a_cards_link_opens_where_it_is_from(cx: &mut gpui::TestAppContext) {
+fn the_skills_can_be_one_publishers(cx: &mut gpui::TestAppContext) {
+    let (_view, page, cx) = library(cx);
+    go(&page, Part::Servers, cx);
+    assert!(!drawn(cx, "library-publisher"));
+    go(&page, Part::Skills, cx);
+    assert!(drawn(cx, "library-publisher"));
+    cx.update(|_, cx| page.update(cx, |page, _| page.category = Some("Stripe".into())));
+    assert!(drawn(cx, "library-back") && drawn(cx, "lib-card-skill-stripe-stripe-docs"));
+    let whose: HashSet<String> = cx.update(|_, cx| {
+        let listed = page.read(cx).matching(Part::Skills, cx);
+        listed.iter().map(|e| e.category().to_owned()).collect()
+    });
+    assert_eq!(whose, HashSet::from(["Stripe".to_owned()]));
+    go(&page, Part::Plugins, cx);
+    assert_eq!(cx.update(|_, cx| page.read(cx).category.clone()), None, "it is not a plugin's");
+}
+
+/// A card says what is missing here with a mark; one of the MCP Registry has no picture, whatever
+/// it is called.
+#[gpui::test]
+fn a_card_marks_what_is_missing(cx: &mut gpui::TestAppContext) {
+    let (_view, page, cx) = library(cx);
+    go(&page, Part::Servers, cx);
+    lacks(&[], cx);
+    assert!(!drawn(cx, "lib-lacks-server-playwright"));
+    lacks(&["Node.js"], cx);
+    assert!(drawn(cx, "lib-lacks-server-playwright") && !drawn(cx, "lib-lacks-server-notion"));
+    let mut server = entry(cx, "github");
+    assert!(Offer::Server(server.clone()).look().is_some_and(|look| look.words.is_some()));
+    server.category = mcp_registry::CATEGORY.into();
+    assert_eq!(Offer::Server(server).look(), None);
+}
+
+/// Where an entry is from is a link in its install dialog: a skill's opens its folder on GitHub at
+/// the list's commit, a server's its page.
+#[gpui::test]
+fn an_install_links_to_where_it_is_from(cx: &mut gpui::TestAppContext) {
     let (view, page, cx) = library(cx);
     go(&page, Part::Servers, cx);
-    click(cx, "lib-from-server-filesystem");
-    let filesystem = entry(cx, "filesystem").homepage;
-    assert!(filesystem.is_some());
-    assert_eq!(cx.opened_url(), filesystem);
+    click(cx, "lib-card-server-playwright");
+    click(cx, "mcp-from");
+    let playwright = entry(cx, "playwright").homepage;
+    assert!(playwright.is_some());
+    assert_eq!(cx.opened_url(), playwright);
+    press(cx, "escape");
+    assert_eq!(dialogs(&view, cx), 0);
     go(&page, Part::Skills, cx);
-    search(&page, "anthropics pdf", cx);
-    click(cx, "lib-from-skill-anthropics-pdf");
+    click(cx, "lib-card-skill-anthropics-pdf");
+    click(cx, "lib-source-open");
     let skills = bundled(Kind::Skill).items;
     let pdf = skills.iter().find(|s| s.id == "anthropics-pdf").expect("pdf in the list");
     let at = format!("https://github.com/anthropics/skills/tree/{}/skills/pdf", pdf.sha);
     assert_eq!(cx.opened_url(), Some(at));
-    assert_eq!(dialogs(&view, cx), 0, "the link opened the card too");
 }
 
 /// #637: once something an agent loads changes, the page asks to restart the ones that run; ✕ puts
@@ -1596,6 +1649,7 @@ fn the_websites_list_shows_and_a_failed_look_keeps_what_was_there(cx: &mut gpui:
          "category": "Developer", "command": "bash", "args": ["-c", "true"]}
     ]});
     look(Some(new.to_string()), cx);
+    click(cx, "library-all");
     assert!(drawn(cx, "lib-card-server-brand-new"), "the website's server does not show");
     assert!(!drawn(cx, "lib-card-server-untrusted"), "one the build does not trust is offered");
     assert!(!drawn(cx, "lib-card-server-filesystem"), "the website's list is the list");

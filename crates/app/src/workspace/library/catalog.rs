@@ -2,34 +2,77 @@
 //! what it does, where it is from and what a click on it needs, under the search and the
 //! categories. Under the servers' own list a search shows what the MCP Registry has (#637).
 
+use std::collections::HashSet;
+
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Focusable, FontWeight, SharedString, Window, div,
-    prelude::*, px,
+    linear_color_stop, linear_gradient, prelude::*, px,
 };
 use trunkr_core::browser_pane::is_local_url;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_items::{Item, Kind, github_page, rank};
+use trunkr_core::library_look::{Look, Topic, look as look_of};
 use trunkr_core::mcp_library::{Entry, EntryRun};
 use trunkr_core::mcp_registry;
 use trunkr_ui::{
-    Button, ButtonVariant, MenuFamily, MenuItem, Size, Tip, cut_text, hovering, hsla, info_tip,
-    open_dropdown,
+    Button, ButtonVariant, IconButton, IconKind, MenuFamily, MenuItem, Pressed, Size, Tip,
+    cut_text, hovering, hsla, info_tip, open_dropdown, pressable,
 };
 
 use super::marked::{card_tag, drawn, look};
 use super::{
-    LibraryPage, Mine, Part, SHOWN, dim, faint, heading, installed_of, lacking, lacks_line,
-    page_link, quiet_icon, server_of, shown_page, tagged, tile,
+    LibraryPage, Mine, Part, SHOWN, Shelf, dim, faint, heading, installed_of, lacking, lacks_line,
+    page_link, quiet_icon, server_of, shown_page, tagged, tile_of,
 };
 use crate::icons;
 use crate::library_items::{self as lib, Lists};
+use crate::library_pictures::picture;
 use crate::mcp_library::{self as app, McpCatalog, McpTests};
 
 /// Between two cards, and the least width of one.
 const GAP: f32 = tokens::SPACE_MD;
 const CARD_MIN: f32 = 290.0;
 const CARD_PAD: f32 = 14.0;
-const TILE: f32 = 36.0;
+const TILE: f32 = 44.0;
+/// A topic's tile: how tall, the least width of one, and the pictures on it.
+const TOPIC: f32 = 104.0;
+const TOPIC_MIN: f32 = 180.0;
+const TOPIC_PICTURE: f32 = 36.0;
+
+/// What a part shows to begin with, under its topics.
+const FIRST_SERVERS: [&str; 9] = [
+    "github",
+    "playwright",
+    "context7",
+    "figma",
+    "notion",
+    "linear",
+    "postgres",
+    "sentry",
+    "stripe",
+];
+const FIRST_SKILLS: [&str; 9] = [
+    "anthropics-pdf",
+    "anthropics-docx",
+    "anthropics-xlsx",
+    "anthropics-pptx",
+    "anthropics-frontend-design",
+    "anthropics-webapp-testing",
+    "obra-brainstorming",
+    "obra-systematic-debugging",
+    "anthropics-skill-creator",
+];
+const FIRST_PLUGINS: [&str; 9] = [
+    "code-review",
+    "frontend-design",
+    "superpowers",
+    "commit-commands",
+    "github",
+    "figma",
+    "playwright",
+    "security-guidance",
+    "claude-md-management",
+];
 
 const SERVERS: &str = "They speak MCP, the Model Context Protocol. The list ships with Trunkr, each \
                        package at one version, and an install shows what it runs first. A search \
@@ -62,6 +105,20 @@ impl Listed<'_> {
         match self {
             Listed::Server(entry) => &entry.name,
             Listed::Item(item) => &item.name,
+        }
+    }
+
+    fn id(&self) -> &str {
+        match self {
+            Listed::Server(entry) => &entry.id,
+            Listed::Item(item) => &item.id,
+        }
+    }
+
+    pub(super) fn look(&self) -> Look {
+        match self {
+            Listed::Server(entry) => look_of("server", &entry.id, &entry.category),
+            Listed::Item(item) => look_of(item.kind.word(), &item.id, &item.category),
         }
     }
 
@@ -116,6 +173,15 @@ impl Offer {
         matches!(self, Offer::Server(entry) if entry.category == mcp_registry::CATEGORY)
     }
 
+    /// How it shows. Not one nobody has looked at: whatever it calls itself, it has no logo.
+    pub(super) fn look(&self) -> Option<Look> {
+        let listed = match self {
+            Offer::Server(entry) => Listed::Server(entry),
+            Offer::Item(item) => Listed::Item(item),
+        };
+        (!self.unreviewed()).then(|| listed.look())
+    }
+
     /// What it needs, before anybody clicks: only a server says so.
     fn needs(&self) -> Option<String> {
         let Offer::Server(entry) = self else { return None };
@@ -154,28 +220,15 @@ pub(super) fn whereabouts(url: Option<&str>) -> &'static str {
     }
 }
 
-/// A category as it reads: the marketplace writes its own in lowercase ("security").
-pub(super) fn caption(category: &str) -> String {
-    let mut chars = category.chars();
-    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+/// Whose the skills of `list` are, in its order.
+fn publishers(list: &[Listed]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let all = list.iter().map(Listed::category).filter(|category| seen.insert(*category));
+    all.map(str::to_owned).collect()
 }
 
-/// The categories of `list` in its order, the one for the rest last.
-fn categories(list: &[Listed]) -> Vec<String> {
-    let mut categories: Vec<String> = Vec::new();
-    for entry in list {
-        if !categories.iter().any(|c| c == entry.category()) {
-            categories.push(entry.category().to_owned());
-        }
-    }
-    categories.sort_by_key(|c| c.eq_ignore_ascii_case("other"));
-    categories
-}
-
-/// The category menu's first row: the skills are sorted by who made them.
-pub(super) fn everything(part: Part) -> &'static str {
-    if part == Part::Skills { "All publishers" } else { "All categories" }
-}
+/// The publisher menu's first row.
+pub(super) const EVERYBODY: &str = "All publishers";
 
 /// How many cards stand side by side in a page `width` wide.
 pub(super) fn columns(width: f32) -> u16 {
@@ -201,17 +254,49 @@ impl LibraryPage {
         }
     }
 
+    /// Whether the part shows its topics, not a list.
+    pub(super) fn at_start(&self, cx: &App) -> bool {
+        self.part != Part::Installed
+            && self.shelf == Shelf::Start
+            && self.category.is_none()
+            && self.query(cx).is_empty()
+    }
+
+    /// `shelf` of the part, from its top, whoever its entries are from.
+    pub(super) fn turn_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
+        (self.shelf, self.category, self.limit) = (shelf, None, SHOWN);
+        self.unmark();
+        self.scroll.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    /// What `part` has for each topic, the fullest first.
+    fn topics<'a>(part: Part, cx: &'a App) -> Vec<(Topic, Vec<Listed<'a>>)> {
+        let all = Self::all_of(part, cx);
+        let of = |topic| -> Vec<Listed> {
+            all.iter().filter(|e| e.look().topic == topic).copied().collect()
+        };
+        let topics = Topic::ALL.into_iter().map(|topic| (topic, of(topic)));
+        let mut topics: Vec<_> = topics.filter(|(_, entries)| !entries.is_empty()).collect();
+        topics.sort_by_key(|(_, entries)| std::cmp::Reverse(entries.len()));
+        topics
+    }
+
     /// The entries of `part`'s list that show: the ones the search finds, those whose name begins
-    /// with it first; without one, the chosen category's.
+    /// with it first; without one, the chosen topic's or publisher's.
     pub(super) fn matching<'a>(&self, part: Part, cx: &'a App) -> Vec<Listed<'a>> {
         let query = self.query(cx);
         let mut list = Self::all_of(part, cx);
         if query.is_empty() {
-            let of = self.category.as_deref().filter(|_| part == self.part);
-            list.retain(|e| of.is_none_or(|category| e.category() == category));
-            // Each category in one piece, as the list has them, what fits none last.
-            let categories = categories(&list);
-            list.sort_by_key(|e| categories.iter().position(|c| c == e.category()));
+            if part == self.part {
+                let of = self.category.as_deref();
+                list.retain(|e| of.is_none_or(|category| e.category() == category));
+                if let Shelf::Topic(topic) = self.shelf {
+                    list.retain(|e| e.look().topic == topic);
+                }
+            }
+            // Each topic in one piece.
+            list.sort_by_key(|e| e.look().topic);
         } else {
             list.retain(|e| e.matches(&query));
             list.sort_by_key(|e| rank(&query, e.name()));
@@ -235,12 +320,25 @@ impl LibraryPage {
         new.take(most).collect()
     }
 
-    /// What of the part's list shows, under its categories, or, found by a search, the best first.
+    /// What of the part's list shows: under its topics, what is good to start with; a list under
+    /// the topics it has; or, found by a search, the best first.
     pub(super) fn groups(&self, cx: &App) -> Vec<(Option<String>, Vec<Offer>)> {
-        let searching = !self.query(cx).is_empty();
+        if self.at_start(cx) {
+            let first = match self.part {
+                Part::Skills => FIRST_SKILLS,
+                Part::Plugins => FIRST_PLUGINS,
+                Part::Installed | Part::Servers => FIRST_SERVERS,
+            };
+            let all = Self::all_of(self.part, cx);
+            let of = |id: &str| all.iter().find(|e| e.id() == id).map(Listed::offer);
+            let first: Vec<Offer> = first.into_iter().filter_map(of).collect();
+            let title = (!first.is_empty()).then(|| "Good to begin with".to_owned());
+            return vec![(title, first)];
+        }
+        let plain = !self.query(cx).is_empty() || matches!(self.shelf, Shelf::Topic(_));
         let mut groups: Vec<(Option<String>, Vec<Offer>)> = Vec::new();
         for entry in self.matching(self.part, cx).iter().take(self.limit) {
-            let of = (!searching).then(|| entry.category().to_owned());
+            let of = (!plain).then(|| entry.look().topic.label().to_owned());
             match groups.last_mut() {
                 Some((last, offers)) if *last == of => offers.push(entry.offer()),
                 _ => groups.push((of, vec![entry.offer()])),
@@ -273,22 +371,21 @@ impl LibraryPage {
         }
     }
 
-    pub(super) fn category_menu(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let categories = categories(&Self::all_of(self.part, cx));
+    pub(super) fn publisher_menu(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let publishers = publishers(&Self::all_of(self.part, cx));
         let row = |category: Option<String>| {
-            let label = category.as_deref().map_or(everything(self.part).to_owned(), caption);
+            let label = category.clone().unwrap_or_else(|| EVERYBODY.to_owned());
             let current = category == self.category;
             let page = cx.weak_entity();
             let pick = move |_: &mut Window, cx: &mut App| {
                 let _ = page.update(cx, |page, cx| {
-                    (page.category, page.limit) = (category.clone(), SHOWN);
-                    page.scroll.set_offset(gpui::Point::default());
-                    cx.notify();
+                    page.turn_shelf(Shelf::Start, cx);
+                    page.category = category.clone();
                 });
             };
             MenuItem::item(label, pick).current(current)
         };
-        let rows = std::iter::once(None).chain(categories.into_iter().map(Some)).map(row);
+        let rows = std::iter::once(None).chain(publishers.into_iter().map(Some)).map(row);
         let rows: Vec<MenuItem> = rows.collect();
         open_dropdown(window, cx, MenuFamily::Floating, window.mouse_position(), rows);
     }
@@ -323,7 +420,8 @@ impl LibraryPage {
                 SERVERS,
             ),
         };
-        let about = (!searching).then(|| {
+        let start = self.at_start(cx);
+        let about = start.then(|| {
             div()
                 .flex()
                 .items_center()
@@ -337,11 +435,7 @@ impl LibraryPage {
             .groups(cx)
             .into_iter()
             .map(|(category, offers)| {
-                let title = category.map(|category| match self.part {
-                    Part::Skills => format!("From {}", caption(&category)),
-                    _ => caption(&category),
-                });
-                let title = title.map(|title| heading(title, t));
+                let title = category.map(|title| heading(title, t));
                 div().children(title).child(self.cards(offers, width, t, cx))
             })
             .collect();
@@ -349,8 +443,17 @@ impl LibraryPage {
             let tag = format!("library-none-{one}");
             faint(none, t).debug_selector(move || tag.clone())
         });
+        let topics = start.then(|| self.render_topics(width, t, cx));
+        let shelf = (!start && !searching).then(|| self.render_shelf(total, t, cx));
+        let all = start.then(|| {
+            let button = Button::new("library-all", format!("Show all {total}"))
+                .size(Size::Compact)
+                .on_press(cx.listener(|page, _, _, cx| page.turn_shelf(Shelf::All, cx)));
+            let button = tagged("library-all", button);
+            div().pt(px(tokens::SPACE_LG)).flex().justify_center().child(button)
+        });
         let more = total.saturating_sub(self.limit);
-        let more = (more > 0).then(|| {
+        let more = (more > 0 && !start).then(|| {
             let button = Button::new("library-more", format!("Show {} more", more.min(SHOWN)))
                 .size(Size::Compact)
                 .on_press(cx.listener(|page, _, _, cx| {
@@ -368,11 +471,126 @@ impl LibraryPage {
         });
         div()
             .children(about)
+            .children(topics)
+            .children(shelf)
             .when(searching, |d| d.pt(px(tokens::SPACE_XS)))
             .children(groups)
             .children(none)
+            .children(all)
             .children(more)
             .children(self.render_registry(width, t, cx))
+    }
+
+    /// The part's topics, each a tile with a few of its entries' pictures: a click shows its list.
+    fn render_topics(&self, width: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let columns = ((width + GAP) / (TOPIC_MIN + GAP)).floor().clamp(1.0, 4.0) as u16;
+        let topics: Vec<(Topic, usize, Vec<Look>)> = Self::topics(self.part, cx)
+            .into_iter()
+            .map(|(topic, entries)| (topic, entries.len(), samples(&entries)))
+            .collect();
+        let tiles = topics.into_iter().map(|(topic, count, looks)| {
+            let tag = format!("library-topic-{}", topic.word());
+            let ground = |share| hsla(topic.colour().mix(t.bg_elev, share));
+            let looks = looks.into_iter().enumerate().map(|(at, look)| {
+                // They overlap, each on a plain ground of its own, so none shows through.
+                let back = div().flex_none().rounded(trunkr_ui::rpx(TOPIC_PICTURE * 0.22));
+                let back = back.border_2().border_color(hsla(t.bg_elev)).bg(hsla(t.bg_elev));
+                back.when(at > 0, |d| d.ml(px(-8.0))).child(picture(&look, TOPIC_PICTURE, t))
+            });
+            let name = div()
+                .flex()
+                .items_baseline()
+                .gap(px(6.0))
+                .child(
+                    cut_text(SharedString::from(format!("{tag}-name")), topic.label())
+                        .text_size(px(tokens::UI_FONT_MD))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(tokens::UI_FONT_XS))
+                        .text_color(hsla(t.text_dim))
+                        .child(count.to_string()),
+                );
+            let lit = topic.colour().mix(t.bg_elev, 0.4);
+            let selector = tag.clone();
+            let tile = div()
+                .id(SharedString::from(tag.clone()))
+                .debug_selector(move || selector.clone())
+                .relative()
+                .min_w(px(0.0))
+                .h(px(TOPIC))
+                .p(px(CARD_PAD))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .hover(move |s| s.border_color(hsla(lit)))
+                .cursor_pointer()
+                .bg(linear_gradient(
+                    135.0,
+                    linear_color_stop(ground(0.34), 0.0),
+                    linear_color_stop(ground(0.10), 1.0),
+                ))
+                .child(div().flex().children(looks))
+                .child(name);
+            let open = cx.listener(move |page, _: &Pressed, window, cx| {
+                page.turn_shelf(Shelf::Topic(topic), cx);
+                // The tile goes, and the keyboard is not to go with it.
+                window.focus(&page.search.focus_handle(cx), cx);
+            });
+            pressable(SharedString::from(tag), tile, tokens::RADIUS_MD, open)
+        });
+        let tiles: Vec<_> = tiles.collect();
+        div()
+            .child(heading("Topics", t))
+            .child(div().grid().grid_cols(columns).gap(px(GAP)).children(tiles))
+    }
+
+    /// Over a list: what it is, and the way back to the topics.
+    fn render_shelf(&self, total: usize, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let name = match (&self.category, self.shelf) {
+            (Some(publisher), _) => format!("From {publisher}"),
+            (None, Shelf::Topic(topic)) => topic.label().to_owned(),
+            (None, _) => "All".to_owned(),
+        };
+        let back = div()
+            .id("library-back")
+            .debug_selector(|| "library-back".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(tokens::SPACE_XS))
+            .px(px(6.0))
+            .py(px(4.0))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text_dim))
+            .cursor_pointer()
+            .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
+            .child(quiet_icon(icons::LEFT, 14.0, t))
+            .child("Topics");
+        let to_topics = cx.listener(|page, _: &Pressed, window, cx| {
+            page.turn_shelf(Shelf::Start, cx);
+            window.focus(&page.search.focus_handle(cx), cx);
+        });
+        let back = pressable("library-back", back, tokens::RADIUS_SM, to_topics);
+        // Its words stand in line with the cards.
+        let back = div().flex_none().ml(px(-6.0)).child(back);
+        let name = cut_text("library-shelf-name", name)
+            .text_size(px(tokens::UI_FONT_MD))
+            .font_weight(FontWeight::SEMIBOLD);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_SM))
+            .pb(px(tokens::SPACE_MD))
+            .child(back)
+            .child(name)
+            .child(faint(total.to_string(), t).flex_none())
     }
 
     /// What the MCP Registry has for the search (#637), under the list's own and folded away until
@@ -447,18 +665,27 @@ impl LibraryPage {
         says.then_some((state.line, state.bad))
     }
 
-    /// An entry's card: its name and whom it is from, Install or how that goes, and what it does
-    /// in two lines (`room` wide), all of it on hover.
+    /// An entry's card: its picture, its name, what it does in a few words, and ＋ or how that goes.
+    /// What its publisher says of it, whom it is from and what it needs show on hover. One nobody
+    /// has reviewed says all that on the card, its text in two lines (`room` wide).
     fn card(&self, offer: Offer, room: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let key = offer.key();
         let mine = offer.mine(cx);
         let (installed, unreviewed) = (mine.is_some(), offer.unreviewed());
+        let shown = offer.look();
         let (name, about, whole) = match &offer {
             Offer::Server(entry) => {
                 (entry.name.clone(), entry.description.clone(), entry.description.clone())
             }
             Offer::Item(item) => (item.name.clone(), item.about(), item.description.clone()),
         };
+        // Why its last install failed; else what it lacks here.
+        let missing = cx.try_global::<McpCatalog>().map(|state| state.missing.clone());
+        let lacks = match &offer {
+            Offer::Server(entry) => lacking(entry.needs(), &missing.unwrap_or_default()),
+            Offer::Item(_) => None,
+        };
+        let lacks = lacks.filter(|_| !installed).map(lacks_line);
         let install = match &offer {
             Offer::Server(_) => None,
             Offer::Item(item) => cx
@@ -488,22 +715,41 @@ impl LibraryPage {
                 .into_any_element(),
             _ => {
                 let taken = offer.clone();
-                let (label, variant) = match unreviewed {
-                    true => ("Look\u{2026}", ButtonVariant::Ghost),
-                    false => ("Install", ButtonVariant::Standard),
-                };
-                Button::new(SharedString::from(format!("lib-install-{key}")), label)
-                    .size(Size::Compact)
-                    .variant(variant)
-                    .on_press(cx.listener(move |page, _, window, cx| {
-                        cx.stop_propagation();
-                        page.take(&taken, window, cx);
-                    }))
-                    .into_any_element()
+                let id = SharedString::from(format!("lib-install-{key}"));
+                let press = cx.listener(move |page, _: &Pressed, window, cx| {
+                    cx.stop_propagation();
+                    page.take(&taken, window, cx);
+                });
+                if unreviewed {
+                    let look = Button::new(id, "Look\u{2026}").size(Size::Compact);
+                    look.variant(ButtonVariant::Ghost).on_press(press).into_any_element()
+                } else {
+                    let add = IconButton::svg(id, IconKind::Header, icons::PLUS).on_press(press);
+                    let add = div()
+                        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+                        .bg(hsla(t.button()))
+                        .child(add);
+                    let tip = SharedString::from(format!("lib-install-tip-{key}"));
+                    Tip::new(tip, format!("Install {name}\u{2026}"), add).into_any_element()
+                }
             }
         };
         let action = tagged(format!("lib-install-{key}"), action);
         let (from, page) = offer.from();
+        // All there is to say of a reviewed one: on hover.
+        let facts = offer.needs().map_or(from.clone(), |needs| format!("{from} \u{b7} {needs}"));
+        let words = shown.map(|look| {
+            let words = look.words.map_or(about.clone(), str::to_owned);
+            let line = div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words);
+            Tip::new(
+                SharedString::from(format!("lib-about-{key}")),
+                format!("{whole}\n{facts}"),
+                line,
+            )
+            .min_w(px(0.0))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text_dim))
+        });
         let small = || {
             let line = div().flex().min_w(px(0.0)).text_size(px(tokens::UI_FONT_XS));
             line.text_color(hsla(t.text_faint))
@@ -518,7 +764,10 @@ impl LibraryPage {
                 (needs, Some(from))
             }
         };
-        let from = small().child(from);
+        let under = match words {
+            Some(words) => words.into_any_element(),
+            None => small().child(from).into_any_element(),
+        };
         let title = div()
             .flex_1()
             .min_w(px(0.0))
@@ -529,17 +778,15 @@ impl LibraryPage {
                     .text_size(px(tokens::UI_FONT_MD))
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(from);
-        // Why its last install failed; else what it lacks here, or needs.
-        let missing = cx.try_global::<McpCatalog>().map(|state| state.missing.clone());
-        let lacks = match &offer {
-            Offer::Server(entry) => lacking(entry.needs(), &missing.unwrap_or_default()),
-            Offer::Item(_) => None,
-        };
-        let lacks = lacks.filter(|_| !installed).map(lacks_line);
-        let warning = install.flatten().or(lacks).map(|why| (why, true));
-        let needs = offer.needs().filter(|_| !unreviewed).map(|needs| (needs, false));
-        let note = does.or(warning).or(needs);
+            .child(under);
+        // What is missing here is a mark beside the button; only an unreviewed one spells it out.
+        let (lacks, lacks_mark) = if unreviewed { (lacks, None) } else { (None, lacks) };
+        let lacks_mark = lacks_mark.map(|why| {
+            let mark = icons::icon(icons::ALERT, 16.0).text_color(hsla(t.warning));
+            let mark = Tip::new(SharedString::from(format!("lib-lacks-{key}")), why, mark);
+            tagged(format!("lib-lacks-{key}"), mark)
+        });
+        let note = does.or(install.flatten().or(lacks).map(|why| (why, true)));
         let note = note.map(|(text, bad)| {
             cut_text(SharedString::from(format!("lib-note-{key}")), text)
                 .text_size(px(tokens::UI_FONT_XS))
@@ -551,12 +798,15 @@ impl LibraryPage {
         });
         // Two lines hold about this many letters: with more, the tooltip has all of them.
         let cut = about != whole || about.chars().count() as f32 * 6.0 > 2.0 * room;
-        let about = dim(about, t).line_clamp(2).text_ellipsis();
-        let about = match cut {
-            true => Tip::new(SharedString::from(format!("lib-about-{key}")), whole, about)
-                .into_any_element(),
-            false => about.into_any_element(),
-        };
+        let about = unreviewed.then(|| {
+            let about = dim(about, t).line_clamp(2).text_ellipsis();
+            let about = match cut {
+                true => Tip::new(SharedString::from(format!("lib-about-{key}")), whole, about)
+                    .into_any_element(),
+                false => about.into_any_element(),
+            };
+            div().flex_1().child(about)
+        });
         let (tag, clicked) = (card_tag(&offer), offer);
         let lit = self.is_lit(&tag);
         let card = div()
@@ -580,16 +830,27 @@ impl LibraryPage {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(tokens::SPACE_SM + 2.0))
-                    .child(tile(&name, TILE, t))
+                    .gap(px(tokens::SPACE_MD))
+                    .child(tile_of(shown.as_ref(), &name, TILE, t))
                     .child(title)
+                    .children(lacks_mark)
                     .child(action),
             )
-            .child(div().flex_1().child(about))
+            .children(about)
             .children(note)
             .children(whose)
             .children(self.show_mark(&tag, cx));
         let card = drawn(card, lit, t);
         hovering(SharedString::from(tag), card, look(lit, t).2).into_any_element()
     }
+}
+
+/// Up to three different pictures of `entries`, logos first.
+fn samples(entries: &[Listed]) -> Vec<Look> {
+    let mut looks: Vec<Look> = entries.iter().map(Listed::look).collect();
+    looks.sort_by_key(|look| look.logo.is_none());
+    let mut seen = HashSet::new();
+    looks.retain(|look| seen.insert(look.logo.unwrap_or(look.symbol)));
+    looks.truncate(3);
+    looks
 }
