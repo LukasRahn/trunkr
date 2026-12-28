@@ -227,6 +227,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         match item {
+            // The introduction covers the sidebar.
+            BarItem::Sidebar if self.on_first_steps() => {
+                vec![div().flex_none().w(px(item_width(item, cx))).into_any_element()]
+            }
             BarItem::Sidebar => vec![self.toggle_button(item, t, bindings, cx)],
             // A page covers the panel too, so its toggle would do nothing to see: its place stays
             // empty, and nothing beside it moves.
@@ -404,6 +408,8 @@ impl Workspace {
             .debug_selector(move || id.into())
             // A button in the drag area must not move the window.
             .occlude()
+            .relative()
+            .when(panel, |d| d.child(pill_probe(&self.tour.panel)))
             .flex()
             .flex_none()
             .items_center()
@@ -702,9 +708,10 @@ fn notice_place(pill: Bounds<Pixels>, width: f32) -> (f32, f32, f32) {
     (left, f32::from(pill.bottom()) + NOTICE_GAP, arrow)
 }
 
-/// Where a pill lies: the update's for its card, the search's for the picker. A new place draws the
+/// Where a pill lies: the update's for its card, the search's for the picker; and what the tour
+/// shows. A new place draws the
 /// window again, so the card, built before the title bar is laid out, follows in the next frame.
-fn pill_probe(cell: &Rc<Cell<Bounds<Pixels>>>) -> gpui::Canvas<()> {
+pub(super) fn pill_probe(cell: &Rc<Cell<Bounds<Pixels>>>) -> gpui::Canvas<()> {
     let cell = cell.clone();
     canvas(
         move |b, window, _| {

@@ -1,7 +1,7 @@
 //! Onboarding's UI-free half: the release notes a launch has news of, and the keystore notice. A
-//! first start is Home itself, with one clear next step: no card, no tour.
+//! first start has no news: it comes up with the introduction ([`crate::first_steps`]).
 //!
-//! The one flag is the config's `ui.lastSeenVersion`. `ui` does not ride sync, so two devices on
+//! The one flag of it is the config's `ui.lastSeenVersion`. `ui` does not ride sync, so two devices on
 //! different versions never overwrite each other's.
 
 use crate::js::js_space;

@@ -2,7 +2,8 @@
 //! and the gallery's themes.
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, SharedString, Subscription, WeakEntity, Window, div,
+    prelude::*, px,
 };
 use serde_json::{Value, json};
 use trunkr_core::cat as title_cat;
@@ -18,16 +19,17 @@ use super::rows::{Line, card, heading, icheck, irow, more, row, seg};
 use super::{
     Cat, SettingsPanel, config_of, page_failed, set_setting, setting, setting_value, theme_history,
 };
+use crate::workspace::Workspace;
 
 /// A row of the Theme select (#815): a built-in theme, or a theme file by its id.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum ThemePick {
+pub(in crate::workspace) enum ThemePick {
     Builtin(ThemeId),
     File(String),
 }
 
 /// The Theme select's rows, and the one it shows.
-pub(super) type ThemeRows = (Vec<(SharedString, ThemePick)>, usize);
+pub(in crate::workspace) type ThemeRows = (Vec<(SharedString, ThemePick)>, usize);
 
 const FRAMES: [(&str, FrameSize); 3] =
     [("Compact", FrameSize::Compact), ("Normal", FrameSize::Normal), ("Large", FrameSize::Large)];
@@ -35,7 +37,7 @@ const FRAMES: [(&str, FrameSize); 3] =
 /// The dark themes, the light ones, then the user's own files by name; the built-in ones before
 /// those the app ships (#757). It shows what the window shows: the theme file in front, else its built-in theme
 /// (Graphite after the way back, though the config's theme is another), else the config's.
-pub(super) fn theme_rows(cx: &App) -> ThemeRows {
+pub(in crate::workspace) fn theme_rows(cx: &App) -> ThemeRows {
     let files = cx.try_global::<crate::theme_files::ThemeFiles>().map(|f| &f.look.good);
     let files = files.into_iter().flatten().map(|(id, f)| (f.name.clone(), id.clone()));
     let mut files: Vec<(String, String)> = files.collect();
@@ -54,11 +56,44 @@ pub(super) fn theme_rows(cx: &App) -> ThemeRows {
     (rows, at)
 }
 
+/// The colours of `pick`; `None` for a theme file that is gone.
+pub(in crate::workspace) fn colours(pick: &ThemePick, cx: &App) -> Option<Palette> {
+    match pick {
+        ThemePick::Builtin(theme) => Some(Palette::builtin(*theme)),
+        ThemePick::File(id) => {
+            let files = cx.try_global::<crate::theme_files::ThemeFiles>()?;
+            files.look.good.get(id).map(|theme| theme.palette)
+        }
+    }
+}
+
+/// #815: a built-in theme is the config's `theme` and ends this device's theme file; a theme file is
+/// this device's `themeFile`, the config's theme left as it is. Either shows at once.
+pub(in crate::workspace) fn use_theme(
+    pick: ThemePick,
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut App,
+) {
+    let Some(palette) = colours(&pick, cx) else { return };
+    let file = match pick {
+        ThemePick::Builtin(theme) => {
+            crate::theme_files::set_in_use(cx, None);
+            set_setting(cx, "theme", json!(theme.id()));
+            None
+        }
+        ThemePick::File(id) => {
+            crate::theme_files::set_in_use(cx, Some(&id));
+            Some(id)
+        }
+    };
+    let _ = workspace.update(cx, |ws, cx| ws.apply_theme(palette, file, cx));
+}
+
 /// The groups of the Theme select, in its order.
 const GROUPS: [&str; 3] = ["Dark", "Light", "Your theme files"];
 
 /// Which of [`GROUPS`] a theme is in.
-fn group_of(pick: &ThemePick, cx: &App) -> usize {
+pub(in crate::workspace) fn group_of(pick: &ThemePick, cx: &App) -> usize {
     match pick {
         ThemePick::Builtin(theme) => theme.is_light().into(),
         ThemePick::File(id) if !trunkr_core::theme_file::is_bundled(id) => 2,
@@ -72,7 +107,7 @@ fn group_of(pick: &ThemePick, cx: &App) -> usize {
 
 /// A theme's name below its group's heading, which says dark or light already. A file of the user's
 /// keeps the name they gave it.
-fn short(name: &SharedString, group: usize) -> SharedString {
+pub(in crate::workspace) fn short(name: &SharedString, group: usize) -> SharedString {
     let end = [" (dark)", " (light)"].get(group);
     let cut = end.and_then(|end| name.strip_suffix(end));
     cut.map_or_else(|| name.clone(), |cut| cut.to_owned().into())
@@ -137,27 +172,8 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// #815: a built-in theme is the config's `theme` and ends this device's theme file; a theme
-    /// file is this device's `themeFile`, the config's theme left as it is. Either shows at once.
     pub(super) fn pick_theme(&mut self, pick: ThemePick, cx: &mut Context<Self>) {
-        let (palette, file) = match pick {
-            ThemePick::Builtin(theme) => {
-                crate::theme_files::set_in_use(cx, None);
-                set_setting(cx, "theme", json!(theme.id()));
-                (Palette::builtin(theme), None)
-            }
-            ThemePick::File(id) => {
-                let files = cx.try_global::<crate::theme_files::ThemeFiles>();
-                let Some(palette) = files.and_then(|f| Some(f.look.good.get(&id)?.palette)) else {
-                    return;
-                };
-                crate::theme_files::set_in_use(cx, Some(&id));
-                (palette, Some(id))
-            }
-        };
-        if let Some(workspace) = self.workspace.upgrade() {
-            workspace.update(cx, |ws, cx| ws.apply_theme(palette, file, cx));
-        }
+        use_theme(pick, &self.workspace, cx);
         self.theme_from = theme_rows(cx);
     }
 
@@ -225,7 +241,7 @@ impl SettingsPanel {
 }
 
 /// The title-bar cat (#748, flag `TITLE_BAR_CAT`): her switch, and in the row's menu her sounds.
-fn cat_row(cx: &App) -> AnyElement {
+pub(in crate::workspace) fn cat_row(cx: &App) -> AnyElement {
     let on = setting(cx, title_cat::KEY, true);
     let sounds = |cx: &App| {
         let sounds = setting(cx, title_cat::SOUND_KEY, true);

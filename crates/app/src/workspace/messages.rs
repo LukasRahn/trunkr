@@ -1158,6 +1158,11 @@ impl Workspace {
         panes
     }
 
+    /// Where the bell was drawn last.
+    pub(super) fn bell_place(&self) -> Bounds<Pixels> {
+        self.messages.bell_at.get()
+    }
+
     /// The bell in the title bar: how many agents need the user, in their state's colour, or a dot
     /// for news they have not seen. It swings once when an agent comes to need the user. A click
     /// opens its list.

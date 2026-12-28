@@ -56,6 +56,14 @@ impl SettingsPanel {
         if !trunkr_core::onboarding::CHANGELOG.is_empty() {
             help.push(irow("set-whats-new", show, t));
         }
+        let steps = Button::new("set-first-steps", "Open")
+            .size(Size::Compact)
+            .on_press(cx.listener(|this, _, _, cx| this.leave(SettingsEvent::FirstSteps, cx)));
+        let tour = Button::new("set-tour", "Tour")
+            .size(Size::Compact)
+            .on_press(cx.listener(|this, _, _, cx| this.leave(SettingsEvent::Tour, cx)));
+        let both = div().flex().gap(px(tokens::SPACE_SM)).child(steps).child(tour);
+        help.push(irow("set-first-steps", both, t));
         help.push(irow("set-bug-report", report, t));
         // #776: in the system's own viewer; no file beside the app, no button that shows nothing.
         if let Some(file) = notices_file() {

@@ -19,37 +19,50 @@ use crate::workspace::Workspace;
 /// `settings.pulse`'s switches; their words are the index's `set-pulse-<n>`.
 const PULSE: [&str; 3] = ["enabled", "notifications", "inAppNotifications"];
 
+/// Whether agent status is on (`PULSE[0]`), which the rest only works with.
+fn status_on(cx: &App) -> bool {
+    setting_value(cx, "pulse").is_some_and(|pulse| pulse[PULSE[0]] == true)
+}
+
+/// What tells the user that an agent waits: agent status, and indented under it its notifications,
+/// messages and sounds.
+pub(in crate::workspace) fn alert_rows(
+    workspace: &WeakEntity<Workspace>,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let pulse = setting_value(cx, "pulse").cloned().unwrap_or(Value::Null);
+    let live = status_on(cx);
+    let ids: [&str; PULSE.len()] = ["set-pulse-0", "set-pulse-1", "set-pulse-2"];
+    let fails = hook_fails(workspace, cx);
+    let mut switches: Vec<AnyElement> = PULSE
+        .iter()
+        .zip(ids)
+        .enumerate()
+        .map(|(i, (key, id))| {
+            let key = *key;
+            let r = row_of(id);
+            let desc = if i == 0 { fails.or(r.desc) } else { r.desc };
+            let row = check(id, pulse[key] == true, r.label, desc, r.tip, move |on, window, cx| {
+                set_pulse(window, cx, key, on)
+            });
+            if i == 0 { row } else { row.under(live) }.into_any_element()
+        })
+        .collect();
+    // The sounds (#758), after the notifications.
+    let sounds = crate::sound::on(cx);
+    let switch = icheck("set-sounds", sounds, |on, _, cx| set_setting(cx, sound::KEY, json!(on)));
+    switches.push(switch.under(live).into_any_element());
+    switches
+}
+
 impl SettingsPanel {
-    /// The agents, and under them what tells the user that one waits: agent status, its
-    /// notifications, messages and sounds, and Resume conversations.
+    /// The agents, and under them what tells the user that one waits ([`alert_rows`]), and Resume
+    /// conversations.
     pub(super) fn render_agents(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let pulse = setting_value(cx, "pulse").cloned().unwrap_or(Value::Null);
-        // The rest only works with agent status (`PULSE[0]`): indented under it.
-        let live = pulse[PULSE[0]] == true;
-        let ids: [&str; PULSE.len()] = ["set-pulse-0", "set-pulse-1", "set-pulse-2"];
-        let fails = hook_fails(&self.workspace, cx);
-        let mut switches: Vec<AnyElement> = PULSE
-            .iter()
-            .zip(ids)
-            .enumerate()
-            .map(|(i, (key, id))| {
-                let key = *key;
-                let r = row_of(id);
-                let desc = if i == 0 { fails.or(r.desc) } else { r.desc };
-                let row =
-                    check(id, pulse[key] == true, r.label, desc, r.tip, move |on, window, cx| {
-                        set_pulse(window, cx, key, on)
-                    });
-                if i == 0 { row } else { row.under(live) }.into_any_element()
-            })
-            .collect();
-        // The sounds (#758), after the notifications.
-        let sounds = crate::sound::on(cx);
-        let switch =
-            icheck("set-sounds", sounds, |on, _, cx| set_setting(cx, sound::KEY, json!(on)));
-        let own = Sound::ALL.map(|s| sound_row(s, live && sounds, t, cx));
-        switches.push(switch.under(live).into_any_element());
-        switches.extend(own);
+        let live = status_on(cx);
+        let sounds = live && crate::sound::on(cx);
+        let mut switches = alert_rows(&self.workspace, cx);
+        switches.extend(Sound::ALL.map(|s| sound_row(s, sounds, t, cx)));
         // Resume conversations: absent means on.
         let on = setting(cx, "resumeAgentSessions", true);
         let resume = icheck("set-resume-sessions", on, |on, _, cx| {

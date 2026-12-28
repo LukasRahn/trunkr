@@ -552,6 +552,14 @@ pub const ROWS: &[Row] = &[
     row(
         "Updates & help",
         "Help",
+        "set-first-steps",
+        "First steps",
+        Some("The introduction, and a tour of the window."),
+        None,
+    ),
+    row(
+        "Updates & help",
+        "Help",
         "set-bug-report",
         "Report a bug",
         Some("In the Trunkr community on Discord."),
@@ -592,6 +600,7 @@ const WORDS: &[(&str, &str)] = &[
     ("set-account-logout", "log out logout"),
     ("set-totp", "login 2fa"),
     ("set-update", "upgrade new version"),
+    ("set-first-steps", "tutorial onboarding welcome guide"),
 ];
 
 /// Plain words a page is looked for by and does not say itself.

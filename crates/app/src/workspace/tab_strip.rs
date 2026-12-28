@@ -193,8 +193,20 @@ impl Workspace {
             .children(shown)
             .children(more)
             .child(free.child(super::onboarding::probe(&self.strip_free)))
-            .child(Tip::new("strip-new-tip", tip, plus).flex_none())
-            .child(Tip::new("strip-menu-tip", "New agent, browser, SSH\u{2026}", arrow).flex_none())
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(GAP))
+                    .child(super::titlebar::pill_probe(&self.tour.new_tab))
+                    .child(Tip::new("strip-new-tip", tip, plus).flex_none())
+                    .child(
+                        Tip::new("strip-menu-tip", "New agent, browser, SSH\u{2026}", arrow)
+                            .flex_none(),
+                    ),
+            )
     }
 
     fn own_tab(cx: &mut Context<Self>) -> impl Fn(&PaneDrag, &mut Window, &mut App) + 'static {

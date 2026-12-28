@@ -51,6 +51,7 @@ pub mod doc_tabs;
 pub mod drop_path_quote;
 pub mod file_stamp;
 pub mod find_text;
+pub mod first_steps;
 pub mod flags;
 pub mod folder_input;
 pub mod frame_size;
