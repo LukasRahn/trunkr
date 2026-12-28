@@ -29,9 +29,9 @@ text Thanks for the answers.
 Other Stopped Which colour should the button have? => The user declined to answer. [0]
 text Thanks for the answers.
 -- 9 Some(Done)
-Other Failed The plan => <tool_use_error>The user was not shown your plan: this tool  [0]
+Other Failed the next steps => <tool_use_error>The user was not shown your plan: this tool  [0]
 text The plan was answered.
 -- 10 Some(Done)
-Other Failed The plan => <tool_use_error>The user was not shown your plan: this tool  [0]
+Other Failed the next steps => <tool_use_error>The user was not shown your plan: this tool  [0]
 text The plan was answered.
 Ready context=false

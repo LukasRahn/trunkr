@@ -1,6 +1,8 @@
 # An agent as a chat, as a user works with one: a made-up agent (bin/claude) plays the other side.
 
 wait "Shop" 30s
+# The first start opens a terminal by itself: not while that comes up.
+pause 2s
 click "Shop"
 click "New agent"
 wait "Claude Code" 10s
@@ -27,8 +29,9 @@ click "Open"
 wait "Memory" 10s
 pause 1s
 picture file
-click "Coupons in the cart"
 click 1256,19
+click 400,59
+pause 500ms
 click "Message Claude Code"
 
 # The commands of the agent.
@@ -38,7 +41,7 @@ picture commands
 keys escape, backspace
 
 # The other view: the same conversation, in the terminal.
-right-click "claude"
+click 1225,97
 wait "Show as terminal" 5s
 picture menu
 click "Show as terminal"

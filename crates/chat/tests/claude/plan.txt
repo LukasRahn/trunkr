@@ -2,10 +2,10 @@ asked Plan { text: "# Plan\n\n1. Add the button\n2. Test it\n", ch
 asked Plan { text: "# Plan\n\n1. Add the button\n2. Test it\n", ch
 -- 1 Some(Done)
 Edit Done C:\demo\.claude\plans\planfile-i-sprightly-valiant.md => File created successfully at: C:\demo\.claude\plans\planfile [1]
-Other Stopped The plan => Please add a rollback step. [0]
+Other Stopped the next steps => Please add a rollback step. [0]
 text The plan was answered.
 -- 2 Some(Done)
 Edit Done C:\demo\.claude\plans\planfile-i-sprightly-valiant.md => The file C:\demo\.claude\plans\planfile-i-sprightly-valiant. [1]
-Other Done The plan => User has approved your plan. You can now start coding. Start [0]
+Other Done the next steps => User has approved your plan. You can now start coding. Start [0]
 text The plan was answered.
 Ready context=false

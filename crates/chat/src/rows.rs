@@ -223,7 +223,7 @@ pub fn run_words(thread: &Thread, first: u64, last: u64) -> RunWords {
         }
     }
     if let Some(t) = current {
-        let text = format!("{} {}", verb(t.kind, true), t.title);
+        let text = format!("{} {}", verb(t, true), t.title);
         return RunWords { text, failed, runs: true };
     }
     let mut words: Vec<String> =
@@ -324,7 +324,7 @@ pub fn tail(chat: &Chat, lines: usize) -> String {
         let text = match &e.kind {
             Kind::User { text, .. } => format!("> {text}"),
             Kind::Text { text, .. } | Kind::Notice { text, .. } => text.clone(),
-            Kind::Tool(t) => format!("[{} {}]", verb(t.kind, false), t.title),
+            Kind::Tool(t) => format!("[{} {}]", verb(t, false), t.title),
             _ => continue,
         };
         out.extend(text.lines().rev().map(str::to_owned));

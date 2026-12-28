@@ -506,7 +506,7 @@ impl ChatView {
                         .text_color(hsla(t.text_faint)),
                 ),
             })
-            .child(div().flex_none().child(verb(tool.kind, runs)))
+            .child(div().flex_none().child(verb(tool, runs)))
             .child(
                 cut_text(("step-title", id), tool.title.clone())
                     .min_w(px(0.0))

@@ -423,7 +423,7 @@ fn a_yes_in_the_app_is_noted_where_claude_code_reads_it() {
     let (config, work) = (two.tmp.path().join("a/.claude.json"), two.work.to_str().unwrap());
     assert!(!claude_trusts(&config, work));
     trust_for_claude(&config, work).unwrap();
-    assert_eq!(two.read("a/.claude.json"), None, "a file that is not there is not made");
+    assert!(claude_trusts(&config, work), "kept before Claude Code's first start too");
     two.write("a/.claude.json", &json!({"userID": "u"}).to_string());
     trust_for_claude(&config, work).unwrap();
     assert!(claude_trusts(&config, work));

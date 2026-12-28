@@ -35,7 +35,7 @@ pub fn read_input(tool: &mut Tool, input: &Value) {
             let first = input.pointer("/questions/0/question").and_then(Value::as_str);
             (ToolKind::Other, first)
         }
-        "ExitPlanMode" => (ToolKind::Other, Some("The plan")),
+        "ExitPlanMode" => (ToolKind::Other, Some("the next steps")),
         name if name.starts_with("mcp__") => (ToolKind::Mcp, None),
         _ => (ToolKind::Other, None),
     };
@@ -235,8 +235,14 @@ pub fn count_words(kind: ToolKind, n: usize, runs: bool) -> String {
 }
 
 /// The word before one call's title: `Ran`, `Read`.
-pub fn verb(kind: ToolKind, runs: bool) -> &'static str {
-    match (kind, runs) {
+pub fn verb(tool: &Tool, runs: bool) -> &'static str {
+    match (tool.name.as_str(), runs) {
+        ("AskUserQuestion", true) => return "Asking",
+        ("AskUserQuestion", false) => return "Asked",
+        ("ExitPlanMode", _) => return "Planned",
+        _ => {}
+    }
+    match (tool.kind, runs) {
         (ToolKind::Shell, true) => "Running",
         (ToolKind::Shell, false) => "Ran",
         (ToolKind::Edit, true) => "Editing",
@@ -266,6 +272,15 @@ mod tests {
         let mut t = Tool::new("t", name);
         read_input(&mut t, &input);
         t
+    }
+
+    #[test]
+    fn a_question_and_a_plan_read_as_what_they_are() {
+        let ask = tool("AskUserQuestion", json!({"questions": [{"question": "Which one?"}]}));
+        assert_eq!((verb(&ask, true), ask.title.as_str()), ("Asking", "Which one?"));
+        let plan = tool("ExitPlanMode", json!({"plan": "1. a"}));
+        assert_eq!((verb(&plan, false), plan.title.as_str()), ("Planned", "the next steps"));
+        assert_eq!(verb(&tool("Bash", json!({"command": "ls"})), false), "Ran");
     }
 
     #[test]

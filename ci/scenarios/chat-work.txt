@@ -1,6 +1,8 @@
 # Subagents, a command beside them, a message that waits, and a stop (the home is chat.sh's).
 
 wait "Shop" 30s
+# The first start opens a terminal by itself: not while that comes up.
+pause 2s
 click "Shop"
 click "New agent"
 wait "Claude Code" 10s

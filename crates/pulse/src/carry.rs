@@ -509,10 +509,13 @@ pub fn claude_trusts(config: &Path, folder: &str) -> bool {
     projects.any(|(key, project)| project[TRUSTED] == true && asked(key))
 }
 
-/// The user's yes for `folder`, given in the app, where Claude Code keeps it. A `.claude.json` that
-/// is not there yet is not made.
+/// The user's yes for `folder`, given in the app, where Claude Code keeps it. Before its first start
+/// there is no `.claude.json` yet: then one with only that is made, which Claude Code fills up.
 pub fn trust_for_claude(config: &Path, folder: &str) -> io::Result<()> {
-    let Ok(file) = fs::canonicalize(config) else { return Ok(()) };
+    let file = match fs::canonicalize(config) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => config.to_path_buf(),
+        file => file?,
+    };
     // As Claude Code writes them, on Windows too.
     let folder = if cfg!(windows) { folder.replace('\\', "/") } else { folder.to_owned() };
     note_trust(&file, &[&folder])
