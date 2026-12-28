@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use trunkr_core::agent_tools::{self, InCodex};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::mcp_library::WITHOUT_TOOLS;
-use trunkr_ui::{Button, ButtonVariant, Size, Tip, agree, flash, flash_refused, hsla};
+use trunkr_ui::{Button, Size, Tip, agree, flash, flash_refused, hsla};
 
 use super::rows::{
     Line, card, heading, icheck, irow, irow_with, note_row, off_while, row_box, spot, value,
@@ -212,7 +212,6 @@ impl SettingsPanel {
         let remove = || {
             let (id, done) = ("set-codex-remove", "Removed: from Codex's next start");
             button(id, "Remove", done, |_| crate::agent_tools::remove_tools_from_codex())
-                .variant(ButtonVariant::Ghost)
         };
         let right = div().flex().items_center().gap(px(tokens::SPACE_SM));
         let right = match has {

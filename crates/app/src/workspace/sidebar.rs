@@ -1404,7 +1404,7 @@ fn dispatch(action: Box<dyn Action>) -> impl Fn(&mut Window, &mut App) + 'static
 
 /// The account menu's rows: who you are and your sync first (what needs you, then the way to the
 /// Sync page), the account's and the app's Settings, the release notes and a bug report, and
-/// Log out last, which asks. Signed out: the ways in. The tools are the title bar's (#579).
+/// Sign out last, which asks. Signed out: the ways in. The tools are the title bar's (#579).
 fn account_menu_items(cx: &App) -> Vec<MenuItem> {
     // Read on every open, so a rebinding shows here too (`withChord`).
     let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
@@ -1500,7 +1500,8 @@ fn account_menu_items(cx: &App) -> Vec<MenuItem> {
     items.extend(help);
     items.push(MenuItem::Separator);
     // One click away now, so it asks.
-    items.push(MenuItem::item("Log out\u{2026}", crate::account::ask_logout).icon(icons::SIGN_OUT));
+    items
+        .push(MenuItem::item("Sign out\u{2026}", crate::account::ask_logout).icon(icons::SIGN_OUT));
     items
 }
 
@@ -1537,16 +1538,16 @@ mod account_menu_tests {
         assert!(chord.is_some(), "Settings without its shortcut");
     }
 
-    /// #579: signed in, the account's own rows, and Log out last; no Sync settings row where
+    /// #579: signed in, the account's own rows, and Sign out last; no Sync settings row where
     /// there is no sync service.
     #[gpui::test]
-    fn signed_in_the_account_menu_ends_with_log_out(cx: &mut gpui::TestAppContext) {
+    fn signed_in_the_account_menu_ends_with_sign_out(cx: &mut gpui::TestAppContext) {
         cx.update(crate::account::testing::signed_in_without_server);
         let mut want = vec!["Account settings", "Settings"];
         if !trunkr_core::onboarding::CHANGELOG.is_empty() {
             want.push("What's new");
         }
-        want.extend(["Report a bug", "Log out\u{2026}"]);
+        want.extend(["Report a bug", "Sign out\u{2026}"]);
         assert_eq!(labels(cx), want);
         let items = cx.update(|cx| account_menu_items(cx));
         let head = items.iter().find_map(|i| match i {

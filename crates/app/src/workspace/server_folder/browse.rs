@@ -101,7 +101,7 @@ pub(super) fn open(
         width: WIDTH,
         form: false,
         can_dismiss: None,
-        close_button: false,
+        close_button: true,
     };
     let card = open_card(window, cx, opts, |_, _| {});
     view.update(cx, |view, cx| {

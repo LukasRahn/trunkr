@@ -879,8 +879,8 @@ pub fn open_card(
     Some(handle)
 }
 
-/// `[cancel][confirm]` for what deletes files or ends work that runs: the confirm button red,
-/// Cancel the one Enter takes. What loses nothing is [`agree`]'s.
+/// `[cancel][confirm]` for what deletes files, ends work that runs or has no way back: the confirm
+/// button red, Cancel the one Enter takes. What loses nothing is [`agree`]'s.
 pub fn confirm(
     window: &mut Window,
     cx: &mut App,

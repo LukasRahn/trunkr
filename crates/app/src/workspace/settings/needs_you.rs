@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::{self as index, row_of};
 use trunkr_core::sound::{self, Sound};
-use trunkr_ui::{Button, ButtonVariant, IconButton, IconKind, Size, Tip, hsla};
+use trunkr_ui::{Button, IconButton, IconKind, Size, Tip, hsla};
 
 use super::rows::{ROW_INDENT, card, check, heading, icheck, label_block, row_box, spot};
 use super::{Cat, SettingsPanel, config_of, page_failed, set_setting, setting, setting_value};
@@ -130,7 +130,6 @@ fn sound_row(which: Sound, enabled: bool, t: &ChromeTheme, cx: &App) -> AnyEleme
     });
     let choose = Button::new((id, 3usize), "Choose\u{2026}")
         .size(Size::Compact)
-        .variant(ButtonVariant::Ghost)
         .disabled(!enabled)
         .on_press(move |_, window, cx| pick_sound(which, window, cx));
     let play = Button::new((id, 4usize), "Play")

@@ -329,7 +329,7 @@ fn entry_row(
                 }
                 Tried::Shown => {
                     let (tag, back) = button("try-back", id, "Back");
-                    let back = back.variant(ButtonVariant::Ghost).on_press(move |_, _, cx| {
+                    let back = back.on_press(move |_, _, cx| {
                         let _ = ws.update(cx, |ws, cx| ws.end_trial(cx));
                     });
                     (tag, back.into_any_element())
@@ -337,9 +337,8 @@ fn entry_row(
                 Tried::No => {
                     let wanted = entry.clone();
                     let (tag, try_it) = button("try", id, "Try");
-                    let try_it = try_it
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(move |_, _, cx| try_entry(&wanted, ws.clone(), cx));
+                    let try_it =
+                        try_it.on_press(move |_, _, cx| try_entry(&wanted, ws.clone(), cx));
                     (tag, try_it.into_any_element())
                 }
             };
@@ -396,7 +395,6 @@ fn installed_row(
         false => {
             let (file, ws) = (theme.file.clone(), workspace.clone());
             let (tag, use_it) = button("use", id, "Use");
-            let use_it = use_it.variant(ButtonVariant::Ghost);
             let use_it = use_it.on_press(move |_, window, cx| use_file(&file, &ws, window, cx));
             tagged(tag, use_it).into_any_element()
         }
@@ -486,12 +484,11 @@ fn trial_bar(
     t: &ChromeTheme,
 ) -> Div {
     let ws = workspace.clone();
-    let back = Button::new("lib-theme-trial-back", "Back")
-        .size(Size::Compact)
-        .variant(ButtonVariant::Ghost)
-        .on_press(move |_, _, cx| {
+    let back = Button::new("lib-theme-trial-back", "Back").size(Size::Compact).on_press(
+        move |_, _, cx| {
             let _ = ws.update(cx, |ws, cx| ws.end_trial(cx));
-        });
+        },
+    );
     let install = listed.map(|entry| {
         let (asked, ws) = (entry.clone(), workspace.clone());
         let (tag, install) = button("trial-install", id, "Install\u{2026}");
@@ -557,7 +554,6 @@ fn part(
     let trial = tried.map(|(id, title)| trial_bar(id, title, shelf.entry(id), &workspace, t));
     let refresh = Button::new("lib-themes-refresh", "Refresh")
         .size(Size::Compact)
-        .variant(ButtonVariant::Ghost)
         .disabled(shelf.looking)
         .on_press(|_, _, cx| gallery::refresh(cx));
     let query = search.read(cx).text(cx).to_string();

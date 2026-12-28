@@ -248,7 +248,10 @@ impl RenderOnce for InfoTip {
             .relative()
             .flex()
             .items_center()
-            .ml(px(6.0))
+            // 24 px to point at, in the room the icon and its gap take.
+            .p(px(6.0))
+            .my(px(-6.0))
+            .mr(px(-6.0))
             .on_hover(move |inside: &bool, _, cx| {
                 hover_state.update(cx, |s, _| s.clock.hover(*inside, mono_ms()));
                 cx.notify(view);

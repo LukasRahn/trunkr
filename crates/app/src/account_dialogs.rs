@@ -286,7 +286,7 @@ impl Render for UsernameForm {
             .flex_col()
             .child(body_text(username_body(), &t))
             .child(one_field(&self.field))
-            .child(div().flex().justify_end().gap(px(12.0)).child(cancel).child(save))
+            .child(div().flex().justify_end().gap(px(tokens::SPACE_SM)).child(cancel).child(save))
     }
 }
 

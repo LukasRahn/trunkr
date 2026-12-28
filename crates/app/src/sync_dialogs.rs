@@ -308,11 +308,19 @@ impl Render for UnlockContent {
     }
 }
 
+const UNLOCK: &str =
+    "Enter your passphrase, or switch to your recovery key if you have forgotten it.";
+
+/// [`UNLOCK`] for a user who was setting sync up.
+const ALREADY_SET_UP: &str = "This account already has sync. Enter its passphrase, or switch to \
+                              your recovery key if you have forgotten it.";
+
 /// The passphrase, or the recovery key for a user who forgot it: `work` gets it, its kind and the
 /// dialog, which it closes.
 fn unlock_dialog(
     window: &mut Window,
     cx: &mut App,
+    body: &'static str,
     work: impl Fn((Zeroizing<String>, Secret), CardHandle, &mut Window, &mut App) + 'static,
     on_dismiss: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
@@ -327,9 +335,7 @@ fn unlock_dialog(
             Choice::new("Unlock", ChoiceKind::Primary, ()),
         ],
     );
-    opts.body = Some(
-        "Enter your passphrase, or switch to your recovery key if you have forgotten it.".into(),
-    );
+    opts.body = Some(body.into());
     opts.content = Some(content.clone().into());
     opts.focus = 1;
     opts.field = Some(pass.clone());
@@ -382,7 +388,7 @@ pub fn setup(window: &mut Window, cx: &mut App) {
 }
 
 /// What came of a setup or a reset: the new recovery key, or why there is none, said in `card`
-/// while that is open.
+/// while that is open. A setup for an account that has sync already goes on as an unlock.
 fn new_vault(
     r: Option<Result<Zeroizing<String>, SetupError>>,
     what: Flow,
@@ -392,6 +398,14 @@ fn new_vault(
     cx: &mut App,
 ) {
     doing(cx, None);
+    let there = matches!((&r, &what), (Some(Err(SetupError::VaultExists)), Flow::Setup));
+    if let Some(card) = card.as_ref().filter(|card| there && card.is_open(cx)).cloned() {
+        over(flow, cx);
+        return in_a_window(window, cx, move |window, cx| {
+            card.close(window, cx);
+            ask_unlock(ALREADY_SET_UP, window, cx);
+        });
+    }
     let why = match r {
         Some(Err(e)) if e != SetupError::EmailUnconfirmed => setup_error_text(what, e),
         None if matches!(what, Flow::Setup) => "Could not set up sync".into(),
@@ -432,6 +446,11 @@ fn not_done(
 
 /// Unlock: the local vault, or on a fresh device the account's, then a round.
 pub fn unlock(window: &mut Window, cx: &mut App) {
+    ask_unlock(UNLOCK, window, cx);
+}
+
+/// [`unlock`], its dialog saying `body`.
+fn ask_unlock(body: &'static str, window: &mut Window, cx: &mut App) {
     let Some(flow) = begin(cx).map(Once::new) else { return };
     let gave_up = flow.clone();
     let try_it = move |(secret, kind): (Zeroizing<String>, Secret),
@@ -472,7 +491,7 @@ pub fn unlock(window: &mut Window, cx: &mut App) {
         })
         .detach();
     };
-    unlock_dialog(window, cx, try_it, move |_, cx| over(&gave_up, cx));
+    unlock_dialog(window, cx, body, try_it, move |_, cx| over(&gave_up, cx));
 }
 
 /// The reset, for a user who lost the passphrase AND the recovery key: confirmed, a new passphrase,
@@ -895,6 +914,30 @@ mod tests {
         assert_eq!(dialogs(cx), 1);
         cx.simulate_keystrokes("escape");
         assert_eq!(dialogs(cx), 1);
+    }
+
+    /// The account has sync from another device: a setup goes on as an unlock, whose dialog says
+    /// so.
+    #[gpui::test]
+    fn a_setup_where_sync_is_already_goes_on_as_an_unlock(cx: &mut TestAppContext) {
+        let (vault, _dir, cx) = signed_in_with_sync(cx);
+        vault.lock().unwrap().blob = Some(("another device's".into(), 3));
+        cx.update(setup);
+        cx.simulate_input("a long passphrase");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("a long passphrase");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (title, body) = cx.update(|window, cx| {
+            let host = OverlayHost::for_window(window, cx).unwrap();
+            (host.read(cx).top_dialog_title(cx), host.read(cx).top_dialog_body(cx))
+        });
+        assert_eq!((dialogs(cx), title.as_deref()), (1, Some("Unlock sync")));
+        assert_eq!(body.as_deref(), Some(ALREADY_SET_UP));
+        assert!(sync(cx, |s| s.busy()), "the unlock runs");
+        assert_eq!(vault.lock().unwrap().blob.as_ref().unwrap().1, 3, "the vault was written");
+        cx.simulate_keystrokes("escape");
+        assert!(dialogs(cx) == 0 && !sync(cx, |s| s.busy()));
     }
 
     #[gpui::test]

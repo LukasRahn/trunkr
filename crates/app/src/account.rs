@@ -324,10 +324,10 @@ pub fn window_focused(cx: &mut App) {
     }
 }
 
-/// Log out…, from the account menu and the Account page (#579, #580): it asks first.
+/// Sign out…, from the account menu and the Account page (#579, #580): it asks first.
 pub fn ask_logout(window: &mut Window, cx: &mut App) {
     let body = "Sync pauses on this device.";
-    trunkr_ui::agree(window, cx, "Log out?", body, "Log out", "Cancel", |yes, window, cx| {
+    trunkr_ui::agree(window, cx, "Sign out?", body, "Sign out", "Cancel", |yes, window, cx| {
         if yes {
             logout(window, cx);
         }
@@ -350,7 +350,7 @@ pub fn logout(window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-/// The next sign-out is the user's own (Log out, Delete account): they see it happen, where one by
+/// The next sign-out is the user's own (Sign out, Delete account): they see it happen, where one by
 /// the server comes as a message that stays (#394).
 #[derive(Default)]
 struct ByHand(bool);
