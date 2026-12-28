@@ -14,7 +14,7 @@ use trunkr_git::discard::{Discarded, Kept, Undone};
 use trunkr_git::service::{Disk, NOT_ON_A_SERVER, RepoAt};
 use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, MenuItem, UniformScroll, chrome, cut_text, flash_refused,
-    hsla, open_dialog,
+    hsla,
 };
 
 use super::changes::{Later, NO_NAME, grouped, letter, letter_mark, split};
@@ -186,7 +186,7 @@ impl GitPanel {
             ask.content = Some(cx.new(|_| Files { rows, list: Default::default() }).into());
         }
         let this = cx.weak_entity();
-        open_dialog(window, cx, ask, move |yes, window, cx| {
+        self.ask(ask, window, cx, move |yes, window, cx| {
             if yes {
                 let _ = this.update(cx, |this, cx| {
                     this.start(at, Later::Discard(rows), window, cx);

@@ -47,7 +47,7 @@ use trunkr_ui::{
 use super::Workspace;
 use super::about::note_card;
 use super::send::AgentPane;
-use super::side_panel::{DocEvent, SideContext, SideTabView};
+use super::side_panel::{DocEvent, DrawnAt, SideContext, SideTabView};
 use crate::config::AppConfig;
 use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use crate::editor_dialogs::{Conflict, Leave, ask_conflict, ask_save, unmark};
@@ -131,6 +131,10 @@ pub struct MemoryPanel {
     open: Option<OpenNote>,
     editor: Entity<TextInput>,
     doc: Entity<NoteDoc>,
+    /// Where the open note lies over the panes.
+    doc_at: DrawnAt,
+    /// What the window was told last of its unsaved edit.
+    told_unsaved: bool,
     shown: bool,
     /// Counts the contexts followed: an answer about unsaved changes from before the last one is
     /// out of date (#890).
@@ -201,6 +205,8 @@ impl MemoryPanel {
             open: None,
             editor,
             doc,
+            doc_at: DrawnAt::default(),
+            told_unsaved: false,
             shown: false,
             follow_gen: 0,
             declined: None,
@@ -219,6 +225,9 @@ impl MemoryPanel {
     /// Esc and Ctrl+S come here from inside its update.
     fn changed(&mut self, cx: &mut Context<Self>) {
         gpui::App::notify(cx, self.doc.entity_id());
+        if self.open.is_some() && self.dirty(cx) != self.told_unsaved {
+            self.report(false, cx);
+        }
         cx.notify();
     }
 
@@ -281,7 +290,8 @@ impl MemoryPanel {
         }
         let slug = self.open.as_ref().map(|o| o.slug.clone()).unwrap_or_default();
         let this = cx.weak_entity();
-        ask_save(&self.title_of(&slug), true, window, cx, move |choice, window, cx| {
+        let within = Some(self.doc_at.within());
+        ask_save(&self.title_of(&slug), true, within, window, cx, move |choice, window, cx| {
             let _ = this
                 .update(cx, |p, cx| p.switch_answered(generation, choice, next, cwd, window, cx));
         });
@@ -630,14 +640,16 @@ impl MemoryPanel {
         });
     }
 
-    /// Tells the window about the open note: its title as its row shows it.
+    /// Tells the window about the open note: its title as its row shows it, whether it is unsaved.
     fn report(&mut self, front: bool, cx: &mut Context<Self>) {
         let Some(open) = &self.open else {
             cx.emit(DocEvent::Closed);
             return;
         };
         let title = self.title_of(&open.slug);
-        cx.emit(DocEvent::Open { title: title.clone(), tip: title, front });
+        let unsaved = self.dirty(cx);
+        self.told_unsaved = unsaved;
+        cx.emit(DocEvent::Open { title: title.clone(), tip: title, unsaved, front });
     }
 
     fn title_of(&self, slug: &str) -> String {
@@ -760,7 +772,8 @@ impl MemoryPanel {
         cx: &mut Context<Self>,
     ) {
         let this = cx.weak_entity();
-        ask_conflict(&slug.clone(), window, cx, move |choice, _, cx| {
+        let within = Some(self.doc_at.within());
+        ask_conflict(&slug.clone(), within, window, cx, move |choice, _, cx| {
             let _ = this.update(cx, |p, cx| match choice {
                 Conflict::Cancel => p.note_failed("Not saved: the note changed on disk", cx),
                 // The one place a save writes regardless, and only once asked for by name.
@@ -804,19 +817,26 @@ impl MemoryPanel {
         }
         let name = self.open.as_ref().map(|o| self.title_of(&o.slug)).unwrap_or_default();
         let this = cx.weak_entity();
-        ask_save(&name, false, window, cx, move |choice, window, cx| {
-            let _ = this.update(cx, |p, cx| {
-                let goes = match choice {
-                    Leave::Save => p.save(None, window, cx),
-                    choice => choice == Leave::DontSave,
-                };
-                if goes {
-                    then(p, window, cx);
-                } else if choice == Leave::Stay {
-                    window.focus(&p.editor.focus_handle(cx), cx);
-                }
-            });
-        });
+        ask_save(
+            &name,
+            false,
+            Some(self.doc_at.within()),
+            window,
+            cx,
+            move |choice, window, cx| {
+                let _ = this.update(cx, |p, cx| {
+                    let goes = match choice {
+                        Leave::Save => p.save(None, window, cx),
+                        choice => choice == Leave::DontSave,
+                    };
+                    if goes {
+                        then(p, window, cx);
+                    } else if choice == Leave::Stay {
+                        window.focus(&p.editor.focus_handle(cx), cx);
+                    }
+                });
+            },
+        );
     }
 
     // ---- notes: new, delete, move ----
@@ -1635,6 +1655,10 @@ impl SideTabView for MemoryPanel {
         self.close(window, cx);
     }
 
+    fn set_doc_at(&mut self, at: DrawnAt, _: &mut Context<Self>) {
+        self.doc_at = at;
+    }
+
     fn set_context(&mut self, context: &SideContext, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = context.shown;
         if context.shown {
@@ -2173,6 +2197,17 @@ mod tests {
         let note = "---\r\nname: crlf\r\n---\r\n\r\nOne\r\nTwo\r\n";
         let (panel, cx, _, _root) = setup(cx, &[("crlf.md", note)]);
         let at = here(cx, &panel);
+        // What its tab was told.
+        let told = std::rc::Rc::new(std::cell::Cell::new(None));
+        let hears = told.clone();
+        cx.update(|_, cx| {
+            let hear = move |_: Entity<MemoryPanel>, event: &DocEvent, _: &mut App| {
+                if let DocEvent::Open { unsaved, .. } = event {
+                    hears.set(Some(*unsaved));
+                }
+            };
+            cx.subscribe(&panel, hear).detach();
+        });
         cx.update(|window, cx| {
             panel.update(cx, |p, cx| {
                 p.select("crlf".into(), at, window, cx);
@@ -2182,12 +2217,18 @@ mod tests {
                 assert_eq!(p.unsaved(cx), None);
                 // Brought to the front now, the note gives the keyboard to the editor.
                 assert!(p.doc_focus(cx) == p.editor.focus_handle(cx));
+            })
+        });
+        assert_eq!(told.get(), Some(false));
+        cx.update(|_, cx| {
+            panel.update(cx, |p, cx| {
                 p.editor.update(cx, |e, cx| e.insert_text("x", cx));
                 assert!(p.dirty(cx));
                 // What a quit or a restart names (#414).
                 assert_eq!(p.unsaved(cx).as_deref(), Some("crlf"));
             })
         });
+        assert_eq!(told.get(), Some(true), "its tab does not say so");
     }
 
     /// Acceptance (#890): the pane's folder changes twice while the question is up; the

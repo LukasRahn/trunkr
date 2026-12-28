@@ -152,6 +152,23 @@ impl<T> DialogOptions<T> {
     }
 }
 
+impl DialogOptions<bool> {
+    /// `[no][yes]`. A `Danger` yes destroys something, and Enter is the no then, as in [`confirm`];
+    /// Enter is a `Primary` one, as in [`agree`].
+    pub fn yes_no(
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+        (yes, kind): (impl Into<SharedString>, ChoiceKind),
+        no: impl Into<SharedString>,
+    ) -> Self {
+        let choices =
+            vec![Choice::new(no, ChoiceKind::Normal, false), Choice::new(yes, kind, true)];
+        let mut opts = DialogOptions::new(title, choices);
+        opts.body = Some(body.into());
+        opts
+    }
+}
+
 type OnClose = Box<dyn FnOnce(usize, &mut Window, &mut App)>;
 /// What a choice other than the dismissal starts while the dialog stays open ([`open_work`]).
 type Work = Rc<dyn Fn(usize, CardHandle, &mut Window, &mut App)>;
@@ -890,11 +907,8 @@ pub fn confirm(
     cancel_label: impl Into<SharedString>,
     on_close: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) {
-    let yes = Choice::new(confirm_label, ChoiceKind::Danger, true);
-    let mut opts =
-        DialogOptions::new(title, vec![Choice::new(cancel_label, ChoiceKind::Normal, false), yes]);
-    opts.body = Some(body.into());
-    open_dialog(window, cx, opts, on_close);
+    let yes = (confirm_label, ChoiceKind::Danger);
+    open_dialog(window, cx, DialogOptions::yes_no(title, body, yes, cancel_label), on_close);
 }
 
 /// As [`confirm`], where a yes destroys nothing: it is the main button and not a red one, and Enter
@@ -908,7 +922,8 @@ pub fn agree(
     no: impl Into<SharedString>,
     on_close: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) {
-    open_dialog(window, cx, main_and_no(title, body, yes, no), on_close);
+    let yes = (yes, ChoiceKind::Primary);
+    open_dialog(window, cx, DialogOptions::yes_no(title, body, yes, no), on_close);
 }
 
 /// As [`agree`], for a question that only follows on work the user started: they may type elsewhere
@@ -922,21 +937,9 @@ pub fn agree_later(
     no: impl Into<SharedString>,
     on_close: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) {
-    let mut opts = main_and_no(title, body, yes, no);
+    let mut opts = DialogOptions::yes_no(title, body, (yes, ChoiceKind::Primary), no);
     opts.guarded = true;
     open_dialog(window, cx, opts, on_close);
-}
-
-fn main_and_no(
-    title: impl Into<SharedString>,
-    body: impl Into<SharedString>,
-    yes: impl Into<SharedString>,
-    no: impl Into<SharedString>,
-) -> DialogOptions<bool> {
-    let yes = Choice::new(yes, ChoiceKind::Primary, true);
-    let mut opts = DialogOptions::new(title, vec![Choice::new(no, ChoiceKind::Normal, false), yes]);
-    opts.body = Some(body.into());
-    opts
 }
 
 /// The field of a prompt, or of another dialog with one alone.

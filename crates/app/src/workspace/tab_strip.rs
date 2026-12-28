@@ -344,6 +344,11 @@ impl Workspace {
         ));
         let title = SharedString::from(doc.info.title.clone());
         let label = |_| name(title.clone(), &Cut::default(), false, t);
+        // As its head has it.
+        let unsaved = doc.info.unsaved.then(|| {
+            let dot = div().debug_selector(move || format!("doc-chip-unsaved-{key}"));
+            dot.size(px(8.0)).rounded_full().bg(hsla(t.text_dim)).into_any_element()
+        });
         let chip = chip_box(("doc-chip", key), doc.active, t, cx)
             .debug_selector(move || format!("doc-chip-{key}"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -355,7 +360,7 @@ impl Workspace {
                 }
             }))
             .child(icon(doc_icon(kind), DOC_ICON).flex_none().text_color(hsla(t.text_faint)))
-            .child(body(label, false, None, Some(close), None));
+            .child(body(label, false, None, Some(close), unsaved));
         // Its path.
         Tip::new(("doc-chip-tip", key), doc.info.tip.clone(), chip.w_full())
     }

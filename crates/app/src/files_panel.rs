@@ -43,7 +43,7 @@ use crate::icons;
 use crate::list_keys::ListKeys;
 use crate::servers::{self, Link, Reached, Servers};
 use crate::workspace::Message;
-use crate::workspace::side_panel::{DocEvent, SideContext, SideTabView};
+use crate::workspace::side_panel::{DocEvent, DrawnAt, SideContext, SideTabView};
 use doc::{DocOut, FileDoc};
 
 /// Folders picked with "Change folder", per workspace, for this session: the Files tab browses
@@ -436,6 +436,8 @@ pub struct FilesPanel {
     /// The keyboard in the tree: a file or folder by its path.
     keys: ListKeys<String>,
     doc: Entity<FileDoc>,
+    /// What the window was told last.
+    told_unsaved: bool,
     poll: Option<Task<()>>,
     _doc: Subscription,
 }
@@ -460,8 +462,14 @@ impl FilesPanel {
             DocOut::Close => this.ask_close(window, cx),
             DocOut::ToList => cx.emit(DocEvent::ToList),
         });
-        // The tree marks the file it shows.
-        cx.observe(&doc, |_, _, cx| cx.notify()).detach();
+        // The tree marks the file it shows, and its tab says whether it is unsaved.
+        cx.observe(&doc, |this, doc, cx| {
+            if doc.read(cx).is_dirty() != this.told_unsaved {
+                this.report(false, cx);
+            }
+            cx.notify();
+        })
+        .detach();
         // The panel is not on the focus path the action comes down, so it listens app-wide and
         // opens the file once the window is free again.
         #[cfg(debug_assertions)]
@@ -500,6 +508,7 @@ impl FilesPanel {
             scroll: ScrollHandle::new(),
             keys: ListKeys::new(cx),
             doc,
+            told_unsaved: false,
             poll: None,
             _doc,
         }
@@ -644,7 +653,8 @@ impl FilesPanel {
     ) {
         let Some(path) = self.unsaved(cx) else { return then(self, window, cx) };
         let (this, asked) = (cx.weak_entity(), self.root.clone());
-        ask_save(&file_name(&path), false, window, cx, move |choice, window, cx| {
+        let within = Some(self.doc.read(cx).at.within());
+        ask_save(&file_name(&path), false, within, window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 // The panel moved on under the question (#890): it was about another folder's file.
                 if this.root == asked {
@@ -711,7 +721,8 @@ impl FilesPanel {
             return self.commit(workspace, name, root, home, cx);
         }
         let this = cx.weak_entity();
-        ask_save(&file_name(&dirty), true, window, cx, move |choice, window, cx| {
+        let within = Some(self.doc.read(cx).at.within());
+        ask_save(&file_name(&dirty), true, within, window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 // Another switch came while this dialog was up (two dialogs stack): that one
                 // decides; this one's workspace, root and name are out of date.
@@ -877,11 +888,13 @@ impl FilesPanel {
         }
     }
 
-    /// The document's row: its name, the whole path on the tooltip.
-    fn report(&self, front: bool, cx: &mut Context<Self>) {
+    /// The document's row: its name, the whole path on the tooltip, whether it is unsaved.
+    fn report(&mut self, front: bool, cx: &mut Context<Self>) {
+        let unsaved = self.doc.read(cx).is_dirty();
+        self.told_unsaved = unsaved;
         let Some(path) = self.doc.read(cx).path().map(str::to_owned) else { return };
         let title = visible_name(path.rsplit('/').next().unwrap_or(&path));
-        cx.emit(DocEvent::Open { title, tip: visible_name(&path), front });
+        cx.emit(DocEvent::Open { title, tip: visible_name(&path), unsaved, front });
     }
 
     /// Opens `rel` in the editor; the open file's unsaved changes are asked about first.
@@ -1680,6 +1693,10 @@ impl SideTabView for FilesPanel {
 
     fn close_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_close(window, cx);
+    }
+
+    fn set_doc_at(&mut self, at: DrawnAt, cx: &mut Context<Self>) {
+        self.doc.update(cx, |doc, _| doc.at = at);
     }
 
     fn set_context(&mut self, context: &SideContext, window: &mut Window, cx: &mut Context<Self>) {

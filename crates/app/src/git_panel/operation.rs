@@ -9,7 +9,7 @@ use trunkr_git::changes::{Conflict, Entry, EntryKind};
 use trunkr_git::operation::{Choice, Go, Kind, Operation, Resolved};
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_ui::{
-    Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, Tip, agree_later, confirm,
+    Button, ButtonVariant, ChoiceKind, DialogOptions, MenuFamily, MenuItem, Pressed, Size, Tip,
     cut_text, hsla, menu_anchor, open_dropdown,
 };
 
@@ -53,17 +53,17 @@ fn words(kind: Kind) -> (&'static str, &'static str, &'static str) {
 pub(super) fn conflict_text(conflict: Conflict, during: Option<Kind>) -> &'static str {
     let rebase = during == Some(Kind::Rebase);
     match conflict {
-        Conflict::BothChanged => "both changed",
-        Conflict::BothAdded => "both added",
-        Conflict::BothDeleted => "both deleted",
-        Conflict::AddedHere if rebase => "added in the base",
-        Conflict::AddedThere if rebase => "added by my commit",
-        Conflict::DeletedHere if rebase => "deleted in the base",
-        Conflict::DeletedThere if rebase => "deleted by my commit",
-        Conflict::AddedHere => "added here",
-        Conflict::AddedThere => "added there",
-        Conflict::DeletedHere => "deleted here",
-        Conflict::DeletedThere => "deleted there",
+        Conflict::BothChanged => "Both changed",
+        Conflict::BothAdded => "Both added",
+        Conflict::BothDeleted => "Both deleted",
+        Conflict::AddedHere if rebase => "Added in the base",
+        Conflict::AddedThere if rebase => "Added by my commit",
+        Conflict::DeletedHere if rebase => "Deleted in the base",
+        Conflict::DeletedThere if rebase => "Deleted by my commit",
+        Conflict::AddedHere => "Added here",
+        Conflict::AddedThere => "Added there",
+        Conflict::DeletedHere => "Deleted here",
+        Conflict::DeletedThere => "Deleted there",
     }
 }
 
@@ -203,7 +203,8 @@ impl GitPanel {
     ) {
         let asked = |this: &Self| this.open().map(|open| (open.at.key(), open.operation.clone()));
         let (this, before) = (cx.weak_entity(), asked(self));
-        confirm(window, cx, title, body, yes, no, move |sure, window, cx| {
+        let question = DialogOptions::yes_no(title, body, (yes, ChoiceKind::Danger), no);
+        self.ask(question, window, cx, move |sure, window, cx| {
             if sure {
                 let _ = this.update(cx, |this, cx| {
                     if asked(this) == before {
@@ -261,11 +262,13 @@ impl GitPanel {
         choices(conflict, entry.kind, during).into_iter().map(item).collect()
     }
 
-    /// The button at the end of a conflict's row.
+    /// The button at the end of a conflict's row; `what` happened to the file on both sides is its
+    /// tooltip.
     pub(super) fn resolve_button(
         &self,
         id: SharedString,
         entry: &Entry,
+        what: &'static str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let entry = entry.clone();
@@ -279,8 +282,9 @@ impl GitPanel {
         div()
             .id(SharedString::from(format!("{id}-hold")))
             .relative()
+            .flex_none()
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(button)
+            .child(Tip::new(SharedString::from(format!("{id}-tip")), what, button))
             .child(menu_anchor(Align::Right))
     }
 
@@ -327,7 +331,10 @@ impl GitPanel {
                     }
                     let body = "The lines with <<<<<<< and >>>>>>> stay in it.";
                     let (panel, yes) = (cx.weak_entity(), "Mark resolved anyway");
-                    agree_later(window, cx, title, body, yes, "Cancel", move |sure, window, cx| {
+                    let yes = (yes, ChoiceKind::Primary);
+                    let mut question = DialogOptions::yes_no(title, body, yes, "Cancel");
+                    question.guarded = true;
+                    this.ask(question, window, cx, move |sure, window, cx| {
                         if sure {
                             let _ = panel.update(cx, |this, cx| {
                                 this.resolve(on, entry, choice, true, window, cx)
@@ -388,7 +395,7 @@ mod tests {
         let module = choices(Conflict::BothChanged, EntryKind::Submodule, None);
         assert_eq!(module, [resolved]);
         let said = |during| conflict_text(Conflict::DeletedHere, during);
-        assert_eq!(said(Some(Kind::Merge)), "deleted here");
-        assert_eq!(said(Some(Kind::Rebase)), "deleted in the base");
+        assert_eq!(said(Some(Kind::Merge)), "Deleted here");
+        assert_eq!(said(Some(Kind::Rebase)), "Deleted in the base");
     }
 }

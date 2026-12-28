@@ -15,14 +15,13 @@ use trunkr_git::status::RepoStatus;
 use trunkr_git::steps::Order;
 use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, MenuFamily, MenuItem, Place, Popup, Pressed, PromptOptions,
-    Tip, cut_text, hsla, menu_anchor, motion, open_dialog, open_dropdown, pressable, prompt, rpx,
-    walk,
+    Tip, cut_text, hsla, menu_anchor, motion, open_dropdown, pressable, prompt, rpx, walk,
 };
 
 use super::branch_list::{BranchList, Pick};
 use super::changes::grouped;
 use super::remote::{why_not_force, why_not_pull, why_not_push};
-use super::{GitPanel, Job, Open, Part, Shows, keeps_keys};
+use super::{Asked, GitPanel, Job, Open, Part, Shows, keeps_keys};
 use crate::icons::{self, icon};
 use crate::servers::{self, Servers};
 use crate::workspace::onboarding::probe;
@@ -408,10 +407,14 @@ impl GitPanel {
         if matches!(to, To::New(_)) {
             return self.switch_now(to, true, window, cx);
         }
-        let what = "Switching changes its files.";
-        self.past_agent(&at, what, "Switch anyway", window, cx, |this, window, cx| {
-            this.switch_now(to, false, window, cx)
-        });
+        let (title, what) = ("Switch the branch?", "It changes files.");
+        self.past_agent(
+            &at,
+            Asked { title, what, yes: "Switch" },
+            window,
+            cx,
+            |this, window, cx| this.switch_now(to, false, window, cx),
+        );
     }
 
     /// The commit checked out is on no branch.
@@ -430,7 +433,7 @@ impl GitPanel {
         let mut ask = DialogOptions::new("These commits are on no branch", choices);
         ask.body = Some("Switching away loses them from sight.".into());
         let (this, epoch) = (cx.weak_entity(), self.epoch);
-        open_dialog(window, cx, ask, move |say, window, cx| {
+        self.ask(ask, window, cx, move |say, window, cx| {
             let _ = this.update(cx, |this, cx| match say {
                 Say::Stay => {}
                 _ if this.epoch != epoch => this.tell_moved(window, cx),

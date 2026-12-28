@@ -218,7 +218,7 @@ impl Editor {
     fn ask_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let cut_off = self.cut_off.is_some();
-        ask_over(&self.name(), cut_off, window, cx, move |pick, window, cx| {
+        ask_over(&self.name(), cut_off, None, window, cx, move |pick, window, cx| {
             let _ = this.update(cx, |e, cx| match pick {
                 Conflict::Reload => {
                     e.after_save = None;
@@ -277,7 +277,7 @@ impl Editor {
             return window.defer(cx, then);
         }
         let this = cx.weak_entity();
-        ask_save(&self.name(), false, window, cx, move |choice, window, cx| {
+        ask_save(&self.name(), false, None, window, cx, move |choice, window, cx| {
             let _ = this.update(cx, |e, cx| match choice {
                 Leave::Stay => window.focus(&e.input.focus_handle(cx), cx),
                 Leave::DontSave => window.defer(cx, then),

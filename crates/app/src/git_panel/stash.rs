@@ -11,12 +11,12 @@ use trunkr_ui::MenuItem;
 
 use super::changes::Later;
 use super::next::Offer;
-use super::{GitPanel, Job, Open, Shows};
+use super::{Asked, GitPanel, Job, Open, Shows};
 use crate::icons;
 use crate::workspace::{Message, git_on, say};
 
 const SHARED: &str = "A stash, shared by all worktrees of this repository";
-const CHANGES: &str = "This changes its files.";
+const CHANGES: &str = "It changes files.";
 
 /// The step's name where it is said away from the tab.
 const ASIDE: &str = "Put aside";
@@ -47,44 +47,86 @@ impl GitPanel {
     /// Puts all changes of the checkout on screen aside.
     fn put_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.may_change(window, cx) else { return };
-        self.past_agent(&at, CHANGES, "Put aside anyway", window, cx, |this, window, cx| {
-            let Some(at) = this.may_change(window, cx) else { return };
-            let Some(shown) = this.open().map(|open| open.changes.clone()) else { return };
-            let work = move |git: &Git, at: &RepoAt| git.stash(at, &shown);
-            let on = at.clone();
-            let job = Job::new(Shows::Line, "Putting aside\u{2026}");
-            this.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
-                Ok(Some(stash)) if here && this.in_panel => {
-                    let back =
-                        move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                            this.unstash(on.clone(), stash.clone(), window, cx)
-                        };
-                    this.say_done("Put aside for later", Some(Offer::new("Bring back", back)), cx)
-                }
-                Ok(_) => this.worked(ASIDE, "Bring it back in the \u{22ef} menu", here, window, cx),
-                Err(why) => this.failed(ASIDE, why, here, window, cx),
-            });
-        });
+        let title = "Put the changes aside?";
+        self.past_agent(
+            &at,
+            Asked { title, what: CHANGES, yes: ASIDE },
+            window,
+            cx,
+            |this, window, cx| {
+                let Some(at) = this.may_change(window, cx) else { return };
+                let Some(shown) = this.open().map(|open| open.changes.clone()) else { return };
+                let work = move |git: &Git, at: &RepoAt| git.stash(at, &shown);
+                let on = at.clone();
+                let job = Job::new(Shows::Line, "Putting aside\u{2026}");
+                this.run(
+                    at,
+                    job,
+                    window,
+                    cx,
+                    work,
+                    move |this, done, here, window, cx| match done {
+                        Ok(Some(stash)) if here && this.in_panel => {
+                            let back =
+                                move |this: &mut Self,
+                                      window: &mut Window,
+                                      cx: &mut Context<Self>| {
+                                    this.unstash(on.clone(), stash.clone(), window, cx)
+                                };
+                            this.say_done(
+                                "Put aside for later",
+                                Some(Offer::new("Bring back", back)),
+                                cx,
+                            )
+                        }
+                        Ok(_) => this.worked(
+                            ASIDE,
+                            "Bring it back in the \u{22ef} menu",
+                            here,
+                            window,
+                            cx,
+                        ),
+                        Err(why) => this.failed(ASIDE, why, here, window, cx),
+                    },
+                );
+            },
+        );
     }
 
     fn unstash(&mut self, at: RepoAt, stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
         if !self.still_at(&at, window, cx) || self.may_change(window, cx).is_none() {
             return;
         }
-        let yes = "Bring back anyway";
-        self.past_agent(&at, CHANGES, yes, window, cx, |this, window, cx| {
-            let Some(at) = this.may_change(window, cx) else { return };
-            let work = move |git: &Git, at: &RepoAt| git.unstash(at, &stash);
-            let job = Job::new(Shows::Line, "Bringing back\u{2026}");
-            this.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
-                Ok(Back::Done) => this.worked("Bring back", "Brought back", here, window, cx),
-                Ok(Back::Conflicts) => {
-                    let why = "Brought back with conflicts. What was put aside is kept".to_owned();
-                    this.failed("Bring back", why, here, window, cx)
-                }
-                Err(why) => this.failed("Bring back", why, here, window, cx),
-            });
-        });
+        let title = "Bring the changes back?";
+        self.past_agent(
+            &at,
+            Asked { title, what: CHANGES, yes: "Bring back" },
+            window,
+            cx,
+            |this, window, cx| {
+                let Some(at) = this.may_change(window, cx) else { return };
+                let work = move |git: &Git, at: &RepoAt| git.unstash(at, &stash);
+                let job = Job::new(Shows::Line, "Bringing back\u{2026}");
+                this.run(
+                    at,
+                    job,
+                    window,
+                    cx,
+                    work,
+                    move |this, done, here, window, cx| match done {
+                        Ok(Back::Done) => {
+                            this.worked("Bring back", "Brought back", here, window, cx)
+                        }
+                        Ok(Back::Conflicts) => {
+                            let why = "Brought back with conflicts. What was put aside is kept"
+                                .to_owned();
+                            this.failed("Bring back", why, here, window, cx)
+                        }
+                        Err(why) => this.failed("Bring back", why, here, window, cx),
+                    },
+                );
+            },
+        );
     }
 
     /// Takes a stash off the list, with Undo.
