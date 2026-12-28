@@ -1043,6 +1043,11 @@ impl Workspace {
         .size_full()
     }
 
+    /// No document is drawn: a page stands over them, and a question of one is in the middle.
+    pub(super) fn no_doc_drawn(&self) {
+        self.side.mounts.iter().for_each(|mount| mount.doc.at.0.set(Bounds::default()));
+    }
+
     /// The document in front, as a card over the panes: their place, a pane's fill and border.
     /// Nothing under it gets the mouse. While a pane draws its Files or Memory list, it takes the
     /// most room beside that pane, as it stays beside the side panel's list (#940).

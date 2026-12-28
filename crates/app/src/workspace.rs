@@ -3491,6 +3491,7 @@ impl Render for Workspace {
         let body = match self.page.clone() {
             // A page stands beside the sidebar, over all the rest, and fades in.
             Some(page) => {
+                self.no_doc_drawn();
                 let id = ("page", page.entity_id().as_u64() as usize);
                 let view = div().debug_selector(|| "area-page".into()).size_full().child(page);
                 let view = motion::fade_in(view, id, cx).into_any_element();

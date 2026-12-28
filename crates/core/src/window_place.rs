@@ -97,8 +97,9 @@ impl WindowPlace {
         let screen = same.or_else(most)?;
         let area = screens[screen].area;
         let (w, h) = (self.rect.w.min(area.w), self.rect.h.min(area.h));
-        let x = self.rect.x.clamp(area.x, area.x + area.w - w);
-        let y = self.rect.y.clamp(area.y, area.y + area.h - h);
+        // Not `clamp`: with odd scales the room left can round to just under none, where that panics.
+        let x = self.rect.x.min(area.x + area.w - w).max(area.x);
+        let y = self.rect.y.min(area.y + area.h - h).max(area.y);
         Some((Rect { x, y, w, h }, screen))
     }
 }
@@ -161,6 +162,22 @@ mod tests {
         // Smaller than the least size.
         let tiny = [screen("main", rect(0.0, 0.0, 500.0, 400.0))];
         assert_eq!(out.on(&tiny), Some((rect(0.0, 0.0, 500.0, 400.0), 0)));
+    }
+
+    /// A screen of an odd scale beside another: its numbers are no whole ones, and the room left
+    /// beside a window as big as it is rounds to under none.
+    #[test]
+    fn a_window_as_big_as_a_screen_of_any_scale_opens() {
+        for from in [1280.0f32, 1366.0, 1920.0, 2560.0, 3840.0] {
+            for wide in [1366.0f32, 1920.0, 2560.0, 3440.0, 3840.0] {
+                for scale in [1.0f32, 1.25, 1.5, 1.75, 2.25] {
+                    let area = rect(from / scale, from / scale, wide / scale, wide / scale);
+                    let big = at(rect(0.0, 0.0, wide, wide), "main");
+                    let opens = big.on(&[screen("main", area)]);
+                    assert_eq!(opens, Some((area, 0)), "{from} {wide} {scale}");
+                }
+            }
+        }
     }
 
     /// Two screens of different scales, the second one's place over the first one's.
