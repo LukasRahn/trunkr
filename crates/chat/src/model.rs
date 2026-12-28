@@ -5,6 +5,9 @@ use std::collections::HashMap;
 
 use trunkr_core::diff_lines::DiffLine;
 
+use crate::flow::Flow;
+use crate::picture::{MAX_ALL, Picture};
+
 /// At most this many entries in one transcript; the oldest go first.
 pub const MAX_ENTRIES: usize = 4000;
 /// At most this many bytes of text in one transcript; the oldest go first, the newest stays.
@@ -32,6 +35,8 @@ pub enum ToolKind {
     Search,
     Web,
     Agent,
+    /// A script that sets several agents to work.
+    Flow,
     Skill,
     Mcp,
     Todo,
@@ -76,6 +81,8 @@ pub struct Tool {
     pub output_cut: bool,
     pub exit: Option<i32>,
     pub changes: Vec<FileChange>,
+    /// What it showed the agent.
+    pub pictures: Vec<Picture>,
 }
 
 impl Tool {
@@ -92,6 +99,7 @@ impl Tool {
             output_cut: false,
             exit: None,
             changes: Vec::new(),
+            pictures: Vec::new(),
         }
     }
 
@@ -122,7 +130,7 @@ pub enum Level {
 pub enum Kind {
     User {
         text: String,
-        images: usize,
+        images: Vec<Picture>,
         sent: Sent,
     },
     /// The agent's words. `open`: more of them may come.
@@ -160,6 +168,18 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub fn pictures(&self) -> &[Picture] {
+        match &self.kind {
+            Kind::User { images, .. } => images,
+            Kind::Tool(tool) => &tool.pictures,
+            _ => &[],
+        }
+    }
+
+    fn shots(&self) -> usize {
+        self.pictures().iter().map(Picture::size).sum()
+    }
+
     fn size(&self) -> usize {
         match &self.kind {
             Kind::User { text, .. }
@@ -191,6 +211,8 @@ pub struct Turn {
     pub ended: Option<u64>,
     /// `None` while it runs.
     pub outcome: Option<Outcome>,
+    /// How long it stood still for an answer of the user's, in ms.
+    pub waited: u64,
 }
 
 /// One transcript: the main agent's, or a subagent's.
@@ -199,6 +221,8 @@ pub struct Thread {
     entries: Vec<Entry>,
     turns: Vec<Turn>,
     bytes: usize,
+    /// The bytes of all its pictures.
+    shots: usize,
     next: u64,
     /// The entry of each tool call.
     tools: HashMap<String, u64>,
@@ -242,7 +266,7 @@ impl Thread {
     pub fn begin(&mut self, at: Option<u64>) {
         if self.open_turn().is_none() {
             let id = self.turns.last().map_or(1, |t| t.id + 1);
-            self.turns.push(Turn { id, started: at, ended: None, outcome: None });
+            self.turns.push(Turn { id, started: at, ended: None, outcome: None, waited: 0 });
         }
     }
 
@@ -265,6 +289,13 @@ impl Thread {
         }
     }
 
+    /// The last turn stood still for `ms`, for an answer.
+    pub fn waited(&mut self, ms: u64) {
+        if let Some(turn) = self.turns.last_mut() {
+            turn.waited += ms;
+        }
+    }
+
     /// Nothing more comes for the texts that were still being written.
     pub fn settle(&mut self) {
         for entry in self.entries.iter_mut().rev().take(64) {
@@ -283,6 +314,7 @@ impl Thread {
         let turn = self.turns.last().map_or(0, |t| t.id);
         let entry = Entry { id, turn, at, key: key.to_owned(), kind };
         self.bytes += entry.size();
+        self.shots += entry.shots();
         self.entries.push(entry);
         self.trim();
         id
@@ -291,9 +323,10 @@ impl Thread {
     /// Changes entry `id` in place.
     pub fn edit(&mut self, id: u64, change: impl FnOnce(&mut Entry)) {
         let Some(i) = self.index(id) else { return };
-        let before = self.entries[i].size();
+        let (before, shots) = (self.entries[i].size(), self.entries[i].shots());
         change(&mut self.entries[i]);
         self.bytes = (self.bytes + self.entries[i].size()).saturating_sub(before);
+        self.shots = (self.shots + self.entries[i].shots()).saturating_sub(shots);
         self.trim();
     }
 
@@ -311,6 +344,7 @@ impl Thread {
     pub fn remove(&mut self, id: u64) -> Option<Entry> {
         let entry = self.entries.remove(self.index(id)?);
         self.bytes = self.bytes.saturating_sub(entry.size());
+        self.shots = self.shots.saturating_sub(entry.shots());
         Some(entry)
     }
 
@@ -325,7 +359,29 @@ impl Thread {
         self.entries.iter().rev().take(64).filter(written).last().map(|e| e.id)
     }
 
+    /// Lets the oldest pictures go once there are too many; the newest message keeps its own.
+    fn trim_pictures(&mut self) {
+        if self.shots <= MAX_ALL {
+            return;
+        }
+        let newest = self.entries.len().saturating_sub(1);
+        for entry in &mut self.entries[..newest] {
+            let had = entry.shots();
+            if let Kind::User { images: all, .. } | Kind::Tool(Tool { pictures: all, .. }) =
+                &mut entry.kind
+            {
+                all.iter_mut().for_each(Picture::let_go);
+            }
+            self.shots = self.shots.saturating_sub(had);
+            // In steps, as the entries.
+            if self.shots <= MAX_ALL / 4 * 3 {
+                return;
+            }
+        }
+    }
+
     fn trim(&mut self) {
+        self.trim_pictures();
         let mut drop = 0;
         while drop + 1 < self.entries.len()
             && (self.entries.len() - drop > MAX_ENTRIES || self.bytes > MAX_BYTES)
@@ -344,6 +400,7 @@ impl Thread {
             }
         }
         self.bytes = self.entries.iter().map(Entry::size).sum();
+        self.shots = self.entries.iter().map(Entry::shots).sum();
         self.cut = true;
         let first = self.entries.first().map_or(0, |e| e.turn);
         self.turns.retain(|t| t.id >= first);
@@ -355,7 +412,8 @@ impl Thread {
         *self = Thread { next, ..Thread::default() };
         // A turn's number is never used twice either: the view keeps what is folded by it.
         if let Some(id) = turn {
-            self.turns.push(Turn { id, started: None, ended: None, outcome: Some(Outcome::Done) });
+            let outcome = Some(Outcome::Done);
+            self.turns.push(Turn { id, started: None, ended: None, outcome, waited: 0 });
         }
     }
 }
@@ -403,6 +461,10 @@ pub struct Task {
     pub ended: Option<u64>,
     pub tokens: Option<u64>,
     pub calls: Option<u64>,
+    /// The agents it set to work, where it is a workflow.
+    pub flow: Option<Flow>,
+    /// The workflow whose agent it is.
+    pub step_of: Option<String>,
     /// A subagent's own transcript.
     pub thread: Thread,
     /// A command's output so far.
@@ -415,7 +477,7 @@ pub struct Task {
 impl Task {
     /// Whether the list names it: a command the agent itself waits for is only a row above.
     pub fn listed(&self) -> bool {
-        self.kind == TaskKind::Agent || self.background
+        self.step_of.is_none() && (self.kind == TaskKind::Agent || self.background)
     }
 }
 
@@ -580,6 +642,8 @@ pub struct Chat {
     pub signed_out: bool,
     /// The plan's use in percent: 5 hours, 7 days.
     pub plan: (Option<u8>, Option<u8>),
+    /// When each of the two begins anew, Unix ms.
+    pub resets: (Option<u64>, Option<u64>),
     /// Counted up with every change, so a view knows when to draw.
     pub revision: u64,
     pub(crate) last_ask: u64,
@@ -607,6 +671,7 @@ impl Default for Chat {
             limit: None,
             signed_out: false,
             plan: (None, None),
+            resets: (None, None),
             revision: 0,
             last_ask: 0,
         }

@@ -4,15 +4,30 @@
 'use strict'
 const args = process.argv.slice(2)
 if (args.includes('--version')) { console.log('2.1.358 (Claude Code)'); process.exit(0) }
+const home = process.env.TRUNKR_TEST_HOME || process.env.HOME || process.env.USERPROFILE
+// While this file is there nobody is signed in; signing in takes it away (no browser opens here).
+const signedOut = `${home}/signed-out`
+if (args[0] === 'auth' && args[1] === 'login') {
+  console.log("Opening browser to sign in\u2026\nIf the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true&state=made-up")
+  require('readline').createInterface({ input: process.stdin }).on('line', (code) => {
+    if (code.trim() !== 'made-up-code') { console.error('Login failed: Invalid code'); process.exit(1) }
+    require('fs').rmSync(signedOut, { force: true })
+    console.log('Login successful.')
+    process.exit(0)
+  })
+  return
+}
 if (!args.includes('stream-json')) { console.log('made-up agent, terminal view'); setInterval(() => {}, 1e6); return }
-const session = '11111111-2222-4333-8444-555555555555'
-const model = 'claude-opus-5-6'
+const resumed = args.indexOf('--resume')
+const session = resumed < 0 ? '11111111-2222-4333-8444-555555555555' : args[resumed + 1]
+let model = 'claude-opus-5-6', mode = 'default'
 const say = (m) => process.stdout.write(JSON.stringify({ session_id: session, ...m }) + '\n')
 const pause = (ms) => new Promise((go) => setTimeout(go, ms))
 let n = 0
 const id = (what) => `${what}_${++n}`
 const answers = new Map()
 let stopped = false
+let flowEnds = false
 
 const ask = (request) => new Promise((go) => {
   const request_id = id('ask')
@@ -106,7 +121,78 @@ const scenes = {
     await write('I start with the cart.')
     end()
   },
+  async pictures() {
+    await write('I take a picture of the shop, once wide and once narrow.')
+    const tool = start('Read', { file_path: 'shots/shop-wide.png' })
+    await pause(120)
+    const shot = (w, h) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png(w, h) } })
+    done(tool, [shot(1280, 800), shot(390, 844), shot(1024, 600)])
+    await write('The coupon line stands under the items now, see `src/cart.txt:2` and [the page about discounts](https://example.org/discounts).\n\nThe narrow one still cuts the price.')
+    end()
+  },
+  async workflow() {
+    const tool = start('Workflow', { name: 'price-review', script: 'export const meta = {}' })
+    const flow = 'w1'
+    system('task_started', { task_id: flow, tool_use_id: tool, task_type: 'local_workflow', workflow_name: 'price-review', description: 'Review every price', is_backgrounded: true })
+    done(tool, 'Started in the background')
+    const now = Date.now()
+    const phase = (index, title) => ({ type: 'workflow_phase', index, title })
+    const agent = (index, phaseIndex, label, state, more = {}) => ({ type: 'workflow_agent', index, phaseIndex, label, state, model: 'claude-sonnet-5-6', ...more })
+    const told = (last) => [
+      phase(1, 'Look'), phase(2, 'Check'), phase(3, 'Sum up'),
+      agent(1, 1, 'cart', 'done', { agentId: 'step1', startedAt: now, durationMs: 48000, tokens: 18200 }),
+      agent(2, 1, 'invoice', 'done', { agentId: 'step2', startedAt: now, durationMs: 71000, tokens: 22400 }),
+      agent(3, 1, 'mails', 'error', { startedAt: now, durationMs: 12000, error: 'It ran out of time' }),
+      agent(4, 2, 'rounding', last ? 'done' : 'progress', { agentId: 'step4', startedAt: now - 34000, lastToolName: 'Grep', lastToolSummary: 'round( in src', ...(last ? { durationMs: 52000 } : {}) }),
+      agent(5, 2, 'currencies', last ? 'done' : 'progress', { agentId: 'step5', startedAt: now - 21000, lastToolName: 'Read', lastToolSummary: 'src/cart.txt', ...(last ? { durationMs: 40000 } : {}) }),
+      agent(6, 3, 'report', last ? 'done' : 'start', last ? { agentId: 'step6', startedAt: now, durationMs: 9000 } : {}),
+    ]
+    const fs = require('fs')
+    const all = `${home}/.claude/projects`
+    const at = (fs.existsSync(all) ? fs.readdirSync(all) : []).find((d) => fs.existsSync(`${all}/${d}/${session}.jsonl`)) ?? 'shop'
+    const steps = `${all}/${at}/${session}/subagents/workflows/run1`
+    fs.mkdirSync(steps, { recursive: true })
+    fs.appendFileSync(`${all}/${at}/${session}.jsonl`, '')
+    const said = (type, content) => JSON.stringify({ type, uuid: id('s'), parentUuid: null, isSidechain: true, sessionId: session, timestamp: new Date().toISOString(), message: { role: type, content } }) + '\n'
+    fs.writeFileSync(`${steps}/agent-step4.jsonl`, said('user', 'Find every place that rounds a price.') + said('assistant', [{ type: 'text', text: 'Four places round, and the invoice does it twice.' }]))
+    const progress = (last) => system('task_progress', { task_id: flow, description: 'Check', usage: { total_tokens: 61200, tool_uses: 14 }, workflow_progress: told(last) })
+    progress(false)
+    await write('Six agents look at the prices now, in three phases. I say when they are through.')
+    end()
+    // It goes on beside the conversation.
+    const goesOn = async () => {
+      for (let i = 0; i < 600 && !flowEnds; i++) await pause(100)
+      progress(true)
+      system('task_notification', { task_id: flow, status: 'completed', summary: 'Two prices round twice, both in the invoice.' })
+    }
+    goesOn()
+  },
+  async finish() { flowEnds = true; await pause(200); await write('They are through: two prices round twice.'); end() },
+  async compact() {
+    await pause(300)
+    system('compact_boundary', { compact_metadata: { trigger: 'manual', pre_tokens: 168000, post_tokens: 21000 } })
+    end()
+  },
   async other(text) { await pause(400); await write(`You said: ${text}`); end() },
+}
+
+// A picture of a page, drawn here: a head, a side, cards.
+function png(w, h) {
+  const zlib = require('zlib')
+  const raw = Buffer.alloc((w * 3 + 1) * h)
+  const at = (x, y) => {
+    if (y < h * 0.09) return [38, 70, 83]
+    if (x < w * 0.18) return [233, 236, 239]
+    const [cx, cy] = [(x - w * 0.18) % (w * 0.27), (y - h * 0.09) % (h * 0.3)]
+    if (cx < w * 0.02 || cy < h * 0.04) return [250, 250, 248]
+    return cy < h * 0.19 ? [[42, 157, 143], [233, 196, 106], [231, 111, 81]][Math.floor((x - w * 0.18) / (w * 0.27)) % 3] : [222, 226, 230]
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set(at(x, y), y * (w * 3 + 1) + 1 + x * 3)
+  const table = Array.from({ length: 256 }, (_, i) => { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0 })
+  const crc = (b) => { let c = 0xffffffff; for (const v of b) c = table[(c ^ v) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
+  const part = (type, data) => { const b = Buffer.concat([Buffer.from(type), data]); const out = Buffer.alloc(8 + b.length); out.writeUInt32BE(data.length, 0); b.copy(out, 4); out.writeUInt32BE(crc(b), 4 + b.length); return out }
+  const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head.set([8, 2, 0, 0, 0], 8)
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part('IHDR', head), part('IDAT', zlib.deflateSync(raw)), part('IEND', Buffer.alloc(0))]).toString('base64')
 }
 
 let busy = Promise.resolve()
@@ -122,14 +208,17 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
     const response = {
       initialize: {
         commands: [{ name: 'compact', description: 'Free up context by summarizing the conversation', argumentHint: '<what to keep>' }, { name: 'review', description: 'Review the changes on this branch', argumentHint: '' }, { name: 'init', description: 'Write a guide for this project', argumentHint: '' }],
-        models: [{ value: 'default', displayName: 'Default', description: 'Opus 5.6', resolvedModel: model, supportedEffortLevels: ['low', 'medium', 'high'] }, { value: 'sonnet', displayName: 'Sonnet 5.6', description: 'For everyday work', resolvedModel: 'claude-sonnet-5-6', supportedEffortLevels: ['low', 'medium', 'high'] }],
-        current_permission_mode: 'default', account: { tokenSource: 'oauth' },
+        models: [['default', 'Default (recommended)', 'Opus 5.6', 'claude-opus-5-6'], ['claude-opus-5-6', 'Opus 5.6', 'For the hardest work', 'claude-opus-5-6'], ['claude-opus-5-5', 'Opus 5.5', '', 'claude-opus-5-5'], ['claude-sonnet-5-6', 'Sonnet 5.6', 'For everyday work', 'claude-sonnet-5-6'], ['claude-sonnet-5-5', 'Sonnet 5.5', '', 'claude-sonnet-5-5'], ['claude-haiku-5-5', 'Haiku 5.5', 'The fastest', 'claude-haiku-5-5']]
+          .map(([value, displayName, description, resolvedModel]) => ({ value, displayName, description, resolvedModel, supportedEffortLevels: value.includes('haiku') ? [] : ['low', 'medium', 'high', 'xhigh', 'max'] })),
+        current_permission_mode: 'default', account: { tokenSource: require('fs').existsSync(signedOut) ? 'none' : 'oauth' },
       },
       get_context_usage: { totalTokens: 61000, maxTokens: 200000 },
       generate_session_title: { title: 'Coupons in the cart' },
       get_task_output: { output: '> shop@2.1 dev\n> serve\n\nListening on http://localhost:5173\nGET /cart 200 12 ms' },
     }[subtype] ?? {}
     if (subtype === 'interrupt') stopped = true
+    if (subtype === 'set_model') model = m.request.model
+    if (subtype === 'set_permission_mode') mode = m.request.mode
     say({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response } })
     return
   }
@@ -138,7 +227,9 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
   busy = busy.then(async () => {
     stopped = false
     say({ type: 'command_lifecycle', command_uuid: m.uuid, state: 'started' })
-    system('init', { model, permissionMode: 'default', cwd: process.cwd() })
+    system('init', { model, permissionMode: mode, cwd: process.cwd() })
+    const resets = (h) => Math.floor(Date.now() / 1000) + h * 3600
+    say({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.41, resetsAt: resets(2) }, seven_day: { utilization: 0.71, resetsAt: resets(80) } } } })
     const scene = Object.keys(scenes).find((s) => text.toLowerCase().includes(s)) ?? 'other'
     await scenes[scene](text)
   })

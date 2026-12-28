@@ -9,13 +9,24 @@
 
 mod ask;
 mod composer;
+mod end;
 mod entry;
 mod files;
-pub(crate) mod rich;
+mod flow;
+mod foot;
+mod marks;
+pub(crate) mod menus;
+mod picker;
+pub(crate) mod pictures;
+mod pins;
+mod rail;
+mod rich;
+mod sign_in;
 mod tasks;
+mod viewer;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,10 +35,11 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FollowMode, InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Render, SharedString, Styled, Subscription,
-    Task, Window, canvas, div, list, point, px, relative,
+    AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, FollowMode, InteractiveElement, IntoElement, ListAlignment, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, list, px,
+    relative,
 };
 use trunkr_chat::engine::{Engine, Message, Starting};
 use trunkr_chat::model::{Answer, Chat, Kind, Phase};
@@ -42,7 +54,7 @@ use trunkr_process::{Io, Running};
 use trunkr_pulse::{Agent, PulseInfo};
 use trunkr_ui::text_input_actions as text;
 
-use crate::pane::Face;
+use crate::pane::{ChatAsks, Face};
 use trunkr_ui::{TextArea, TextFieldEvent, chrome, hsla, ui_font};
 
 use rich::{At, Paper, Span, Texts};
@@ -63,16 +75,8 @@ pub(crate) enum ChatEvent {
     Prompted,
     /// A key went into it: the user is at it.
     Looked,
-    OpenFile {
-        path: String,
-        line: Option<u32>,
-    },
-    /// Start it again, with its conversation.
-    Restart,
-    /// Go on with the same conversation in a terminal.
-    AsTerminal,
-    /// The user trusts the folder it was asked about before the start.
-    Trusted,
+    /// Something its workspace does.
+    Asks(ChatAsks),
     Zoom(ZoomIntent),
     /// Something went to the clipboard.
     Copied,
@@ -83,6 +87,24 @@ pub(crate) enum ChatEvent {
 pub(crate) struct Started {
     pub engine: Box<dyn Engine>,
     pub running: Running,
+}
+
+/// Where a chat's agent works.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Ground {
+    pub folder: PathBuf,
+    /// `None`: no repository, or one git may not be asked about yet.
+    pub checkout: Option<Checkout>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Checkout {
+    /// The branch, or the commit where there is none.
+    pub branch: String,
+    pub worktree: bool,
+    /// How many files are not committed, and the lines in them added and removed.
+    pub files: usize,
+    pub lines: (u64, u64),
 }
 
 /// One start of a chat, which counts until the next one.
@@ -116,10 +138,11 @@ pub(crate) struct ChatView {
     first: Option<String>,
     /// The folder it works in.
     folder: PathBuf,
+    ground: Ground,
     composer: Entity<TextArea>,
     shots: Vec<composer::Shot>,
     /// The messages sent from here, for Up in the empty field; how far back it is.
-    said: Vec<String>,
+    said: Vec<Said>,
     recalled: Option<usize>,
     popup: Option<composer::Popup>,
     files: files::Files,
@@ -130,14 +153,36 @@ pub(crate) struct ChatView {
     place: Option<String>,
     tasks_open: bool,
     todos_open: bool,
+    /// The workflows opened over the field.
+    flows_open: HashSet<String>,
     pages: RefCell<Pages>,
     texts: Rc<RefCell<Texts>>,
     pick: Option<Pick>,
     dragging: bool,
-    /// Where on the bar's thumb the pointer holds it.
-    held: Rc<Cell<f32>>,
     ask: ask::AskState,
-    find: Option<Find>,
+    signing_in: Option<sign_in::SigningIn>,
+    shelf: pictures::Shelf,
+    /// How many pictures came since the start.
+    came: u64,
+    rail: rail::Rail,
+    /// What stands over the chat until a choice is made.
+    card: Option<Card>,
+    viewer: Option<viewer::Viewer>,
+    /// Has the keys while a card or a picture lies over the chat.
+    over: FocusHandle,
+    /// What the open menu speaks of.
+    about: Option<menus::About>,
+    pins: pins::Pins,
+    away: end::Away,
+    /// The turn under the pointer.
+    over_turn: Option<u64>,
+    /// The newest question seen: another one closes what lies over the chat.
+    asked: Option<u64>,
+    /// Where things stood in the last frame.
+    body: Rc<Cell<Bounds<Pixels>>>,
+    field_at: Rc<Cell<Bounds<Pixels>>>,
+    chip_at: Rc<Cell<Bounds<Pixels>>>,
+    ring_at: Rc<Cell<Bounds<Pixels>>>,
     /// The last word about its state.
     last: Option<PulseInfo>,
     face: Rc<Face>,
@@ -148,12 +193,20 @@ pub(crate) struct ChatView {
     _typed: Subscription,
 }
 
-/// The words looked for in the conversation.
-struct Find {
-    field: Entity<trunkr_ui::TextField>,
-    hits: Vec<u64>,
-    at: usize,
-    _sub: Subscription,
+/// A card over the chat.
+enum Card {
+    /// Where a link or a file goes.
+    Way(menus::Way),
+    /// Who answers, and how.
+    Picker(picker::Picker),
+    /// How full the context is.
+    Context,
+}
+
+/// A message sent from here.
+struct Said {
+    text: String,
+    at: Option<u64>,
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -198,6 +251,7 @@ impl ChatView {
             starts: Arc::default(),
             first,
             files: files::Files::of(folder.clone()),
+            ground: Ground { folder: folder.clone(), checkout: None },
             folder,
             composer,
             shots: Vec::new(),
@@ -210,13 +264,28 @@ impl ChatView {
             place: None,
             tasks_open: false,
             todos_open: false,
+            flows_open: HashSet::new(),
             pages: RefCell::default(),
             texts: Rc::default(),
             pick: None,
             dragging: false,
-            held: Rc::default(),
             ask: ask::AskState::default(),
-            find: None,
+            signing_in: None,
+            shelf: pictures::Shelf::default(),
+            came: 0,
+            rail: rail::Rail::default(),
+            card: None,
+            viewer: None,
+            over: cx.focus_handle(),
+            about: None,
+            pins: pins::Pins::default(),
+            away: end::Away::default(),
+            over_turn: None,
+            asked: None,
+            body: Rc::default(),
+            field_at: Rc::default(),
+            chip_at: Rc::default(),
+            ring_at: Rc::default(),
             last: None,
             face: Rc::default(),
             tick: None,
@@ -266,10 +335,23 @@ impl ChatView {
 
     /// The next start in `folder`, which `first` is said to once it is up.
     pub(crate) fn starts(&mut self, folder: PathBuf, first: Option<String>) {
-        self.first = first;
+        // What waits from before the folder was trusted stays.
+        self.first = first.or(self.first.take());
         if self.folder != folder {
             self.files = files::Files::of(folder.clone());
             self.folder = folder;
+        }
+    }
+
+    /// `text` is the first the agent hears, once it is up.
+    pub(crate) fn hears_first(&mut self, text: String) {
+        self.first = Some(text);
+    }
+
+    pub(crate) fn stands_on(&mut self, ground: Ground, cx: &mut Context<Self>) {
+        if self.ground != ground {
+            self.ground = ground;
+            cx.notify();
         }
     }
 
@@ -300,7 +382,7 @@ impl ChatView {
             .entries()
             .iter()
             .filter_map(|e| match &e.kind {
-                Kind::User { text, .. } => Some(text.clone()),
+                Kind::User { text, .. } => Some(Said { text: text.clone(), at: e.at }),
                 _ => None,
             })
             .collect();
@@ -363,6 +445,9 @@ impl ChatView {
             self.place = None;
         }
         self.ask.follow(self.talk.chat());
+        self.away.changed(epoch_now_ms());
+        let folder = crate::config::data_dir(cx);
+        self.pins.follow(self.talk.chat().session.as_deref(), folder.as_deref());
         self.lay_out();
         let info = trunkr_chat::status::pulse(self.chat(), self.kind);
         if self.last.as_ref() != Some(&info) {
@@ -371,6 +456,13 @@ impl ChatView {
         }
         self.note_face(cx);
         self.keep_time(cx);
+        cx.notify();
+    }
+
+    /// A picture is there now: the rows with pictures are measured again.
+    fn pictures_came(&mut self, cx: &mut Context<Self>) {
+        self.came += 1;
+        self.lay_out();
         cx.notify();
     }
 
@@ -403,6 +495,7 @@ impl ChatView {
 
     /// Asks for what the command on the page has written.
     fn read_output(&mut self, cx: &mut Context<Self>) {
+        self.follow_step(cx);
         let Some(id) = self.place.clone() else { return };
         if self.chat().task(&id).is_some_and(|t| t.kind == trunkr_chat::model::TaskKind::Command) {
             self.talk.engine.set_now(epoch_now_ms());
@@ -423,10 +516,12 @@ impl ChatView {
         let chat = self.talk.chat();
         let main = self.place.is_none();
         let Some(thread) = chat.thread_of(self.place.as_deref()) else { return };
-        let now: Vec<(Row, u64)> = rows::rows(thread, folds, main)
+        let mut all = rows::rows(thread, folds, main);
+        self.with_marks(&mut all);
+        let now: Vec<(Row, u64)> = all
             .into_iter()
             .map(|row| {
-                let mark = entry::weight(chat, thread, folds, &row);
+                let mark = entry::weight(chat, thread, folds, &row, self.came);
                 (row, mark)
             })
             .collect();
@@ -474,7 +569,7 @@ impl ChatView {
     }
 
     fn open_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
-        cx.emit(ChatEvent::OpenFile { path, line });
+        cx.emit(ChatEvent::Asks(ChatAsks::Open { path, line }));
     }
 
     // ---- what the workspace asks of it ---------------------------------------------------------
@@ -546,6 +641,12 @@ impl ChatView {
         (a != b).then(|| if a < b { (a, b) } else { (b, a) })
     }
 
+    /// Whether `at` lies on the text chosen.
+    fn in_pick(&self, at: gpui::Point<Pixels>) -> bool {
+        let hit = self.texts.borrow().hit(at, false).and_then(|hit| self.place_of(&hit));
+        self.span().zip(hit).is_some_and(|((from, to), hit)| from <= hit && hit <= to)
+    }
+
     /// The text chosen in it.
     pub(crate) fn picked(&self) -> Option<String> {
         let (from, to) = self.span()?;
@@ -607,65 +708,6 @@ impl ChatView {
             cx.emit(ChatEvent::Copied);
             cx.stop_propagation();
         }
-    }
-
-    /// The bar that looks for words in the conversation.
-    pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.is_none() {
-            let field = cx.new(|cx| {
-                let options = trunkr_ui::TextFieldOptions {
-                    placeholder: "Find in chat".into(),
-                    ..Default::default()
-                };
-                trunkr_ui::TextField::new(options, cx)
-            });
-            let sub = cx.subscribe(&field, |this, _, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Changed => this.look_for(cx),
-                TextFieldEvent::Submit => this.step_find(true, cx),
-            });
-            self.find = Some(Find { field, hits: Vec::new(), at: 0, _sub: sub });
-        }
-        if let Some(find) = &self.find {
-            window.focus(&find.field.focus_handle(cx), cx);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn drop_find(&mut self, cx: &mut Context<Self>) {
-        if self.find.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    fn look_for(&mut self, cx: &mut Context<Self>) {
-        let Some(find) = &self.find else { return };
-        let words = find.field.read(cx).text(cx).to_string();
-        let hits = self
-            .chat()
-            .thread_of(self.place.as_deref())
-            .map(|thread| rows::matches(thread, &words))
-            .unwrap_or_default();
-        if let Some(find) = &mut self.find {
-            find.at = hits.len().saturating_sub(1);
-            find.hits = hits;
-        }
-        self.show_hit(cx);
-    }
-
-    /// The next hit above (Enter), as one reads back in a chat, or below.
-    fn step_find(&mut self, up: bool, cx: &mut Context<Self>) {
-        let Some(find) = self.find.as_mut().filter(|f| !f.hits.is_empty()) else { return };
-        let n = find.hits.len();
-        find.at = if up { (find.at + n - 1) % n } else { (find.at + 1) % n };
-        self.show_hit(cx);
-    }
-
-    fn show_hit(&mut self, cx: &mut Context<Self>) {
-        let hit = self.find.as_ref().and_then(|f| f.hits.get(f.at).copied());
-        if let Some(id) = hit {
-            self.reveal(id);
-        }
-        cx.notify();
     }
 
     /// Opens what entry `id` is folded into and brings it into view.
@@ -737,7 +779,7 @@ impl ChatView {
     ) {
         self.talk.answer(number, answer, epoch_now_ms());
         if self.talk.engine.agreed() {
-            cx.emit(ChatEvent::Trusted);
+            cx.emit(ChatEvent::Asks(ChatAsks::Trusted));
         }
         cx.emit(ChatEvent::Typed);
         window.focus(&self.composer.focus_handle(cx), cx);
@@ -779,7 +821,7 @@ impl ChatView {
             return div().into_any_element();
         };
         let t = *chrome(cx);
-        let find = self.find.as_ref().map(|f| f.field.read(cx).text(cx).to_lowercase());
+        let turn = self.turn_of(&row);
         let paper = Paper {
             t: &t,
             size: self.size,
@@ -788,9 +830,14 @@ impl ChatView {
             row: row.key(),
             index,
             span: self.span(),
-            find: find.filter(|f| !f.trim().is_empty()).map(SharedString::from),
+            find: self.looks_for(cx).map(SharedString::from),
             part: Cell::new(0),
             whole: false,
+            pictures: self.named_pictures(&row, cx),
+            // Never asked of the list, which is at work on this very row.
+            room: f32::from(self.body.get().size.width - px(2.0 * tokens::SPACE_LG))
+                .clamp(120.0, COLUMN),
+            about: self.about.clone(),
         };
         let body = self.render_row(&row, &paper, cx);
         let key = row.key();
@@ -804,81 +851,28 @@ impl ChatView {
             .pt(px(above))
             .pb(px(below))
             .px(px(tokens::SPACE_LG))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                // The next row says so itself; leaving the last one leaves the turn.
+                let now =
+                    if *over { turn } else { this.over_turn.filter(|now| Some(*now) != turn) };
+                if this.over_turn != now {
+                    this.over_turn = now;
+                    cx.notify();
+                }
+            }))
             .child(div().w_full().max_w(px(COLUMN)).min_w(px(0.0)).child(body))
             .into_any_element()
     }
 
-    /// The bar beside the list.
-    fn bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let state = self.list.clone();
-        let view = state.viewport_bounds();
-        let (high, max) =
-            (f32::from(view.size.height), f32::from(state.max_offset_for_scrollbar().y));
-        if max < 1.0 || high < 1.0 {
-            return None;
-        }
-        let offset = -f32::from(state.scroll_px_offset_for_scrollbar().y);
-        let (top, length) = trunkr_ui::thumb_metrics(high, high + max, offset.clamp(0.0, max));
-        let grab = state.clone();
-        let this = cx.weak_entity();
-        let (from, held) = (self.held.clone(), self.held.clone());
-        // Moves are the window's while the thumb is held: the pointer may leave the narrow bar.
-        let moves = canvas(
-            |_, _, _| {},
-            move |_, _, window, _| {
-                let (state, this) = (grab.clone(), this.clone());
-                window.on_mouse_event(move |e: &MouseMoveEvent, _, _, cx| {
-                    if !state.is_scrollbar_dragging() {
-                        return;
-                    }
-                    if e.pressed_button != Some(MouseButton::Left) {
-                        state.scrollbar_drag_ended();
-                        return;
-                    }
-                    let y = f32::from(e.position.y - view.top()) - held.get();
-                    let to = trunkr_ui::offset_for_thumb(y, high, high + max).clamp(0.0, max);
-                    state.set_offset_from_scrollbar(point(px(0.0), px(-to)));
-                    let _ = this.update(cx, |_, cx| cx.notify());
-                });
-            },
-        );
-        let pressed = state;
-        Some(
-            div()
-                .id("chat-bar")
-                .absolute()
-                .top_0()
-                .right_0()
-                .h_full()
-                .w(px(trunkr_ui::GUTTER))
-                .child(moves)
-                .child(
-                    div()
-                        .id("chat-thumb")
-                        .group("chat-thumb")
-                        .absolute()
-                        .top(px(top))
-                        .h(px(length))
-                        .w_full()
-                        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
-                            from.set(f32::from(e.position.y - view.top()) - top);
-                            pressed.pause_following_tail();
-                            pressed.scrollbar_drag_started();
-                            cx.stop_propagation();
-                        })
-                        .child(
-                            div()
-                                .absolute()
-                                .top(px(2.0))
-                                .bottom(px(2.0))
-                                .left(px(3.0))
-                                .right(px(3.0))
-                                .rounded(trunkr_ui::rpx(3.0))
-                                .bg(hsla(t.scroll))
-                                .group_hover("chat-thumb", |s| s.bg(hsla(t.scroll_hover))),
-                        ),
-                ),
-        )
+    /// The turn a row belongs to.
+    fn turn_of(&self, row: &Row) -> Option<u64> {
+        let id = match row {
+            Row::Bar { turn, .. } | Row::End { turn, .. } => return Some(*turn),
+            Row::User(id) | Row::Text(id) | Row::Notice(id) | Row::Compacted(id) => id,
+            Row::Step { id, .. } | Row::Run { first: id, .. } => id,
+            _ => return None,
+        };
+        self.chat().thread_of(self.place.as_deref())?.entry(*id).map(|e| e.turn)
     }
 
     fn render_body(&mut self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -899,20 +893,52 @@ impl ChatView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
             .cursor_text()
             .child(list(self.list.clone(), cx.processor(Self::row)).size_full())
-            .children(self.bar(t, cx))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_press))
+            .children(self.render_rail(t, cx))
             .when(behind, |d| d.child(self.render_down(t, cx)))
             .into_any_element()
     }
 }
 
 impl Render for ChatView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         self.texts.borrow_mut().begin();
+        self.shelf.places.clear();
+        // A question comes first: nothing may lie over it.
+        let asked = self.chat().asks.iter().map(|ask| ask.number).max();
+        if asked > self.asked {
+            self.close_card(window, cx);
+            self.close_viewer(window, cx);
+            self.close_rail(window, cx);
+        }
+        self.asked = asked.max(self.asked);
+        let last = self.chat().thread.entries().last().map(|e| e.id);
+        if self.away.looked(last, epoch_now_ms()) {
+            self.lay_out();
+        }
+        let menu =
+            trunkr_ui::OverlayHost::for_window(window, cx).is_some_and(|h| h.read(cx).menu_open());
+        if !menu {
+            self.about = None;
+        }
         let head = self.render_head(&t, cx);
-        let find = self.render_find(&t, cx);
         let body = self.render_body(&t, cx);
         let dock = self.render_dock(&t, cx);
+        let viewer = self.render_viewer(&t, cx);
+        let card = match &self.card {
+            Some(Card::Way(way)) => Some(self.render_way(way, &t, cx)),
+            Some(Card::Picker(picker)) => Some(self.render_picker(picker, &t, cx)),
+            Some(Card::Context) => Some(self.render_context(&t, cx)),
+            None => None,
+        };
+        let (area, this) = (self.body.clone(), cx.entity());
+        let look = move |now: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            // Drawn in another width than last time, the rows may be laid out otherwise.
+            if area.replace(now).size.width != now.size.width {
+                window.on_next_frame(move |_, cx| this.update(cx, |_, cx| cx.notify()));
+            }
+        };
         div()
             .id("chat")
             .key_context("Chat")
@@ -932,8 +958,18 @@ impl Render for ChatView {
             .capture_action(cx.listener(Self::paste))
             .capture_key_down(cx.listener(Self::key))
             .children(head)
-            .children(find)
-            .child(body)
-            .child(dock)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    // Its own box over all of it: a share of a height that is itself a share grows with
+                    // what is in it, and pushes the field out of the pane.
+                    .child(div().absolute().inset_0().flex().flex_col().child(body).child(dock))
+                    .child(canvas(look, |_, _, _, _| {}).absolute().inset_0())
+                    .children(viewer),
+            )
+            .children(card)
     }
 }

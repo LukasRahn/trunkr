@@ -71,6 +71,10 @@ impl PaneGit {
         self.root.as_ref()?.as_deref().ok()
     }
 
+    pub(super) fn status(&self) -> Option<&GitStatus> {
+        self.status.as_ref()
+    }
+
     /// How far the pane's checkout is ahead of its upstream and behind it, as the last look at it
     /// said: 0 where nobody knows.
     pub(super) fn ahead_behind(&self) -> (i64, i64) {
@@ -315,14 +319,20 @@ impl Workspace {
             let answers = task.await;
             let _ = this.update(cx, |ws, cx| {
                 let mut changed = false;
+                let mut told = Vec::new();
                 for answer in answers {
                     // Closed or restarted while git worked.
                     let Some(p) = ws.panes.get_mut(&answer.pane) else { continue };
                     if asked.get(&answer.pane) != Some(&p.started) {
                         continue;
                     }
-                    changed |= take_answer(&mut p.git, &p.cwd, answer);
+                    let pane = answer.pane;
+                    if take_answer(&mut p.git, &p.cwd, answer) {
+                        changed = true;
+                        told.push(pane);
+                    }
                 }
+                told.into_iter().for_each(|pane| ws.tell_ground(pane, cx));
                 if changed {
                     cx.notify();
                 }

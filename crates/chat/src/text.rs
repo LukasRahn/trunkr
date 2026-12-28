@@ -45,11 +45,24 @@ pub enum Block {
         text: String,
         open: bool,
     },
+    /// Pictures the text names, in the place it names them.
+    Pictures {
+        depth: u8,
+        all: Vec<Named>,
+    },
     Table {
         align: Vec<Align>,
         head: Vec<Rich>,
         rows: Vec<Vec<Rich>>,
     },
+}
+
+/// A picture as Markdown names one: `![what it shows](where it is)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub about: String,
+    /// A file, or a web address, which nothing here asks for by itself.
+    pub target: String,
 }
 
 const MAX_DEPTH: u8 = 6;
@@ -195,12 +208,84 @@ pub fn parse(md: &str) -> Vec<Block> {
 
 fn flush(open: &mut Option<(Open, String)>, out: &mut Vec<Block>) {
     let Some((what, text)) = open.take() else { return };
-    let text = inline(&text);
-    out.push(match what {
-        Open::Para(depth) => Block::Para { depth, text },
-        Open::Item(depth, mark) => Block::Item { depth, mark, text },
-        Open::Quote => Block::Quote(text),
-    });
+    let (words, all) = pictures(&text);
+    let text = inline(words.as_deref().unwrap_or(&text));
+    let depth = match what {
+        Open::Para(depth) => {
+            // One that only named pictures has no words left.
+            if all.is_empty() || !text.text.trim().is_empty() {
+                out.push(Block::Para { depth, text });
+            }
+            depth
+        }
+        Open::Item(depth, mark) => {
+            out.push(Block::Item { depth, mark, text });
+            depth + 1
+        }
+        Open::Quote => {
+            out.push(Block::Quote(text));
+            0
+        }
+    };
+    if !all.is_empty() {
+        out.push(Block::Pictures { depth, all });
+    }
+}
+
+/// The pictures `text` names, and its words without them; `None`: it names none.
+fn pictures(text: &str) -> (Option<String>, Vec<Named>) {
+    let mut all = Vec::new();
+    let mut words = String::new();
+    let mut from = 0;
+    let mut at = 0;
+    while let Some(found) = text[at..].find("![").map(|i| at + i) {
+        at = found + 2;
+        let in_code = text[..found].matches('`').count() % 2 == 1;
+        let escaped = text[..found].ends_with('\\');
+        let Some((about, rest)) = text[at..]
+            .split_once("](")
+            .filter(|(about, _)| !in_code && !escaped && !about.contains(['[', '\n']))
+        else {
+            continue;
+        };
+        let begin = text.len() - rest.len();
+        let (target, len) = match rest.strip_prefix('<').and_then(|r| r.split_once(">)")) {
+            Some((target, _)) => (target, target.len() + 3),
+            None => match closing(rest) {
+                Some(end) => (rest[..end].split(" \"").next().unwrap_or("").trim(), end + 1),
+                None => continue,
+            },
+        };
+        if target.is_empty() || target.len() > crate::model::MAX_LINE {
+            continue;
+        }
+        if all.len() < crate::picture::MAX_OF_ONE {
+            all.push(Named { about: about.trim().to_owned(), target: target.to_owned() });
+        }
+        words.push_str(&text[from..found]);
+        at = begin + len;
+        from = at;
+    }
+    if all.is_empty() {
+        return (None, all);
+    }
+    words.push_str(&text[from..]);
+    (Some(words.trim().to_owned()), all)
+}
+
+/// The `)` that closes a link's target, which may have a pair of its own.
+fn closing(text: &str) -> Option<usize> {
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(i),
+            ')' => depth -= 1,
+            '\n' => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The column a line's text begins at, a tab as four.
@@ -326,6 +411,46 @@ pub fn inline(text: &str) -> Rich {
     Rich { text: rich.text, runs }
 }
 
+/// The words of a Markdown text without its marks, for a place that knows none.
+pub fn words(md: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_list = false;
+    for block in parse(md) {
+        let item = matches!(block, Block::Item { .. });
+        let text = match block {
+            Block::Heading { text, .. } | Block::Para { text, .. } | Block::Quote(text) => {
+                text.text
+            }
+            Block::Item { depth, mark, text } => {
+                let sign = match mark {
+                    Mark::Bullet => "-".to_owned(),
+                    Mark::Number(n) => n,
+                    Mark::Task(done) => if done { "[x]" } else { "[ ]" }.to_owned(),
+                };
+                format!("{}{sign} {}", "  ".repeat(usize::from(depth)), text.text)
+            }
+            Block::Code { text, .. } => text,
+            Block::Table { head, rows, .. } => {
+                let line = |cells: &Vec<Rich>| {
+                    cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join("\t")
+                };
+                std::iter::once(&head).chain(&rows).map(line).collect::<Vec<_>>().join("\n")
+            }
+            Block::Pictures { .. } | Block::Rule => continue,
+        };
+        // The items of a list stand under each other, all else apart.
+        match out.last_mut().filter(|_| item && in_list) {
+            Some(last) => {
+                last.push('\n');
+                last.push_str(&text);
+            }
+            None => out.push(text),
+        }
+        in_list = item;
+    }
+    out.join("\n\n")
+}
+
 /// Plain text, as the user wrote it, with its web addresses.
 pub fn plain(text: &str) -> Rich {
     let all = Run { range: 0..text.len(), bold: false, italic: false, code: false, link: None };
@@ -378,6 +503,32 @@ mod tests {
 
     fn item(depth: u8, mark: Mark, text: &str) -> Block {
         Block::Item { depth, mark, text: inline(text) }
+    }
+
+    #[test]
+    fn a_named_picture_stands_in_the_place_it_is_named() {
+        let md = "Here: ![The *cart*](out/a (1).png \"t\") and ![](<b c.png>)\n\n- ![x](x.png)\n\n\
+                  `![no](n.png)` and ![open](o.png";
+        let named = |b: &Block| match b {
+            Block::Pictures { all, .. } => all.iter().map(|p| p.target.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let blocks = parse(md);
+        let all: Vec<Vec<String>> = blocks.iter().map(named).filter(|n| !n.is_empty()).collect();
+        assert_eq!(all, [vec!["out/a (1).png".to_owned(), "b c.png".into()], vec!["x.png".into()]]);
+        let Block::Para { text, .. } = &blocks[0] else { panic!("{blocks:?}") };
+        assert_eq!(text.text, "Here:  and");
+        assert!(matches!(&blocks[1], Block::Pictures { all, .. } if all[0].about == "The *cart*"));
+        let Some(Block::Para { text, .. }) = blocks.last() else { panic!("{blocks:?}") };
+        assert!(text.text.contains("![no](n.png)"), "{}", text.text);
+        // Alone, it leaves no empty line behind.
+        assert_eq!(parse("![a](a.png)").len(), 1);
+    }
+
+    #[test]
+    fn the_words_alone_have_no_marks() {
+        let md = "# Done\n\nThe **cart** is `right`:\n\n- one\n- two\n\n```rs\nlet a = 1;\n```";
+        assert_eq!(words(md), "Done\n\nThe cart is right:\n\n- one\n- two\n\nlet a = 1;");
     }
 
     #[test]

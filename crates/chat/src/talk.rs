@@ -23,13 +23,27 @@ pub struct Talk {
     opening: Option<Message>,
     /// The last turn whose end was seen.
     ended: u64,
+    /// What went out last.
+    last: Option<Message>,
+    /// Since when the agent waits for an answer.
+    asked: Option<u64>,
 }
 
 impl Talk {
     pub fn new(engine: Box<dyn Engine>) -> Talk {
         let ended = last_end(engine.chat()).map_or(0, |(turn, _)| turn);
         let (queue, next) = (Vec::new(), 0);
-        Talk { engine, queue, next, held: None, halt: None, opening: None, ended }
+        Talk {
+            engine,
+            queue,
+            next,
+            held: None,
+            halt: None,
+            opening: None,
+            ended,
+            last: None,
+            asked: None,
+        }
     }
 
     /// The agent is up: `engine` talks to it from now on, and the queue stays. A message the last
@@ -43,7 +57,9 @@ impl Talk {
             of.collect()
         };
         let known = said(engine.chat(), true);
-        let lost = said(self.chat(), false).into_iter().filter(|text| !known.contains(text));
+        let waits = |text: &String| self.queue.iter().any(|q| q.message.text == *text);
+        let lost = said(self.chat(), false).into_iter();
+        let lost = lost.filter(|text| !known.contains(text) && !waits(text));
         let lost: Vec<String> = lost.filter(|text| !text.trim().is_empty()).collect();
         self.ended = last_end(engine.chat()).map_or(0, |(turn, _)| turn);
         self.engine = engine;
@@ -91,6 +107,7 @@ impl Talk {
     pub fn receive(&mut self, line: &str, now: u64) {
         self.engine.set_now(now);
         self.engine.receive(line);
+        self.note_wait(now);
         self.look();
     }
 
@@ -98,11 +115,12 @@ impl Talk {
     pub fn submit(&mut self, message: Message, now: bool, time: u64) {
         self.engine.set_now(time);
         let phase = &self.chat().phase;
-        let free = *phase == Phase::Ready && self.chat().asks.is_empty();
+        // Signed out nobody would read it: it waits for the sign-in.
+        let free = *phase == Phase::Ready && self.chat().asks.is_empty() && !self.chat().signed_out;
         if free || (now && *phase == Phase::Working && self.engine.steers()) {
             // What the user writes now goes before what waits; that goes on behind it.
             (self.held, self.halt) = (None, None);
-            return self.engine.send(message);
+            return self.send(message);
         }
         self.next += 1;
         let queued = Queued { id: self.next, message };
@@ -140,7 +158,21 @@ impl Talk {
     pub fn answer(&mut self, number: u64, answer: Answer, time: u64) {
         self.engine.set_now(time);
         self.engine.answer(number, answer);
+        self.note_wait(time);
         self.look();
+    }
+
+    /// Counts how long the turn stands still for the user.
+    fn note_wait(&mut self, now: u64) {
+        let asks = !self.chat().asks.is_empty();
+        match (asks, self.asked) {
+            (true, None) => self.asked = Some(now),
+            (false, Some(from)) => {
+                self.asked = None;
+                self.engine.chat_mut().thread.waited(now.saturating_sub(from));
+            }
+            _ => {}
+        }
     }
 
     /// The time goes on: past the plan's limit, what waited for that goes out.
@@ -153,6 +185,11 @@ impl Talk {
             self.go_past_limit(now);
         }
         over
+    }
+
+    fn send(&mut self, message: Message) {
+        self.last = Some(message.clone());
+        self.engine.send(message);
     }
 
     fn go_past_limit(&mut self, now: u64) {
@@ -187,8 +224,9 @@ impl Talk {
         self.queue.insert(to, queued);
     }
 
-    /// Lets the queue go on after a stop or a failure, or tries again at a limit.
+    /// Lets the queue go on after a stop or a failure, or tries again at a limit or signed out.
     pub fn go_on(&mut self, time: u64) {
+        self.engine.chat_mut().signed_out = false;
         (self.held, self.halt) = (None, None);
         self.go_past_limit(time);
     }
@@ -208,6 +246,15 @@ impl Talk {
             && turn > self.ended
         {
             self.ended = turn;
+            // Nobody read it: it goes out again once the user is signed in.
+            if outcome != Outcome::Done
+                && self.chat().signed_out
+                && let Some(message) = self.last.take()
+            {
+                self.next += 1;
+                self.queue.insert(0, Queued { id: self.next, message });
+                return;
+            }
             self.halt = (outcome != Outcome::Done).then_some(outcome);
             // A stop to make room for the message in front is no stop of the queue.
             if outcome != Outcome::Done && !self.queue.is_empty() && !self.jumps() {
@@ -219,7 +266,7 @@ impl Talk {
             && chat.asks.is_empty()
             && let Some(first) = self.opening.take()
         {
-            return self.engine.send(first);
+            return self.send(first);
         }
         let chat = self.chat();
         if chat.phase == Phase::Ready
@@ -230,7 +277,7 @@ impl Talk {
             && !self.queue.is_empty()
         {
             let next = self.queue.remove(0);
-            self.engine.send(next.message);
+            self.send(next.message);
         }
     }
 
@@ -279,7 +326,7 @@ mod tests {
         fn send(&mut self, message: Message) {
             self.chat.thread.begin(Some(1));
             let sent = Sent::Waiting;
-            let kind = Kind::User { text: message.text.clone(), images: 0, sent };
+            let kind = Kind::User { text: message.text.clone(), images: Vec::new(), sent };
             self.chat.thread.push(Some(1), "", kind);
             self.chat.phase = Phase::Working;
             self.got.push(message.text);
@@ -293,6 +340,17 @@ mod tests {
         fn exited(&mut self, why: &str) {
             self.chat.over(None, why);
         }
+    }
+
+    #[test]
+    fn how_long_a_turn_waited_for_the_user_is_counted() {
+        let mut talk = Talk::new(up());
+        talk.submit(says("go"), false, 0);
+        talk.engine.chat_mut().ask(None, crate::model::AskKind::Questions(Vec::new()));
+        talk.note_wait(1_000);
+        talk.note_wait(5_000);
+        talk.answer(1, Answer::Dismiss, 9_000);
+        assert_eq!(talk.chat().thread.turns()[0].waited, 8_000);
     }
 
     fn says(text: &str) -> Message {
@@ -360,6 +418,23 @@ mod tests {
         talk.pause();
         talk.adopt(read);
         assert!(talk.queue().is_empty());
+    }
+
+    /// WHEN the agent is signed out THEN a message waits, one it refused too, and both go out by
+    /// themselves once the user is signed in.
+    #[test]
+    fn signed_out_the_messages_wait_for_the_sign_in() {
+        let mut talk = Talk::new(up());
+        talk.submit(says("a"), false, 0);
+        talk.engine.chat_mut().signed_out = true;
+        talk.receive("failed", 1);
+        talk.submit(says("b"), false, 2);
+        assert_eq!((waits(&talk), talk.held()), (vec!["a", "b"], None));
+        assert_eq!(talk.engine.take_out(), ["a"]);
+        talk.pause();
+        talk.adopt(up());
+        talk.receive("", 3);
+        assert_eq!((talk.engine.take_out(), waits(&talk)), (vec!["a".to_owned()], vec!["b"]));
     }
 
     #[test]

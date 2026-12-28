@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::claude::{choice, visible};
 use crate::engine::{Engine, Message};
 use crate::model::*;
+use crate::picture::{self, Picture};
 use crate::tool;
 
 /// Longer than this, a request is refused: nobody could read what is asked.
@@ -415,20 +416,21 @@ impl Acp {
         let at = self.at();
         let key = str_of(u, "messageId").to_owned();
         let text = u.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
-        let picture = usize::from(u.pointer("/content/type") == Some(&json!("image")));
+        let picture = u.get("content").and_then(picture::of_block);
         let last = self.chat.thread.entries().last();
         let same = last.filter(|e| e.key == key && matches!(e.kind, Kind::User { .. }));
         if let Some(id) = same.map(|e| e.id) {
             return self.chat.thread.edit(id, |e| {
                 if let Kind::User { text: was, images, .. } = &mut e.kind {
                     was.push_str(prefix(text, MAX_TEXT.saturating_sub(was.len())));
-                    *images += picture;
+                    images.extend(picture);
                 }
             });
         }
         self.close_turn(Outcome::Done);
         self.chat.thread.begin(at);
-        let kind = Kind::User { text: cut(text), images: picture, sent: Sent::Read };
+        let kind =
+            Kind::User { text: cut(text), images: picture.into_iter().collect(), sent: Sent::Read };
         self.chat.thread.push(at, &key, kind);
         if self.chat.title.is_none() && !text.trim().is_empty() {
             self.chat.title = Some(line(prefix(text, 80)));
@@ -503,7 +505,7 @@ impl Acp {
             let mut thread = Thread::default();
             thread.begin(at);
             if let Some(prompt) = tool::text(input, "prompt") {
-                let kind = Kind::User { text: cut(prompt), images: 0, sent: Sent::Read };
+                let kind = Kind::User { text: cut(prompt), images: Vec::new(), sent: Sent::Read };
                 thread.push(at, "", kind);
             }
             self.chat.add_task(Task {
@@ -520,6 +522,8 @@ impl Acp {
                 ended: None,
                 tokens: None,
                 calls: None,
+                flow: None,
+                step_of: None,
                 thread,
                 output: String::new(),
                 output_cut: false,
@@ -657,7 +661,7 @@ impl Engine for Acp {
         let mut prompt: Vec<Value> = pictures
             .map(|i| json!({"type": "image", "mimeType": i.mime, "data": i.base64}))
             .collect();
-        let images = prompt.len();
+        let images = message.images.iter().filter(|_| self.images).map(Picture::from).collect();
         if !text.is_empty() {
             prompt.push(json!({"type": "text", "text": text}));
         }

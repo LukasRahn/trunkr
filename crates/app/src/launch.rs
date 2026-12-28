@@ -485,7 +485,21 @@ impl Launcher {
     /// no pane. An error says why it cannot.
     pub fn account_vars(&self, agent: &str) -> Result<Vars, String> {
         let id = self.default_account(agent);
-        let account = id.as_deref().and_then(|id| self.account(id));
+        self.vars_of(id.as_deref().and_then(|id| self.account(id)))
+    }
+
+    /// The same for the agent's account `id` (`None`: its own login), and what that needs on the
+    /// disk first. An error for one that has no login: it goes by a key.
+    pub fn login_vars(&self, id: Option<&str>) -> Result<(Vars, Option<Prepare>), String> {
+        let prepare = self.prepare_account(id)?;
+        let account = id.and_then(|id| self.account(id));
+        if account.and_then(|a| a.get("kind")).and_then(Value::as_str) == Some("api-key") {
+            return Err("This account uses an API key. Change it in Settings".into());
+        }
+        Ok((self.vars_of(account)?, prepare))
+    }
+
+    fn vars_of(&self, account: Option<&Value>) -> Result<Vars, String> {
         let homes = self.home.join(home_name());
         let decrypt = |enc: &str| (self.decrypt)(enc).map(|key| key.as_str().to_owned());
         let own = account_env(account, &homes, &self.system, decrypt)?;

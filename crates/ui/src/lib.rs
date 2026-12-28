@@ -60,8 +60,8 @@ pub use keys::{RowKey, go_into, list_ring, row_ring, stepping_in, tabbing_in, wa
 pub use list::{ListRow, PickerRow};
 pub use mark::{MarkShape, mark};
 pub use menu::{
-    MenuFamily, MenuItem, SubmenuHandle, Tile, menu_anchor, open_dropdown, open_dropdown_above,
-    open_dropdown_off, open_menu,
+    MarkChoice, MenuFamily, MenuItem, SubmenuHandle, Tile, menu_anchor, open_dropdown,
+    open_dropdown_above, open_dropdown_off, open_menu,
 };
 pub use overlay::{
     LOOK_HEAD, OVER_DIALOGS, OverlayHost, PRESS_REST, QUIET, TERMINAL_CONTEXT, forget_keys,

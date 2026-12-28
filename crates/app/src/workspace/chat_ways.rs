@@ -1,0 +1,216 @@
+//! Where a click in a chat leads out of it: a file or a folder the agent named, a page, a terminal
+//! beside it, another agent that takes over. What the agent wrote only says what is meant; which
+//! way it goes is the user's click, and nothing that could run is handed to the system.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui::{AppContext as _, Context, Window};
+use trunkr_core::agents::AgentDef;
+use trunkr_core::layout::Dir;
+use trunkr_core::layout::PaneId;
+use trunkr_core::path_links::is_network_path;
+use trunkr_core::shell::PaneLaunch;
+use trunkr_core::terminal_paths::parse_terminal_path;
+use trunkr_core::workspace_files::terminal_path_resolver;
+
+use super::Workspace;
+use crate::pane::{FileWay, WebWay};
+
+/// What the system opens and never runs. Whatever is not here may be a program or a script on one
+/// of the systems (`.js` and `.py` are on Windows), so it only shows in its folder.
+const OPENS: &[&str] = &[
+    "txt", "md", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "html", "htm", "css",
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp",
+    "mp4", "mov", "webm", "mp3", "wav", "rs", "go", "java", "c", "h", "cpp", "hpp", "cs", "tsx",
+    "swift", "kt", "sql",
+];
+
+/// How often a new shell is looked at for its prompt, and how many times at most.
+const PROMPT_LOOK: Duration = Duration::from_millis(100);
+const PROMPT_LOOKS: usize = 50;
+
+/// Whether the system may open `path` with its own app.
+pub(crate) fn opens(path: &str) -> bool {
+    let end = Path::new(path).extension().and_then(|e| e.to_str());
+    end.is_some_and(|e| OPENS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// The file or folder on this disk that `path` means for an agent in `base`: never a share, never
+/// through a link. Reads the disk.
+pub(crate) fn on_disk(path: &str, root: &Path, base: &Path) -> Option<PathBuf> {
+    let home = trunkr_config::paths::home_dir().unwrap_or_default();
+    if let Some(rel) = terminal_path_resolver(root, Some(base), &home)(path) {
+        return Some(root.join(rel));
+    }
+    // One outside the project, or a folder.
+    if is_network_path(path) || path.contains(char::is_control) {
+        return None;
+    }
+    let path = match path.strip_prefix("~/").or(path.strip_prefix("~\\")) {
+        Some(rest) => home.join(rest),
+        None => base.join(path),
+    };
+    let up = path.components().any(|c| c == std::path::Component::ParentDir);
+    if up || !path.is_absolute() || is_network_path(&path.to_string_lossy()) {
+        return None;
+    }
+    let link = |at: &Path| std::fs::symlink_metadata(at).is_ok_and(|m| m.file_type().is_symlink());
+    if path.ancestors().any(link) {
+        return None;
+    }
+    path.exists().then_some(path)
+}
+
+impl Workspace {
+    /// The file `path` the agent in pane `id` named, the way the user chose.
+    pub(super) fn open_file_way(
+        &mut self,
+        id: PaneId,
+        path: String,
+        way: FileWay,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.panes.get(&id).filter(|p| p.launch.ssh.is_none()) else { return };
+        let base = pane.git.works_in(&pane.cwd).to_path_buf();
+        let root = self.path_context(id, cx).map_or(base.clone(), |context| context.root);
+        let path = parse_terminal_path(&path).map_or(path, |p| p.path);
+        let found = cx.background_spawn(async move { on_disk(&path, &root, &base) });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |ws, cx| match (found, way) {
+                (None, _) => ws.hint(id, "It is not there", true, cx),
+                (Some(file), FileWay::Show) => cx.reveal_path(&file),
+                (Some(file), FileWay::System) => match opens(&file.to_string_lossy()) {
+                    true => cx.open_with_system(&file),
+                    false => cx.reveal_path(&file),
+                },
+            });
+        })
+        .detach();
+    }
+
+    /// The page `url`, in the browser the user chose.
+    pub(super) fn open_web_way(
+        &mut self,
+        id: PaneId,
+        url: &str,
+        way: WebWay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match way {
+            WebWay::Here => self.open_browser_tab(url, false, id, window, cx),
+            WebWay::System => crate::pane::open_link(url, cx),
+        }
+    }
+
+    /// A terminal beside pane `id`, in the folder its agent works in, with `text` typed into it. It
+    /// goes in as a paste of the user's: no Enter follows, and several lines ask where each would
+    /// be sent.
+    pub(super) fn terminal_beside(
+        &mut self,
+        id: PaneId,
+        text: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.panes.get(&id) else { return };
+        let cwd = Some(pane.git.works_in(&pane.cwd).to_path_buf());
+        let launch = PaneLaunch { cwd, ..self.launcher.fresh() };
+        let new = self.open_beside(id, launch, window, cx);
+        let Some((view, text)) =
+            new.and_then(|new| Some((self.panes.get(&new)?.view.clone(), text?)))
+        else {
+            return;
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            // Before its prompt stands the shell would lose what is typed.
+            for _ in 0..PROMPT_LOOKS {
+                cx.background_executor().timer(PROMPT_LOOK).await;
+                if view.read_with(cx, |view, _| view.has_prompt()) {
+                    break;
+                }
+            }
+            let _ = view.update_in(cx, |view, window, cx| view.paste_text(text, window, cx));
+        })
+        .detach();
+    }
+
+    /// `launch` in a pane beside `id`; `None`: there is no room.
+    fn open_beside(
+        &mut self,
+        id: PaneId,
+        launch: PaneLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PaneId> {
+        self.select_tab_of(id, window, cx);
+        self.restore();
+        let new = self.tabs.next_pane_id();
+        if !self.tabs.split(id, Dir::Row, new, &launch) {
+            trunkr_ui::flash_refused(window, cx, super::NO_ROOM);
+            return None;
+        }
+        self.start_pane(new, launch, window, cx);
+        self.activate(new, window, cx);
+        Some(new)
+    }
+
+    /// `def` goes on where the chat in pane `id` is: a new one beside it, which reads how far this
+    /// one came. This one stays as it is.
+    pub(super) fn hand_chat_to(
+        &mut self,
+        id: PaneId,
+        def: &'static AgentDef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((chat, pane)) = self.chat_in(id, cx).zip(self.panes.get(&id)) else { return };
+        let cwd = pane.git.works_in(&pane.cwd).to_path_buf();
+        let mut launch = self.launcher.agent_launch(def, None, &cwd);
+        launch.chat = trunkr_chat::command::protocol(def).is_some();
+        let text = trunkr_chat::trail::hand_over(chat.read(cx).chat(), chat.read(cx).agent().name);
+        let Some(new) = self.open_beside(id, launch, window, cx) else { return };
+        match (self.chat_in(new, cx), text) {
+            (Some(new), Some(text)) => new.update(cx, |new, _| new.hears_first(text)),
+            // In its terminal the user says it themselves.
+            (None, Some(text)) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                self.hint(new, "The hand-over is on the clipboard", false, cx);
+            }
+            (_, None) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WHEN an agent names something that could run THEN the system does not open it.
+    #[test]
+    fn what_could_run_is_not_opened() {
+        for no in
+            ["a.exe", "a.bat", "a.js", "a.py", "a.sh", "a.lnk", "a.ps1", "a", "a.url", "a.docm"]
+        {
+            assert!(!opens(no), "{no}");
+        }
+        assert!(opens("a.PDF") && opens("src/a.rs"));
+    }
+
+    #[test]
+    fn a_named_file_is_found_and_never_on_a_share() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // Windows' `\\?\` is the spelling of a device.
+        let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "").unwrap();
+        assert!(on_disk("src/a.rs", &root, &root).is_some());
+        assert!(on_disk("src", &root, &root).is_some(), "a folder shows too");
+        for no in ["src/b.rs", r"\\host\share\a", "//host/share/a", "../x", "src/../../x"] {
+            assert_eq!(on_disk(no, &root, &root), None, "{no}");
+        }
+    }
+}

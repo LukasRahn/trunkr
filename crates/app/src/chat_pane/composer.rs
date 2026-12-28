@@ -13,22 +13,22 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
 use trunkr_chat::engine::{Image, Message};
-use trunkr_chat::model::{Outcome, Phase};
+use trunkr_chat::model::{Kind, Outcome, Phase};
 use trunkr_chat::rows::time_words;
+use trunkr_chat::when;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
-use trunkr_core::placement::Align;
 use trunkr_core::zoom::zoom_intent;
 use trunkr_ui::text_input_actions as text;
 use trunkr_ui::{
-    Button, ButtonVariant, IconButton, IconKind, MenuFamily, MenuItem, Size, Tip, cut_text,
-    flash_refused, hsla, menu_anchor, open_dropdown_above,
+    Button, ButtonVariant, IconButton, IconKind, Size, Tip, cut_text, flash_refused, hsla,
 };
 
-use super::entry::tokens_words;
+use super::pictures::Which;
 use super::tasks::panel;
-use super::{ChatEvent, ChatView, tasks};
+use super::{ChatEvent, ChatView, Said, tasks};
 use crate::icons;
+use crate::pane::ChatAsks;
 
 /// The room under the text for the buttons.
 const FOOT: f32 = 30.0;
@@ -78,7 +78,7 @@ impl ChatView {
             let input = self.composer.read(cx).input().read(cx);
             (input.text(), input.selection())
         };
-        if self.recalled.is_some_and(|i| self.said.get(i).is_none_or(|s| *s != *all)) {
+        if self.recalled.is_some_and(|i| self.said.get(i).is_none_or(|s| s.text != *all)) {
             self.recalled = None;
         }
         self.note_face(cx);
@@ -163,9 +163,11 @@ impl ChatView {
             return flash_refused(window, cx, words);
         }
         let images = self.shots.drain(..).map(|shot| shot.image).collect();
-        if !text.is_empty() && self.said.last() != Some(&text) {
-            self.said.push(text.clone());
+        if !text.is_empty() && self.said.last().is_none_or(|s| s.text != text) {
+            self.said.push(Said { text: text.clone(), at: Some(epoch_now_ms()) });
         }
+        // What came meanwhile was read.
+        self.away.since = None;
         self.recalled = None;
         self.popup = None;
         self.forget_files();
@@ -176,13 +178,16 @@ impl ChatView {
         cx.emit(ChatEvent::Prompted);
         if matches!(self.chat().phase, Phase::Ended(_)) {
             // It waits in the queue, and goes out once the agent is back.
-            cx.emit(ChatEvent::Restart);
+            cx.emit(ChatEvent::Asks(ChatAsks::Restart));
         }
         self.changed(cx);
         self.go_to_end(cx);
     }
 
     pub(super) fn up(&mut self, _: &text::Up, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rail_key("up", window, cx) {
+            return cx.stop_propagation();
+        }
         if !self.at_composer(window, cx) {
             return;
         }
@@ -202,6 +207,9 @@ impl ChatView {
     }
 
     pub(super) fn down(&mut self, _: &text::Down, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rail_key("down", window, cx) {
+            return cx.stop_propagation();
+        }
         if !self.at_composer(window, cx) {
             return;
         }
@@ -218,9 +226,65 @@ impl ChatView {
 
     fn recall(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
         self.recalled = at;
-        let text = at.and_then(|i| self.said.get(i).cloned()).unwrap_or_default();
+        let text = at.and_then(|i| self.said.get(i)).map(|s| s.text.clone()).unwrap_or_default();
         self.composer.update(cx, |area, cx| area.set_text(&text, cx));
         cx.notify();
+    }
+
+    /// Message `id` stands in the field once more, with its pictures. A draft is never written over.
+    pub(super) fn use_again(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = self.composer.read(cx).text(cx).trim().is_empty() && self.shots.is_empty();
+        let place = self.place.clone();
+        let entry = self.chat().thread_of(place.as_deref()).and_then(|t| t.entry(id));
+        let Some((text, at, pictures)) = entry.filter(|_| empty).and_then(|e| match &e.kind {
+            Kind::User { text, images, .. } => Some((text.clone(), e.at, images.len())),
+            _ => None,
+        }) else {
+            return;
+        };
+        let known = self.said.iter().rposition(|s| s.text == text && s.at == at);
+        let known = known.or_else(|| self.said.iter().rposition(|s| s.text == text));
+        match known {
+            Some(at) => self.recall(Some(at), cx),
+            None => self.composer.update(cx, |area, cx| area.set_text(&text, cx)),
+        }
+        for n in 0..pictures {
+            let which = Which::Of { place: place.clone(), entry: id, n };
+            self.take_picture(&which, window, cx);
+        }
+        window.focus(&self.composer.focus_handle(cx), cx);
+    }
+
+    /// Whose message of before stands in the field, and the way to the others.
+    fn render_again(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.recalled?;
+        let said = self.said.get(at)?;
+        let when = said.at.and_then(|at| when::short(at, epoch_now_ms()));
+        let words = when.map_or("Yours from before".into(), |when| format!("Yours from {when}"));
+        let last = at + 1 == self.said.len();
+        let step = |id: &'static str, tip: &'static str, icon, to: Option<usize>, off: bool| {
+            Tip::new(
+                (id, 1_u64),
+                tip,
+                IconButton::svg(id, IconKind::Nav, icon)
+                    .disabled(off)
+                    .on_press(cx.listener(move |this, _, _, cx| this.recall(to, cx))),
+            )
+            .above()
+        };
+        let head = div()
+            .debug_selector(|| "chat-again".into())
+            .flex()
+            .items_center()
+            .h(px(28.0))
+            .pl(px(10.0))
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_faint))
+            .child(div().flex_1().child(words))
+            .child(step("again-up", "The one before", icons::UP, at.checked_sub(1), at == 0))
+            .child(step("again-down", "The next one", icons::DOWN, Some(at + 1), last))
+            .child(step("again-drop", "Empty the field", icons::CLOSE, None, false));
+        Some(head.into_any_element())
     }
 
     /// A picture on the clipboard goes along; text goes where it always goes.
@@ -281,7 +345,7 @@ impl ChatView {
         cx.notify();
     }
 
-    fn add_shot(
+    pub(super) fn add_shot(
         &mut self,
         read: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
         path: Option<String>,
@@ -322,17 +386,29 @@ impl ChatView {
             cx.emit(ChatEvent::Zoom(intent));
             return cx.stop_propagation();
         }
+        // What lies over the chat has the keys.
+        if self.card.is_some() || self.viewer.is_some() {
+            return;
+        }
+        if !held.modified() && self.rail_key(key, window, cx) {
+            return cx.stop_propagation();
+        }
+        if here {
+            self.rail.typed = Some(std::time::Instant::now());
+        }
         match key {
             "f" if held.secondary() && !held.alt && !held.shift => {
                 cx.stop_propagation();
-                self.open_find(window, cx);
+                self.open_rail(None, window, cx);
             }
             "escape" if !held.modified() => {
                 if self.composer.read(cx).is_composing(cx) {
                     return;
                 }
-                if self.popup.take().is_some() || self.find.take().is_some() {
+                if self.popup.take().is_some() {
                     window.focus(&self.composer.focus_handle(cx), cx);
+                } else if here && self.recalled.is_some() {
+                    self.recall(None, cx);
                 } else if self.tasks_open || self.todos_open {
                     (self.tasks_open, self.todos_open) = (false, false);
                 } else if self.place.is_some() {
@@ -359,6 +435,10 @@ impl ChatView {
             "up" | "down" if held.alt && !held.shift && !held.control && !held.platform => {
                 cx.stop_propagation();
                 self.jump(key == "up", cx);
+            }
+            "up" | "down" if held.alt && held.shift && !held.control && !held.platform => {
+                cx.stop_propagation();
+                self.jump_pin(key == "up", cx);
             }
             "pageup" | "pagedown" if !held.modified() => {
                 let page = self.list.viewport_bounds().size.height * 0.85;
@@ -387,12 +467,13 @@ impl ChatView {
             .flex()
             .flex_col()
             .gap(px(tokens::SPACE_SM))
-            .when(self.tasks_open && self.chat().tasks.iter().any(|t| t.listed()), |d| {
+            .when(self.tasks_open && self.chat().tasks.iter().any(tasks::shows), |d| {
                 d.child(self.render_tasks(t, cx))
             })
             .when(self.todos_open && !self.chat().todos.is_empty(), |d| {
                 d.child(self.render_todos(t))
             })
+            .children(self.render_flows(t, cx))
             .children(state)
             .children(ask)
             .children(queue);
@@ -492,6 +573,9 @@ impl ChatView {
 
     /// One line for what keeps the agent from going on.
     fn render_state(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.signing_in.is_some() {
+            return self.render_signing_in(t, cx);
+        }
         let chat = self.chat();
         let line = |words: String, about: Option<String>, colour| {
             panel("chat-state", t)
@@ -516,7 +600,7 @@ impl ChatView {
         let terminal = |label: &'static str| {
             Button::new("chat-terminal", label)
                 .size(Size::Compact)
-                .on_press(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::AsTerminal)))
+                .on_press(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::Asks(ChatAsks::AsTerminal))))
         };
         let warning = t.warning.readable_on(t.bg_elev);
         if let Phase::Ended(why) = &chat.phase {
@@ -527,7 +611,9 @@ impl ChatView {
                         Button::new("chat-restart", "Start again")
                             .variant(ButtonVariant::Primary)
                             .size(Size::Compact)
-                            .on_press(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::Restart))),
+                            .on_press(cx.listener(|_, _, _, cx| {
+                                cx.emit(ChatEvent::Asks(ChatAsks::Restart))
+                            })),
                     )
                     .child(terminal("Open as terminal"))
                     .into_any_element(),
@@ -535,7 +621,17 @@ impl ChatView {
         }
         if chat.signed_out {
             let words = format!("{} is signed out", self.agent.name);
-            return Some(line(words, None, warning).child(terminal("Sign in")).into_any_element());
+            let waits = !self.talk.queue().is_empty();
+            let sign_in = Button::new("chat-sign-in-go", "Sign in")
+                .variant(ButtonVariant::Primary)
+                .size(Size::Compact)
+                .on_press(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::Asks(ChatAsks::SignIn))));
+            return Some(
+                line(words, None, warning)
+                    .children(waits.then(|| self.go_on_button("Try now", cx)))
+                    .child(sign_in)
+                    .into_any_element(),
+            );
         }
         if let Some(limit) = &chat.limit {
             let left = limit.until.and_then(|at| at.checked_sub(epoch_now_ms()));
@@ -711,7 +807,6 @@ impl ChatView {
         self.composer.update(cx, |area, _| area.set_foot(FOOT, 1));
         let working = self.chat().working();
         let empty = self.shots.is_empty() && self.composer.read(cx).text(cx).trim().is_empty();
-        let narrow = self.list.viewport_bounds().size.width < px(420.0);
         let small = |icon, colour| icons::icon(icon, 13.0).text_color(hsla(colour));
         let foot = div()
             .absolute()
@@ -728,36 +823,9 @@ impl ChatView {
                 IconButton::svg("chat-attach", IconKind::Nav, icons::PLUS)
                     .on_press(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
             ))
-            .children(self.model_words().map(|words| {
-                chip("chat-model", t)
-                    .child(cut_text("chat-model-words", words))
-                    .child(small(icons::CHEVRON, t.text_faint))
-                    .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
-                        let items = this.model_menu(cx);
-                        open_dropdown_above(window, cx, MenuFamily::Floating, e.position(), items);
-                    }))
-            }))
-            .children(self.mode_now().map(|(words, full)| {
-                let colour = if full { t.warning.readable_on(t.bg_elev) } else { t.text_dim };
-                chip("chat-mode", t)
-                    .text_color(hsla(colour))
-                    .child(cut_text("chat-mode-words", words))
-                    .child(small(icons::CHEVRON, t.text_faint))
-                    .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
-                        let items = this.mode_menu(cx);
-                        open_dropdown_above(window, cx, MenuFamily::Floating, e.position(), items);
-                    }))
-            }))
+            .child(self.render_pick(t, cx))
             .child(div().flex_1())
-            .children(self.context_words().filter(|_| !narrow || !working).map(|(words, high)| {
-                let colour = if high { t.warning.readable_on(t.bg_elev) } else { t.text_dim };
-                chip("chat-context", t).text_color(hsla(colour)).child(words).on_click(cx.listener(
-                    |this, e: &ClickEvent, window, cx| {
-                        let items = this.context_menu(cx);
-                        open_dropdown_above(window, cx, MenuFamily::Floating, e.position(), items);
-                    },
-                ))
-            }))
+            .children(self.render_ring(t, cx))
             .when(working, |d| {
                 d.child(
                     round("chat-stop", t.bg_active, t)
@@ -780,13 +848,19 @@ impl ChatView {
                         })),
                 )
             });
+        let at = self.field_at.clone();
         div()
             .flex_none()
             .children((!self.shots.is_empty()).then(|| self.render_shots(t, cx)))
-            .child(div().relative().child(self.composer.clone()).child(foot))
+            .children(self.render_again(t, cx))
+            .child(div().relative().child(self.composer.clone()).child(foot).child(
+                gpui::canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().inset_0(),
+            ))
+            .child(self.render_ground(t, cx))
             .into_any_element()
     }
 
+    /// The pictures that go along, as they are and not cut.
     fn render_shots(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
@@ -795,22 +869,41 @@ impl ChatView {
             .pb(px(tokens::SPACE_SM))
             .children(self.shots.iter().map(|shot| {
                 let id = shot.id;
-                div()
-                    .relative()
-                    .size(px(56.0))
-                    .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                let group = SharedString::from(format!("shot-{id}"));
+                let drop = div()
+                    .id(("shot-drop", id))
+                    .debug_selector(|| "shot-drop".into())
+                    .absolute()
+                    .top(px(-6.0))
+                    .right(px(-6.0))
+                    .size(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(hsla(t.bg_elev))
                     .border_1()
-                    .border_color(hsla(t.border))
-                    .overflow_hidden()
-                    .child(img(shot.small.clone()).size_full().object_fit(gpui::ObjectFit::Cover))
-                    .child(div().absolute().top_0().right_0().bg(hsla(t.bg_elev)).child(
-                        IconButton::close(("shot-drop", id), IconKind::Nav).on_press(cx.listener(
-                            move |this, _, _, cx| {
-                                this.shots.retain(|s| s.id != id);
-                                cx.notify();
-                            },
-                        )),
-                    ))
+                    .border_color(hsla(t.border_active))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hsla(t.bg_active)))
+                    .child(icons::icon(icons::CLOSE, 9.0).text_color(hsla(t.text)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shots.retain(|s| s.id != id);
+                        cx.notify();
+                    }));
+                div()
+                    .group(group.clone())
+                    .relative()
+                    .child(
+                        img(shot.small.clone())
+                            .h(px(56.0))
+                            .max_w(px(160.0))
+                            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                            .border_1()
+                            .border_color(hsla(t.border))
+                            .object_fit(gpui::ObjectFit::Cover),
+                    )
+                    .child(div().invisible().group_hover(group, |s| s.visible()).child(drop))
             }))
             .into_any_element()
     }
@@ -830,140 +923,6 @@ impl ChatView {
         })
         .detach();
     }
-
-    /// `Opus · high`.
-    fn model_words(&self) -> Option<String> {
-        let chat = self.chat();
-        let id = chat.model.as_deref()?;
-        let model = chat.models.iter().find(|m| m.id == id || m.resolved == id);
-        let name = model.map_or(id, |m| m.name.as_str());
-        Some(match chat.effort.as_deref().filter(|e| !e.is_empty()) {
-            Some(effort) => format!("{name} \u{b7} {effort}"),
-            None => name.to_owned(),
-        })
-    }
-
-    fn model_menu(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        let chat = self.chat();
-        let now = chat.model.as_deref();
-        let this = cx.weak_entity();
-        let is = |m: &trunkr_chat::model::Model| now == Some(&m.id) || now == Some(&m.resolved);
-        let mut items: Vec<MenuItem> = chat
-            .models
-            .iter()
-            .map(|m| {
-                let (this, id) = (this.clone(), m.id.clone());
-                let item = MenuItem::item(m.name.clone(), move |_, cx| {
-                    let _ = this.update(cx, |this, cx| this.set_model(&id, cx));
-                });
-                let item = if m.about.is_empty() { item } else { item.tip(m.about.clone()) };
-                item.current(is(m))
-            })
-            .collect();
-        let efforts = chat.models.iter().find(|m| is(m)).map(|m| m.efforts.clone());
-        if let Some(efforts) = efforts.filter(|e| !e.is_empty()) {
-            items.push(MenuItem::Separator);
-            items.push(MenuItem::Head("Effort".into()));
-            items.extend(efforts.into_iter().map(|effort| {
-                let (this, word) = (this.clone(), effort.clone());
-                let on = chat.effort.as_deref() == Some(&effort);
-                MenuItem::item(effort, move |_, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.talk.engine.set_now(epoch_now_ms());
-                        this.talk.engine.set_effort(&word);
-                        this.changed(cx);
-                    });
-                })
-                .current(on)
-            }));
-        }
-        if items.is_empty() {
-            items.push(MenuItem::Note("It offers no other model".into()));
-        }
-        items
-    }
-
-    fn mode_now(&self) -> Option<(String, bool)> {
-        let chat = self.chat();
-        let id = chat.mode.as_deref()?;
-        let mode = chat.modes.iter().find(|m| m.id == id);
-        Some(mode.map_or((id.to_owned(), false), |m| (m.name.clone(), m.full)))
-    }
-
-    fn mode_menu(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        let chat = self.chat();
-        let this = cx.weak_entity();
-        chat.modes
-            .iter()
-            .map(|mode| {
-                let (this, id) = (this.clone(), mode.id.clone());
-                let item = MenuItem::item(mode.name.clone(), move |_, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.talk.engine.set_now(epoch_now_ms());
-                        this.talk.engine.set_mode(&id);
-                        this.changed(cx);
-                    });
-                });
-                let item = if mode.about.is_empty() { item } else { item.tip(mode.about.clone()) };
-                let item = if mode.full { item.danger() } else { item };
-                item.current(chat.mode.as_deref() == Some(&mode.id))
-            })
-            .collect()
-    }
-
-    /// `34 %` of the context window, and whether little is left.
-    fn context_words(&self) -> Option<(String, bool)> {
-        let (used, size) = self.chat().context.filter(|(_, size)| *size > 0)?;
-        let part = (used * 100 / size).min(100);
-        Some((format!("{part} %"), part >= 80))
-    }
-
-    fn context_menu(&mut self, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        let chat = self.chat();
-        let mut items = Vec::new();
-        if let Some((used, size)) = chat.context {
-            let words = format!("{} of {} tokens in use", tokens_words(used), tokens_words(size));
-            items.push(MenuItem::Note(words.into()));
-        }
-        for (name, part) in [("5 hours", chat.plan.0), ("7 days", chat.plan.1)] {
-            if let Some(part) = part {
-                items.push(MenuItem::Note(format!("Plan, {name}: {part} %").into()));
-            }
-        }
-        if chat.commands.iter().any(|c| c.name == "compact") {
-            let this = cx.weak_entity();
-            items.push(MenuItem::Separator);
-            items.push(MenuItem::item("Summarise the conversation", move |_, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.tell("/compact", cx);
-                });
-            }));
-        }
-        self.talk.engine.set_now(epoch_now_ms());
-        self.talk.engine.refresh();
-        self.changed(cx);
-        items
-    }
-}
-
-/// A switch under the text: words that open a menu.
-fn chip(id: &'static str, t: &ChromeTheme) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .relative()
-        .flex()
-        .items_center()
-        .gap(px(3.0))
-        .h(px(24.0))
-        .min_w(px(0.0))
-        .max_w(px(220.0))
-        .px(px(7.0))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-        .cursor_pointer()
-        .text_color(hsla(t.text_dim))
-        .hover(|s| s.bg(hsla(t.hover)))
-        .child(menu_anchor(Align::Left))
 }
 
 /// The round button at the field's end.

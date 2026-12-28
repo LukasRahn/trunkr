@@ -24,8 +24,15 @@ picture answer
 click "Worked"
 wait "I'll look at how the cart adds up its total." 5s
 picture work
-# A changed file opens in the tab Files.
-click "Open"
+# What the turn changed, under its last line.
+click "1 file"
+wait "npm test" 5s
+picture receipt
+# A file its words name asks where it opens: here, that is the tab Files.
+click "src/cart.txt:"
+wait "Open here" 5s
+picture file-way
+click "Open here"
 wait "Memory" 10s
 pause 1s
 picture file

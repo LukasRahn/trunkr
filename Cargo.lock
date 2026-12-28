@@ -6544,6 +6544,8 @@ dependencies = [
 name = "trunkr_chat"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
+ "chrono",
  "diffy",
  "serde_json",
  "trunkr_core",

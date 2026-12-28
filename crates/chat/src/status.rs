@@ -74,7 +74,7 @@ fn doing(chat: &Chat) -> (Key, Option<String>) {
         ToolKind::Edit => Key::Editing,
         ToolKind::Read | ToolKind::Search => Key::Reading,
         ToolKind::Web => Key::Web,
-        ToolKind::Agent => Key::Subagent,
+        ToolKind::Agent | ToolKind::Flow => Key::Subagent,
         ToolKind::Skill => Key::Skill,
         ToolKind::Mcp => Key::Mcp,
         ToolKind::Todo => Key::Planning,

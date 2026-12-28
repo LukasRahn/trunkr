@@ -174,7 +174,7 @@ pub(super) fn ask(
             return;
         };
         if login {
-            let _ = page.update(cx, |page, cx| page.sign_in(def, Some(id), name, false, cx));
+            let _ = page.update(cx, |page, cx| page.sign_in(def, Some(id), name, cx));
         }
     });
     form.update(cx, |form, _| form.card = card);

@@ -21,6 +21,7 @@ use trunkr_pulse::{Agent, context, queue};
 use trunkr_ui::MenuItem;
 
 use super::Workspace;
+use crate::agent_sign_in::{self, AgentSignIn, Who};
 use crate::chat_pane::{ChatView, Started, Turn};
 use crate::icons;
 use crate::launch::Launch;
@@ -201,6 +202,7 @@ impl Workspace {
             None => cx.new(|cx| ChatView::new(chat.def, cwd.clone(), first, size, cx)),
         };
         self.chats.insert(id, view.clone());
+        self.tell_ground(id, cx);
         let Some(pane) = self.panes.get(&id) else { return };
         let terminal = pane.view.clone();
         if terminal.read(cx).chat() != Some(&view) {
@@ -266,8 +268,19 @@ impl Workspace {
     ) {
         match asks {
             ChatAsks::Open { path, line } => self.open_from_chat(id, path.clone(), *line, cx),
+            ChatAsks::File(path, way) => self.open_file_way(id, path.clone(), *way, cx),
+            ChatAsks::Web(url, way) => self.open_web_way(id, url, *way, window, cx),
+            ChatAsks::Terminal(text) => self.terminal_beside(id, text.clone(), window, cx),
+            ChatAsks::Git => self.open_git_panel(id, window, cx),
+            ChatAsks::Split(dir) => {
+                self.activate(id, window, cx);
+                self.split(*dir, window, cx);
+            }
+            ChatAsks::HandTo(def) => self.hand_chat_to(id, def, window, cx),
+            ChatAsks::Step { flow, id: step } => self.read_step(id, flow, step, window, cx),
             ChatAsks::Restart => self.restart_chat(id, window, cx),
             ChatAsks::AsTerminal => self.ask_view(id, false, window, cx),
+            ChatAsks::SignIn => self.chat_signs_in(id, window, cx),
             ChatAsks::Trusted => {
                 let Some(pane) = self.panes.get(&id) else { return };
                 let cwd = pane.cwd.clone();
@@ -285,6 +298,61 @@ impl Workspace {
                 self.restart_chat(id, window, cx);
             }
         }
+    }
+
+    /// Reads what agent `step` of the workflow `flow` wrote, for the chat in pane `id`.
+    fn read_step(
+        &mut self,
+        id: PaneId,
+        flow: &str,
+        step: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((pane, chat)) = self.panes.get(&id).zip(self.chat_in(id, cx)) else { return };
+        let side = self.launcher.side(Agent::Claude, pane.launch.account.as_deref());
+        let Some(session) = chat.read(cx).chat().session.clone() else { return };
+        let (flow, step, name) = (flow.to_owned(), step.to_owned(), step.to_owned());
+        let read = cx.background_spawn(async move {
+            let file = context::find_transcript(&[side?.folder], &session)?;
+            Past::read_step(&file, &name).ok().filter(|past| !past.is_empty())
+        });
+        let chat = chat.downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let past = read.await;
+            let _ = chat
+                .update_in(cx, |chat, window, cx| chat.shows_step(&flow, &step, past, window, cx));
+        })
+        .detach();
+    }
+
+    /// The agent of the chat in pane `id` signs in on the pane's account; one that only its terminal
+    /// can sign in goes there.
+    fn chat_signs_in(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pane, chat)) = self.panes.get(&id).zip(self.chat_in(id, cx)) else { return };
+        let account = pane.launch.account.clone();
+        let def = chat.read(cx).agent();
+        if !trunkr_pulse::sign_in::has(def.id) {
+            return self.ask_view(id, false, window, cx);
+        }
+        match self.sign_in_to(def, account, cx) {
+            Ok(Some(sign_in)) => chat.update(cx, |chat, cx| chat.signs_in(sign_in, cx)),
+            Ok(None) => {}
+            Err(why) => self.hint(id, &why, true, cx),
+        }
+    }
+
+    /// Signs in to `def` on `account` (`None`: its own login), with no terminal.
+    pub(super) fn sign_in_to(
+        &self,
+        def: &'static AgentDef,
+        account: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Entity<AgentSignIn>>, String> {
+        let (vars, prepare) = self.launcher.login_vars(account.as_deref())?;
+        let command = crate::agents::found(cx).iter().find(|(d, _)| d.id == def.id);
+        let command = command.map_or(def.commands[0], |(_, command)| command).to_owned();
+        Ok(agent_sign_in::begin(Who { def, command, account, vars, prepare }, cx))
     }
 
     /// The agent of the chat in pane `id` starts again and goes on with its conversation.

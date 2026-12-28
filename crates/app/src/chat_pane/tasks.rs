@@ -29,17 +29,21 @@ pub(super) fn facts(task: &Task) -> String {
     parts.join(" \u{b7} ")
 }
 
+/// Whether the list names it; a workflow has a line of its own.
+pub(super) fn shows(task: &Task) -> bool {
+    task.listed() && task.flow.is_none()
+}
+
 /// How many subagents and how many commands run.
 pub(super) fn running(chat: &Chat) -> (usize, usize) {
-    let of = |kind| {
-        chat.tasks.iter().filter(|t| t.listed() && t.kind == kind && t.status.runs()).count()
-    };
+    let of =
+        |kind| chat.tasks.iter().filter(|t| shows(t) && t.kind == kind && t.status.runs()).count();
     (of(TaskKind::Agent), of(TaskKind::Command))
 }
 
 /// `2 subagents · 1 command`, or what there was once none runs.
 pub(super) fn words(chat: &Chat) -> Option<String> {
-    let all = |kind| chat.tasks.iter().filter(|t| t.listed() && t.kind == kind).count();
+    let all = |kind| chat.tasks.iter().filter(|t| shows(t) && t.kind == kind).count();
     let say = |n: usize, one: &str| match n {
         0 => None,
         1 => Some(format!("1 {one}")),
@@ -89,7 +93,7 @@ impl ChatView {
     pub(super) fn render_tasks(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let chat = self.chat();
         // What runs on top, the newest first; then what ended.
-        let mut all: Vec<&Task> = chat.tasks.iter().filter(|t| t.listed()).rev().collect();
+        let mut all: Vec<&Task> = chat.tasks.iter().filter(|t| shows(t)).rev().collect();
         all.sort_by_key(|t| !t.status.runs());
         let (agents, commands) = running(chat);
         let stoppable = agents + commands;
@@ -108,7 +112,7 @@ impl ChatView {
                                 .variant(ButtonVariant::Text)
                                 .on_press(cx.listener(|this, _, _, cx| {
                                     let runs =
-                                        |t: &&Task| t.listed() && t.status == TaskStatus::Running;
+                                        |t: &&Task| shows(t) && t.status == TaskStatus::Running;
                                     let ids: Vec<String> = this
                                         .chat()
                                         .tasks

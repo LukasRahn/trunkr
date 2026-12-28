@@ -29,6 +29,8 @@ impl Folds {
 pub enum Row {
     /// Older entries are not here.
     Cut,
+    /// Another day than the one before begins with this entry.
+    Day(u64),
     User(u64),
     /// A turn's bar. `folds`: there is something to open or close.
     Bar {
@@ -50,8 +52,13 @@ pub enum Row {
     },
     Notice(u64),
     Compacted(u64),
-    /// The files a finished turn changed.
-    Changes(u64),
+    /// A finished turn's last line: when, how long, what changed. `open`: what it did in all.
+    End {
+        turn: u64,
+        open: bool,
+    },
+    /// What came after this entry came while nobody looked.
+    Since(u64),
 }
 
 impl Row {
@@ -59,6 +66,7 @@ impl Row {
     pub fn key(&self) -> (u8, u64) {
         match self {
             Row::Cut => (0, 0),
+            Row::Day(id) => (9, *id),
             Row::User(id) => (1, *id),
             Row::Bar { turn, .. } => (2, *turn),
             Row::Text(id) => (3, *id),
@@ -66,7 +74,8 @@ impl Row {
             Row::Step { id, .. } => (5, *id),
             Row::Notice(id) => (6, *id),
             Row::Compacted(id) => (7, *id),
-            Row::Changes(turn) => (8, *turn),
+            Row::End { turn, .. } => (8, *turn),
+            Row::Since(id) => (10, *id),
         }
     }
 }
@@ -78,10 +87,17 @@ pub fn rows(thread: &Thread, folds: &Folds, bars: bool) -> Vec<Row> {
         out.push(Row::Cut);
     }
     let entries = thread.entries();
-    let mut from = 0;
+    let (mut from, mut day) = (0, None);
     while from < entries.len() {
         let turn = entries[from].turn;
         let len = entries[from..].iter().take_while(|e| e.turn == turn).count();
+        // A turn stays under the day it began on.
+        if let Some(at) = entries[from].at.filter(|_| bars) {
+            if day.is_some_and(|day| !crate::when::same_day(day, at)) {
+                out.push(Row::Day(entries[from].id));
+            }
+            day = Some(at);
+        }
         turn_rows(thread, turn, &entries[from..from + len], folds, bars, &mut out);
         from += len;
     }
@@ -106,6 +122,8 @@ fn turn_rows(
             && match &e.kind {
                 Kind::Notice { level, .. } => *level == Level::Quiet,
                 Kind::User { .. } | Kind::Compacted { .. } => false,
+                // It goes on after the turn that started it: its card stays in sight.
+                Kind::Tool(t) => t.kind != ToolKind::Flow,
                 _ => true,
             }
     };
@@ -151,19 +169,22 @@ fn turn_rows(
         }
     }
     flush(&mut run, folds, out);
-    if over && entries.iter().any(changes) {
-        out.push(Row::Changes(id));
+    // One that says nothing of its end has no such line: nothing is known of it.
+    let known = turn.is_some_and(|t| over && t.ended.is_some());
+    if known && entries.iter().any(|e| !matches!(e.kind, Kind::User { .. })) {
+        out.push(Row::End { turn: id, open: folds.open.contains(&end_fold(id)) });
     }
 }
 
-fn changes(e: &Entry) -> bool {
-    matches!(&e.kind, Kind::Tool(t) if t.status == ToolStatus::Done && !t.changes.is_empty())
+/// What stands for a turn's last line among the opened entries: no entry's id is ever this large.
+pub fn end_fold(turn: u64) -> u64 {
+    u64::MAX - turn
 }
 
 /// Whether an entry stands by itself: words, a change with its lines, a subagent.
 fn alone(e: &Entry) -> bool {
     match &e.kind {
-        Kind::Tool(t) => matches!(t.kind, ToolKind::Edit | ToolKind::Agent),
+        Kind::Tool(t) => matches!(t.kind, ToolKind::Edit | ToolKind::Agent | ToolKind::Flow),
         Kind::Thought { .. } => false,
         _ => true,
     }
@@ -257,6 +278,32 @@ pub fn time_words(ms: u64) -> String {
     }
 }
 
+/// `41s`, `1m 52s`, `21m`, `1h 8m`.
+pub fn took_words(ms: u64) -> String {
+    let s = ms / 1000;
+    match (s / 3600, s / 60 % 60, s % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) if m < 10 && s > 0 => format!("{m}m {s}s"),
+        (0, m, _) => format!("{m}m"),
+        (h, 0, _) => format!("{h}h"),
+        (h, m, _) => format!("{h}h {m}m"),
+    }
+}
+
+/// The commands turn `turn` ran, the last of the same ones only: what it says of them now.
+pub fn commands(chat: &Chat, turn: u64) -> Vec<&crate::model::Tool> {
+    let mut out: Vec<&crate::model::Tool> = Vec::new();
+    for e in chat.thread.entries().iter().filter(|e| e.turn == turn) {
+        if let Kind::Tool(t) = &e.kind
+            && t.kind == ToolKind::Shell
+        {
+            out.retain(|o| o.title != t.title);
+            out.push(t);
+        }
+    }
+    out
+}
+
 /// One changed file of a turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Changed {
@@ -269,20 +316,7 @@ pub struct Changed {
 /// touched. The numbers add up what each edit said.
 pub fn changed(chat: &Chat, turn: u64) -> Vec<Changed> {
     let mut out: Vec<Changed> = Vec::new();
-    let mut take = |e: &Entry| {
-        let Kind::Tool(t) = &e.kind else { return };
-        for c in t.changes.iter().filter(|_| t.status == ToolStatus::Done) {
-            match out.iter_mut().find(|o| o.path == c.path) {
-                Some(o) => {
-                    o.added += c.added;
-                    o.removed += c.removed;
-                }
-                None => {
-                    out.push(Changed { path: c.path.clone(), added: c.added, removed: c.removed })
-                }
-            }
-        }
-    };
+    let mut take = |e: &Entry| crate::trail::add(e, &mut out);
     for e in chat.thread.entries().iter().filter(|e| e.turn == turn) {
         take(e);
         if let Kind::Tool(t) = &e.kind
@@ -347,7 +381,7 @@ mod tests {
     }
 
     fn user() -> Kind {
-        Kind::User { text: "hi".into(), images: 0, sent: Sent::Read }
+        Kind::User { text: "hi".into(), images: Vec::new(), sent: Sent::Read }
     }
 
     fn says(text: &str) -> Kind {
@@ -384,13 +418,17 @@ mod tests {
         let mut t = worked();
         t.end(Some(9), Outcome::Done);
         let bar = |open| Row::Bar { turn: 1, folds: true, open };
+        let end = |open| Row::End { turn: 1, open };
         let mut folds = Folds::default();
-        assert_eq!(rows(&t, &folds, true), [Row::User(1), bar(false), Row::Text(6)]);
+        assert_eq!(rows(&t, &folds, true), [Row::User(1), bar(false), Row::Text(6), end(false)]);
         folds.turns.insert(1, true);
         folds.toggle(3);
+        folds.toggle(end_fold(1));
         let rows = rows(&t, &folds, true);
         assert_eq!(rows[1], bar(true));
         assert!(rows.contains(&Row::Step { id: 4, inside: true }));
+        assert_eq!(rows.last(), Some(&end(true)));
+        assert_eq!(commands(&Chat { thread: t, ..Chat::default() }, 1)[0].title, "c");
     }
 
     #[test]
@@ -401,13 +439,18 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_answer_has_no_bar() {
+    fn a_plain_answer_has_no_bar_and_says_when_it_came() {
         let mut t = Thread::default();
-        t.begin(None);
+        t.begin(Some(1));
         t.push(None, "", user());
         t.push(None, "", says("Hello."));
-        t.end(None, Outcome::Done);
-        assert_eq!(rows(&t, &Folds::default(), true), [Row::User(1), Row::Text(2)]);
+        let mut old = t.clone();
+        t.end(Some(5), Outcome::Done);
+        let end = Row::End { turn: 1, open: false };
+        assert_eq!(rows(&t, &Folds::default(), true), [Row::User(1), Row::Text(2), end]);
+        // Of one that ended nobody knows when, nothing is said.
+        old.end(None, Outcome::Done);
+        assert_eq!(rows(&old, &Folds::default(), true), [Row::User(1), Row::Text(2)]);
     }
 
     #[test]
@@ -415,5 +458,7 @@ mod tests {
         assert_eq!(time_words(4_200), "4s");
         assert_eq!(time_words(64_000), "1:04");
         assert_eq!(time_words(3_723_000), "1:02:03");
+        let took = [41_000, 112_000, 120_000, 1_290_000, 3_600_000, 4_080_000].map(took_words);
+        assert_eq!(took, ["41s", "1m 52s", "2m", "21m", "1h", "1h 8m"]);
     }
 }

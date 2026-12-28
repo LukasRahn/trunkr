@@ -16,6 +16,8 @@ mod browser;
 mod card;
 mod cat;
 pub(crate) mod chat;
+mod chat_ground;
+pub(crate) mod chat_ways;
 mod chord_hud;
 mod context;
 mod conversation;
@@ -1710,6 +1712,9 @@ impl Workspace {
             PaneEvent::Status(info) => {
                 this.on_pane_status(id, info, window, cx);
                 this.feed_chat(id, cx);
+                if this.chat_takes(id, cx) == Some(true) {
+                    this.tell_ground(id, cx);
+                }
             }
             PaneEvent::Topic => this.topic_said(id, cx),
             PaneEvent::Command => cx.notify(),

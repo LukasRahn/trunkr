@@ -373,6 +373,17 @@ pub fn claude_alone(account: Vars) -> Option<(PathBuf, Vars)> {
     Some((on_whole_path("claude")?, env))
 }
 
+/// The agent's program `command`, to sign in with in no pane, and its environment with `account`'s.
+pub fn run_alone(command: &str, account: Vars) -> Option<(PathBuf, Vars)> {
+    // A test starts nothing of the user's.
+    if cfg!(test) {
+        return None;
+    }
+    let mut env = alone();
+    env.extend(account);
+    Some((on_whole_path(command)?, env))
+}
+
 /// The program of an agent that shows as a chat, and its environment: that of its pane, but for what
 /// ties a terminal to the app's hook, which would speak for the chat a second time. `None`: it is
 /// not installed.

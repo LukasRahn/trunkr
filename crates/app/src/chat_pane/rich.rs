@@ -23,15 +23,29 @@ use trunkr_core::terminal_paths::parse_terminal_path;
 use trunkr_ui::{IconButton, IconKind, Pressed, Tip, hsla, mono_font, ui_font};
 
 use super::ChatView;
+use super::pictures::{Tile, gallery};
 use crate::icons;
 
 /// A row's key, and the piece of text in it.
 pub(super) type At = ((u8, u64), usize);
 
+/// The links of a piece of text: where, what to, and the words on it.
+pub(super) type Links = Rc<Vec<(Range<usize>, To, String)>>;
+
+/// A piece of text on screen.
+struct Drawn {
+    at: At,
+    layout: TextLayout,
+    bounds: Bounds<Pixels>,
+    links: Links,
+    /// The whole of a block of code.
+    code: bool,
+}
+
 /// The texts on screen, and those a selection passed.
 #[derive(Default)]
 pub(super) struct Texts {
-    drawn: Vec<(At, TextLayout, Bounds<Pixels>)>,
+    drawn: Vec<Drawn>,
     passed: HashMap<At, SharedString>,
 }
 
@@ -43,20 +57,50 @@ impl Texts {
     /// The place in the text under `at`; the nearest one above or below for a drag (`near`).
     pub(super) fn hit(&self, at: Point<Pixels>, near: bool) -> Option<(At, usize)> {
         let index = |layout: &TextLayout| layout.index_for_position(at).unwrap_or_else(|i| i);
-        if let Some((place, layout, _)) = self.drawn.iter().find(|(.., b)| b.contains(&at)) {
-            return Some((*place, index(layout)));
+        if let Some(d) = self.drawn.iter().find(|d| d.bounds.contains(&at)) {
+            return Some((d.at, index(&d.layout)));
         }
         let away = |b: &Bounds<Pixels>| {
             let gap = |v: Pixels, lo: Pixels, hi: Pixels| (lo - v).max(v - hi).max(px(0.0));
             // The line counts first, then the column.
             gap(at.y, b.top(), b.bottom()) * 16.0 + gap(at.x, b.left(), b.right())
         };
-        let nearest = |a: &&(At, TextLayout, Bounds<Pixels>),
-                       b: &&(At, TextLayout, Bounds<Pixels>)| {
-            away(&a.2).partial_cmp(&away(&b.2)).unwrap_or(std::cmp::Ordering::Equal)
+        let nearest = |a: &&Drawn, b: &&Drawn| {
+            let (a, b) = (away(&a.bounds), away(&b.bounds));
+            a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal)
         };
-        let (place, layout, _) = self.drawn.iter().filter(|_| near).min_by(nearest)?;
-        Some((*place, index(layout)))
+        let d = self.drawn.iter().filter(|_| near).min_by(nearest)?;
+        Some((d.at, index(&d.layout)))
+    }
+
+    /// The link under `at`, with its words.
+    pub(super) fn link(&self, at: Point<Pixels>) -> Option<(To, String)> {
+        let d = self.drawn.iter().find(|d| d.bounds.contains(&at))?;
+        let byte = d.layout.index_for_position(at).ok()?;
+        let hit = d.links.iter().find(|(range, ..)| range.contains(&byte))?;
+        Some((hit.1.clone(), hit.2.clone()))
+    }
+
+    /// Where the link under `at` stands, in the window.
+    pub(super) fn word(&self, at: Point<Pixels>) -> Option<Bounds<Pixels>> {
+        let d = self.drawn.iter().find(|d| d.bounds.contains(&at))?;
+        let byte = d.layout.index_for_position(at).ok()?;
+        let (range, ..) = d.links.iter().find(|(range, ..)| range.contains(&byte))?;
+        let from = d.layout.position_for_index(range.start)?;
+        let to = d.layout.position_for_index(range.end);
+        let high = d.layout.line_height();
+        // One that goes on in the next line has the pointer's line.
+        let line = d.bounds.top() + high * ((at.y - d.bounds.top()) / high).floor();
+        let same = (from.y - line).abs() < px(1.0);
+        let left = if same { from.x } else { d.bounds.left() };
+        let right = to.filter(|to| (to.y - line).abs() < px(1.0)).map_or(d.bounds.right(), |p| p.x);
+        Some(Bounds::from_corners(gpui::point(left, line), gpui::point(right, line + high)))
+    }
+
+    /// The block of code under `at`.
+    pub(super) fn code(&self, at: Point<Pixels>) -> Option<(At, String)> {
+        let d = self.drawn.iter().find(|d| d.code && d.bounds.contains(&at))?;
+        Some((d.at, d.layout.text()))
     }
 
     pub(super) fn forget(&mut self) {
@@ -90,11 +134,17 @@ pub(super) struct Paper<'a> {
     pub part: Cell<usize>,
     /// Nothing may lie beside what shows: long lines of code wrap.
     pub whole: bool,
+    /// The pictures its text names, by how it names them.
+    pub pictures: HashMap<String, Tile>,
+    /// How wide it is.
+    pub room: f32,
+    /// What an open menu speaks of.
+    pub about: Option<super::menus::About>,
 }
 
 /// Where a click on a stretch of text leads.
-#[derive(Clone)]
-enum To {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum To {
     Url(String),
     File(String, Option<u32>),
 }
@@ -122,6 +172,17 @@ impl Paper<'_> {
         runs: Vec<TextRun>,
         links: Vec<(Range<usize>, To, String)>,
     ) -> AnyElement {
+        self.piece(text, runs, links, false)
+    }
+
+    fn piece(
+        &self,
+        text: SharedString,
+        runs: Vec<TextRun>,
+        links: Vec<(Range<usize>, To, String)>,
+        code: bool,
+    ) -> AnyElement {
+        let links: Links = Rc::new(links);
         let part = self.part.get();
         self.part.set(part + 1);
         let at: At = (self.row, part);
@@ -152,9 +213,12 @@ impl Paper<'_> {
         let runs = marks.into_iter().fold(runs, |runs, (range, tint)| paint(runs, &range, tint));
         let styled = StyledText::new(text).with_runs(runs);
         let layout = styled.layout().clone();
-        let texts = self.texts.clone();
+        let (texts, here) = (self.texts.clone(), links.clone());
         let place = canvas(
-            move |bounds, _, _| texts.borrow_mut().drawn.push((at, layout.clone(), bounds)),
+            move |bounds, _, _| {
+                let (layout, links) = (layout.clone(), here.clone());
+                texts.borrow_mut().drawn.push(Drawn { at, layout, bounds, links, code });
+            },
             |_, _, _, _| {},
         );
         let styled = if links.is_empty() {
@@ -167,14 +231,8 @@ impl Paper<'_> {
             let ranges = links.iter().map(|(range, to, _)| (range.clone(), tip(to))).collect();
             let view = self.view.clone();
             trunkr_ui::link_text(("text", part), styled, ranges, move |i, window, cx| {
-                match links.get(i) {
-                    Some((_, To::Url(url), label)) => {
-                        crate::pane::open_markdown_link(label, url, window, cx);
-                    }
-                    Some((_, To::File(path, line), _)) => {
-                        let _ = view.update(cx, |v, cx| v.open_file(path.clone(), *line, cx));
-                    }
-                    None => {}
+                if let Some((_, to, label)) = links.get(i) {
+                    let _ = view.update(cx, |v, cx| v.follow(to, label, window, cx));
                 }
             })
             .into_any_element()
@@ -303,6 +361,11 @@ impl Paper<'_> {
                 Block::Code { depth, lang, text, .. } => {
                     div().pl(inset(*depth)).child(self.code_block(lang, text, cx))
                 }
+                Block::Pictures { depth, all } => {
+                    let tiles = all.iter().filter_map(|p| self.pictures.get(&p.target).cloned());
+                    let tiles = tiles.collect::<Vec<_>>();
+                    div().pl(inset(*depth)).child(gallery(("named", i), tiles, 130.0, self, false))
+                }
                 Block::Table { align, head, rows } => self.table(align, head, rows),
             };
             el.when(gap > 0.0, |d| d.mt(px(gap)))
@@ -350,6 +413,7 @@ impl Paper<'_> {
     fn code_block(&self, lang: &str, text: &str, cx: &App) -> Div {
         let t = self.t;
         let part = self.part.get();
+        let about = self.about == Some(super::menus::About::Code((self.row, part)));
         let copy = text.to_owned();
         let button = IconButton::svg(("copy-code", part), IconKind::Nav, icons::COPY).on_press(
             move |_: &Pressed, window: &mut Window, cx: &mut App| {
@@ -366,6 +430,7 @@ impl Paper<'_> {
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(t.border))
+            .when(about, |d| d.child(super::entry::about_line(t).left(px(-12.0))))
             .child(
                 div()
                     .id(("code", part))
@@ -374,7 +439,7 @@ impl Paper<'_> {
                     .py(px(10.0))
                     .text_size(px(self.size - 1.0))
                     .line_height(relative(1.5))
-                    .child(self.highlighted(text, lang_of(lang), t, cx)),
+                    .child(self.highlighted(text, lang_of(lang), true, cx)),
             )
             .child(
                 div()
@@ -400,7 +465,9 @@ impl Paper<'_> {
             )
     }
 
-    fn highlighted(&self, text: &str, lang: Lang, t: &ChromeTheme, cx: &App) -> AnyElement {
+    /// `block`: the whole of a block of code.
+    fn highlighted(&self, text: &str, lang: Lang, block: bool, cx: &App) -> AnyElement {
+        let t = self.t;
         let mut runs = Vec::new();
         let mut from = 0;
         for (range, style) in crate::files_panel::doc::highlights(text, lang, cx) {
@@ -419,7 +486,7 @@ impl Paper<'_> {
         if from < text.len() {
             runs.push(self.mono(text.len() - from, hsla(t.text)));
         }
-        self.text(text.to_owned().into(), runs, Vec::new())
+        self.piece(text.to_owned().into(), runs, Vec::new(), block)
     }
 
     /// The first `most` lines of a change, each on its colour with its number.
@@ -465,7 +532,7 @@ impl Paper<'_> {
                         .flex_1()
                         .min_w(px(0.0))
                         .pl(px(tokens::SPACE_SM))
-                        .child(self.highlighted(&body, lang, t, cx)),
+                        .child(self.highlighted(&body, lang, false, cx)),
                 )
         };
         div()

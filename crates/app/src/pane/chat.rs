@@ -26,6 +26,24 @@ pub(super) struct Shown {
     _events: Subscription,
 }
 
+/// How a file the agent named opens, but for the Files tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileWay {
+    /// With the system's app for it.
+    System,
+    /// In its folder.
+    Show,
+}
+
+/// Where a page opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebWay {
+    /// In a browser pane of this app.
+    Here,
+    /// In the user's browser.
+    System,
+}
+
 /// What a chat asks its workspace for.
 #[derive(Clone, Debug)]
 pub enum ChatAsks {
@@ -33,10 +51,27 @@ pub enum ChatAsks {
         path: String,
         line: Option<u32>,
     },
+    File(String, FileWay),
+    Web(String, WebWay),
+    /// A terminal beside it, in its folder, with these words typed into it and not sent.
+    Terminal(Option<String>),
+    /// What is not committed here.
+    Git,
+    /// Another pane beside it or under it.
+    Split(trunkr_core::layout::Dir),
+    /// Another agent takes over in a chat beside it.
+    HandTo(&'static trunkr_core::agents::AgentDef),
+    /// What agent `id` of the workflow `flow` has written.
+    Step {
+        flow: String,
+        id: String,
+    },
     /// Start the agent again, with its conversation.
     Restart,
     /// Go on with the same conversation in the terminal.
     AsTerminal,
+    /// Sign in to the agent, on the pane's account.
+    SignIn,
     /// The user trusts the folder: the agent may start in it.
     Trusted,
 }
@@ -53,12 +88,7 @@ impl TerminalView {
             ChatEvent::Copied => {
                 cx.emit(PaneEvent::Hint { text: "Copied".into(), refused: false });
             }
-            ChatEvent::OpenFile { path, line } => {
-                cx.emit(PaneEvent::Chat(ChatAsks::Open { path: path.clone(), line: *line }));
-            }
-            ChatEvent::Restart => cx.emit(PaneEvent::Chat(ChatAsks::Restart)),
-            ChatEvent::AsTerminal => cx.emit(PaneEvent::Chat(ChatAsks::AsTerminal)),
-            ChatEvent::Trusted => cx.emit(PaneEvent::Chat(ChatAsks::Trusted)),
+            ChatEvent::Asks(asks) => cx.emit(PaneEvent::Chat(asks.clone())),
         });
         self.focus = chat.focus_handle(cx);
         let (face, size) = (chat.read(cx).face(), self.font_size);

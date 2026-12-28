@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The scenarios (#1005): each ci/scenarios/<name>.txt played by the app's `--script`, inside the
 # virtual display xvfb-run gives it (docs/development.md: how to play it), with
-# ci/scenarios/<name>.json as its config when there is one, or in the home <name>.sh makes.
+# ci/scenarios/<name>.json as its config when there is one, or in the home <name>.sh makes, and
+# with the arguments in <name>.args besides.
 #
 #   xvfb-run -a -s "-screen 0 1280x800x24" bash ci/scenarios/run.sh <app binary> [scenario.txt …]
 #
@@ -38,7 +39,7 @@ play() {
   fi
   # The app's own watchdog ends a run that hangs; `timeout` is the last resort.
   env -u WAYLAND_DISPLAY HOME="$home" TRUNKR_TEST_HOME="$home" SHELL=/bin/bash TRUNKR_DISCORD_OFF=1 RUST_LOG=info XDG_CONFIG_HOME= \
-    timeout 900 "$app" --script "$file" --script-out "$dir" 2>"$dir/app.log"
+    timeout 900 "$app" $(cat "${file%.txt}.args" 2>/dev/null) --script "$file" --script-out "$dir" 2>"$dir/app.log"
 }
 
 fail() {

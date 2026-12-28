@@ -1,5 +1,5 @@
 //! The rows of a conversation: a message of the user's, a turn's bar, the agent's words, what it
-//! did in one line each, a change with its lines, a subagent.
+//! did in one line each, a change with its lines, a subagent. A turn's end is in `end`.
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -12,11 +12,13 @@ use trunkr_chat::model::{
 };
 use trunkr_chat::rows::{self, Folds, Row, time_words};
 use trunkr_chat::tool::verb;
+use trunkr_chat::when;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_ui::{IconButton, IconKind, Pressed, Tip, cut_text, hsla, mono_font};
 
 use super::ChatView;
+use super::pictures::{Tile, gallery};
 use super::rich::Paper;
 use crate::icons;
 
@@ -26,8 +28,6 @@ const DIFF_SHOWN: usize = 14;
 const DIFF_OPEN: usize = 600;
 /// A message of the user's longer than this folds.
 const LONG_MESSAGE: usize = 1800;
-/// Files named under a turn before the list is opened.
-const FILES_SHOWN: usize = 5;
 
 /// The room over a row.
 pub(super) fn gap(row: &Row) -> f32 {
@@ -35,13 +35,15 @@ pub(super) fn gap(row: &Row) -> f32 {
         Row::User(_) => tokens::SPACE_XL,
         Row::Bar { .. } => tokens::SPACE_SM,
         Row::Step { inside: true, .. } => 2.0,
+        Row::Day(_) => 28.0,
+        Row::End { .. } => tokens::SPACE_XS,
         Row::Run { .. } | Row::Step { .. } => tokens::SPACE_SM,
         _ => tokens::SPACE_MD,
     }
 }
 
 /// A number that changes with whatever makes a row higher or lower.
-pub(super) fn weight(chat: &Chat, thread: &Thread, folds: &Folds, row: &Row) -> u64 {
+pub(super) fn weight(chat: &Chat, thread: &Thread, folds: &Folds, row: &Row, came: u64) -> u64 {
     let entry = |id: &u64| thread.entry(*id).map(|e| (&e.kind, folds.open.contains(id)));
     match row {
         Row::User(id) | Row::Text(id) | Row::Notice(id) | Row::Step { id, .. } => match entry(id) {
@@ -49,9 +51,13 @@ pub(super) fn weight(chat: &Chat, thread: &Thread, folds: &Folds, row: &Row) -> 
                 (text.len() as u64) << 4
                     | (*sent as u64) << 1
                     | u64::from(open)
-                    | (*images as u64) << 40
+                    | (if images.is_empty() { 0 } else { came + 1 }) << 40
             }
-            Some((Kind::Text { text, .. } | Kind::Notice { text, .. }, _)) => text.len() as u64,
+            Some((Kind::Text { text, .. } | Kind::Notice { text, .. }, _)) => {
+                // Its pictures come one by one.
+                let pictures = if text.contains("![") { came << 32 } else { 0 };
+                text.len() as u64 | pictures
+            }
             Some((Kind::Thought { text, .. }, open)) => {
                 if open {
                     text.len() as u64 + 1
@@ -62,12 +68,27 @@ pub(super) fn weight(chat: &Chat, thread: &Thread, folds: &Folds, row: &Row) -> 
             Some((Kind::Tool(tool), open)) => {
                 let lines: usize = tool.changes.iter().map(|c| c.lines.len() + 1).sum();
                 let out = if open { tool.output.len() + tool.detail.len() + 1 } else { 0 };
-                let task = chat.task_of_tool(&tool.id).map_or(0, |t| t.status as u64 + 1);
-                (out as u64) << 20 | (lines as u64) << 6 | (tool.status as u64) << 3 | task
+                let task = chat.task_of_tool(&tool.id);
+                if let Some(flow) = task.and_then(|t| t.flow.as_ref()) {
+                    let rows = if open { flow.steps.len() + flow.phases.len() + 1 } else { 0 };
+                    let said = task.is_some_and(|t| t.result.is_some());
+                    let runs = task.is_some_and(|t| t.status.runs());
+                    return (rows as u64) << 2 | u64::from(said) << 1 | u64::from(runs);
+                }
+                let task = task.map_or(0, |t| t.status as u64 + 1);
+                let pictures = if tool.pictures.is_empty() { 0 } else { came + 1 };
+                (out as u64) << 20 ^ pictures << 48
+                    | (lines as u64) << 6
+                    | (tool.status as u64) << 3
+                    | task
             }
             _ => 0,
         },
-        Row::Changes(turn) => rows::changed(chat, *turn).len() as u64,
+        // The pictures under it come one by one.
+        Row::Bar { open: false, .. } => came,
+        Row::End { turn, open: true } => {
+            (rows::changed(chat, *turn).len() + rows::commands(chat, *turn).len()) as u64
+        }
         _ => 0,
     }
 }
@@ -80,6 +101,7 @@ pub(super) fn tool_icon(kind: ToolKind) -> &'static [u8] {
         ToolKind::Search => icons::SEARCH,
         ToolKind::Web => icons::GLOBE,
         ToolKind::Agent => icons::AGENT,
+        ToolKind::Flow => icons::WORKTREE,
         ToolKind::Skill => icons::BOLT,
         ToolKind::Mcp => icons::PLUG,
         ToolKind::Todo => icons::NOTE,
@@ -105,7 +127,7 @@ fn chevron(open: bool, t: &ChromeTheme) -> impl IntoElement {
 }
 
 impl ChatView {
-    fn toggle(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn toggle(&mut self, id: u64, cx: &mut Context<Self>) {
         self.folds().toggle(id);
         self.lay_out();
         cx.notify();
@@ -140,20 +162,46 @@ impl ChatView {
                 .text_color(hsla(t.text_faint))
                 .child("Earlier messages are not shown")
                 .into_any_element(),
+            Row::Day(id) => {
+                let at = self.chat().thread.entry(*id).and_then(|e| e.at);
+                let day = at.and_then(|at| when::day_line(at, epoch_now_ms()));
+                line_with(day.unwrap_or_default(), t).into_any_element()
+            }
             Row::User(id) => match kind(self, *id) {
                 Some(Kind::User { text, images, sent }) => {
-                    self.render_user(*id, &text, images, sent, p, cx)
+                    self.render_user(*id, &text, &images, sent, p, cx)
                 }
                 _ => div().into_any_element(),
             },
             Row::Text(id) => match kind(self, *id) {
-                Some(Kind::Text { text, open }) => self.render_text(*id, &text, open, p, cx),
+                Some(Kind::Text { text, .. }) => self.render_text(*id, &text, p, cx),
                 _ => div().into_any_element(),
             },
-            Row::Bar { turn, folds, open } => self.render_bar(*turn, *folds, *open, t, cx),
+            Row::Bar { turn, folds, open } => {
+                let bar = self.render_bar(*turn, *folds, *open, t, cx);
+                let seen = if *open { Vec::new() } else { self.seen_in(*turn) };
+                let tiles: Vec<Tile> =
+                    seen.into_iter().flat_map(|id| self.tiles_of(id, cx)).collect();
+                if tiles.is_empty() {
+                    return bar;
+                }
+                // What it looked at stays in sight while its steps are folded.
+                let shots = gallery(("seen", *turn), tiles, 95.0, p, false);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::SPACE_SM))
+                    .child(bar)
+                    .child(shots)
+                    .into_any_element()
+            }
             Row::Run { first, last, open } => self.render_run(*first, *last, *open, t, cx),
             Row::Step { id, inside } => match kind(self, *id) {
-                Some(Kind::Tool(tool)) => self.render_tool(*id, &tool, *inside, p, cx),
+                Some(Kind::Tool(tool)) => {
+                    let none = tool.pictures.is_empty();
+                    let tiles = if none { Vec::new() } else { self.tiles_of(*id, cx) };
+                    self.render_tool(*id, &tool, *inside, tiles, p, cx)
+                }
                 Some(Kind::Thought { text, open, ms }) => {
                     self.render_thought(*id, &text, open, ms, *inside, p, cx)
                 }
@@ -166,31 +214,34 @@ impl ChatView {
             Row::Compacted(id) => {
                 let sizes = match kind(self, *id) {
                     Some(Kind::Compacted { before: Some(b), after: Some(a) }) => {
-                        format!(" \u{b7} {} \u{2192} {}", tokens_words(b), tokens_words(a))
+                        format!("  {} \u{2192} {}", tokens_words(b), tokens_words(a))
                     }
                     _ => String::new(),
                 };
-                let line = || div().flex_1().h(px(1.0)).bg(hsla(t.border));
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(tokens::SPACE_MD))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_dim))
-                    .child(line())
-                    .child(format!("Conversation summarised{sizes}"))
-                    .child(line())
-                    .into_any_element()
+                let at = self.chat().thread_of(self.place.as_deref()).and_then(|t| t.entry(*id));
+                let at = at.and_then(|e| e.at).and_then(when::clock);
+                let at = at.map(|at| format!(" {at}")).unwrap_or_default();
+                line_with(format!("Summarised{at}{sizes}"), t).into_any_element()
             }
-            Row::Changes(turn) => self.render_changes(*turn, t, cx),
+            Row::End { turn, open } => self.render_end(*turn, *open, t, cx),
+            Row::Since(_) => self.render_since(t, cx),
         }
     }
 
+    /// The steps of `turn` that brought pictures.
+    fn seen_in(&self, turn: u64) -> Vec<u64> {
+        let Some(thread) = self.chat().thread_of(self.place.as_deref()) else { return Vec::new() };
+        let brought = |e: &&trunkr_chat::model::Entry| {
+            e.turn == turn && matches!(&e.kind, Kind::Tool(tool) if !tool.pictures.is_empty())
+        };
+        thread.entries().iter().filter(brought).map(|e| e.id).collect()
+    }
+
     fn render_user(
-        &self,
+        &mut self,
         id: u64,
         text: &str,
-        images: usize,
+        images: &[trunkr_chat::picture::Picture],
         sent: Sent,
         p: &Paper<'_>,
         cx: &mut Context<Self>,
@@ -204,66 +255,63 @@ impl ChatView {
         } else {
             text.to_owned()
         };
-        let state = match sent {
-            Sent::Waiting => Some("Not read yet"),
-            Sent::Unread => Some("Not read"),
-            Sent::Read => None,
+        let at = self.chat().thread_of(self.place.as_deref()).and_then(|t| t.entry(id));
+        let at = at.and_then(|e| e.at);
+        let time = match sent {
+            Sent::Waiting => Some(("Not read yet".to_owned(), None)),
+            Sent::Unread => Some(("Not read".to_owned(), None)),
+            Sent::Read => {
+                at.and_then(when::clock).map(|c| (c, at.and_then(|at| when::span(at, at))))
+            }
         };
-        let group = SharedString::from(format!("user-{id}"));
-        let pictures = match images {
-            0 => None,
-            1 => Some("1 picture".to_owned()),
-            n => Some(format!("{n} pictures")),
-        };
+        let pinned = self.pins.has(self.chat(), id);
+        let about = self.about == Some(super::menus::About::Entry(id));
+        let tiles = if images.is_empty() { Vec::new() } else { self.tiles_of(id, cx) };
+        // The time beside it takes its room in a narrow pane.
+        let at_side = time.is_some() && p.room < 400.0;
         div()
-            .group(group.clone())
             .w_full()
             .flex()
             .flex_col()
             .items_end()
-            .child(
-                div()
-                    .max_w(relative(0.86))
-                    .px(px(14.0))
-                    .py(px(9.0))
-                    .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
-                    .bg(hsla(t.bg_active))
-                    .when(sent != Sent::Read, |d| d.opacity(0.7))
-                    .when(!shown.is_empty(), |d| {
-                        d.child(p.rich(&trunkr_chat::text::plain(&shown), false, t.text))
-                    })
-                    .when_some(pictures, |d, words| {
-                        d.child(
+            .gap(px(tokens::SPACE_XS))
+            .when(!tiles.is_empty(), |d| d.child(gallery(("shots", id), tiles, 132.0, p, true)))
+            .when(!shown.trim().is_empty(), |d| {
+                d.child(
+                    div()
+                        .relative()
+                        .max_w_full()
+                        .flex()
+                        .items_end()
+                        .justify_end()
+                        .gap(px(10.0))
+                        .children(time.map(|(words, tip)| time_beside(id, words, tip, pinned, t)))
+                        .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .text_size(px(tokens::UI_FONT_XS))
-                                .text_color(hsla(t.text_dim))
-                                .child(icons::icon(icons::IMAGE, 14.0).text_color(hsla(t.text_dim)))
-                                .child(words),
+                                .min_w(px(0.0))
+                                .max_w(px(p.room * 0.86 - if at_side { 44.0 } else { 0.0 }))
+                                .px(px(14.0))
+                                .pt(px(9.0))
+                                .pb(px(10.0))
+                                .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
+                                .bg(hsla(t.bg_active))
+                                .when(sent != Sent::Read, |d| d.opacity(0.7))
+                                .child(p.rich(&trunkr_chat::text::plain(&shown), false, t.text))
+                                .when(long, |d| {
+                                    let words = if open { "Show less" } else { "Show all" };
+                                    d.child(
+                                        trunkr_ui::link(div().id("more"), t)
+                                            .text_size(px(tokens::UI_FONT_XS))
+                                            .child(words)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle(id, cx)
+                                            })),
+                                    )
+                                }),
                         )
-                    })
-                    .when(long, |d| {
-                        d.child(
-                            trunkr_ui::link(div().id("more"), t)
-                                .text_size(px(tokens::UI_FONT_XS))
-                                .child(if open { "Show less" } else { "Show all" })
-                                .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx))),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .h(px(20.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(tokens::SPACE_XS))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_faint))
-                    .children(state)
-                    .child(copy_button(("copy-user", id), text, group)),
-            )
+                        .when(about, |d| d.child(about_line(t).right(px(-8.0)))),
+                )
+            })
             .into_any_element()
     }
 
@@ -271,28 +319,21 @@ impl ChatView {
         &self,
         id: u64,
         text: &str,
-        open: bool,
         p: &Paper<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let blocks = self.page(id, text);
-        let group = SharedString::from(format!("said-{id}"));
         div()
-            .group(group.clone())
             .relative()
             .w_full()
             .child(p.blocks(&blocks, cx))
-            .when(!open, |d| {
-                d.child(div().absolute().right(px(-26.0)).top(px(-1.0)).child(copy_button(
-                    ("copy-said", id),
-                    text,
-                    group,
-                )))
+            .when(self.about == Some(super::menus::About::Entry(id)), |d| {
+                d.child(about_line(p.t).left(px(-12.0)))
             })
             .into_any_element()
     }
 
-    /// `▾ Working · 1:24` and `▸ Worked for 1:24`.
+    /// `Working · 1:24` and `▸ Worked`; how long it took stands at the turn's end.
     fn render_bar(
         &self,
         turn: u64,
@@ -326,15 +367,9 @@ impl ChatView {
                 (join(doing, clock), t.text_dim)
             }
             None => ("Working".to_owned(), t.text_dim),
-            Some(Outcome::Done) => (
-                took(at.ended).map_or("Worked".to_owned(), |time| format!("Worked for {time}")),
-                t.text_dim,
-            ),
-            Some(Outcome::Stopped) => (
-                took(at.ended).map_or("Stopped".to_owned(), |time| format!("Stopped after {time}")),
-                t.text_dim,
-            ),
-            Some(Outcome::Failed) => (join("Broke off".to_owned(), took(at.ended)), t.danger),
+            Some(Outcome::Done) => ("Worked".to_owned(), t.text_dim),
+            Some(Outcome::Stopped) => ("Stopped".to_owned(), t.text_dim),
+            Some(Outcome::Failed) => ("Broke off".to_owned(), t.danger.readable_on(t.bg)),
         };
         let asks = runs && !chat.asks.is_empty();
         div()
@@ -453,9 +488,33 @@ impl ChatView {
         id: u64,
         tool: &Tool,
         inside: bool,
+        tiles: Vec<Tile>,
         p: &Paper<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(task) = self.chat().task_of_tool(&tool.id).filter(|t| t.flow.is_some()) {
+            if !task.status.runs() {
+                return self.render_flow(task, self.is_open(id), Some(id), p.t, cx);
+            }
+            // While it runs it stands over the field; its card comes here once it is through.
+            return div()
+                .debug_selector(|| "chat-flow-began".into())
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_SM))
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(p.t.text_dim))
+                .child(
+                    icons::icon(icons::WORKTREE, 13.0).flex_none().text_color(hsla(p.t.text_dim)),
+                )
+                .child("Workflow started")
+                .child(
+                    cut_text(("flow-began", id), task.title.clone())
+                        .min_w(px(0.0))
+                        .text_color(hsla(p.t.text)),
+                )
+                .into_any_element();
+        }
         if tool.kind == ToolKind::Agent && self.chat().task_of_tool(&tool.id).is_some() {
             return self.render_agent(id, tool, p.t, cx);
         }
@@ -521,6 +580,9 @@ impl ChatView {
             .when(inside, |d| d.pl(px(18.0)))
             .child(head)
             .when(open && has, |d| d.child(self.render_tool_body(id, tool, p)))
+            .when(!tiles.is_empty(), |d| {
+                d.child(div().mt(px(6.0)).child(gallery(("made", id), tiles, 130.0, p, false)))
+            })
             .into_any_element()
     }
 
@@ -759,70 +821,6 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn render_changes(&self, turn: u64, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        let files = rows::changed(self.chat(), turn);
-        // Its own number space: an entry's id is never this large.
-        let fold = u64::MAX - turn;
-        let open = self.is_open(fold);
-        let (added, removed) = files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
-        let words = match files.len() {
-            1 => "1 file changed".to_owned(),
-            n => format!("{n} files changed"),
-        };
-        let shown = if open { files.len() } else { FILES_SHOWN };
-        let rest = files.len().saturating_sub(shown);
-        div()
-            .debug_selector(|| "chat-changes".into())
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-            .border_1()
-            .border_color(hsla(t.border))
-            .text_size(px(tokens::UI_FONT_SM))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(tokens::SPACE_SM))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(words))
-                    .child(counts(added, removed, t)),
-            )
-            .children(files.iter().take(shown).enumerate().map(|(i, file)| {
-                let path = file.path.clone();
-                div()
-                    .id(("changed", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(tokens::SPACE_SM))
-                    .px(px(10.0))
-                    .py(px(3.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hsla(t.hover)))
-                    .child(
-                        icons::icon(icons::FILE, 14.0).flex_none().text_color(hsla(t.text_faint)),
-                    )
-                    .child(cut_text(("changed-path", i), self.short(&file.path)).min_w(px(0.0)))
-                    .child(counts(file.added, file.removed, t))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.open_file(path.clone(), None, cx)),
-                    )
-            }))
-            .when(rest > 0, |d| {
-                d.child(
-                    trunkr_ui::link(div().id("changed-more"), t)
-                        .px(px(10.0))
-                        .py(px(3.0))
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .child(format!("Show {rest} more"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle(fold, cx);
-                            this.list.remeasure();
-                        })),
-                )
-            })
-            .child(div().h(px(4.0)))
-            .into_any_element()
-    }
-
     /// `path` as it reads from the folder the agent works in.
     pub(super) fn short(&self, path: &str) -> String {
         let folder = self.chat().cwd.clone();
@@ -838,6 +836,51 @@ impl ChatView {
             _ => own,
         }
     }
+}
+
+/// Words at the left of a line across the column.
+fn line_with(words: String, t: &ChromeTheme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_MD))
+        .text_size(px(tokens::UI_FONT_XS))
+        .text_color(hsla(t.text_faint))
+        .child(div().flex_none().child(words))
+        .child(div().flex_1().h(px(1.0)).bg(hsla(t.border)))
+}
+
+/// The stroke beside what a menu is about.
+pub(super) fn about_line(t: &ChromeTheme) -> Div {
+    let line = div().absolute().top(px(2.0)).bottom(px(2.0)).w(px(super::marks::THICK));
+    line.rounded(trunkr_ui::rpx(1.0)).bg(hsla(t.text))
+}
+
+/// A message's time left of it, with the square of a pinned one.
+fn time_beside(
+    id: u64,
+    words: String,
+    tip: Option<String>,
+    pinned: bool,
+    t: &ChromeTheme,
+) -> impl IntoElement {
+    let time = div()
+        .debug_selector(|| "chat-time".into())
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .when(pinned, |d| d.child(div().size(px(4.0)).bg(hsla(t.text))))
+        .child(words);
+    div()
+        .flex_none()
+        .pb(px(11.0))
+        .text_size(px(tokens::UI_FONT_XS))
+        .line_height(px(16.0))
+        .text_color(hsla(t.text_faint))
+        .map(|d| match tip {
+            Some(tip) => d.child(Tip::new(("time-tip", id), tip, time)),
+            None => d.child(time),
+        })
 }
 
 fn tool_runs(chat: &Chat) -> bool {
@@ -992,7 +1035,8 @@ impl ChatView {
     ) -> Option<AnyElement> {
         let task = self.chat().task(self.place.as_deref()?)?;
         let stop = task.id.clone();
-        let parent = task.parent.clone();
+        // A workflow has no page of its own.
+        let parent = task.parent.clone().filter(|_| task.step_of.is_none());
         Some(
             div()
                 .flex()
@@ -1027,55 +1071,6 @@ impl ChatView {
                             .on_press(cx.listener(move |this, _, _, cx| this.stop_task(&stop, cx))),
                     )
                 })
-                .into_any_element(),
-        )
-    }
-
-    pub(super) fn render_find(
-        &self,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let find = self.find.as_ref()?;
-        let empty = find.field.read(cx).text(cx).trim().is_empty();
-        let words = match find.hits.len() {
-            _ if empty => String::new(),
-            0 => "Nothing found".to_owned(),
-            n => format!("{} of {n}", find.at + 1),
-        };
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(tokens::SPACE_XS))
-                .h(px(38.0))
-                .px(px(tokens::SPACE_SM))
-                .border_b_1()
-                .border_color(hsla(t.border))
-                .text_size(px(tokens::UI_FONT_SM))
-                .child(div().flex_1().child(find.field.clone()))
-                .child(
-                    div()
-                        .flex_none()
-                        .px(px(tokens::SPACE_SM))
-                        .text_color(hsla(t.text_dim))
-                        .child(words),
-                )
-                .child(
-                    IconButton::svg("chat-find-up", IconKind::Nav, icons::UP)
-                        .on_press(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
-                )
-                .child(
-                    IconButton::svg("chat-find-down", IconKind::Nav, icons::DOWN)
-                        .on_press(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
-                )
-                .child(IconButton::close("chat-find-close", IconKind::Nav).on_press(cx.listener(
-                    |this, _, window, cx| {
-                        this.drop_find(cx);
-                        window.focus(&gpui::Focusable::focus_handle(this, cx), cx);
-                    },
-                )))
                 .into_any_element(),
         )
     }

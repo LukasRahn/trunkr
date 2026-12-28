@@ -130,6 +130,8 @@ pub trait Engine: Send {
     fn stop_task(&mut self, _id: &str) {}
     /// Asks for what command `id` has written so far.
     fn read_task(&mut self, _id: &str) {}
+    /// Shows what agent `id` of workflow `flow` did, as its file `past` has it.
+    fn read_step(&mut self, _flow: &str, _id: &str, _past: &crate::history::Past) {}
     /// Looks again at what only shows when asked for (the context's fill, the plan's use).
     fn refresh(&mut self) {}
     /// The user just agreed to what was asked before the start ([`Starting::ask_trust`]).

@@ -27,6 +27,7 @@ pub fn read_input(tool: &mut Tool, input: &Value) {
         "WebFetch" => (ToolKind::Web, text(input, "url")),
         "WebSearch" => (ToolKind::Web, text(input, "query")),
         "Agent" | "Task" => (ToolKind::Agent, text(input, "description")),
+        "Workflow" => (ToolKind::Flow, text(input, "name").or(Some(""))),
         "Skill" => (ToolKind::Skill, text(input, "skill").or_else(|| text(input, "command"))),
         "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" => {
             (ToolKind::Todo, text(input, "subject"))
@@ -226,6 +227,7 @@ pub fn count_words(kind: ToolKind, n: usize, runs: bool) -> String {
         ToolKind::Search => ("Searching", "Searched", "time", "times"),
         ToolKind::Web => ("Looking up", "Looked up", "page", "pages"),
         ToolKind::Agent => ("Starting", "Started", "subagent", "subagents"),
+        ToolKind::Flow => ("Running", "Ran", "workflow", "workflows"),
         ToolKind::Skill => ("Using", "Used", "skill", "skills"),
         ToolKind::Mcp => ("Calling", "Called", "MCP tool", "MCP tools"),
         ToolKind::Todo => ("Updating", "Updated", "task", "tasks"),
@@ -254,6 +256,7 @@ pub fn verb(tool: &Tool, runs: bool) -> &'static str {
         (ToolKind::Web, true) => "Looking up",
         (ToolKind::Web, false) => "Looked up",
         (ToolKind::Agent, _) => "Subagent",
+        (ToolKind::Flow, _) => "Workflow",
         (ToolKind::Skill, _) => "Skill",
         (ToolKind::Mcp, true) => "Calling",
         (ToolKind::Mcp, false) => "Called",

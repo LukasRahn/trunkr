@@ -4,6 +4,7 @@
 //! all of what it allows was on screen.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -205,6 +206,9 @@ impl ChatView {
             find: None,
             part: Cell::new(0),
             whole: true,
+            pictures: HashMap::new(),
+            room: 600.0,
+            about: None,
         }
     }
 

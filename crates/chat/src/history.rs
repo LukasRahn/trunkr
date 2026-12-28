@@ -18,13 +18,15 @@ const MAX_FILE: u64 = 16 * 1024 * 1024;
 const MAX_AGENT_FILE: u64 = 2 * 1024 * 1024;
 /// The newest subagents whose own steps are read.
 const MAX_AGENTS: usize = 32;
+/// The runs of workflows an agent is looked for in.
+const MAX_RUNS: usize = 1000;
 
 /// A conversation's rows, those of its subagents by their id.
 #[derive(Default)]
 pub struct Past {
     rows: Vec<Value>,
     agents: Vec<(String, Vec<Value>)>,
-    cut: bool,
+    pub(crate) cut: bool,
 }
 
 impl Past {
@@ -51,6 +53,28 @@ impl Past {
             }
         }
         Ok(past)
+    }
+
+    /// What agent `id` of a workflow did, one that the conversation at `file` started.
+    pub fn read_step(file: &Path, id: &str) -> io::Result<Past> {
+        if !crate::flow::file_ok(id) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let runs = file.with_extension("").join("subagents").join("workflows");
+        let name = format!("agent-{id}.jsonl");
+        for run in std::fs::read_dir(runs)?.flatten().take(MAX_RUNS) {
+            let at = run.path().join(&name);
+            if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file()) {
+                let (text, cut) = tail(&at, MAX_AGENT_FILE)?;
+                return Ok(Past { rows: rows_of(&text), agents: Vec::new(), cut });
+            }
+        }
+        Err(io::ErrorKind::NotFound.into())
+    }
+
+    /// Its rows in order.
+    pub(crate) fn each(&self, mut take: impl FnMut(&Value)) {
+        line_of_talk(&self.rows).into_iter().for_each(&mut take);
     }
 
     pub fn is_empty(&self) -> bool {

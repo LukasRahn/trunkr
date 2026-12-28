@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::claude::{choice, set_sent, visible};
 use crate::engine::{Engine, Message};
 use crate::model::*;
+use crate::picture::{self, Picture};
 use crate::tool;
 
 /// Longer than this, a request is refused: nobody could read what is asked.
@@ -204,6 +205,8 @@ impl Codex {
             ended: None,
             tokens: None,
             calls: None,
+            flow: None,
+            step_of: None,
             thread,
             output: String::new(),
             output_cut: false,
@@ -436,10 +439,9 @@ impl Codex {
             return;
         }
         let texts: Vec<&str> = list(i, "content").filter_map(|c| tool::text(c, "text")).collect();
-        let picture = |c: &&Value| matches!(str_of(c, "type"), "image" | "localImage");
-        let images = list(i, "content").filter(picture).count();
+        let images = picture::of_blocks(i.get("content"));
         let text = cut(&texts.join("\n"));
-        if !text.is_empty() || images > 0 {
+        if !text.is_empty() || !images.is_empty() {
             thread.push(at, id, Kind::User { text, images, sent: Sent::Read });
         }
     }
@@ -630,6 +632,8 @@ impl Codex {
             let long = minutes.map_or(key == "secondary", |m| m > 24 * 60);
             let until = w.get("resetsAt").and_then(Value::as_u64).map(|s| s.saturating_mul(1000));
             self.windows[usize::from(long)] = (until, used);
+            let resets = if long { &mut self.chat.resets.1 } else { &mut self.chat.resets.0 };
+            *resets = until;
             let of = if long { &mut self.chat.plan.1 } else { &mut self.chat.plan.0 };
             *of = Some(used);
         }
@@ -1088,7 +1092,7 @@ impl Codex {
             "reasoning_effort": self.chat.effort, "developer_instructions": null}})
     }
 
-    fn talk(&mut self, text: &str, input: Vec<Value>, images: usize) {
+    fn talk(&mut self, text: &str, input: Vec<Value>, images: Vec<Picture>) {
         let at = self.at();
         self.turn_runs();
         let kind = Kind::User { text: cut(text), images, sent: Sent::Waiting };
@@ -1186,7 +1190,7 @@ impl Engine for Codex {
         if let Some((name, path)) = skill {
             input.push(json!({"type": "skill", "name": name, "path": path}));
         }
-        self.talk(&text, input, message.images.len());
+        self.talk(&text, input, message.images.iter().map(Picture::from).collect());
     }
 
     fn interrupt(&mut self) {
@@ -1492,6 +1496,7 @@ fn read_tool(id: &str, i: &Value) -> Option<Tool> {
         }
         "imageView" => {
             (t.name, t.kind, t.title) = ("Picture".into(), ToolKind::Read, line(str_of(i, "path")));
+            t.pictures = picture::file(str_of(i, "path")).into_iter().collect();
         }
         "collabAgentToolCall" => {
             t.kind = ToolKind::Agent;

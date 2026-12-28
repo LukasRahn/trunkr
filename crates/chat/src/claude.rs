@@ -8,7 +8,10 @@ use serde_json::{Value, json};
 use trunkr_core::sftp::visible_name;
 
 use crate::engine::{Engine, Message};
+use crate::flow::{Flow, StepState};
+use crate::history::Past;
 use crate::model::*;
+use crate::picture::{self, Picture};
 use crate::tool;
 
 /// Longer than this, a request is refused: nobody could read what is asked.
@@ -175,6 +178,8 @@ impl Claude {
             ended: None,
             tokens: None,
             calls: None,
+            flow: workflow(m).then(Flow::default),
+            step_of: None,
             thread,
             output: String::new(),
             output_cut: false,
@@ -461,7 +466,7 @@ impl Claude {
                 Some("text") if place.is_some() => {
                     let text = cut(b.get("text").and_then(Value::as_str).unwrap_or_default());
                     let Some(thread) = self.chat.thread_mut(place) else { return };
-                    thread.push(at, "", Kind::User { text, images: 0, sent: Sent::Read });
+                    thread.push(at, "", Kind::User { text, images: Vec::new(), sent: Sent::Read });
                 }
                 _ => {}
             }
@@ -474,6 +479,7 @@ impl Claude {
         };
         let failed = b.get("is_error").and_then(Value::as_bool) == Some(true);
         let text = result_text(b.get("content"));
+        let pictures = picture::of_blocks(b.get("content"));
         let rejected = m
             .get("tool_result_meta")
             .and_then(Value::as_array)
@@ -501,6 +507,7 @@ impl Claude {
                 t.exit = exit;
                 t.set_output(text);
             }
+            t.pictures = pictures;
             if let Some(change) = result.and_then(tool::result_change) {
                 t.changes = vec![change];
             }
@@ -629,7 +636,8 @@ impl Claude {
                     }
                     return;
                 }
-                let title = tool::text(m, "description").unwrap_or("Task");
+                let name = tool::text(m, "workflow_name").filter(|n| !n.trim().is_empty());
+                let title = name.or(tool::text(m, "description")).unwrap_or("Task");
                 self.add_task(id, tool::text(m, "tool_use_id"), kind, title, m);
             }
             "task_progress" => {
@@ -639,6 +647,9 @@ impl Claude {
                     task.now = line(now);
                 }
                 let n = |key: &str| m.get("usage")?.get(key)?.as_u64();
+                if let Some(flow) = m.get("workflow_progress").and_then(Flow::read) {
+                    task.flow = Some(flow);
+                }
                 task.tokens = n("total_tokens").or(task.tokens);
                 task.calls = n("tool_uses").or(task.calls);
             }
@@ -686,6 +697,7 @@ impl Claude {
         task.status = status;
         task.ended = at;
         task.now.clear();
+        task.flow.iter_mut().for_each(Flow::end);
         let outcome = match status {
             TaskStatus::Done => Outcome::Done,
             TaskStatus::Failed => Outcome::Failed,
@@ -751,6 +763,15 @@ impl Claude {
             });
             used?.as_f64().map(|u| (u * 100.0).round().clamp(0.0, 100.0) as u8)
         };
+        let resets = |name: &str| {
+            let at = info.pointer(&format!("/unifiedWindows/{name}/resetsAt"));
+            let at = at.or_else(|| {
+                info.get("resetsAt").filter(|_| tool::text(info, "rateLimitType") == Some(name))
+            });
+            at?.as_u64().map(|s| s.saturating_mul(1000))
+        };
+        self.chat.resets.0 = resets("five_hour").or(self.chat.resets.0);
+        self.chat.resets.1 = resets("seven_day").or(self.chat.resets.1);
         self.chat.plan.0 = window("five_hour").or(self.chat.plan.0);
         self.chat.plan.1 = window("seven_day").or(self.chat.plan.1);
     }
@@ -946,7 +967,6 @@ fn result_text(content: Option<&Value>) -> String {
         Some(Value::Array(blocks)) => {
             let word = |b: &Value| match b.get("type").and_then(Value::as_str) {
                 Some("text") => b.get("text").and_then(Value::as_str).map(str::to_owned),
-                Some("image") => Some("[image]".to_owned()),
                 _ => None,
             };
             blocks.iter().filter_map(word).collect::<Vec<_>>().join("\n")
@@ -1213,8 +1233,11 @@ impl Engine for Claude {
         );
         let at = self.at();
         self.turn_runs();
-        let kind =
-            Kind::User { text: cut(text), images: message.images.len(), sent: Sent::Waiting };
+        let kind = Kind::User {
+            text: cut(text),
+            images: message.images.iter().map(Picture::from).collect(),
+            sent: Sent::Waiting,
+        };
         let entry = self.chat.thread.push(at, "", kind);
         self.sent.insert(uuid, entry);
         if self.untitled && !text.is_empty() && !text.starts_with('/') {
@@ -1362,6 +1385,10 @@ impl Engine for Claude {
         self.request(Call::Stop(id.to_owned()), json!({"subtype": "stop_task", "task_id": id}));
     }
 
+    fn read_step(&mut self, flow: &str, id: &str, past: &Past) {
+        self.step(flow, id, past);
+    }
+
     fn read_task(&mut self, id: &str) {
         let asked = Call::Output(id.to_owned());
         let command = self.chat.task(id).is_some_and(|t| t.kind == TaskKind::Command);
@@ -1500,6 +1527,41 @@ impl Claude {
         }
     }
 
+    /// The conversation of a workflow's agent `id` as far as it is written, `rows` of its file.
+    pub(crate) fn step(&mut self, flow: &str, id: &str, past: &Past) {
+        let Some(of) = self.chat.task(flow).and_then(|t| t.flow.as_ref()) else { return };
+        let Some(step) = of.steps.iter().find(|s| s.id.as_deref() == Some(id)).cloned() else {
+            return;
+        };
+        let now = self.now;
+        if self.chat.task(id).is_none() {
+            self.add_task(id, None, TaskKind::Agent, &step.name, &Value::Null);
+        }
+        let Some(task) = self.chat.task_mut(id) else { return };
+        // A transcript starts over with other numbers, so nothing folded is mixed up.
+        task.thread.clear();
+        task.parent = Some(flow.to_owned());
+        task.step_of = Some(flow.to_owned());
+        past.each(|row| self.replay(row, Some(id)));
+        self.now = now;
+        if let Some(task) = self.chat.task_mut(id) {
+            task.thread.cut |= past.cut;
+            task.status = match step.state {
+                StepState::Waits | StepState::Runs => TaskStatus::Running,
+                StepState::Done => TaskStatus::Done,
+                StepState::Failed => TaskStatus::Failed,
+                StepState::Stopped => TaskStatus::Stopped,
+            };
+            (task.started, task.tokens) = (step.started, step.tokens);
+            task.ended = step.started.zip(step.ms).map(|(from, ms)| from + ms);
+            task.now = step.now;
+            if !task.status.runs() {
+                task.thread.end(task.ended, Outcome::Done);
+            }
+        }
+        self.chat.revision += 1;
+    }
+
     /// The past is read: what it left open did not finish.
     pub(crate) fn replayed(&mut self, cut: bool) {
         self.chat.thread.cut |= cut;
@@ -1514,14 +1576,19 @@ impl Claude {
     }
 }
 
-fn user_words(content: Option<&Value>) -> (String, usize) {
-    match content {
-        Some(Value::String(s)) => (cut(s), 0),
+/// Whether the start of a task is a workflow's.
+fn workflow(m: &Value) -> bool {
+    tool::text(m, "task_type") == Some("local_workflow") || m.get("workflow_name").is_some()
+}
+
+fn user_words(content: Option<&Value>) -> (String, Vec<Picture>) {
+    let text = match content {
+        Some(Value::String(s)) => cut(s),
         Some(Value::Array(blocks)) => {
             let texts: Vec<&str> = blocks.iter().filter_map(|b| tool::text(b, "text")).collect();
-            let image = |b: &&Value| tool::text(b, "type") == Some("image");
-            (cut(&texts.join("\n")), blocks.iter().filter(image).count())
+            cut(&texts.join("\n"))
         }
-        _ => (String::new(), 0),
-    }
+        _ => String::new(),
+    };
+    (text, picture::of_blocks(content))
 }

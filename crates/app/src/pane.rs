@@ -56,7 +56,6 @@ use trunkr_ui::{
     TextFieldOptions, Tip,
 };
 
-use crate::chat_pane::ChatView;
 use crate::find_bar::{FindPress, Over, find_bar};
 use crate::holders::{Kept, OnHolder};
 use crate::launch::Launch;
@@ -67,7 +66,7 @@ use crate::timing;
 mod chat;
 pub(crate) mod file_paste;
 mod glance;
-pub(crate) use chat::{ChatAsks, Face};
+pub(crate) use chat::{ChatAsks, Face, FileWay, WebWay};
 pub(crate) use file_paste::{clipboard_png, clipboard_text};
 pub(crate) use glance::Glance;
 
@@ -1470,6 +1469,11 @@ impl TerminalView {
         composer_row(&rows).is_some_and(|at| shown(&rows[at]))
     }
 
+    /// Whether the shell here has put up its prompt.
+    pub fn has_prompt(&self) -> bool {
+        self.terminal.prompt_at().is_some()
+    }
+
     /// Whether the program here asked for pastes as such, which then arrive as text, never as keys.
     pub fn bracketed_paste(&self) -> bool {
         self.terminal.bracketed_paste()
@@ -2497,7 +2501,7 @@ impl TerminalView {
 
     /// Ctrl+F: the find bar, its text selected; a text already there is searched again.
     pub fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
-        if self.in_chat(window, cx, ChatView::open_find) {
+        if self.in_chat(window, cx, |chat, window, cx| chat.open_rail(None, window, cx)) {
             return;
         }
         if self.find.is_none() {
@@ -2584,7 +2588,7 @@ impl TerminalView {
     /// The bar goes without taking the focus anywhere (another pane is taking it).
     pub fn drop_find(&mut self, cx: &mut Context<Self>) {
         if let Some(chat) = self.chat().cloned() {
-            chat.update(cx, |chat, cx| chat.drop_find(cx));
+            chat.update(cx, |chat, cx| chat.drop_rail(cx));
         }
         if self.find.take().is_some() {
             self.terminal.end_search();

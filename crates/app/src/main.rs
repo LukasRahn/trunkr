@@ -4,6 +4,7 @@ mod account;
 mod account_card;
 mod account_dialogs;
 mod agent_files;
+mod agent_sign_in;
 mod agent_tools;
 mod agents;
 mod browser_pane;

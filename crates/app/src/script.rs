@@ -194,6 +194,8 @@ async fn step(
             };
             for count in 1..=presses {
                 mouse_button(at, button, count, true, handle, cx)?;
+                // A finger stays down for some frames; a link in a text needs one to see it.
+                cx.background_executor().timer(Duration::from_millis(50)).await;
                 mouse_button(at, button, count, false, handle, cx)?;
                 cx.background_executor().timer(Duration::from_millis(30)).await;
             }
