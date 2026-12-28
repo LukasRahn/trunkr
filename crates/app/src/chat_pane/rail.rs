@@ -142,11 +142,13 @@ fn spread(places: &[f32], at: usize, high: f32) -> (Vec<f32>, bool) {
     let end = high - need(down) - if down == 0 { 48.0 } else { 14.0 };
     let centre = base[at].min(end).max(top);
     ys[at] = centre;
+    // At its true place, but never so near the lane's end that the next ones have no room there.
     for k in 1..=up {
-        ys[at - k] = base[at - k].min(ys[at - k + 1] - ROOMS[k - 1]);
+        ys[at - k] = base[at - k].min(ys[at - k + 1] - ROOMS[k - 1]).max(top - need(k));
     }
     for k in 1..=down {
-        ys[at + k] = base[at + k].max(ys[at + k - 1] + ROOMS[k - 1]);
+        let least = ys[at + k - 1] + ROOMS[k - 1];
+        ys[at + k] = base[at + k].min(end + need(k)).max(least);
     }
     let (first, last) = (at - up, at + down);
     let part = |of: f32, all: f32| if all > 0.0 { of / all } else { 0.0 };

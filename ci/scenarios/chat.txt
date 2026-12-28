@@ -24,7 +24,8 @@ picture answer
 click "Worked"
 wait "I'll look at how the cart adds up its total." 5s
 picture work
-# What the turn changed, under its last line.
+# What the turn changed, under its last line, in view again once the work is folded.
+click "Worked"
 click "1 file"
 wait "npm test" 5s
 picture receipt
