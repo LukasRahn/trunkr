@@ -134,30 +134,64 @@ fn save_mode(def: &AgentDef, command: &str, mode: &str, cx: &mut App) {
     }
 }
 
-/// How freely `def`, started as `command`, works: its own default or [`Mode::Auto`], and the mode that
-/// is set where that is another. The ones that ask for nothing are the Agents page's, behind a
-/// question. `None` for an agent without Auto.
-pub(in crate::workspace) fn freedom_row(
+/// A mode an agent can start in, for a list of them.
+pub(in crate::workspace) struct Freedom {
+    pub(in crate::workspace) mode: &'static str,
+    pub(in crate::workspace) name: &'static str,
+    pub(in crate::workspace) line: &'static str,
+    /// It asks for nothing any more.
+    pub(in crate::workspace) warns: bool,
+    /// The one that is set.
+    pub(in crate::workspace) on: bool,
+}
+
+/// Every mode of `def`, as its select lists them; none for an agent that has only its default.
+pub(in crate::workspace) fn freedoms(def: &AgentDef, cx: &App) -> Vec<Freedom> {
+    let modes = modes_of(def);
+    let at = mode_at(def, &modes, cx);
+    let lines = mode_lines(def, &modes);
+    let each = modes.into_iter().zip(lines).enumerate();
+    each.map(|(i, ((mode, name), OptionLine { text: line, warns }))| Freedom {
+        mode,
+        name,
+        line,
+        warns,
+        on: i == at,
+    })
+    .collect()
+}
+
+/// Which of `modes` `def` starts in.
+fn mode_at(def: &AgentDef, modes: &[(&str, &str)], cx: &App) -> usize {
+    let set = setting_value(cx, "agentModes").and_then(|modes| modes.get(def.id)?.as_str());
+    modes.iter().position(|(mode, _)| set == Some(mode)).unwrap_or(0)
+}
+
+/// Mode `mode` for `def`: one in which it asks for nothing any more only after a yes. `then` hears
+/// the answer to that question.
+pub(in crate::workspace) fn choose_mode(
     def: &'static AgentDef,
     command: &'static str,
-    t: &ChromeTheme,
-    cx: &App,
-) -> Option<AnyElement> {
-    let set = setting_value(cx, "agentModes").and_then(|modes| modes.get(def.id)?.as_str());
-    let set = set.unwrap_or_default();
-    let mut modes = modes_of(def);
-    modes.retain(|(mode, _)| ["", Mode::Auto.id(), set].contains(mode));
-    if !modes.iter().any(|(mode, _)| *mode == Mode::Auto.id()) {
-        return None;
+    mode: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(&mut App) + 'static,
+) {
+    let answer = move |yes: bool, _: &mut Window, cx: &mut App| {
+        if yes {
+            save_mode(def, command, mode, cx);
+        }
+        then(cx);
+    };
+    if mode == BYPASS {
+        crate::wizard::ask_bypass(window, cx, answer);
+    } else if mode == Mode::Full.id() {
+        let title = format!("Give {} full access?", def.name);
+        let body = "It then runs any tool or command without asking.";
+        agree(window, cx, title, body, Mode::Full.label(), "Cancel", answer);
+    } else {
+        save_mode(def, command, mode, cx);
     }
-    let at = modes.iter().position(|(mode, _)| *mode == set).unwrap_or(0);
-    let line = mode_lines(def, &modes)[at].text;
-    let options: Vec<_> =
-        modes.iter().map(|(mode, label)| (*label, *mode == modes[at].0)).collect();
-    let pick = super::rows::seg("first-steps-freedom", &options, t, move |i, cx| {
-        save_mode(def, command, modes[i].0, cx)
-    });
-    Some(super::row("Permissions", Some(line), None, pick, t))
 }
 
 /// An account's faint second line: who is signed in, and on which plan: what its login says, else
@@ -477,8 +511,7 @@ impl AgentsPage {
         if modes.is_empty() {
             return None;
         }
-        let set = setting_value(cx, "agentModes").and_then(|modes| modes.get(def.id)?.as_str());
-        let at = modes.iter().position(|(mode, _)| set == Some(mode)).unwrap_or(0);
+        let at = mode_at(def, &modes, cx);
         let labels = modes.iter().map(|(_, label)| (*label).into()).collect();
         let lines = mode_lines(def, &modes);
         let select = cx.new(|cx| Select::new(Size::Compact, labels, at, cx).with_lines(lines));
@@ -499,25 +532,13 @@ impl AgentsPage {
         cx: &mut Context<Self>,
     ) {
         let page = cx.weak_entity();
-        let answer = move |yes: bool, _: &mut Window, cx: &mut App| {
-            if yes {
-                save_mode(def, command, mode, cx);
-            }
+        choose_mode(def, command, mode, window, cx, move |cx| {
             // After a no the select has to go back, too.
             let _ = page.update(cx, |page, cx| {
                 page.from = None;
                 cx.notify();
             });
-        };
-        if mode == BYPASS {
-            crate::wizard::ask_bypass(window, cx, answer);
-        } else if mode == Mode::Full.id() {
-            let title = format!("Give {} full access?", def.name);
-            let body = "It then runs any tool or command without asking.";
-            agree(window, cx, title, body, Mode::Full.label(), "Cancel", answer);
-        } else {
-            save_mode(def, command, mode, cx);
-        }
+        });
     }
 
     /// The account of `def`'s new panes: its own login, then the user's.

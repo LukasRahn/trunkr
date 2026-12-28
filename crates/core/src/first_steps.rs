@@ -62,7 +62,7 @@ impl Step {
             Step::Basics => "Three things are all there is to know.",
             Step::Agent => "The agent Trunkr starts unless you pick another.",
             Step::Away => "Agents take their time. You need not watch them.",
-            Step::Account => "An account syncs your settings. Trunkr works without one.",
+            Step::Account => "An account brings your setup along. Trunkr works without one.",
             Step::Project => "Any folder will do.",
         }
     }

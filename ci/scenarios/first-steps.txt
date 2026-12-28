@@ -28,6 +28,12 @@ wait "Who works with you" 5s
 wait "Check again" 20s
 pause 1s
 picture agent
+click "Bypass permissions"
+wait "Bypass permissions?" 5s
+pause 1s
+picture agent-bypass
+click "Cancel"
+gone "Bypass permissions?" 5s
 click "Continue"
 wait "While you are away" 5s
 pause 1s
@@ -36,6 +42,12 @@ click "Continue"
 wait "Take it with you" 5s
 pause 1s
 picture account
+click "Create account"
+wait "Username" 5s
+pause 1s
+picture account-card
+keys escape
+gone "Username" 5s
 click "Not now"
 wait "Start with a project" 5s
 pause 1s

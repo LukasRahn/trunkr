@@ -756,6 +756,11 @@ impl Render for AccountCard {
         }
         let small = |d: gpui::Div| d.text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim));
         let hint = self.hint.clone().map(|h| small(div().mb(px(8.0))).child(h));
+        // What the account is for, before anything is typed.
+        let purpose = (self.stage == Stage::Details).then(|| {
+            small(div().mb(px(16.0)))
+                .child("We sync your settings, projects and servers. Encrypted, so only you can read them.")
+        });
         let error = div()
             .relative()
             .mb(px(8.0))
@@ -899,6 +904,7 @@ impl Render for AccountCard {
             .flex_col()
             .text_size(px(tokens::UI_FONT_MD))
             .child(tabs)
+            .children(purpose)
             .children(providers)
             .child(form)
             .children(hint)

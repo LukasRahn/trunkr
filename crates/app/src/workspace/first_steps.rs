@@ -9,7 +9,7 @@
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ScrollHandle,
-    SharedString, Subscription, WeakEntity, Window, actions, div, prelude::*, px,
+    SharedString, Stateful, Subscription, WeakEntity, Window, actions, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use trunkr_account::AuthStatus;
@@ -44,6 +44,20 @@ const GAP: f32 = 56.0;
 const BOTH: f32 = 1000.0;
 /// The most themes in a row.
 const TILES: usize = 4;
+/// The height of a row that is one of several to pick from, and the room of a mode's name.
+const CHOICE_H: f32 = 38.0;
+const MODE_W: f32 = 140.0;
+
+/// What an account is for: a mark, its name and a line.
+const GAINS: [(&[u8], &str, &str); 3] = [
+    (
+        icons::DEVICES,
+        "We sync your setup for you",
+        "Settings, projects, servers and Claude logins, on every computer.",
+    ),
+    (icons::LOCK, "Only you can read it", "Encrypted here, with a passphrase we never see."),
+    (icons::FOLDER, "Your files stay where they are", "Code and terminals are not part of it."),
+];
 /// A theme's tile: the width it does not go under, and its picture's height.
 const TILE_W: f32 = 104.0;
 const TILE_H: f32 = 58.0;
@@ -448,7 +462,12 @@ impl FirstSteps {
             crate::agents::found(cx).iter().map(|(def, _)| *def).collect();
         let default = crate::agents::default_agent(cx).map(|def| def.id);
         let freedom = crate::agents::found(cx).iter().find(|(def, _)| default == Some(def.id));
-        let freedom = freedom.and_then(|(def, command)| settings::freedom_row(def, command, t, cx));
+        // How much it may do without asking, as its own settings have it.
+        let freedom = freedom.map(|(def, command)| {
+            let modes = settings::freedoms(def, cx).into_iter();
+            modes.map(|mode| freedom_row(def, command, mode, t)).collect::<Vec<_>>()
+        });
+        let freedom = freedom.filter(|rows| !rows.is_empty());
         let mut rows: Vec<AnyElement> =
             found.iter().map(|def| agent_row(def, default == Some(def.id), t)).collect();
         if found.is_empty() {
@@ -491,7 +510,10 @@ impl FirstSteps {
             .child(div().pb(px(tokens::SPACE_SM)).child(again));
         div()
             .child(card(rows, t))
-            .children(freedom.map(|row| div().mt(px(tokens::SPACE_SM)).child(card(vec![row], t))))
+            .children(freedom.map(|rows| {
+                let title = heading("What it may do without asking", false, t);
+                div().child(title).child(card(rows, t))
+            }))
             .when(!missing.is_empty(), |d| d.child(get).child(card(missing, t)))
     }
 
@@ -618,8 +640,18 @@ fn signed_in(cx: &App) -> bool {
     crate::account::state(cx).status != AuthStatus::LoggedOut
 }
 
-/// The ways in, or who is signed in and what their sync needs.
+/// What an account is for, and the ways in, or who is signed in and what their sync needs.
 fn account(t: &ChromeTheme, cx: &App) -> Div {
+    let gains = GAINS.map(|(glyph, name, line)| {
+        let mark = icon(glyph, 20.0).text_color(hsla(t.text_dim));
+        row_box().child(mark).child(two_lines(name, line, t)).into_any_element()
+    });
+    let gains = card(gains.into(), t);
+    let account = div().mt(px(tokens::SPACE_SM)).child(account_row(t, cx));
+    div().child(gains).child(account)
+}
+
+fn account_row(t: &ChromeTheme, cx: &App) -> Div {
     let says = |text: SharedString, t: &ChromeTheme| {
         div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child(text)
     };
@@ -638,7 +670,7 @@ fn account(t: &ChromeTheme, cx: &App) -> Div {
             .child(create)
             .child(sign_in)
             .text_size(px(tokens::UI_FONT_MD));
-        return div().child(card(vec![row.into_any_element()], t));
+        return card(vec![row.into_any_element()], t);
     }
     let m = crate::account::button_model(cx);
     let avatar = crate::account::avatar(m.initial, None, 32.0, tokens::UI_FONT_MD, t);
@@ -661,7 +693,7 @@ fn account(t: &ChromeTheme, cx: &App) -> Div {
         _ => None,
     };
     let row = row_box().child(avatar).child(who).children(sync);
-    div().child(card(vec![row.into_any_element()], t))
+    card(vec![row.into_any_element()], t)
 }
 
 /// `palette` as a window with a sidebar and a terminal in it.
@@ -714,27 +746,57 @@ fn little_window(palette: &Palette) -> Div {
         .child(pane)
 }
 
-/// An agent found here: a press makes it the one new panes start with.
-fn agent_row(def: &'static AgentDef, on: bool, t: &ChromeTheme) -> AnyElement {
-    let id = SharedString::from(format!("first-steps-agent-{}", def.id));
-    let (selector, size) = (id.to_string(), px(18.0));
+/// A row of which one is picked, with its dot.
+fn choice(id: &SharedString, on: bool, t: &ChromeTheme) -> Stateful<Div> {
+    let selector = id.to_string();
     let dot = div()
         .flex_none()
-        .size(size)
+        .size(px(16.0))
         .rounded_full()
         .border_1()
         .border_color(hsla(if on { t.accent } else { t.field_line() }))
         .flex()
         .items_center()
         .justify_center()
-        .when(on, |d| d.child(div().size(px(10.0)).rounded_full().bg(hsla(t.accent))));
-    let row = row_box()
+        .when(on, |d| d.child(div().size(px(8.0)).rounded_full().bg(hsla(t.accent))));
+    row_box()
         .id(id.clone())
         .debug_selector(move || selector)
+        .min_h(px(CHOICE_H))
+        .py(px(tokens::SPACE_XS))
         .gap(px(tokens::SPACE_MD))
         .text_size(px(tokens::UI_FONT_MD))
         .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
         .child(dot)
+}
+
+/// A mode `def` can work in: a press picks it, one that asks for nothing any more after a question.
+fn freedom_row(
+    def: &'static AgentDef,
+    command: &'static str,
+    of: settings::Freedom,
+    t: &ChromeTheme,
+) -> AnyElement {
+    let own = if of.mode.is_empty() { "default" } else { of.mode };
+    let id = SharedString::from(format!("first-steps-mode-{own}"));
+    let line = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(if of.warns { t.warning } else { t.text_dim }))
+        .child(cut_text(SharedString::from(format!("{id}-line")), of.line));
+    let row =
+        choice(&id, of.on, t).child(div().flex_none().w(px(MODE_W)).child(of.name)).child(line);
+    pressable(id, row, tokens::RADIUS_MD, move |_, window, cx| {
+        settings::choose_mode(def, command, of.mode, window, cx, |_| {})
+    })
+    .into_any_element()
+}
+
+/// An agent found here: a press makes it the one new panes start with.
+fn agent_row(def: &'static AgentDef, on: bool, t: &ChromeTheme) -> AnyElement {
+    let id = SharedString::from(format!("first-steps-agent-{}", def.id));
+    let row = choice(&id, on, t)
         .child(icons::agent_mark(def.id, 18.0, icons::agent_colour(def.id, t)))
         .child(div().flex_1().child(def.name));
     pressable(id, row, tokens::RADIUS_MD, move |_, _, cx| {
@@ -920,6 +982,18 @@ mod tests {
         open(Step::Agent, cx);
         press("first-steps-agent-codex", cx);
         assert_eq!(set("defaultAgent", cx), Some(json!("codex")));
+        press("first-steps-agent-claude", cx);
+        press("first-steps-mode-acceptEdits", cx);
+        assert_eq!(set("agentModes", cx), Some(json!({"claude": "acceptEdits"})));
+        // The one that asks for nothing any more only after a yes.
+        let bypass = trunkr_core::permission_mode::BYPASS;
+        for (key, kept) in [("escape", "acceptEdits"), ("enter", bypass)] {
+            press("first-steps-mode-bypassPermissions", cx);
+            assert_eq!(set("agentModes", cx), Some(json!({"claude": "acceptEdits"})));
+            cx.simulate_keystrokes(key);
+            draw(cx);
+            assert_eq!(set("agentModes", cx), Some(json!({"claude": kept})));
+        }
     }
 
     /// WHEN a line of the explanation is pressed THEN the small window lights up what it is about.

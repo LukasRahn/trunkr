@@ -58,7 +58,7 @@ mod tests;
 mod theme_history;
 mod tools;
 
-pub(super) use agents::{FAILOVER, freedom_row, install_link};
+pub(super) use agents::{FAILOVER, Freedom, choose_mode, freedoms, install_link};
 use appearance::ThemeRows;
 pub(super) use appearance::{ThemePick, cat_row, colours, group_of, short, theme_rows, use_theme};
 pub(super) use needs_you::alert_rows;
