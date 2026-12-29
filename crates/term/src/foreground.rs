@@ -27,9 +27,12 @@ pub fn foreground_args(pid: u32) -> Option<Vec<String>> {
 }
 
 /// The arguments of whatever is in front in the terminal shell `pid` runs on: the shell's own while
-/// it runs nothing, and those of the program it became (`exec opencode`). `None` on Windows.
+/// it runs nothing, and those of the program it became (`exec opencode`). A script that node runs by a
+/// link is the file itself. Asks the disk. `None` on Windows.
 pub fn front_args(pid: u32) -> Option<Vec<String>> {
-    sys::args(in_front(pid)?)
+    let real =
+        |script: &str| std::fs::canonicalize(script).ok()?.into_os_string().into_string().ok();
+    Some(command_name::behind_link(sys::args(in_front(pid)?)?, real))
 }
 
 /// Whether process `pid`, a pane's shell, became an agent itself (`exec claude`): nothing runs in it
