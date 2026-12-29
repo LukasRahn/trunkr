@@ -613,6 +613,7 @@ mod tests {
         let page = page.expect("a page");
         drop(loads);
         let since = Instant::now();
+        finish(shot::started(&events)).expect("an engine");
         let shot =
             finish(shot::steps(&page, &events, &site, (500.0, 1.25, 1.0))).expect("a picture");
         println!("taken in {:?}", since.elapsed());

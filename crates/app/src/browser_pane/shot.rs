@@ -25,7 +25,9 @@ pub const TAKES: bool = cfg!(any(test, windows));
 /// The folder of the pages' engine, below the data folder: another than the panes' ([`FOLDER`]), as
 /// one engine has one network.
 const ENGINE: &str = "page-pictures";
-/// How long the whole may take, the start of the engine included.
+/// How long the engine may take to start, which is long on a busy computer; no page has a say in it.
+const START: Duration = Duration::from_secs(60);
+/// How long a page may take from there on.
 const WAIT: Duration = Duration::from_secs(12);
 /// How high the page's room is before it is measured, and the most of it a picture shows, in CSS
 /// pixels.
@@ -127,6 +129,8 @@ pub async fn take(
     let site = cx.background_spawn(async move { Site::of(&file) }).await?;
     let (page, events, scale) = cx.update(open).ok()??;
     let clock = cx.background_executor().clone();
+    let starts = started(&events).with_timeout(START, &clock).await;
+    starts.inspect_err(|_| log::warn!("a page's picture: the engine did not start")).ok()??;
     let shot = steps(&page, &events, &site, (wide, zoom, scale));
     let shot = shot.with_timeout(WAIT, &clock).await;
     shot.inspect_err(|_| log::warn!("a page's picture: it took too long")).ok()?
@@ -149,14 +153,18 @@ fn open(window: &mut Window, cx: &mut App) -> Option<Opened> {
     Some((Rc::new(page), events, window.scale_factor()))
 }
 
-/// The way to the picture; `wide`, `zoom` and the window's scale say how it is drawn.
+/// Waits until the engine is there.
+pub(super) async fn started(events: &Receiver<PageEvent>) -> Option<()> {
+    until(events, |e| matches!(e, PageEvent::Ready)).await
+}
+
+/// The way to the picture once it is; `wide`, `zoom` and the window's scale say how it is drawn.
 pub(super) async fn steps(
     page: &Page,
     events: &Receiver<PageEvent>,
     site: &Site,
     (wide, zoom, scale): (f32, f32, f32),
 ) -> Option<Shot> {
-    until(events, |e| matches!(e, PageEvent::Ready)).await?;
     let place = |high: f32| {
         let at: Bounds<Pixels> =
             Bounds::new(point(px(AWAY / scale), px(0.0)), size(px(wide), px((high * zoom).ceil())));
