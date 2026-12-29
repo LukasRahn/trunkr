@@ -150,6 +150,33 @@ fn leads_to_a_folder(_: FileType) -> bool {
     false
 }
 
+/// Whether `path` is a junction or a mounted drive, which git takes for a folder in any case. A symbolic
+/// link it may know for one.
+#[cfg(windows)]
+pub(crate) fn is_junction(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FileAttributeTagInfo, GetFileInformationByHandleEx,
+    };
+    use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
+    let mut open = fs::OpenOptions::new();
+    open.access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    let Ok(link) = open.open(path) else { return false };
+    let mut info = FILE_ATTRIBUTE_TAG_INFO { FileAttributes: 0, ReparseTag: 0 };
+    let size = size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32;
+    let (handle, to) = (link.as_raw_handle(), (&raw mut info).cast());
+    // SAFETY: an open handle, and a struct of the kind and size named.
+    let told = unsafe { GetFileInformationByHandleEx(handle, FileAttributeTagInfo, to, size) } != 0;
+    told && info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_junction(_: &Path) -> bool {
+    false
+}
+
 /// A symbolic link as a repository holds one: git knows it for a link, and refuses the removal where
 /// it is missing. A junction's target is never relative.
 fn is_relative(link: &Path) -> bool {

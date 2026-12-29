@@ -752,6 +752,33 @@ fn a_stash_whose_new_files_have_no_room_changes_nothing_until_they_do() {
     assert_eq!(here.git.stashes(&here.at), Ok(Vec::new()));
 }
 
+/// What was put aside from behind a junction, which git takes for the folder it stands in place of,
+/// goes back there.
+#[cfg(windows)]
+#[test]
+fn a_stash_goes_back_through_a_junction() {
+    let tmp = tempfile::tempdir().unwrap();
+    let here = &Checkout::new(tmp.path());
+    here.write("lib/a.txt", "a\n");
+    here.commit("lib");
+    let outside = tmp.path().join("outside");
+    fs::rename(here.dir.join("lib"), &outside).unwrap();
+    junction(&here.dir, "lib", &outside);
+    here.write("lib/a.txt", "changed\n");
+    here.write("lib/new.txt", "new\n");
+    let put = here.git.stash(&here.at, &here.changes()).unwrap().unwrap();
+    assert!(!outside.join("new.txt").exists());
+    // Another one there is in the way as anywhere else.
+    fs::write(outside.join("new.txt"), "theirs\n").unwrap();
+    let no = Err("lib/new.txt is in the way. Your changes are still put aside".to_owned());
+    assert_eq!(here.git.unstash(&here.at, &put), no);
+    fs::remove_file(outside.join("new.txt")).unwrap();
+    assert_eq!(here.git.unstash(&here.at, &put), Ok(Back::Done));
+    let text = |name: &str| fs::read_to_string(outside.join(name)).unwrap();
+    assert_eq!((text("a.txt"), text("new.txt")), ("changed\n".into(), "new\n".into()));
+    assert_eq!(here.git.stashes(&here.at), Ok(Vec::new()));
+}
+
 /// What a stash takes away itself stands in nobody's way: a file or a folder that became the other.
 #[test]
 fn a_stash_makes_room_for_its_own_new_files() {
