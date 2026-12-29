@@ -564,7 +564,7 @@ impl Git {
         match (apart.ahead, apart.behind) {
             (_, 0) => Ok(Pulled::UpToDate),
             (0, new) => {
-                self.past_no_link(at, &format!("HEAD..{from}"))?;
+                self.past_no_link(at, &[&format!("HEAD..{from}")])?;
                 let args = ["merge", "--ff-only", from];
                 let call = Call::new(&args, &at.root, &HOOKS);
                 let ran = self.write_while(&call, || self.still_on(at, branch))?;
@@ -577,7 +577,8 @@ impl Git {
     /// Merges `from` into `branch`, the one checked out.
     pub fn merge(&self, at: &RepoAt, branch: &str, from: &str) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        self.past_no_link(at, &format!("HEAD...{from}"))?;
+        // What is new there, but for what is here already.
+        self.past_no_link(at, &[&format!("HEAD...{from}"), &format!("HEAD..{from}")])?;
         let short = self.short_name(at, from);
         self.join(at, branch, &["merge", "--no-edit", short.unwrap_or(from)])
     }
@@ -595,7 +596,7 @@ impl Git {
     /// Puts the commits of `branch`, the one checked out, on top of `onto`.
     pub fn rebase(&self, at: &RepoAt, branch: &str, onto: &str) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        self.past_no_link(at, &format!("HEAD..{onto}"))?;
+        self.past_no_link(at, &[&format!("HEAD..{onto}")])?;
         self.join(at, branch, &["rebase", onto])
     }
 

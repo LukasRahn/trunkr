@@ -121,7 +121,7 @@ impl Git {
             return Err(invalid.into());
         }
         if let Some(to) = to {
-            self.past_no_link(at, &format!("HEAD..{to}"))?;
+            self.past_no_link(at, &[&format!("HEAD..{to}")])?;
         }
         let out = self.write(&Call::new(args, &at.root, &HOOKS)).map_err(not_run)?;
         if out.code != 0 {

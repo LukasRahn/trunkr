@@ -6,7 +6,9 @@
 //! what it is.
 //!
 //! A step to another commit goes into one as well, where it took the place of a folder git knows. There
-//! the link cannot leave and come back, as git makes the folder in its place: the step is refused.
+//! the link cannot leave and come back, as git makes the folder in its place: a step that changes files
+//! below one is refused. In a terminal git takes it. No change of the user's is lost there, but where a
+//! file goes git may take the link away too, and leave what is in the other folder behind.
 
 use std::collections::HashSet;
 use std::fs::{self, FileType};
@@ -70,19 +72,30 @@ impl Drop for Aside {
 }
 
 impl Git {
-    /// Refuses a step that would write or delete in another folder, through a link: `between` names the
-    /// commits whose difference it takes in, as `git diff` reads them. Commits git cannot compare are
-    /// for the step itself to say.
-    pub(crate) fn past_no_link(&self, at: &RepoAt, between: &str) -> Result<(), String> {
+    /// Refuses a step that would write or delete in another folder, through a link: it changes the files
+    /// that are in each difference `between` names, as `git diff` reads them. Commits git cannot compare
+    /// are for the step itself to say.
+    pub(crate) fn past_no_link(&self, at: &RepoAt, between: &[&str]) -> Result<(), String> {
         if !cfg!(windows) || !self.is_here() {
             return Ok(());
         }
-        let args = ["diff", "--name-only", "--no-renames", "-z", between, "--"];
-        let out = self.run(&Call::new(&args, &at.root, &SCAN)).map_err(not_run)?;
-        let changed = out.stdout.split('\0').filter(|_| out.code == 0);
-        match link_on_the_way(Path::new(&at.root), changed) {
+        let mut changed: Option<Vec<String>> = None;
+        for between in between {
+            let args = ["diff", "--name-only", "--no-renames", "-z", between, "--"];
+            let out = self.run(&Call::new(&args, &at.root, &SCAN)).map_err(not_run)?;
+            if out.code != 0 {
+                return Ok(());
+            }
+            let paths: HashSet<&str> = out.stdout.split('\0').collect();
+            match &mut changed {
+                Some(changed) => changed.retain(|path| paths.contains(&**path)),
+                None => changed = Some(out.stdout.split('\0').map(str::to_owned).collect()),
+            }
+        }
+        let changed = changed.unwrap_or_default();
+        match link_on_the_way(Path::new(&at.root), changed.iter().map(String::as_str)) {
             Some(link) => Err(format!(
-                "{} leads to another folder. Remove that link first",
+                "{} leads to another folder, where files would change. Use a terminal",
                 visible_name(link)
             )),
             None => Ok(()),
