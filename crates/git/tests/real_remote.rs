@@ -179,13 +179,23 @@ fn a_fetch_writes_only_what_is_known_of_the_remote() {
         id
     };
     let at = |name: &str| plain(&here.dir, &["rev-parse", name]);
-    let theirs = news("one\n");
-    assert!(here.git.fetch_quietly(&here.at, "origin", &Watch::default()).is_err());
-    fetch(here);
-    assert_eq!((at("refs/heads/dev"), at("refs/remotes/origin/dev")), (mine.clone(), theirs));
-    let theirs = news("two\n");
-    here.git.fetch(&here.at, None, &Watch::default()).unwrap();
-    assert_eq!((at("refs/heads/dev"), at("refs/remotes/origin/dev")), (mine.clone(), theirs));
+    let quietly = || here.git.fetch_quietly(&here.at, "origin", &Watch::default()).unwrap();
+    let all = || here.git.fetch(&here.at, None, &Watch::default()).unwrap();
+    let ways: [(&str, &dyn Fn()); 3] =
+        [("quietly", &quietly), ("one", &|| fetch(here)), ("all", &all)];
+    for (way, fetched) in ways {
+        plain(&other.dir, &["push", "-q", "origin", "main:refs/heads/gone"]);
+        let theirs = news(way);
+        fetched();
+        let now = (at("refs/heads/dev"), at("refs/remotes/origin/dev"));
+        assert_eq!(now, (mine.clone(), theirs), "{way}");
+        // What is gone there goes from what is known of it.
+        plain(&here.dir, &["rev-parse", "--verify", "-q", "refs/remotes/origin/gone"]);
+        plain(&other.dir, &["push", "-q", "origin", ":refs/heads/gone"]);
+        fetched();
+        let known = refs(&here.dir, "refs/remotes");
+        assert!(!known.contains(&"origin/gone".to_owned()), "{way}: {known:?}");
+    }
     // A worktree that starts from the remote's branch has that one fetched first.
     let theirs = news("three\n");
     let branches = here.git.branches(&here.at.root).unwrap().all;

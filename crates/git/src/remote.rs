@@ -519,18 +519,12 @@ impl Git {
         reach: &Reach,
         watch: &Watch,
     ) -> Result<(), String> {
-        let mut args = vec!["fetch"];
+        let mut args = vec!["fetch", "--prune"];
         // Only where it says something: an older git on a server does not know the word.
         args.extend(reach.prunes_tags.then_some("--no-prune-tags"));
-        match reach.outside.get(remote) {
-            Some(inside) if inside.is_empty() => return Err(OVER_OWN.into()),
-            // Named, they are all that git goes by.
-            Some(inside) => {
-                args.extend(["--no-prune", "--refmap=", "--", remote]);
-                args.extend(inside.iter().map(String::as_str));
-            }
-            None if remote == "--all" => args.extend(["--prune", remote]),
-            None => args.extend(["--prune", "--", remote]),
+        match remote {
+            "--all" => args.push(remote),
+            _ => args.extend(reach.only_known(remote)?),
         }
         let opts = self.net(&at.root);
         let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &opts) };
@@ -783,6 +777,19 @@ impl Reach {
             }
         }
         reach
+    }
+
+    /// How a fetch of `remote` ends that writes and tidies up only what is known of it. Refspecs that
+    /// are named are all git goes by.
+    pub(crate) fn only_known<'a>(&'a self, remote: &'a str) -> Result<Vec<&'a str>, String> {
+        match self.outside.get(remote) {
+            None => Ok(vec!["--", remote]),
+            Some(inside) if inside.is_empty() => Err(OVER_OWN.into()),
+            Some(inside) => {
+                let named = inside.iter().map(String::as_str);
+                Ok(["--refmap=", "--", remote].into_iter().chain(named).collect())
+            }
+        }
     }
 }
 
