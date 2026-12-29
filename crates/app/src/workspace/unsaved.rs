@@ -49,8 +49,12 @@ impl NotBack {
         NotBack::for_now(format!("save “{}” first", visible_name(open)))
     }
 
-    /// Its file does not open.
+    /// Its file does not open. One that is gone does ([`crate::editor_dialogs::gone`]): what is
+    /// missing here is the way to it, as a drive or its folder.
     pub(crate) fn unread(no: NotOpened) -> NotBack {
+        if no.why == Unreadable::Missing {
+            return NotBack::for_now("cannot be reached");
+        }
         let for_good = no.why != Unreadable::Error;
         let why = no.message.map(|why| visible_name(&why));
         NotBack { why: why.unwrap_or_else(|| unreadable(no.why).into()), for_good }
@@ -679,6 +683,36 @@ mod tests {
         assert_eq!(offered(&view, cx), ["a.txt: choose a project first"]);
         assert_eq!(buttons(&view, cx).0, ["Discard", "Copy text", "Open"]);
         assert!(data.path().join(FILE).exists());
+    }
+
+    /// The drive or the folder of a file is not there: nothing says that the file is gone, and the text
+    /// opens once it is there again.
+    #[gpui::test]
+    fn a_file_that_cannot_be_reached_is_not_gone(cx: &mut TestAppContext) {
+        let (root, data, shop, key) = shop("one\n");
+        let (usual, away) = (Path::new(&shop).join("in"), root.path().join("away"));
+        std::fs::create_dir(&usual).unwrap();
+        std::fs::write(usual.join("b.txt"), "two\n").unwrap();
+        let in_files = At::File {
+            folder: crate::files_panel::folder_key(&shop).unwrap(),
+            name: Some("Shop".into()),
+            path: "in/b.txt".into(),
+        };
+        let path = usual.join("b.txt").to_string_lossy().into_owned();
+        let (view, cx) = started(data.path(), &shop, Some(&key), cx);
+        for at in [in_files, At::Sftp { server: None, path }] {
+            let edited =
+                |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).is_edited(&at, cx));
+            leave(&view, vec![was(at.clone(), "mine\n")], cx);
+            std::fs::rename(&usual, &away).unwrap();
+            answer(&view, "Open", cx);
+            assert_eq!(offered(&view, cx), ["b.txt: cannot be reached"]);
+            assert!(!edited(cx));
+            std::fs::rename(&away, &usual).unwrap();
+            answer(&view, "Open", cx);
+            assert_eq!(offered(&view, cx), Vec::<String>::new());
+            assert!(edited(cx));
+        }
     }
 
     /// A file that is none of ours, or under another key, moves aside at the start, which says so. It

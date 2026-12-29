@@ -73,6 +73,12 @@ impl Files {
         }
     }
 
+    /// Whether file `rel` is gone while its folder is there: a save makes it again.
+    pub fn is_gone(&self, rel: &str) -> bool {
+        let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        self.list(folder).is_some_and(|all| all.entries.iter().all(|entry| entry.name != name))
+    }
+
     /// Saves `content` with every line ending `eol`, only over the version `expect` names
     /// ([`here::write_file`]); the stamp of what was written.
     pub fn write(
@@ -341,6 +347,28 @@ mod tests {
             fs::write(&path, "one\r\nof another").unwrap();
             assert_eq!(files.left_of("a.txt", "one\ntwo\n", Eol::Crlf), None);
         }
+    }
+
+    /// A file that is only out of reach, as its folder is, is not gone: a save would not make it.
+    #[test]
+    fn a_file_is_gone_only_from_a_folder_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "one").unwrap();
+        fs::create_dir(dir.path().join("in")).unwrap();
+        let there =
+            |files: &Files| ["a.txt", "in", "b.txt", "in/b.txt"].map(|rel| files.is_gone(rel));
+        for files in [Files::Here(dir.path().into()), posing(dir.path())] {
+            assert_eq!(there(&files), [false, false, true, true]);
+            assert!(!files.is_gone("away/b.txt"));
+        }
+        let away = dir.path().join("away");
+        for files in [Files::Here(away.clone()), posing(&away)] {
+            assert!(!files.is_gone("b.txt"));
+        }
+        let gone = |rel: &str| {
+            crate::text::is_gone(&LocalFs::default(), dir.path().join(rel).to_str().unwrap())
+        };
+        assert_eq!(["a.txt", "in", "b.txt", "away/b.txt"].map(gone), [false, false, true, false]);
     }
 
     #[test]

@@ -1207,8 +1207,16 @@ impl FilesPanel {
             });
             let Ok(files) = files else { return };
             let read = files.map(|files| {
-                let path = path.clone();
-                cx.background_executor().spawn(async move { (files.read(&path), files) })
+                let (path, eol) = (path.clone(), was.eol);
+                cx.background_executor().spawn(async move {
+                    let read = match files.read(&path) {
+                        Err(no) if no.why == Unreadable::Missing && files.is_gone(&path) => {
+                            Ok(gone(eol))
+                        }
+                        read => read,
+                    };
+                    (read, files)
+                })
             });
             let read = match read {
                 Some(read) => Some(read.await),
@@ -1246,10 +1254,7 @@ impl FilesPanel {
         if self.load_seq != seq {
             return Err(NotBack::for_now("another file was opened"));
         }
-        let file = match read {
-            Err(no) if no.why == Unreadable::Missing => gone(was.eol),
-            read => read.map_err(NotBack::unread)?,
-        };
+        let file = read.map_err(NotBack::unread)?;
         self.doc.update(cx, |doc, cx| {
             doc.show(files, path, file, cx);
             doc.put_back(was, cx);

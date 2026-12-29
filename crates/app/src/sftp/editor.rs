@@ -14,7 +14,7 @@ use trunkr_core::syntax::Lang;
 use trunkr_core::text_eol::Eol;
 use trunkr_core::unsaved::{At, Unsaved};
 use trunkr_core::workspace_files::{BOM, FileText, Unreadable};
-use trunkr_sftp::text::{Saved, left_of, read_text, write_text};
+use trunkr_sftp::text::{Saved, is_gone, left_of, read_text, write_text};
 use trunkr_ui::{IconButton, IconKind, Pressed, Problem, TextFieldEvent, TextInput, Tip, hsla};
 
 use super::Place;
@@ -120,9 +120,13 @@ impl Editor {
         self.problem.clear();
         cx.notify();
         let (fs, path) = (self.place.fs.clone(), self.path.clone());
-        let read = cx.background_executor().spawn(async move { read_text(fs.as_ref(), &path) });
+        let read = cx.background_executor().spawn(async move {
+            let read = read_text(fs.as_ref(), &path);
+            let missing = matches!(&read, Err(e) if e.why == Unreadable::Missing);
+            (read, missing && is_gone(fs.as_ref(), &path))
+        });
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let read = read.await;
+            let (read, no_file) = read.await;
             let _ = this.update_in(cx, |this, window, cx| match (read, this.back.take()) {
                 (Ok(file), None) => this.show(file, window, cx),
                 (Ok(file), Some((was, done))) => {
@@ -130,7 +134,7 @@ impl Editor {
                     this.lay_over(&was, cx);
                     done(Ok(()), cx);
                 }
-                (Err(e), Some((was, done))) if e.why == Unreadable::Missing => {
+                (Err(_), Some((was, done))) if no_file => {
                     this.show(gone(was.eol), window, cx);
                     this.lay_over(&was, cx);
                     done(Ok(()), cx);
