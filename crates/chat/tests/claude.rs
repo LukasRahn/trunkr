@@ -123,8 +123,8 @@ fn a_question_shows_all_that_a_yes_allows() {
 /// Answers the last request of `subtype` in what `c` sent, and gives back that request.
 fn answers(c: &mut Claude, subtype: &str, response: serde_json::Value) -> serde_json::Value {
     let sent = c.take_out();
-    let sent = sent.iter().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
-    let request = sent.filter(|m| m["request"]["subtype"] == subtype).last().expect(subtype);
+    let mut sent = sent.iter().rev().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+    let request = sent.find(|m| m["request"]["subtype"] == subtype).expect(subtype);
     let answer = serde_json::json!({"type": "control_response", "response":
         {"subtype": "success", "request_id": request["request_id"], "response": response}});
     c.receive(&answer.to_string());

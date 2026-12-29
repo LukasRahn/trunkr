@@ -70,8 +70,8 @@ pub struct Claude {
 
 /// Claude Code's own mode above its levels: it thinks at [`ULTRA_LEVEL`] and may share big work out
 /// to many agents. Chosen here as an effort is.
-const ULTRACODE: &str = "ultracode";
-const ULTRA_LEVEL: &str = "xhigh";
+pub const ULTRACODE: &str = "ultracode";
+pub const ULTRA_LEVEL: &str = "xhigh";
 
 /// A model's name with its version, which some lists only say at the start of the description
 /// (`Opus` and `Opus 5.6 \u{b7} For complex work`), and the description without its name.
