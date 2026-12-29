@@ -253,6 +253,19 @@ struct Odd {
     endless: bool,
     /// The connection goes once so many bytes of a file are written.
     drops_after: Option<usize>,
+    /// Somebody makes this file while another is read from here.
+    made_meanwhile: Option<PathBuf>,
+}
+
+/// Reads a file, and makes the other once the data is on its way.
+struct Making(Box<dyn ReadFile>, PathBuf);
+
+impl ReadFile for Making {
+    fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        let chunk = self.0.next_chunk()?;
+        std::fs::write(&self.1, "old").unwrap();
+        Ok(chunk)
+    }
 }
 
 /// Writes what fits into its bytes, then the connection is gone.
@@ -357,7 +370,11 @@ impl Fs for Odd {
         if self.endless {
             return Ok(Box::new(Endless(0)));
         }
-        self.inner.open_read(p)
+        let file = self.inner.open_read(p)?;
+        Ok(match &self.made_meanwhile {
+            Some(other) => Box::new(Making(file, other.clone())),
+            None => file,
+        })
     }
     fn create(&self, p: &str, mode: Option<u32>) -> Result<Box<dyn WriteFile>> {
         let file = self.inner.create(p, mode)?;
@@ -393,6 +410,7 @@ fn odd_fs(unreadable: Option<String>, planted: &[&str], broken_replace: bool) ->
         dirs_unknown,
         endless,
         drops_after: None,
+        made_meanwhile: None,
     })
 }
 
@@ -463,6 +481,25 @@ fn a_replace_that_removed_the_old_file_keeps_the_new_one() {
     let snap = run(local("local"), &[&file], dest, b.path(), ask);
     assert_eq!(snap.failed, 1, "{snap:?}");
     // The old file is gone; the new bytes are still on disk, and the notes say where.
+    let kept: Vec<PathBuf> = walk(b.path());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "new");
+    assert!(snap.notes.iter().any(|n| n.contains("kept as")), "{:?}", snap.notes);
+}
+
+/// The same where the name was free as the copy began, and the question came only at its end.
+#[test]
+fn a_replace_answered_after_the_copy_keeps_the_new_one_too() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file = a.path().join("f.txt");
+    std::fs::write(&file, "new").unwrap();
+    let mut source = odd_fs(None, &[], false);
+    Arc::get_mut(&mut source).unwrap().made_meanwhile = Some(b.path().join("f.txt"));
+    let from = Endpoint { fs: source, label: "Local".into(), id: "local".into() };
+    let dest = Endpoint { fs: odd_fs(None, &[], true), label: "Odd".into(), id: "odd".into() };
+    let (ask, asked) = answering(ConflictAction::Replace, false);
+    let snap = run(from, &[&file], dest, b.path(), ask);
+    assert_eq!((snap.failed, asked.lock().unwrap().len()), (1, 1), "{snap:?}");
     let kept: Vec<PathBuf> = walk(b.path());
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "new");
