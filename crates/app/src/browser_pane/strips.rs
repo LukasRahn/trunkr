@@ -3,6 +3,7 @@
 //! downloads. They are the app's own drawing, never over the page's, so a page cannot paint one;
 //! and they take no more of a small pane than leaves the page [`STAGE_LEAST`].
 
+use trunkr_core::page_asks::Piece;
 use trunkr_ui::plain_font;
 
 use super::asks::answer_button;
@@ -39,6 +40,26 @@ pub(super) fn strip(t: &ChromeTheme) -> Div {
         .font_family(ui_font())
         .text_size(px(tokens::UI_FONT_SM))
         .text_color(hsla(t.text))
+}
+
+/// A line with hosts in it on one row. Where it does not fit, a long host loses its beginning
+/// first, as its end says whose site it is, and that end always shows; then the words lose their
+/// end, and a short host is the last to go. The whole line shows on hover while it is cut.
+pub(super) fn host_line(id: &'static str, pieces: &[Piece]) -> Tip {
+    /// What stays of a long host, in letters and in width.
+    const LEAST: (usize, f32) = (20, 130.0);
+    let whole: String = pieces.iter().map(Piece::text).collect();
+    let row = div().flex().children(pieces.iter().map(|piece| {
+        let part = div().min_w(px(0.0)).overflow_hidden().child(piece.text().to_owned());
+        match piece {
+            Piece::Host(host) if host.chars().count() > LEAST.0 => {
+                part.min_w(px(LEAST.1)).flex_shrink(1e8).text_ellipsis_start()
+            }
+            Piece::Host(_) => part.flex_shrink(1.0).text_ellipsis_start(),
+            Piece::Words(_) => part.flex_shrink(1e4).text_ellipsis(),
+        }
+    }));
+    Tip::new(id, whole, row).when_cut().min_w(px(0.0)).overflow_hidden().whitespace_nowrap()
 }
 
 impl BrowserPane {
@@ -91,7 +112,7 @@ impl BrowserPane {
         self.asking.is_up(window);
         let Some(ask) = self.asking.front() else { return div().into_any_element() };
         let (yes, no) = ask.choices();
-        let line = cut_text("bp-ask-line", ask.line()).chrome(t).flex_1();
+        let line = host_line("bp-ask-line", &ask.pieces()).chrome(t).flex_1();
         let strip = strip(&t)
             .debug_selector(|| "bp-ask".into())
             .child(line)

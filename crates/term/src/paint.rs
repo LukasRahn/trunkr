@@ -1,10 +1,10 @@
 //! A terminal's state as bytes (#765): what a pane's holder sends an app that attaches, so a fresh
 //! terminal of the same size that parses them shows the same screen, scrollback, cursor and modes.
 //! Not kept: the character sets, the scroll region, origin mode, tab stops (a tab's cell is written
-//! as a blank), the saved cursor, the pen's open link, urgency hints (DECSET 1042), the primary
-//! screen's keyboard modes while the alternate one shows, a wrap at the screen's last row, colours a
-//! program changed (OSC 4/10/11) and the title (the holder's state record carries that). A full-screen program redraws those on
-//! the resize an attach sends.
+//! as a blank), the saved cursor, links (OSC 8: a pane keeps none, `trunkr_pulse::scan`), urgency
+//! hints (DECSET 1042), the primary screen's keyboard modes while the alternate one shows, a wrap at
+//! the screen's last row, colours a program changed (OSC 4/10/11) and the title (the holder's state
+//! record carries that). A full-screen program redraws those on the resize an attach sends.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -12,7 +12,7 @@ use std::io::Write as _;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::{Dimensions, Grid, Row};
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor};
 
@@ -105,7 +105,6 @@ fn blank(cell: &Cell) -> bool {
         && cell.fg == Color::Named(NamedColor::Foreground)
         && cell.bg == Color::Named(NamedColor::Background)
         && !cell.flags.intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
-        && cell.hyperlink().is_none()
 }
 
 /// The cursor where it is, the pending wrap of one at the last column, and the program's pen.
@@ -175,7 +174,6 @@ fn modes(out: &mut Vec<u8>, mode: TermMode, style: CursorStyle) {
 #[derive(Default)]
 struct Pen {
     sgr: String,
-    link: Option<Hyperlink>,
 }
 
 impl Pen {
@@ -184,16 +182,6 @@ impl Pen {
         if sgr != self.sgr {
             let _ = write!(out, "\x1b[{sgr}m");
             self.sgr = sgr;
-        }
-        let link = cell.hyperlink();
-        if link != self.link {
-            match &link {
-                Some(l) => {
-                    let _ = write!(out, "\x1b]8;id={};{}\x1b\\", l.id(), l.uri());
-                }
-                None => out.extend_from_slice(b"\x1b]8;;\x1b\\"),
-            }
-            self.link = link;
         }
         let c = if matches!(cell.c, '\0' | '\t') { ' ' } else { cell.c };
         let mut buf = [0; 4];
@@ -204,9 +192,6 @@ impl Pen {
     }
 
     fn reset(&mut self, out: &mut Vec<u8>) {
-        if self.link.take().is_some() {
-            out.extend_from_slice(b"\x1b]8;;\x1b\\");
-        }
         if !self.sgr.is_empty() {
             out.extend_from_slice(b"\x1b[m");
             self.sgr.clear();
@@ -297,7 +282,7 @@ mod tests {
     }
 
     /// Every cell of the scrollback and the screen as the grid holds it (wraps, underline kinds
-    /// and colours, combining marks and links included), the cursor, the modes and the pen.
+    /// and colours and combining marks included), the cursor, the modes and the pen.
     fn seen(t: &Term<VoidListener>) -> String {
         seen_but(t, Flags::empty())
     }
@@ -305,26 +290,23 @@ mod tests {
     /// [`seen`] without the cell flags `ignored`.
     fn seen_but(t: &Term<VoidListener>, ignored: Flags) -> String {
         let g = t.grid();
-        let uri = |cell: &Cell| cell.hyperlink().map(|h| h.uri().to_owned());
         let mut s = String::new();
         for line in g.topmost_line().0..g.screen_lines() as i32 {
             for col in 0..g.columns() {
                 let cell = &g[Line(line)][Column(col)];
                 let flags = cell.flags.difference(ignored);
                 let (fg, bg, under) = (cell.fg, cell.bg, cell.underline_color());
-                let _ =
-                    write!(s, "{:?}", (cell.c, cell.zerowidth(), fg, bg, flags, under, uri(cell)));
+                let _ = write!(s, "{:?}", (cell.c, cell.zerowidth(), fg, bg, flags, under));
             }
             s.push('\n');
         }
         let c = &g.cursor;
         let _ = write!(
             s,
-            "{:?} wrap={} pen={:?} link={:?}\n{:?}\n{:?}",
+            "{:?} wrap={} pen={:?}\n{:?}\n{:?}",
             c.point,
             c.input_needs_wrap,
             sgr(&c.template),
-            uri(&c.template),
             t.mode(),
             t.cursor_style()
         );
@@ -415,14 +397,17 @@ mod tests {
         round_trip("123456789012345678界".as_bytes());
     }
 
+    /// A link's address would go into every row its text covers: the paint has none, even of a
+    /// terminal that was given one.
     #[test]
-    fn a_link_at_a_pending_wrap_ends_there() {
-        round_trip(b"12345678901234567\x1b]8;;https://x.test\x1b\\890\x1b]8;;\x1b\\");
-    }
-
-    #[test]
-    fn links() {
-        round_trip(b"see \x1b]8;id=a;https://x.test\x1b\\here\x1b]8;;\x1b\\ end");
+    fn a_link_a_program_left_open_is_not_painted() {
+        let mut s = format!("\x1b]8;;https://x/{}\x1b\\", "y".repeat(100_000));
+        for _ in 0..100 {
+            s.push_str("a\r\n");
+        }
+        let paint = first_paint(&mut fed(s.as_bytes()));
+        assert!(paint.len() < 1000, "{} bytes of paint for 100 letters", paint.len());
+        assert!(!String::from_utf8_lossy(&paint).contains("https"));
     }
 
     #[test]

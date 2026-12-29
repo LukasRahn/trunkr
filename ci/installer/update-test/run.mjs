@@ -48,6 +48,8 @@ const OWN = guid('dev.trunkr.app.e2e')
 const REAL = guid('dev.trunkr.app')
 const OLDER = /!define OLDER_APP_KEY "([^"]+)"/.exec(readFileSync(join(installer, 'build', 'installer.nsh'), 'utf8'))[1]
 const UNINSTALL = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'
+/// What Windows starts at the next sign-in, should an update be cut short.
+const FINISH = ['HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce', '/v', 'TrunkrE2E update']
 
 const say = (line) => console.log(`${new Date().toTimeString().slice(0, 8)} ${line}`)
 
@@ -277,6 +279,7 @@ function installedIs(version) {
   assert.match(entry, new RegExp(`DisplayVersion\\s+REG_SZ\\s+${version.replaceAll('.', '\\.')}\\s`))
   const names = reg('query', `HKCU\\${UNINSTALL}`, '/s', '/v', 'DisplayName').stdout
   assert.equal(names.match(/TrunkrE2E/g).length, 1, 'more than one uninstall entry')
+  assert.notEqual(reg('query', ...FINISH).status, 0, 'an update that is through would start again at the next sign-in')
 }
 
 async function play() {
@@ -397,6 +400,7 @@ async function play() {
     for (const p of programs().filter(below(work))) spawnSync('taskkill', ['/F', '/PID', String(p.pid)], { stdio: 'ignore' })
     for (const p of pings()) spawnSync('taskkill', ['/F', '/PID', String(p.pid)], { stdio: 'ignore' })
     for (const key of [`HKCU\\${UNINSTALL}\\${OWN}`, `HKCU\\Software\\${OWN}`]) reg('delete', key, '/f')
+    reg('delete', ...FINISH, '/f')
     assert.deepEqual(installedApps(), apps, 'an app that is installed on this PC has changed')
     say('the apps installed on this PC are as they were')
   }

@@ -337,9 +337,11 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
-    use gpui::{Context, Entity, Modifiers, TestAppContext, VisualTestContext, Window, px};
+    use gpui::{
+        AppContext, Context, Entity, Modifiers, TestAppContext, VisualTestContext, Window, px,
+    };
     use serde_json::{Value, json};
-    use trunkr_core::layout::{self, PaneId};
+    use trunkr_core::layout::{self, PaneId, Tabs};
     use trunkr_core::palette::ThemeId;
     use trunkr_core::shell::PaneLaunch;
     use trunkr_core::theme_file::Palette;
@@ -348,7 +350,7 @@ mod tests {
     use crate::config::AppConfig;
     use crate::launch::Launch;
     use crate::pane::Shell;
-    use crate::workspace::Workspace;
+    use crate::workspace::{Boot, Workspace};
 
     /// The starts a test holds: one in a folder whose name is held waits until the test lets it
     /// go (20 s at most), and each comes back as a program that says where it runs.
@@ -668,6 +670,94 @@ mod tests {
             assert_eq!(ws.panes[&pane].agent.remembered, None, "it is in none now");
             assert!(ws.session_state().0.to_string().contains(id), "forgotten");
         });
+    }
+
+    /// WHEN the folder of a pane is on a server THEN the pane is there at once, and its start says
+    /// that the folder is not, as of any other: the conversation waits in it.
+    #[gpui::test]
+    fn a_pane_on_a_server_says_from_its_start_that_its_folder_is_gone(cx: &mut TestAppContext) {
+        let (view, cx, dir, held) = setup(cx, Some(1));
+        let pane = open(&view, cx)[0];
+        until(cx, "it runs", |cx| screen(&view, pane, cx).contains("runs in 1"));
+        let id = "019b5a00-0001-7222-8333-444455556666";
+        let thread = trunkr_pulse::agent_session::Thread::new(trunkr_pulse::Agent::OpenCode, id);
+        // A name of this computer's folder that reads as a server's.
+        let mark = if cfg!(windows) { r"\\?\" } else { "/" };
+        let gone = format!("{mark}{}", dir.path().join("gone").display());
+        let gone = std::path::PathBuf::from(gone);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.panes.get_mut(&pane).unwrap().agent.waits = thread;
+                ws.starts.on_thread =
+                    Some(Arc::new(|launched: Result<Launch, String>, _, palette| {
+                        assert!(
+                            launched.as_ref().is_ok_and(|launch| launch.far),
+                            "looked for before"
+                        );
+                        Shell::start_pane(launched, None, palette)
+                    }));
+            })
+        });
+        let launch = PaneLaunch { cwd: Some(gone.clone()), ..PaneLaunch::default() };
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.start_pane(pane, launch, window, cx);
+                assert_eq!((&ws.panes[&pane].cwd, &ws.panes[&pane].refusal), (&gone, &None));
+            })
+        });
+        until(cx, "it says why", |cx| {
+            cx.update(|_, cx| view.read(cx).panes[&pane].refusal.is_some())
+        });
+        assert_eq!(held.log(), ["start 1", "end 1"], "nothing started without its folder");
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.panes[&pane].refusal.as_deref(), Some(crate::launch::NOT_HERE));
+            assert_eq!(ws.panes[&pane].cwd, gone, "not the home folder");
+            assert_eq!(ws.panes[&pane].agent.remembered, None, "it is in none now");
+            assert!(ws.session_state().0.to_string().contains(id), "forgotten");
+        });
+    }
+
+    /// WHEN all the folders a session comes back to are on servers THEN the start screen does not
+    /// wait for their panes: one may take long to say that its folder is not there.
+    #[gpui::test]
+    fn the_start_screen_waits_for_no_server(cx: &mut TestAppContext) {
+        let (_, cx, dir, _held) = setup(cx, None);
+        let here = dir.path().to_path_buf();
+        let there = std::path::PathBuf::from(r"\\server.example\share");
+        let ssh = json!({"host": "server.example"});
+        for (folders, waits) in [
+            (vec![(&here, None)], true),
+            (vec![(&there, None)], false),
+            (vec![(&there, None), (&here, None)], true),
+            (vec![(&there, None), (&there, None)], false),
+            (vec![(&there, Some(ssh))], true),
+        ] {
+            let said = format!("{folders:?}");
+            let panes: Vec<(PaneId, PaneLaunch)> = (1..)
+                .zip(folders)
+                .map(|(id, (cwd, ssh))| {
+                    (id, PaneLaunch { cwd: Some(cwd.clone()), ssh, ..PaneLaunch::default() })
+                })
+                .collect();
+            let shells = panes.iter().map(|(id, pane)| (*id, pane.clone(), Shell::silent("").0));
+            let shells: Vec<_> = shells.collect();
+            let tabs = panes.iter().map(|(id, _)| trunkr_core::session::Tab {
+                title: "One".into(),
+                tree: json!({"type": "leaf", "id": format!("pane-{id}")}),
+                workspace_id: None,
+                open_root: None,
+                place: None,
+            });
+            let tabs = Tabs::from_session(tabs.collect(), 0).unwrap();
+            let shows = cx.update(|window, cx| {
+                let config = &cx.global::<AppConfig>().0.config;
+                let launcher = crate::launch::Launcher::without_shells(config);
+                let ws = cx.new(|cx| Workspace::new(tabs, shells, launcher, false, window, cx));
+                ws.read(cx).boot == Boot::Showing
+            });
+            assert_eq!(shows, waits, "{said}");
+        }
     }
 
     /// WHEN a tab was closed THEN the conversation of an agent in it and the prompts queued there come

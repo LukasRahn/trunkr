@@ -37,6 +37,10 @@ pub fn search_pill(space: f32) -> bool {
 /// up to `spare` more, for the button that comes under the pointer; the one in front, whose button is
 /// always there, has that in its `wants`.
 pub fn chips(wants: &[f32], front: Option<usize>, spare: f32, avail: f32) -> Vec<(usize, f32)> {
+    // Without one there is none to keep where the room is under none.
+    if wants.is_empty() {
+        return Vec::new();
+    }
     let want = |i: usize| wants[i].min(CHIP_MAX);
     let least = |i: usize| want(i).min(if Some(i) == front { CHIP_FRONT } else { CHIP_MIN });
     let sum =
@@ -95,6 +99,7 @@ mod tests {
     #[test]
     fn the_chips_never_run_out_of_the_strip() {
         assert_eq!(chips(&[], None, 28.0, 600.0), []);
+        assert_eq!(chips(&[], None, 28.0, -10.0), [], "a strip narrower than its own buttons");
         let wants: Vec<f32> = (0..30).map(|i| 60.0 + (i * 37 % 300) as f32).collect();
         for avail in (120..1600).step_by(7).map(|avail| avail as f32) {
             for count in 1..wants.len() {

@@ -58,7 +58,7 @@ use trunkr_pulse::failover::Candidate;
 use trunkr_pulse::remote_hooks::{self, Tells};
 use trunkr_pulse::{Agent, codex, opencode};
 use trunkr_secrets::{SafeStorage, decode_stored_key};
-use trunkr_term::SpawnSpec;
+use trunkr_term::{SpawnSpec, on_network};
 use zeroize::Zeroizing;
 
 use crate::agent_tools::{AgentTools, ServerStart, ToolRequest};
@@ -90,6 +90,9 @@ pub struct Launch {
     pub start: PaneStart,
     /// The program that had its conversation until now: two at once would tear it apart.
     pub after: Option<trunkr_process::Gone>,
+    /// Its folder is on another computer, and nobody has looked yet whether it is there: that may
+    /// take some 20 s ([`Launch::make_ready`]).
+    pub far: bool,
 }
 
 /// What an account needs on the disk, and the environment of a pane that goes without it.
@@ -99,15 +102,24 @@ pub struct Ready {
 }
 
 impl Launch {
-    /// Gives its account what that needs on the disk; where that fails, the shell starts without
-    /// the account, as for one that cannot be applied. Never on the UI's thread.
-    pub fn make_ready(&mut self) {
+    /// Looks whether its folder is there, where the launcher did not: `Err` says why it does not
+    /// start. Then gives its account what that needs on the disk; where that fails, the shell starts
+    /// without the account, as for one that cannot be applied. Never on the UI's thread.
+    pub fn make_ready(&mut self) -> Result<(), String> {
+        let is_dir = |cwd: &Path| cwd.is_dir();
+        if std::mem::take(&mut self.far) && !answers(&self.spec.cwd, &self.start, is_dir) {
+            // An ssh runs from anywhere: it goes on as [`Launcher::launch_ssh`] does here.
+            if self.ssh_label.is_none() {
+                return Err(NOT_HERE.into());
+            }
+            self.spec.cwd = home_dir().unwrap_or_default();
+        }
         if let Some(gone) = self.after.take()
             && !gone.wait(LEAVES)
         {
             log::warn!("a pane starts while its last agent has not ended yet");
         }
-        let Some(Ready { prepare, without }) = self.ready.take() else { return };
+        let Some(Ready { prepare, without }) = self.ready.take() else { return Ok(()) };
         if let Err(e) = prepare.run() {
             log::warn!("a pane starts without its account: {e}");
             self.account_error = Some(e);
@@ -115,7 +127,41 @@ impl Launch {
             self.lines = Vec::new();
             self.held = None;
         }
+        Ok(())
     }
+}
+
+/// Whether `folder` on another computer is there, by `look`. A server that does not answer is
+/// waited for on a thread of its own: a start that nobody wants any more, as the pane started again
+/// or the app ends, is over at once.
+fn answers(
+    folder: &Path,
+    start: &PaneStart,
+    look: impl FnOnce(&Path) -> bool + Send + 'static,
+) -> bool {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let (send, there) = channel();
+    let folder = folder.to_owned();
+    let look = move || {
+        let _ = send.send(look(&folder));
+    };
+    if let Err(e) = std::thread::Builder::new().name("far-folder".into()).spawn(look) {
+        log::error!("a pane's folder: no thread to look for it: {e}");
+        return false;
+    }
+    loop {
+        match there.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok(there) => return there,
+            Err(RecvTimeoutError::Timeout) if !start.is_unwanted() => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Whether `folder` is there, as far as the UI's thread may ask: one on another computer counts as
+/// there until its pane starts ([`Launch::far`]).
+pub fn is_there(folder: &Path) -> bool {
+    on_network(folder) || folder.is_dir()
 }
 
 /// A pane's holder to be (#765): the data folder's holders and the leaf's id.
@@ -696,7 +742,7 @@ impl Launcher {
             spec: SpawnSpec {
                 program: shell.file,
                 args: shell.args,
-                cwd: resolve_spawn_cwd(pane.cwd.as_deref(), Path::is_dir, &self.home),
+                cwd: resolve_spawn_cwd(pane.cwd.as_deref(), is_there, &self.home),
                 env,
             },
             lines,
@@ -708,6 +754,7 @@ impl Launcher {
             keep: self.keep(id, account_id),
             start: PaneStart::default(),
             after: None,
+            far: pane.cwd.as_deref().is_some_and(on_network),
         }
     }
 
@@ -791,7 +838,9 @@ impl Launcher {
 
     /// Pane `id` as [`Launcher::launch_in`] starts it, or with the system ssh when it has an SSH
     /// target; `Err` says why it does not start: that target does not connect (it never falls back
-    /// to a shell), or its folder is not there (it never falls back to the home folder).
+    /// to a shell), or its folder is not there (it never falls back to the home folder). One on
+    /// another computer is not looked at here, on the UI's thread, but as it starts
+    /// ([`Launch::far`]).
     /// `profiles`: `sshProfiles` as the config has them now.
     pub fn launch_pane(
         &self,
@@ -806,7 +855,7 @@ impl Launcher {
         let named = pane.cwd.as_deref().filter(|cwd| !cwd.as_os_str().is_empty());
         match &pane.ssh {
             Some(ssh) => self.launch_ssh(id, pane, ssh, workspace.note.as_ref(), profiles),
-            None if named.is_some_and(|cwd| !cwd.is_dir()) => Err(NOT_HERE.into()),
+            None if named.is_some_and(|cwd| !is_there(cwd)) => Err(NOT_HERE.into()),
             None => Ok(self.launch_in(id, pane, workspace)),
         }
     }
@@ -918,7 +967,7 @@ impl Launcher {
             spec: SpawnSpec {
                 program,
                 args,
-                cwd: resolve_spawn_cwd(pane.cwd.as_deref(), Path::is_dir, &self.home),
+                cwd: resolve_spawn_cwd(pane.cwd.as_deref(), is_there, &self.home),
                 env,
             },
             lines: Vec::new(),
@@ -930,6 +979,7 @@ impl Launcher {
             keep: self.keep(id, None),
             start: PaneStart::default(),
             after: None,
+            far: pane.cwd.as_deref().is_some_and(on_network),
         })
     }
 
@@ -1473,6 +1523,52 @@ mod tests {
         for cwd in [Some(here.path()), Some(Path::new("")), None] {
             assert_eq!(start(cwd), Ok(vec!["ls".into()]));
         }
+    }
+
+    /// WHEN a pane's folder is on a server THEN the call on the UI's thread does not ask that server
+    /// for it, however long it would take to answer: its start does.
+    #[test]
+    fn a_pane_on_a_server_waits_for_it_only_as_it_starts() {
+        let l = confirmed(launcher(json!({"settings": {"startCommand": "ls"}}), None), &["ls"]);
+        let folder = Path::new(r"\\192.0.2.1\share\project");
+        let pane = PaneLaunch { cwd: Some(folder.into()), ..PaneLaunch::default() };
+        let since = std::time::Instant::now();
+        let launch = l.launch_pane(1, &pane, &PaneLaunch::default(), &[]).unwrap();
+        assert!(since.elapsed().as_secs() < 2, "{:?}", since.elapsed());
+        assert_eq!((launch.far, launch.spec.cwd.as_path()), (true, folder));
+
+        let here = tempfile::tempdir().unwrap();
+        let starts = |cwd: &Path, far: bool, ssh: Option<&str>| {
+            let mut launch = l.launch(1, &PaneLaunch::default());
+            (launch.far, launch.spec.cwd) = (far, cwd.into());
+            launch.ssh_label = ssh.map(Into::into);
+            launch.make_ready().map(|()| launch.spec.cwd)
+        };
+        let gone = here.path().join("gone");
+        assert_eq!(starts(here.path(), true, None), Ok(here.path().into()));
+        assert_eq!(starts(&gone, true, None), Err(super::NOT_HERE.into()));
+        assert_eq!(starts(&gone, false, None), Ok(gone.clone()), "the launcher looked");
+        let home = trunkr_config::paths::home_dir().unwrap_or_default();
+        assert_eq!(starts(&gone, true, Some("box")), Ok(home), "an ssh runs from anywhere");
+    }
+
+    /// The app does not wait for a server as it ends, nor does a pane that starts again.
+    #[test]
+    fn a_start_nobody_wants_does_not_wait_for_its_server() {
+        use crate::pane_start::PaneStart;
+        let (over, answered) = std::sync::mpsc::channel::<()>();
+        let look = move |_: &Path| {
+            let _ = answered.recv_timeout(std::time::Duration::from_secs(10));
+            true
+        };
+        let start = PaneStart::default();
+        let unwanted = start.clone();
+        let waits = std::thread::spawn(move || super::answers(Path::new("project"), &start, look));
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert!(!waits.is_finished(), "it waits for the server");
+        unwanted.unwanted();
+        assert!(!waits.join().unwrap());
+        drop(over);
     }
 
     /// A run without holders of its own cannot show a terminal that runs on from before: its pane
@@ -2029,7 +2125,7 @@ mod tests {
         assert_eq!(var(&launch, "CODEX_HOME"), dir.to_str());
         assert_eq!(var(&launch, "CLAUDE_CONFIG_DIR"), None, "the inherited one goes");
         assert!(!dir.exists(), "nothing on the disk yet");
-        launch.make_ready();
+        launch.make_ready().unwrap();
         assert!(dir.join("config.toml").is_file());
         assert_eq!(
             (launch.account_error.as_deref(), &*launch.lines),
@@ -2041,7 +2137,7 @@ mod tests {
         let own = "model_provider = \"azure\"";
         std::fs::write(home.path().join(".codex").join("config.toml"), own).unwrap();
         let mut launch = l.launch(1, &on("c"));
-        launch.make_ready();
+        launch.make_ready().unwrap();
         assert!(launch.account_error.is_some() && launch.lines.is_empty());
         assert!(!has(&launch, "CODEX_HOME"));
         assert_eq!(var(&launch, "CLAUDE_CONFIG_DIR"), None);
@@ -2050,7 +2146,7 @@ mod tests {
         let dir = trunkr.join("opencode-accounts").join("o");
         assert_eq!(var(&launch, "XDG_DATA_HOME"), dir.to_str());
         assert!(has(&launch, "OPENCODE_DB") && !has(&launch, "CODEX_HOME"));
-        launch.make_ready();
+        launch.make_ready().unwrap();
         assert!(dir.is_dir() && launch.account_error.is_none());
         assert!(l.launch(1, &on("w")).ready.is_none(), "a Claude account needs nothing");
     }

@@ -28,7 +28,7 @@ use trunkr_core::palette::Theme;
 use trunkr_core::shell::find_in_path;
 use trunkr_pulse::asking;
 use trunkr_pulse::program::{self, Report, program_status};
-use trunkr_pulse::scan::{CAN, Osc, OscScanner};
+use trunkr_pulse::scan::{CAN, Cut, Osc, OscScanner};
 use trunkr_pulse::state::{AgentState, shown_state};
 use trunkr_pulse::title::spinner_title;
 use trunkr_pulse::{Key, PulseInfo, Status, parse_pulse_osc, status_after_key};
@@ -39,6 +39,7 @@ use crate::frame::{Frame, frame, frame_with};
 use crate::guard::{Ending, Guard, Utf8Chunks};
 use crate::marks::{MAX_PUSHES, MarkCap};
 use crate::mouse::{Action, MouseEvent, Tracking, encode, wanted};
+use crate::network::on_network;
 use crate::osc::{hostname, resolve_osc7};
 use crate::search;
 use trunkr_core::osc::decode_osc52_payload;
@@ -510,17 +511,26 @@ fn retheme(term: &mut Term<Listener>, shared: &Shared, theme: Theme) {
     }
 }
 
-/// `chunk` as the parser is to get it, into `bytes` (emptied first): a CAN at each of the
-/// scanner's `aborted` offsets (alacritty's parser keeps every byte of an OSC, so one that never
-/// ends would grow it until the app dies), and without the zero-width characters past `marks`'s
-/// cap, which would grow a cell the same way. Done before the terminal is locked.
-fn parser_bytes(marks: &mut MarkCap, chunk: &[u8], aborted: &[usize], bytes: &mut Vec<u8>) {
+/// `chunk` as the parser is to get it, into `bytes` (emptied first): with the scanner's `cuts`, a
+/// CAN where an OSC ran past its cap (alacritty's parser keeps every byte of one, so one that
+/// never ends would grow it until the app dies) and no links (every cell would keep its own), and
+/// without the zero-width characters past `marks`'s cap, which would grow a cell the same way.
+/// Done before the terminal is locked.
+fn parser_bytes(marks: &mut MarkCap, chunk: &[u8], cuts: &[Cut], bytes: &mut Vec<u8>) {
     bytes.clear();
     let mut from = 0;
-    for &at in aborted {
-        marks.feed(&chunk[from..at], bytes);
-        marks.feed(&[CAN], bytes);
-        from = at;
+    for cut in cuts {
+        match cut {
+            &Cut::Abort(at) => {
+                marks.feed(&chunk[from..at], bytes);
+                marks.feed(&[CAN], bytes);
+                from = at;
+            }
+            Cut::Link(link) => {
+                marks.feed(&chunk[from..link.start], bytes);
+                from = link.end;
+            }
+        }
     }
     marks.feed(&chunk[from..], bytes);
 }
@@ -784,7 +794,7 @@ impl Terminal {
                             }
                             reporter.watch_answer(&chunk);
                         }
-                        parser_bytes(&mut marks, &buf[..n], oscs.aborted(), &mut bytes);
+                        parser_bytes(&mut marks, &buf[..n], oscs.cuts(), &mut bytes);
                         let keys_of = marks.take_asked().then(|| pid.and_then(own_keys));
                         let mut term = parsed.lock();
                         let config = || term_config(reporter.scrollback.load(Ordering::Relaxed));
@@ -1492,14 +1502,52 @@ fn fit<T: EventListener>(term: &mut Term<T>, size: WindowSize) {
     }
 }
 
-/// Where program `cmd` is on this process's `PATH`, absolute folders only (`find_in_path`). On
-/// Windows only `.exe` is tried, not all of `PATHEXT` (a dozen extensions on a developer's PC, each
-/// a file check per folder): what is looked up here is started directly, and only an `.exe` can be.
-/// A folder on an unreachable network drive still makes the search slow; the caller's cache keeps
-/// that to once a minute.
+/// Where program `cmd` is on the `PATH` a pane's program gets, which has what was installed while
+/// this app runs, else on this process's own; absolute folders only (`find_in_path`). On Windows
+/// only `.exe` is tried, not all of `PATHEXT` (a dozen extensions on a developer's PC, each a file
+/// check per folder): what is looked up here is started directly, and only an `.exe` can be. This
+/// computer's folders come first, and [`SERVERS_WITHIN`] is all that a server has to answer for its
+/// own.
 pub fn which(cmd: &str) -> Option<PathBuf> {
-    let path = std::env::var("PATH").ok()?;
-    find_in_path(cmd, &path, Some(".exe"), cfg!(windows), is_program)
+    let paths = [pane_path(), std::env::var("PATH").ok()];
+    which_in(cmd, paths, on_network, is_program, SERVERS_WITHIN)
+}
+
+/// How long a program is looked for in the `PATH`'s folders on other computers. The UI's thread
+/// waits that long, once a minute at most (the caller's cache).
+const SERVERS_WITHIN: Duration = Duration::from_millis(300);
+
+/// [`which`] in `paths`, the first one first: `far` says of a folder that it is on another
+/// computer, `is_program` looks whether a program is there, on a thread of its own in those.
+fn which_in(
+    cmd: &str,
+    paths: [Option<String>; 2],
+    far: impl Fn(&Path) -> bool,
+    is_program: impl Fn(&Path) -> bool + Send + 'static,
+    within: Duration,
+) -> Option<PathBuf> {
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let mut folders: Vec<&str> = Vec::new();
+    for folder in paths.iter().flatten().flat_map(|path| path.split(separator)) {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    let (far, near): (Vec<&str>, Vec<&str>) =
+        folders.into_iter().partition(|folder| far(Path::new(folder.trim_matches('"'))));
+    let (far, near) = (far.join(separator), near.join(separator));
+    if let Some(found) = find_in_path(cmd, &near, Some(".exe"), cfg!(windows), &is_program) {
+        return Some(found);
+    }
+    if far.is_empty() {
+        return None;
+    }
+    let (cmd, (send, found)) = (cmd.to_owned(), mpsc::channel());
+    let look = move || {
+        let _ = send.send(find_in_path(&cmd, &far, Some(".exe"), cfg!(windows), is_program));
+    };
+    let thread = thread::Builder::new().name("far-path".into()).spawn(look);
+    thread.ok().and_then(|_| found.recv_timeout(within).ok()?)
 }
 
 /// The `PATH` a pane's program gets: on Windows the registry's, so what was installed after the
@@ -1669,11 +1717,11 @@ fn tail_text<T: EventListener>(term: &Term<T>, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentState, Arc, Before, Config, Listener, MAX_PULSE_LINES, MAX_QUEUED_REPLIES, MarkCap,
-        NamedColor, NeverRan, Osc, OscScanner, Processor, Remote, Replay, Shared, Term, Terminal,
-        WindowSize, advance, clamp_scroll, focus_report, in_cmd, mouse_bytes, mpsc, parser_bytes,
-        paste_bytes, resize_term, retheme, scroll_page, tail_text, term_config, term_size,
-        wheel_key,
+        AgentState, Arc, Before, Config, Cut, Listener, MAX_PULSE_LINES, MAX_QUEUED_REPLIES,
+        MarkCap, NamedColor, NeverRan, Osc, OscScanner, Processor, Remote, Replay, Shared, Term,
+        Terminal, WindowSize, advance, clamp_scroll, focus_report, in_cmd, mouse_bytes, mpsc,
+        parser_bytes, paste_bytes, resize_term, retheme, scroll_page, tail_text, term_config,
+        term_size, wheel_key, which_in,
     };
     use crate::frame::frame;
     use crate::marks::{MAX_MARKS, MAX_PUSHES};
@@ -1681,6 +1729,9 @@ mod tests {
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::{Column, Line, Point, Side};
     use alacritty_terminal::selection::{Selection, SelectionType};
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::time::Duration;
     use trunkr_core::palette::{Rgb, Theme, ThemeId};
 
     /// A terminal without a shell: what it answers lands in the returned channel.
@@ -2015,7 +2066,7 @@ mod tests {
         let (mut oscs, mut marks) = (OscScanner::default(), MarkCap::default());
         let mut read = |term: &mut Term<Listener>, chunk: &[u8]| {
             oscs.feed(chunk);
-            read_chunk(&mut parser, term, &mut marks, chunk, oscs.aborted());
+            read_chunk(&mut parser, term, &mut marks, chunk, oscs.cuts());
         };
         // A link that never ends, as the reader gets it: 64 KiB at a time.
         read(&mut term, b"\x1b]8;;");
@@ -2029,6 +2080,104 @@ mod tests {
         assert_eq!(term.grid().cursor.point.column.0, 0, "the link is not output");
         read(&mut term, b"hello");
         assert_eq!(term.grid().cursor.point.column.0, 5, "output again past the cap");
+    }
+
+    /// `out` as the reader gets it, `size` bytes at a time, with the scanner's cuts.
+    fn scanned_in(term: &mut Term<Listener>, out: &[u8], size: usize) {
+        let mut parser: Processor = Processor::new();
+        let (mut oscs, mut marks) = (OscScanner::default(), MarkCap::default());
+        for chunk in out.chunks(size) {
+            oscs.feed(chunk);
+            read_chunk(&mut parser, term, &mut marks, chunk, oscs.cuts());
+        }
+    }
+
+    /// The links' addresses the cells of the first row and the pen keep.
+    fn links_kept(term: &Term<Listener>) -> Vec<String> {
+        let grid = term.grid();
+        let row = &grid[Line(0)];
+        let cells = (0..term.columns()).map(|col| &row[Column(col)]).chain([&grid.cursor.template]);
+        cells.filter_map(|cell| Some(cell.hyperlink()?.uri().to_owned())).collect()
+    }
+
+    /// The app opens no link a program names (OSC 8), and each cell would keep its whole address.
+    #[test]
+    fn a_links_address_does_not_grow_the_cells() {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        let mut link = b"\x1b]8;;https://x/".to_vec();
+        link.resize(1024 * 1024, b'x');
+        link.extend_from_slice(b"\x07a");
+        scanned_in(&mut term, &link.repeat(5), 64 * 1024);
+        assert_eq!(links_kept(&term), Vec::<String>::new());
+        assert_eq!(term.grid().cursor.point.column.0, 5, "its text shows");
+    }
+
+    /// Its text is there, however the link comes in, and none of its address.
+    #[test]
+    fn a_link_shows_its_text_alone() {
+        let whole = "see \x1b]8;id=a;https://x.test/\u{e9}\x1b\\here\x1b]8;;\x1b\\ end";
+        let left_open = "see \x1b]8;;https://x.test\x07here end";
+        for out in [whole, left_open] {
+            for size in 1..=out.len() {
+                let (mut term, _, _) = term(ThemeId::Graphite);
+                scanned_in(&mut term, out.as_bytes(), size);
+                let row = &term.grid()[Line(0)];
+                let text: String = (0..term.columns()).map(|col| row[Column(col)].c).collect();
+                assert_eq!(text.trim_end(), "see here end", "{out:?} in reads of {size}");
+                assert_eq!(links_kept(&term), Vec::<String>::new());
+            }
+        }
+        // One without its end says nothing until the next sequence ends it.
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        scanned_in(&mut term, b"see \x1b]8;;https://x.test\x1b[1mhere", 7);
+        assert_eq!(term.grid().cursor.point.column.0, 8);
+        assert_eq!(links_kept(&term), Vec::<String>::new());
+    }
+
+    /// What was installed since the app started is on the panes' `PATH` alone, and found there.
+    #[test]
+    fn a_program_is_looked_for_on_the_panes_path_first() {
+        let [new, old] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+        let path = |dir: &tempfile::TempDir| Some(dir.path().to_string_lossy().into_owned());
+        let find =
+            |paths| which_in("tool", paths, |_| false, |file| file.is_file(), Duration::ZERO);
+        std::fs::write(new.path().join(name), "").unwrap();
+        assert_eq!(find([path(&new), path(&old)]), Some(new.path().join(name)));
+        assert_eq!(find([None, path(&new)]), Some(new.path().join(name)), "without a pane's");
+        std::fs::write(old.path().join(name), "").unwrap();
+        assert_eq!(find([path(&new), path(&old)]), Some(new.path().join(name)));
+        assert_eq!(find([path(&old), path(&new)]), Some(old.path().join(name)));
+    }
+
+    /// WHEN a folder of the `PATH` is on a server that does not answer THEN a program in another
+    /// one is found without it, and one that is nowhere is missed in a moment.
+    #[test]
+    fn a_server_that_does_not_answer_holds_no_search_up() {
+        let here = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+        std::fs::write(here.path().join(name), "").unwrap();
+        let far = here.path().join("server");
+        let separator = if cfg!(windows) { ";" } else { ":" };
+        let path = format!("{}{separator}{}", far.display(), here.path().display());
+        // The server answers once the test is over: a search that waits for it finds a program there.
+        let (over, answers) = mpsc::channel::<()>();
+        let answers = Arc::new(Mutex::new(answers));
+        let look = |cmd: &str| {
+            let (at, server, answers) = (far.clone(), far.clone(), answers.clone());
+            let is_program = move |file: &Path| {
+                if !file.starts_with(&server) {
+                    return file.is_file();
+                }
+                let _ = answers.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                true
+            };
+            let within = Duration::from_millis(50);
+            which_in(cmd, [Some(path.clone()), None], move |dir| dir == at, is_program, within)
+        };
+        assert_eq!(look("tool"), Some(here.path().join(name)));
+        assert_eq!(look("no-such-tool"), None);
+        drop(over);
     }
 
     #[test]
@@ -2051,7 +2200,7 @@ mod tests {
         let (mut oscs, mut marks) = (OscScanner::default(), MarkCap::default());
         let mut read = |term: &mut Term<Listener>, chunk: &[u8]| {
             oscs.feed(chunk);
-            read_chunk(&mut parser, term, &mut marks, chunk, oscs.aborted());
+            read_chunk(&mut parser, term, &mut marks, chunk, oscs.cuts());
         };
         let title = |shared: &Shared| shared.title.lock().unwrap().clone().unwrap_or_default();
         // The most bytes, as the scanner counts them: alacritty takes it whole.
@@ -2110,16 +2259,16 @@ mod tests {
         assert_eq!(paste_bytes("a\n", true), "\x1b[200~a\r\x1b[201~");
     }
 
-    /// What the reader does with one read, `aborted` the scanner's cuts in it.
+    /// What the reader does with one read, `cuts` the scanner's in it.
     fn read_chunk(
         parser: &mut Processor,
         term: &mut Term<Listener>,
         marks: &mut MarkCap,
         chunk: &[u8],
-        aborted: &[usize],
+        cuts: &[Cut],
     ) {
         let mut bytes = Vec::new();
-        parser_bytes(marks, chunk, aborted, &mut bytes);
+        parser_bytes(marks, chunk, cuts, &mut bytes);
         advance(parser, term, &bytes);
     }
 

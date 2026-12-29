@@ -110,7 +110,8 @@ impl Resumes {
 
     /// Whether Claude Code would find session `sid` of pane `id`; it looks for it by the folder
     /// `launch`'s shell starts in, in a linked worktree by its main checkout too: a session that went
-    /// into the worktree may be kept there. And by the worktree the pane left.
+    /// into the worktree may be kept there. And by the worktree the pane left. A folder on another
+    /// computer is not looked at ([`Launch::far`]).
     fn claude_finds(&self, id: PaneId, sid: &str, pane: &PaneLaunch, launch: &Launch) -> bool {
         let Some(cwd) = launch.spec.cwd.to_str() else { return false };
         let check = TranscriptCheck {
@@ -124,7 +125,11 @@ impl Resumes {
             |cwd: &str| session_transcript_exists(sid, pane.account.as_deref(), cwd, &check);
         let main = || checkout_of(cwd).is_some_and(|main| main.to_str().is_some_and(there));
         let gone = |folder: &String| kept_for(sid, pane.account.as_deref(), folder, &check);
-        there(cwd) || main() || self.left.get(&id).is_some_and(gone)
+        let here = match launch.far {
+            true => kept_for(sid, pane.account.as_deref(), cwd, &check),
+            false => there(cwd) || main(),
+        };
+        here || self.left.get(&id).is_some_and(gone)
     }
 }
 
@@ -213,6 +218,7 @@ mod tests {
             keep: None,
             start: Default::default(),
             after: None,
+            far: false,
         }
     }
 
@@ -226,6 +232,19 @@ mod tests {
         let mut own = launch(&m.project, &["claude --model opus"]);
         assert!(m.resumes.apply(1, &pane(), &mut own).is_some());
         assert_eq!(own.lines, [format!("claude --model opus --resume {SID}")]);
+    }
+
+    /// Its folder on a server that may not answer is not looked for: what Claude Code keeps of it is
+    /// on this computer.
+    #[test]
+    fn a_session_in_a_folder_on_a_server_is_found_without_the_server() {
+        let m = machine();
+        fs::remove_dir(&m.project).unwrap();
+        let mut started = launch(&m.project, &[]);
+        assert_eq!(m.resumes.apply(1, &pane(), &mut started), None, "a folder that is gone");
+        started.far = true;
+        assert!(m.resumes.apply(1, &pane(), &mut started).is_some());
+        assert_eq!(started.lines, [format!("claude --resume {SID}")]);
     }
 
     /// A pane that starts without its agent types no resume, and its conversation is not forgotten.

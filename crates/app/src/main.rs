@@ -71,6 +71,7 @@ pub(crate) const APP_ID: &str = "dev.trunkr.app";
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
@@ -91,7 +92,7 @@ use trunkr_core::pasted_images;
 use trunkr_core::session;
 use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_core::theme_file::Palette;
-use trunkr_core::window_place::{Rect, Screen, WINDOW_MIN, WindowPlace};
+use trunkr_core::window_place::{self, Rect, Screen, WINDOW_MIN, WindowPlace};
 use trunkr_discord::{
     discord_paths, presence_enabled, resolve_client_id, service, show_tokens, show_workspace,
 };
@@ -710,7 +711,8 @@ fn main() {
             Some(dir) => holders::RunsOn::of(dir, &leaves),
             None => Some(holders::RunsOn::default()),
         };
-        let left = saved.as_mut().map(|s| s.leave_gone(|folder| Path::new(folder).is_dir()));
+        let left =
+            saved.as_mut().map(|s| s.leave_gone(|folder| launch::is_there(Path::new(folder))));
         // As this device connects with them: its own SSH key files (#569).
         let settings = config.config.get("settings");
         let profiles = config.config.get("sshProfiles").and_then(|p| p.as_array());
@@ -905,13 +907,7 @@ fn window_at(
     asked: Option<(f32, f32)>,
     cx: &App,
 ) -> (WindowBounds, Option<gpui::DisplayId>) {
-    let main = cx.primary_display().map(|screen| screen.id());
-    let mut screens = cx.displays();
-    screens.sort_by_key(|screen| Some(screen.id()) != main);
-    let there: Vec<Screen> = screens
-        .iter()
-        .map(|s| Screen { name: screen_name(&**s), area: screen_rect(s.visible_bounds()) })
-        .collect();
+    let (screens, there) = screens(cx.primary_display(), cx);
     let opens = place.and_then(|place| Some((place.maximised, place.on(&there)?)));
     let Some((maximised, (Rect { x, y, w, h }, screen))) = opens else {
         let (w, h) = asked.unwrap_or(WINDOW_SIZE);
@@ -920,6 +916,42 @@ fn window_at(
     let at = Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h)));
     let at = if maximised { WindowBounds::Maximized(at) } else { WindowBounds::Windowed(at) };
     (at, Some(screens[screen].id()))
+}
+
+/// The start of the options of a window that opens at `at`, as `window` says where it is itself: its
+/// place, whole on the screen under its corner, and that screen. Without the screen Windows takes
+/// the main one, and the middle of it where the place is not on that.
+fn placed(at: Bounds<gpui::Pixels>, window: &Window, cx: &App) -> WindowOptions {
+    let (mut screens, mut there) = screens(window.display(cx), cx);
+    // There each screen counts from its own corner: the place says nothing of the others.
+    if cfg!(target_os = "macos") {
+        screens.truncate(1);
+        there.truncate(1);
+    }
+    let opens = window_place::beside(screen_rect(at), &there);
+    let bounds = opens.map_or(at, |(Rect { x, y, w, h }, _)| {
+        Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h)))
+    });
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: opens.map(|(_, screen)| screens[screen].id()),
+        ..WindowOptions::default()
+    }
+}
+
+/// The screens there are, `first` first, and as [`trunkr_core::window_place`] has them.
+fn screens(
+    first: Option<Rc<dyn gpui::PlatformDisplay>>,
+    cx: &App,
+) -> (Vec<Rc<dyn gpui::PlatformDisplay>>, Vec<Screen>) {
+    let first = first.map(|screen| screen.id());
+    let mut screens = cx.displays();
+    screens.sort_by_key(|screen| Some(screen.id()) != first);
+    let there = screens
+        .iter()
+        .map(|s| Screen { name: screen_name(&**s), area: screen_rect(s.visible_bounds()) })
+        .collect();
+    (screens, there)
 }
 
 /// `bounds` as [`trunkr_core::window_place`] has them.

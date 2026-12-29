@@ -79,7 +79,9 @@ struct Go {
 impl Go {
     /// Starts the agent. It may wait for the disk and for the account: never on the UI's thread.
     fn run(mut self) -> Up {
-        self.launch.make_ready();
+        if let Err(why) = self.launch.make_ready() {
+            return Up::Not(why);
+        }
         if let Some(why) = self.launch.account_error {
             return Up::NoAccount(why);
         }

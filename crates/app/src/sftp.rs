@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Global, Pixels, Render,
-    StyleRefinement, Task, WeakEntity, Window, WindowBounds, WindowOptions, actions, div, point,
-    prelude::*, px, size,
+    StyleRefinement, Task, WeakEntity, Window, WindowOptions, actions, div, point, prelude::*, px,
+    size,
 };
 use trunkr_askpass::Prompter;
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -215,20 +215,16 @@ impl Workspace {
         }
         let origin = window.bounds().origin + point(px(40.0), px(40.0));
         let mut bounds = Bounds { origin, size: size(px(1040.0), px(660.0)) };
-        if let Some(area) = window.display(cx).map(|d| d.visible_bounds()) {
-            let room = (f32::from(area.size.width), f32::from(area.size.height));
+        if let Some(room) = window.display(cx).map(|d| d.visible_bounds().size) {
+            let room = (f32::from(room.width), f32::from(room.height));
             let (w, h) = trunkr_core::tearoff::sftp_window_size(room, MIN_SIZE);
             bounds.size = size(px(w), px(h));
-            let far = area.origin + point(area.size.width, area.size.height);
-            bounds.origin.x = bounds.origin.x.min(far.x - bounds.size.width).max(area.origin.x);
-            bounds.origin.y = bounds.origin.y.min(far.y - bounds.size.height).max(area.origin.y);
         }
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(window_chrome::titlebar(TITLE)),
             window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
             app_id: crate::linux_app_id(),
-            ..WindowOptions::default()
+            ..crate::placed(bounds, window, cx)
         };
         let workspace = cx.entity().downgrade();
         let opened = cx.open_window(options, |window, cx| {

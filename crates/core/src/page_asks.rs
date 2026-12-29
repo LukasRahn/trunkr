@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 use crate::agent_tools::invisible;
-use crate::browser_pane::host_of;
+use crate::browser_pane::{host_within, same_host};
 
 /// What a page may be allowed. Every other kind an engine knows is refused without a word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,16 +66,41 @@ pub enum Answer {
 const TEXT_MAX: usize = 1000;
 /// The longest name of a scheme in a question.
 const SCHEME_MAX: usize = 20;
+/// The longest host in a question, in characters: a real one's name and port fit.
+const HOST_MAX: usize = 260;
+
+/// A piece of a question's line, so that a narrow pane cuts a host where it may be cut: at its
+/// beginning, never where it says whose site it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece {
+    Words(String),
+    Host(String),
+}
+
+impl Piece {
+    pub fn text(&self) -> &str {
+        match self {
+            Piece::Words(text) | Piece::Host(text) => text,
+        }
+    }
+}
 
 impl Ask {
     /// The one line of its strip, or the title of its card.
     pub fn line(&self) -> String {
+        self.pieces().iter().map(Piece::text).collect()
+    }
+
+    /// [`Self::line`] in pieces.
+    pub fn pieces(&self) -> Vec<Piece> {
+        let host = |url: &str| Piece::Host(host_within(url, HOST_MAX));
+        let words = |text: &str| Piece::Words(text.to_owned());
         match self {
-            Ask::Inward { from, to } => format!("{} wants to open {}", host_of(from), host_of(to)),
+            Ask::Inward { from, to } => vec![host(from), words(" wants to open "), host(to)],
             Ask::External { from, url } => {
                 let scheme = url.split(':').next().unwrap_or_default();
                 let scheme: String = scheme.chars().take(SCHEME_MAX).collect();
-                format!("{} wants to open an app ({scheme})", host_of(from))
+                vec![host(from), Piece::Words(format!(" wants to open an app ({scheme})"))]
             }
             Ask::Permission { origin, page, kind } => {
                 let what = match kind {
@@ -84,14 +109,14 @@ impl Ask {
                     Permission::Location => "to know your location",
                     Permission::Clipboard => "to read your clipboard",
                 };
-                let (host, page) = (host_of(origin), host_of(page));
-                match host == page {
-                    true => format!("{host} wants {what}"),
-                    false => format!("{host} in {page} wants {what}"),
+                let what = Piece::Words(format!(" wants {what}"));
+                match same_host(origin, page) {
+                    true => vec![host(origin), what],
+                    false => vec![host(origin), words(" in "), host(page), what],
                 }
             }
-            Ask::Login { origin, .. } => format!("Sign in to {}", host_of(origin)),
-            Ask::Dialog { origin, .. } => format!("{} says", host_of(origin)),
+            Ask::Login { origin, .. } => vec![words("Sign in to "), host(origin)],
+            Ask::Dialog { origin, .. } => vec![host(origin), words(" says")],
         }
     }
 

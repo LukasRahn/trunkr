@@ -253,13 +253,11 @@ impl Shell {
     /// terminal that runs nothing and says why, an SSH pane never with a local shell, and is never
     /// dropped from the session or the workspace. `Err` only when not even that terminal opens.
     pub fn start_pane(
-        mut launch: Result<Launch, String>,
+        launch: Result<Launch, String>,
         ssh_label: Option<String>,
         palette: Palette,
     ) -> Result<Shell, String> {
-        if let Ok(launch) = &mut launch {
-            launch.make_ready();
-        }
+        let launch = launch.and_then(|mut launch| launch.make_ready().map(|()| launch));
         // A local pane keeps its folder and why it runs without its account: its header says both.
         let local = launch.as_ref().ok().filter(|_| ssh_label.is_none());
         let cwd = local.map(|l| l.spec.cwd.clone());
@@ -3471,6 +3469,7 @@ mod tests {
             keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned(), account: None }),
             start: crate::pane_start::PaneStart::now(),
             after: None,
+            far: false,
         };
         let theme = trunkr_core::palette::ThemeId::default();
         let palette = trunkr_core::theme_file::Palette::builtin(theme);
@@ -3593,6 +3592,7 @@ mod tests {
             keep: None,
             start: crate::pane_start::PaneStart::now(),
             after: None,
+            far: false,
         };
         let theme =
             trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());

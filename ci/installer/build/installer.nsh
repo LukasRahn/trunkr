@@ -33,6 +33,7 @@
 !define UPDATE_BANNER_TEXT "Updating Trunkr..."
 
 !include "${__FILEDIR__}\folder.nsh"
+!include "${__FILEDIR__}\finish.nsh"
 ; By a file of its own, as a macro cannot define another one.
 !define ALL_USERS_NSH "${__FILEDIR__}\all-users.nsh"
 
@@ -52,9 +53,13 @@
     !include "${ALL_USERS_NSH}"
   !endif
   !insertmacro endOwnPrograms
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro finishAtSignIn
+  !endif
 !macroend
 
 !macro customInit
+  !insertmacro finishOnlyWhatIsCut
   !insertmacro followOlderAppsMode
   !insertmacro updateThisUsersApp
   !insertmacro checkSilentFolder
@@ -92,6 +97,7 @@
 !macroend
 
 !macro customInstall
+  !insertmacro nothingToFinish
   !insertmacro hideUpdateBanner
 !macroend
 
@@ -102,13 +108,15 @@
 ; installer then waits on it forever, with "Updating Trunkr..." on screen for good. The only hook
 ; is customUnInstallCheck, and defining it REPLACES the default check (the template inserts it and
 ; then Returns). So this macro is that default check VERBATIM plus one hideUpdateBanner before the
-; box: compare it with the installed template when electron-builder's version changes.
+; box, and nothingToFinish, as the last version is whole again then: compare it with the installed
+; template when electron-builder's version changes.
 !macro updateBannerUninstallCheck
   IfErrors 0 +3
   DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
   Return
 
   ${if} $R0 != 0
+    !insertmacro nothingToFinish
     !insertmacro hideUpdateBanner
     MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
     DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
@@ -376,6 +384,7 @@
   ; which an install for all users has here: any program of the user can have made a link of the folder.
   ${IfNot} ${isUpdated}
   ${AndIf} $installMode == "CurrentUser"
+    !insertmacro nothingToFinish
     Delete "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater\installer.exe"
     Delete "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater\pending\*.exe"
     Delete "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater\pending\*.part"
