@@ -1515,7 +1515,10 @@ fn fit<T: EventListener>(term: &mut Term<T>, size: WindowSize) {
 /// computer's folders come first, and [`SERVERS_WITHIN`] is all that a server has to answer for its
 /// own.
 pub fn which(cmd: &str) -> Option<PathBuf> {
-    let paths = [pane_path(), std::env::var("PATH").ok()];
+    // A debug build's run in a home of its own brings its programs on its own `PATH`.
+    let alone = cfg!(debug_assertions) && std::env::var_os("TRUNKR_TEST_HOME").is_some();
+    let panes = if alone { None } else { pane_path() };
+    let paths = [panes, std::env::var("PATH").ok()];
     which_in(cmd, paths, on_network, is_program, SERVERS_WITHIN)
 }
 
