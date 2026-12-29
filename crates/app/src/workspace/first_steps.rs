@@ -15,17 +15,16 @@ use serde_json::{Value, json};
 use trunkr_account::AuthStatus;
 use trunkr_account::copy::{Mode, SyncShown};
 use trunkr_core::agents::{AGENTS, AgentDef, install_page};
-use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::first_steps::{self, DONE, KEY, Step};
 use trunkr_core::flags::Flags;
-use trunkr_core::theme_file::Palette;
 use trunkr_ui::{
     Button, ButtonVariant, Pressed, ScrollArea, Size, chrome, cut_text, hsla, pressable,
     tabbing_in, ui_font,
 };
 
 use super::messages::Message;
-use super::settings::{self, ThemePick, card, heading, note_row, row_box};
+use super::settings::{self, card, heading, note_row, row_box};
 use super::{AddProject, AddServerProject, CloneRepository, Workspace};
 use crate::agents::Agents;
 use crate::config::{self, AppConfig};
@@ -58,9 +57,8 @@ const GAINS: [(&[u8], &str, &str); 3] = [
     (icons::LOCK, "Only you can read it", "Encrypted here, with a passphrase we never see."),
     (icons::FOLDER, "Your files stay where they are", "Code and terminals are not part of it."),
 ];
-/// A theme's tile: the width it does not go under, and its picture's height.
+/// The width a theme's tile does not go under.
 const TILE_W: f32 = 104.0;
-const TILE_H: f32 = 58.0;
 
 /// What Basics explains: the part it lights up, its name and a line.
 const BASICS: [(Part, &str, &str); 3] = [
@@ -361,7 +359,16 @@ impl FirstSteps {
         for (i, (name, pick)) in themes.iter().enumerate() {
             let Some(palette) = settings::colours(pick, cx) else { continue };
             let name = settings::short(name, settings::group_of(pick, cx));
-            tiles = tiles.child(self.tile(i, name, pick.clone(), &palette, i == now, t));
+            let tile = settings::theme_tile("first-steps-theme", i, name, &palette, i == now, t)
+                .flex_1()
+                .min_w(px(TILE_W))
+                .max_w(px(TILE_W * 1.4));
+            let (pick, workspace) = (pick.clone(), self.workspace.clone());
+            let press = move |_: &Pressed, _: &mut Window, cx: &mut App| {
+                settings::use_theme(pick.clone(), &workspace, cx)
+            };
+            tiles =
+                tiles.child(pressable(("first-steps-theme", i), tile, tokens::RADIUS_MD, press));
         }
         // The last row's tiles are as wide as the others'.
         tiles = tiles.children(
@@ -375,53 +382,6 @@ impl FirstSteps {
         }
         let more = if cat { "Text and cat" } else { "Text" };
         div().child(tiles).child(heading(more, false, t)).child(card(rows, t))
-    }
-
-    fn tile(
-        &self,
-        i: usize,
-        name: SharedString,
-        pick: ThemePick,
-        palette: &Palette,
-        on: bool,
-        t: &ChromeTheme,
-    ) -> impl IntoElement + use<> {
-        let workspace = self.workspace.clone();
-        let line = if on { t.ring() } else { t.border };
-        let tile = div()
-            .id(("first-steps-theme", i))
-            .debug_selector(move || format!("first-steps-theme-{i}"))
-            .flex_1()
-            .min_w(px(TILE_W))
-            .max_w(px(TILE_W * 1.4))
-            .p(px(4.0))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-            .child(
-                div()
-                    .relative()
-                    .h(px(TILE_H))
-                    .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-                    .overflow_hidden()
-                    .border_2()
-                    .border_color(hsla(line))
-                    .child(little_window(palette))
-                    .children(on.then(|| {
-                        let ink = hsla(palette.chrome.text);
-                        let check = icon(icons::CHECK, 14.0).text_color(ink);
-                        div().absolute().right(px(6.0)).bottom(px(5.0)).child(check)
-                    })),
-            )
-            .child(
-                div()
-                    .mt(px(6.0))
-                    .px(px(2.0))
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(if on { t.text } else { t.text_dim }))
-                    .child(cut_text(("first-steps-theme-name", i), name)),
-            );
-        pressable(("first-steps-theme", i), tile, tokens::RADIUS_MD, move |_, _, cx| {
-            settings::use_theme(pick.clone(), &workspace, cx)
-        })
     }
 
     /// What there is, in three lines: the one that is pressed lights up in the small window.
@@ -696,56 +656,6 @@ fn account_row(t: &ChromeTheme, cx: &App) -> Div {
     card(vec![row.into_any_element()], t)
 }
 
-/// `palette` as a window with a sidebar and a terminal in it.
-fn little_window(palette: &Palette) -> Div {
-    let (c, term) = (&palette.chrome, &palette.terminal);
-    let bar = |w: f32, colour: gpui::Hsla| {
-        div().h(px(4.0)).w(px(w)).rounded(trunkr_ui::rpx(2.0)).bg(colour)
-    };
-    let ink = |colour: trunkr_core::palette::Rgb| hsla(Rgba::hex(colour.to_hex()));
-    let side = div()
-        .flex_none()
-        .w(px(34.0))
-        .p(px(6.0))
-        .flex()
-        .flex_col()
-        .gap(px(5.0))
-        .rounded(trunkr_ui::rpx(4.0))
-        .bg(hsla(c.bg))
-        .child(bar(20.0, hsla(c.text)))
-        .child(bar(14.0, hsla(c.text_faint)))
-        .child(bar(18.0, hsla(c.text_faint)));
-    let pane = div()
-        .flex_1()
-        .p(px(7.0))
-        .flex()
-        .flex_col()
-        .gap(px(5.0))
-        .rounded(trunkr_ui::rpx(4.0))
-        .bg(ink(term.background))
-        .child(
-            div()
-                .flex()
-                .gap(px(4.0))
-                .child(bar(12.0, ink(term.ansi[2])))
-                .child(bar(26.0, ink(term.foreground))),
-        )
-        .child(bar(38.0, ink(term.ansi[4])))
-        .child(bar(24.0, ink(term.ansi[3])))
-        .child(bar(32.0, ink(term.ansi[5])))
-        .child(bar(6.0, hsla(c.accent)));
-    div()
-        .size_full()
-        .flex()
-        .gap(px(4.0))
-        .p(px(5.0))
-        // Inside the frame's corners, which cut nothing off.
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM - 2.0))
-        .bg(hsla(c.ground))
-        .child(side)
-        .child(pane)
-}
-
 /// A row of which one is picked, with its dot.
 fn choice(id: &SharedString, on: bool, t: &ChromeTheme) -> Stateful<Div> {
     let selector = id.to_string();
@@ -976,7 +886,7 @@ mod tests {
         let (themes, now) = cx.update(|_, cx| settings::theme_rows(cx));
         assert_eq!(now, 0);
         press("first-steps-theme-1", cx);
-        let ThemePick::Builtin(second) = themes[1].1 else { panic!("no built-in theme") };
+        let settings::ThemePick::Builtin(second) = themes[1].1 else { panic!("no built-in theme") };
         assert_eq!(set("theme", cx), Some(json!(second.id())));
         assert_eq!(cx.update(|_, cx| *chrome(cx)), *second.chrome());
         open(Step::Agent, cx);
