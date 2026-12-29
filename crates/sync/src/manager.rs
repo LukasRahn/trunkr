@@ -26,6 +26,7 @@
 //! - Entries another account's sync brought in stay out of this account's vault until the user
 //!   keeps or removes them (#285, [`crate::origin`]).
 
+use crate::lineage::{self, Lineage, Revision};
 use crate::memory_store::{self, MemoryStore};
 use crate::origin::{self, Entry, Origins};
 use crate::payload::{self, Conflict, js_string};
@@ -507,6 +508,8 @@ struct Inner {
     last_rev: u64,
     /// The VMK sealed by this device's keystore, when trusted.
     device_wrap: Option<String>,
+    /// This device in the vault's lineage, from its first push there.
+    device: Option<String>,
     /// The signed-in account.
     account: Option<String>,
     /// The account the vault in memory belongs to.
@@ -540,6 +543,7 @@ impl Inner {
         self.unsaved = None;
         self.last_rev = 0;
         self.device_wrap = None;
+        self.device = None;
         self.bound = None;
         self.unseen.clear();
         self.memory = None;
@@ -619,6 +623,8 @@ struct Round {
     conflicts: Vec<Conflict>,
     areas: AreaFacts,
     unavailable: Vec<String>,
+    /// What the pushed payload says of where it comes from, but for this push itself.
+    lineage: Lineage,
     /// The areas this round kept off: their base stays as it was.
     off: Vec<Area>,
     /// A union round (a config reset): the base it replaces is no ancestor of this config.
@@ -786,6 +792,7 @@ impl SyncManager {
                 unsaved: None,
                 last_rev: 0,
                 device_wrap: None,
+                device: None,
                 account: None,
                 bound: None,
                 state: SyncState::of(Status::Off),
@@ -879,6 +886,7 @@ impl SyncManager {
         inner.envelope = Some(s.envelope);
         inner.base = serde_json::from_str::<Value>(&s.base).ok().filter(payload::validate);
         inner.last_rev = s.last_rev;
+        inner.device = s.device;
         inner.bound = Some(s.account).filter(|a| !a.is_empty());
         inner.device_wrap = None;
         inner.set_vmk(None);
@@ -965,6 +973,7 @@ impl SyncManager {
             base: Zeroizing::new(base),
             last_rev: inner.last_rev,
             wrap_device: inner.device_wrap.clone(),
+            device: inner.device.clone(),
         })
     }
 
@@ -1714,21 +1723,27 @@ impl SyncManager {
     }
 
     /// One pull-to-push attempt. The order is load-bearing: foreign-vault check, decrypt and
-    /// validate, anti-rollback, the #770 repair of `mine`, merge, the idle short-circuit (against
-    /// the repaired `mine`), apply, reseal and push.
+    /// validate, anti-rollback, the vault's lineage, the #770 repair of `mine`, merge, the idle
+    /// short-circuit (against the repaired `mine`), apply, reseal and push.
     fn round(
         &self,
         pulled: Option<(String, u64)>,
         vmk_gen_at: u64,
         vmk: &Vmk,
     ) -> Result<Step, Internal> {
-        let (own, base) = {
+        let (own, base, last_rev) = {
             let Some(inner) = self.lock_if(vmk_gen_at) else { return Ok(Step::Done) };
-            (inner.envelope.clone().ok_or(Internal)?, inner.base.clone())
+            (inner.envelope.clone().ok_or(Internal)?, inner.base.clone(), inner.last_rev)
         };
-        // An empty server: the first upload, over our own envelope at revision 0.
+        // The vault as this device last had it.
+        let copy = open_payload(&own, vmk).ok().filter(payload::validate);
+        let had = copy.as_ref().map(|p| Revision::of(p, last_rev));
+        let empty = pulled.is_none();
+        // An empty server: the first upload, or it lost the vault. This device's own copy stands in
+        // for that, at revision 0: a config that fell back to defaults, or never got all of the
+        // last round, takes nothing away then either.
         let (remote, envelope, rev) = match pulled {
-            None => (None, own, 0),
+            None => (copy, own, 0),
             Some((text, rev)) => {
                 let env = parse_envelope(&text).ok_or(Internal)?;
                 // Other salts = another vault: sync was reset on another device. Checked before
@@ -1754,10 +1769,9 @@ impl SyncManager {
         // Anti-rollback: a vault older than our last synced one is a stale or replayed blob, whose
         // missing entries would merge as deletions. `updatedAt` is inside the authenticated
         // payload. shortcut: only older than OUR last base is caught. A hostile server can serve a
-        // device long offline an authentic vault newer than that but older than its latest, and the
-        // merge reverts what others added since (#511). A counter in the payload would not tell
-        // that device more than `updatedAt` does; closing it needs the devices to vouch for each
-        // other's latest vault, a change of the format.
+        // device long offline an authentic vault newer than that but older than its latest (#511):
+        // what others added since comes back only with their next round, which finds their pushes
+        // gone (the lineage below).
         if let (Some(r), Some(b)) = (&remote, &base)
             && updated_at(r) < updated_at(b)
         {
@@ -1766,9 +1780,22 @@ impl SyncManager {
             }
             return Ok(Step::Done);
         }
+        // The server lost pushes this device knew of, and another one went on from there or made the
+        // vault anew: against the whole base, what is missing there would go here too, for good.
+        let vault = remote.as_ref().filter(|_| !empty).map(|r| Revision::of(r, rev));
+        let follows = |v: &Revision| had.as_ref().is_some_and(|had| v.follows(had));
+        let base = match (&remote, base) {
+            (Some(r), Some(b)) if vault.as_ref().is_some_and(|v| !follows(v)) => {
+                let shared = payload::shared_base(&b, r);
+                let Some(mut inner) = self.lock_if(vmk_gen_at) else { return Ok(Step::Done) };
+                inner.base = Some(shared.clone());
+                Some(shared)
+            }
+            (_, base) => base,
+        };
         // A theme write still to do is one this vault asked for: an empty server asks for none.
         let failed = self.lock_if(vmk_gen_at).map(|i| i.theme_failed.clone()).unwrap_or_default();
-        let failed = if remote.is_some() { failed } else { Failed::new() };
+        let failed = if empty { Failed::new() } else { failed };
         let (config, read) =
             self.view((self.deps.read_config)(), base.as_ref(), remote.as_ref(), &failed);
         let off = report::off_areas(&config);
@@ -1782,10 +1809,7 @@ impl SyncManager {
         }
         let unseen = self.lock_if(vmk_gen_at).map(|i| i.unseen.clone()).unwrap_or_default();
         let Some(remote) = remote else {
-            // The live config, not a stale base: the server may have lost what we pushed before.
-            // An area kept off goes up as the vault last had it here.
-            let last = open_payload(&envelope, vmk).ok().filter(payload::validate);
-            let mine = payload::hold_off(&mine, last.as_ref().unwrap_or(&mine), &held_off);
+            // No copy of its own that this build reads: the live config alone.
             let (mut areas, unavailable) = self.area_facts(&mine, &mine, &unseen);
             kept_here(&mut areas, read.as_ref());
             let round = Round {
@@ -1793,6 +1817,7 @@ impl SyncManager {
                 conflicts: unseen,
                 areas,
                 unavailable,
+                lineage: Lineage::anew(None),
                 off,
                 union: false,
                 saved: None,
@@ -1809,6 +1834,7 @@ impl SyncManager {
         // No base (a store whose union was never saved, or one dropped): as at a first unlock,
         // or every setting would clash and go to this device.
         let union = reset || base.is_none();
+        let lineage = vault.map_or_else(|| Lineage::anew(had.as_ref()), |vault| vault.next());
         // The pick's own stamp: a later reading would put `mine` behind a remote in the future.
         let stamp = updated_at(&held) as u64;
         let merged = if union {
@@ -1830,6 +1856,7 @@ impl SyncManager {
             conflicts,
             areas,
             unavailable,
+            lineage,
             off,
             union,
             saved: None,
@@ -1838,7 +1865,7 @@ impl SyncManager {
         };
         // Nothing to apply or push: a bare focus must not reseal and PUT (that inflates the
         // revision, and two idle devices would trade 409s forever).
-        if same_content(&round.merged, &remote) && same_content(&round.merged, &held) {
+        if !empty && same_content(&round.merged, &remote) && same_content(&round.merged, &held) {
             let Some(mut inner) = self.lock_if(vmk_gen_at) else { return Ok(Step::Done) };
             // A config the app said is saved only after its round's wait: its base goes to disk.
             // One it did not apply put the base back: this round merged against the wrong one.
@@ -1916,7 +1943,10 @@ impl SyncManager {
             inner.envelope = Some(envelope.clone());
             let next = round.base(remote, inner.base.as_ref());
             inner.base = Some(next);
-            inner.last_rev = rev;
+            // Of an empty server it is none: what this device had keeps its own until the push.
+            if !empty {
+                inner.last_rev = rev;
+            }
             inner.unseen = round.conflicts.clone();
         }
         self.push(envelope, rev, round, vmk_gen_at, vmk, no_keystore)
@@ -1932,6 +1962,12 @@ impl SyncManager {
         vmk: &Vmk,
         no_keystore: bool,
     ) -> Result<Step, Internal> {
+        {
+            let Some(mut inner) = self.lock_if(vmk_gen_at) else { return Ok(Step::Done) };
+            let device = inner.device.get_or_insert_with(lineage::new_id);
+            round.lineage.pushed(device, self.now());
+        }
+        round.merged[lineage::FIELD] = round.lineage.to_json();
         let plain = Zeroizing::new(to_compact(&round.merged));
         let sealed =
             vault::reseal_payload(&base_envelope, vmk, plain.as_bytes()).map_err(|_| Internal)?;

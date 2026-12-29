@@ -89,8 +89,9 @@ pub(crate) const LISTS: [&str; 7] =
 /// to another device's open of the same workspace; synced with them (the Workspaces area). A
 /// build that does not know it passes it on as the vault has it.
 pub(crate) const ABOUT: &str = trunkr_core::workspace_about::KEY;
-/// Every top-level field this build reads. Any other is a later build's: it passes on as the vault
-/// has it, and stays out of a base and an idle check ([`known_only`], #943).
+/// Every top-level field this build merges. Any other is a later build's, or the vault's
+/// [`crate::lineage`]: it passes on as the vault has it, and stays out of a base and an idle check
+/// ([`known_only`], #943).
 pub const KNOWN: [&str; 11] = [
     "schema",
     "settings",
@@ -104,6 +105,8 @@ pub const KNOWN: [&str; 11] = [
     ABOUT,
     "updatedAt",
 ];
+/// The port forwards (#387): the one synced setting that is a list of entries.
+const FORWARDS: &str = "portForwards";
 /// Each secret: the list, its field on the wire, its field in the config.
 const SECRETS: [(&str, &str, &str); 2] = [
     ("claudeAccounts", "apiKeyPlain", "apiKeyEnc"),
@@ -750,24 +753,55 @@ pub fn merge_union(mine: &Value, theirs: &Value, now: u64) -> Option<Merged> {
 /// [`merge`] for a round against `base`, except that settings whose base is empty (Settings kept
 /// off before they ever merged here, [`freeze_off`]) have no ancestor: they merge as in
 /// [`merge_union`]. Against `{}` every difference would clash and go to this device, its port
-/// forwards replacing everyone else's.
+/// forwards replacing everyone else's. Those of a [`shared_base`] join as well.
 pub fn merge_round(base: Option<&Value>, mine: &Value, theirs: &Value, now: u64) -> Option<Merged> {
     let mut merged = merge(base, mine, theirs, now)?;
     if base.is_some_and(|b| b["settings"].as_object().is_some_and(|s| s.is_empty())) {
         union_settings(&mut merged, mine, theirs);
+    } else if base.is_some_and(|b| b["settings"].get(FORWARDS).is_some_and(Value::is_null)) {
+        join_forwards(&mut merged, mine, theirs);
+        merged.conflicts.retain(|c| c.id.is_some() || c.field != FORWARDS);
     }
     Some(merged)
+}
+
+/// What `base` still is an ancestor of, where the vault `theirs` does not go back to it
+/// ([`crate::lineage`]): what that vault lacks was not deleted there for all this device knows, so
+/// it stays, and the push brings it back. The price: one that was deleted elsewhere since comes
+/// back too, and an entry both changed is a clash. A setting that vault has is followed as ever.
+pub fn shared_base(base: &Value, theirs: &Value) -> Value {
+    let mut out = base.clone();
+    for field in LISTS {
+        if let Some(entries) = out.get_mut(field).and_then(Value::as_array_mut) {
+            entries.retain(|b| list(theirs, field).iter().any(|t| same(t, b)));
+        }
+    }
+    if let Some(settings) = out.get_mut("settings").and_then(Value::as_object_mut)
+        && !settings.is_empty()
+    {
+        settings.retain(|key, _| theirs["settings"].get(key).is_some());
+        // No ancestor: [`merge_round`] joins them.
+        settings.insert(FORWARDS.into(), Value::Null);
+    }
+    out
 }
 
 /// `merged` with [`merge_union`]'s settings: theirs, this device's own port forwards joined in,
 /// and no setting reported as a clash.
 fn union_settings(merged: &mut Merged, mine: &Value, theirs: &Value) {
     merged.payload["settings"] = theirs["settings"].clone();
-    let forwards = |p: &Value| p["settings"]["portForwards"].clone();
-    if let Some(all) = union_by_id(&forwards(mine), &forwards(theirs)) {
-        merged.payload["settings"]["portForwards"] = all;
-    }
+    join_forwards(merged, mine, theirs);
     merged.conflicts.retain(|c| c.id.is_some());
+}
+
+/// `merged` with the port forwards of both sides, `theirs` first.
+fn join_forwards(merged: &mut Merged, mine: &Value, theirs: &Value) {
+    let there = &theirs["settings"][FORWARDS];
+    match union_by_id(&mine["settings"][FORWARDS], there) {
+        Some(all) => merged.payload["settings"][FORWARDS] = all,
+        None if there.is_array() => merged.payload["settings"][FORWARDS] = there.clone(),
+        None => {}
+    }
 }
 
 /// `theirs` with each entry of `mine` whose `id` it lacks appended; `None` when `mine` adds
@@ -1751,6 +1785,52 @@ mod tests {
         assert_eq!(m, merge(Some(&base), &mine, &theirs, 10).unwrap());
         assert_eq!(m.payload["settings"]["theme"], "mine");
         assert_eq!(merge_round(None, &mine, &theirs, 10), merge(None, &mine, &theirs, 10));
+    }
+
+    /// Against a vault that does not go back to the base: what is missing on either side stays, a
+    /// change made here since does too, and a deletion made here of what is still the same there.
+    #[test]
+    fn a_shared_base_deletes_nothing_the_vault_lacks() {
+        let ws = |id: &str, name: &str| json!({"id": id, "name": name});
+        let forwards = |ids: &[&str]| -> Value { ids.iter().map(|id| json!({"id": id})).collect() };
+        let mut base = with_settings(
+            json!({"theme": "dark", "fontSize": 14, "sounds": false, "portForwards": forwards(&["f"])}),
+            5,
+        );
+        base["workspaces"] =
+            json!([ws("kept", "k"), ws("gone", "g"), ws("lost", "l"), ws("both", "b")]);
+        let mut mine = base.clone();
+        mine["settings"]["theme"] = "ocean".into();
+        mine["workspaces"] = json!([ws("kept", "k"), ws("lost", "l"), ws("both", "mine")]);
+        let mut theirs = with_settings(
+            json!({"theme": "dark", "fontSize": 20, "portForwards": forwards(&["g"])}),
+            9,
+        );
+        theirs["workspaces"] =
+            json!([ws("kept", "k"), ws("gone", "g"), ws("both", "theirs"), ws("new", "n")]);
+        let shared = shared_base(&base, &theirs);
+        assert!(validate(&shared));
+        let m = merge_round(Some(&shared), &mine, &theirs, 10).unwrap();
+        let expected = [ws("kept", "k"), ws("lost", "l"), ws("both", "theirs"), ws("new", "n")];
+        assert_eq!(m.payload["workspaces"], json!(expected));
+        let settings = &m.payload["settings"];
+        assert_eq!((&settings["theme"], &settings["fontSize"]), (&json!("ocean"), &json!(20)));
+        assert_eq!(settings["sounds"], json!(false));
+        assert_eq!(settings["portForwards"], forwards(&["g", "f"]));
+        assert_eq!(
+            conflicts(&m).to_string(),
+            r#"[{"kind":"list","field":"workspaces","id":"both","keptFrom":"theirs"}]"#
+        );
+        // The same base again changes nothing more, and settings that never merged here stay so.
+        assert_eq!(shared_base(&shared, &theirs), shared);
+        base["settings"] = json!({});
+        assert_eq!(shared_base(&base, &theirs)["settings"], json!({}));
+        // A side without any port forwards takes none away.
+        for (a, b) in [(&mine, &payload(json!({}), 9)), (&payload(json!({}), 9), &theirs)] {
+            let m = merge_round(Some(&shared), a, b, 10).unwrap();
+            assert_eq!(m.payload["settings"]["portForwards"].as_array().map(Vec::len), Some(1));
+            assert!(m.conflicts.iter().all(|c| c.field != FORWARDS), "{m:?}");
+        }
     }
 
     #[test]

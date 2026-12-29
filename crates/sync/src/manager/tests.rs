@@ -80,6 +80,22 @@ impl Server {
         let vmk = vault::unlock_with_passphrase(&env, passphrase).unwrap();
         open_payload(&env, &vmk).unwrap()
     }
+    /// The next revision, from a released app that knows no [`crate::lineage`]: `payload`, stamped
+    /// now, over the envelope `own`. Its merge passes on a field it does not know; the vault it
+    /// makes anew on an empty server has only [`payload::known_only`].
+    fn older_app_stores(&self, clock: &AtomicU64, own: &str, mut payload: Value) {
+        let env: Value = serde_json::from_str(own).unwrap();
+        let vmk = vault::unlock_with_passphrase(&env, PASS).unwrap();
+        payload["updatedAt"] = (clock.fetch_add(1, Ordering::SeqCst) + 1).into();
+        let sealed = vault::reseal_payload(&env, &vmk, to_compact(&payload).as_bytes()).unwrap();
+        let mut blob = self.blob.lock().unwrap();
+        let rev = blob.as_ref().map_or(0, |(_, r)| *r) + 1;
+        *blob = Some((to_compact(&sealed), rev));
+    }
+    /// The server lost the vault: the row is gone, and the next one starts at revision 1.
+    fn lose(&self) {
+        *self.blob.lock().unwrap() = None;
+    }
 }
 
 impl SyncApi for Server {
@@ -1895,6 +1911,7 @@ fn an_old_weak_vault_still_unlocks_locally_and_from_the_server() {
                 base: Zeroizing::new(to_compact(&p)),
                 last_rev: 1,
                 wrap_device: None,
+                device: None,
             })
             .unwrap();
         let r = a.reboot(ACCOUNT);
@@ -2198,6 +2215,226 @@ fn a_keystore_less_device_that_pushes_says_no_keystore() {
     b.mgr.sync_now();
     assert_eq!(s.puts(), puts + 1);
     assert_eq!((b.status(), b.note()), (Status::Synced, Some(Note::NoKeystore)));
+}
+
+// --- A vault that does not go back to the copy this device last synced ---
+
+/// Two devices of one vault, in step.
+fn two_in_step(s: &Arc<Server>, c: &Arc<AtomicU64>) -> (Device, Device) {
+    let a = device(s, c, "ocean");
+    let key = setup(&a, PASS);
+    let b = device(s, c, "ocean");
+    assert!(b.mgr.unlock(&key, Secret::Recovery));
+    b.mgr.sync_now();
+    (a, b)
+}
+
+/// `payload` without the SSH profile `id`.
+fn without_ssh(mut payload: Value, id: &str) -> Value {
+    payload["sshProfiles"].as_array_mut().unwrap().retain(|p| p["id"] != id);
+    payload
+}
+
+/// The server removed the vault, and the first device to sync again last did so before the others.
+#[test]
+fn a_vault_made_anew_by_a_device_behind_deletes_nothing_on_the_others() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let (a, b) = two_in_step(&s, &c);
+    // `b` stays off from here.
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    assert_eq!(a.status(), Status::Synced);
+    s.lose();
+    b.mgr.sync_now();
+    assert_eq!(b.status(), Status::Synced);
+    a.mgr.sync_now();
+    assert_eq!((a.status(), a.ssh_ids()), (Status::Synced, vec!["w".to_owned()]));
+    b.mgr.sync_now();
+    assert_eq!(b.ssh_ids(), ["w"], "and it goes on to the device behind");
+    // From here a deletion is one again.
+    b.edit(|c| c["sshProfiles"] = json!([]));
+    b.mgr.sync_now();
+    a.mgr.sync_now();
+    assert!(a.ssh_ids().is_empty());
+}
+
+/// Settings have no list of their own to join, but a port forward is an entry and a setting the
+/// device behind never had is no deletion.
+#[test]
+fn a_vault_made_anew_by_a_device_behind_takes_no_setting_away() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let (a, b) = two_in_step(&s, &c);
+    a.edit(|c| {
+        c["settings"]["portForwards"] = json!([{"id": "f1", "name": "Web"}]);
+        c["settings"]["sounds"] = json!(false);
+    });
+    a.mgr.sync_now();
+    s.lose();
+    b.edit(|c| c["settings"]["portForwards"] = json!([{"id": "f2", "name": "Db"}]));
+    b.set_font(20);
+    b.mgr.sync_now();
+    // Changed here and not synced yet.
+    a.set_theme("amber");
+    a.mgr.sync_now();
+    let settings = a.config()["settings"].clone();
+    let forwards = settings["portForwards"].as_array().unwrap();
+    let mut ids: Vec<&str> = forwards.iter().map(|f| f["id"].as_str().unwrap()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["f1", "f2"]);
+    assert_eq!(settings["sounds"], json!(false));
+    assert_eq!((settings["fontSize"].as_u64(), a.theme()), (Some(20), "amber".into()));
+    assert_eq!((a.status(), a.mgr.state().conflicts), (Status::Synced, vec![]));
+}
+
+/// A settings file that fell back to defaults is nobody's word on an empty server either: what
+/// the device last synced goes up, and comes back to it.
+#[test]
+fn a_reset_config_on_an_empty_server_deletes_nothing_on_the_others() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let (a, b) = two_in_step(&s, &c);
+    a.add_ssh("w");
+    a.set_theme("amber");
+    a.mgr.sync_now();
+    b.mgr.sync_now();
+    assert_eq!(b.ssh_ids(), ["w"], "control: both have it");
+    *b.cfg.lock().unwrap() = base_config("graphite").as_object().unwrap().clone();
+    b.reset.pending.lock().unwrap().push(ACCOUNT.into());
+    s.lose();
+    b.mgr.sync_now();
+    assert!(!b.reset.pending(ACCOUNT));
+    assert_eq!((s.rev(), b.theme(), b.ssh_ids()), (1, "amber".into(), vec!["w".to_owned()]));
+    a.mgr.sync_now();
+    assert_eq!((a.theme(), a.ssh_ids()), ("amber".into(), vec!["w".to_owned()]));
+}
+
+/// The server went back to a backup from before `a`'s last push. `a` alone stops there; a push of
+/// a device behind it onto that copy lifts the stop.
+#[test]
+fn a_push_onto_a_restored_backup_deletes_nothing_on_the_device_ahead() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let (a, b) = two_in_step(&s, &c);
+    let backup = s.peek();
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    *s.blob.lock().unwrap() = backup;
+    a.mgr.sync_now();
+    assert_eq!(a.note(), Some(Note::Rollback), "control: the older copy alone is refused");
+    // More pushes than `a` had made: the revision no longer tells.
+    for size in 20..25 {
+        b.set_font(size);
+        b.mgr.sync_now();
+    }
+    a.mgr.sync_now();
+    assert_eq!(a.ssh_ids(), ["w"]);
+    b.mgr.sync_now();
+    assert_eq!(b.ssh_ids(), ["w"]);
+}
+
+/// A device that had all of it makes the vault anew: what it deleted stays deleted.
+#[test]
+fn a_vault_made_anew_from_the_latest_copy_still_deletes() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let (a, b) = two_in_step(&s, &c);
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    b.mgr.sync_now();
+    // `b` pushed as it took it.
+    a.mgr.sync_now();
+    s.lose();
+    a.edit(|c| c["sshProfiles"] = json!([]));
+    a.mgr.sync_now();
+    b.mgr.sync_now();
+    assert!(b.ssh_ids().is_empty());
+}
+
+/// A released app shares the vault: it passes the lineage on with its pushes, so its deletions
+/// count, and loses it only where it makes the vault anew.
+#[test]
+fn an_older_app_syncs_on_and_what_it_makes_anew_deletes_nothing() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let a = device(&s, &c, "ocean");
+    setup(&a, PASS);
+    a.add_ssh("v");
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    let (own, _) = s.peek().unwrap();
+    s.older_app_stores(&c, &own, without_ssh(s.payload(PASS), "v"));
+    a.mgr.sync_now();
+    assert_eq!(a.ssh_ids(), ["w"], "its deletion counts");
+    let behind = payload::known_only(s.payload(PASS));
+    a.add_ssh("x");
+    a.mgr.sync_now();
+    s.lose();
+    s.older_app_stores(&c, &own, behind);
+    // It goes on pushing there, past the revision `a` knew.
+    for _ in 0..5 {
+        s.older_app_stores(&c, &own, s.payload(PASS));
+    }
+    a.mgr.sync_now();
+    assert_eq!((a.status(), a.ssh_ids()), (Status::Synced, vec!["w".to_owned(), "x".to_owned()]));
+}
+
+/// A vault only older apps have pushed so far: a deletion is one, as before, and a vault whose
+/// revision went back is another one all the same.
+#[test]
+fn a_vault_without_a_lineage_merges_as_before_until_its_revision_goes_back() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let a = device(&s, &c, "ocean");
+    setup(&a, PASS);
+    let (own, _) = s.peek().unwrap();
+    let first = payload::known_only(s.payload(PASS));
+    let store = |ids: &[&str]| {
+        let mut p = first.clone();
+        p["sshProfiles"] = ids.iter().map(|id| json!({"id": id, "name": id})).collect();
+        s.older_app_stores(&c, &own, p);
+    };
+    // `a` pushes, and so names the vault, where it takes something: the older app is the last to
+    // store it, so that the copy `a` keeps has no name.
+    let taken = |ids: &[&str]| {
+        store(ids);
+        a.mgr.sync_now();
+        store(ids);
+        a.mgr.sync_now();
+        assert!(s.payload(PASS)[lineage::FIELD].is_null());
+        a.ssh_ids()
+    };
+    assert_eq!(taken(&["v"]), ["v"]);
+    let backup = s.peek();
+    assert_eq!(taken(&["v", "w"]), ["v", "w"]);
+    assert_eq!(taken(&["w"]), ["w"], "the deletion counts");
+    let known = s.rev();
+    // The backup, and pushes onto it up to the very revision `a` knows.
+    *s.blob.lock().unwrap() = backup;
+    while s.rev() < known {
+        store(&["v"]);
+    }
+    a.mgr.sync_now();
+    assert_eq!(a.ssh_ids(), ["w", "v"]);
+    // Only the older app again, and then the server loses the vault.
+    assert_eq!(taken(&["w", "v"]), ["w", "v"]);
+    s.lose();
+    store(&["v"]);
+    a.mgr.sync_now();
+    assert_eq!(a.ssh_ids(), ["w", "v"]);
+}
+
+/// The first push of an app that knows the lineage names a vault that has none: the others go on
+/// merging against what they had.
+#[test]
+fn a_vault_that_gets_its_lineage_is_the_same_vault() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let (a, b) = two_in_step(&s, &c);
+    a.add_ssh("v");
+    a.mgr.sync_now();
+    let (own, _) = s.peek().unwrap();
+    s.older_app_stores(&c, &own, payload::known_only(s.payload(PASS)));
+    a.mgr.sync_now();
+    b.mgr.sync_now();
+    assert_eq!(b.ssh_ids(), ["v"]);
+    b.edit(|c| c["sshProfiles"] = json!([]));
+    b.mgr.sync_now();
+    a.mgr.sync_now();
+    assert!(a.ssh_ids().is_empty(), "read as a vault made anew");
 }
 
 // --- A config that fell back to defaults (#1334) ---
@@ -3413,6 +3650,7 @@ fn the_store_files_forget_a_removed_entry_in_every_other_accounts_base() {
         base: Zeroizing::new(r#"{"workspaces":[{"id":"w"}]}"#.into()),
         last_rev: 1,
         wrap_device: None,
+        device: None,
     };
     let forget = |files: &FileVaults| files.edit_bases("b@x.de", &|_| json!({"workspaces": []}));
     assert!(forget(&files), "no store at all");
