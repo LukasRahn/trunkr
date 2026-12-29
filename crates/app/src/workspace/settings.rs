@@ -23,6 +23,7 @@ use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::shell::PaneLaunch;
+use trunkr_core::typeahead::TypeAhead;
 use trunkr_pulse::bell::Target;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::text_input_actions::{Down, Up};
@@ -259,6 +260,9 @@ pub(super) struct SettingsPanel {
     /// The themes' tiles, one Tab stop, and the one the arrows went to.
     themes: FocusHandle,
     theme_key: Option<ThemePick>,
+    theme_typed: TypeAhead,
+    /// The theme a search found last.
+    theme_found: Option<ThemePick>,
     /// All of the user's theme files show, however many.
     all_themes: bool,
     start_command: Entity<TextArea>,
@@ -425,6 +429,8 @@ impl SettingsPanel {
             shell,
             themes: cx.focus_handle().tab_stop(true),
             theme_key: None,
+            theme_typed: TypeAhead::new(),
+            theme_found: None,
             all_themes: false,
             start_command,
             shown_start,

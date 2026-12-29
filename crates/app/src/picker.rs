@@ -577,7 +577,10 @@ fn entry_action(entry: &Entry, what: For) -> Option<Box<dyn Action>> {
         Target::NewAgent { id } => Some(Box::new(NewAgent { id: Some(id.clone()), account: None })),
         Target::Action { id, .. } => action_for(id),
         Target::Pane { id, .. } => Some(Box::new(ShowPane { id: *id })),
-        Target::Setting { page, row } => Some(Box::new(ShowSetting { page, row: *row })),
+        Target::Setting { page, row } => {
+            let place = entry.detail.clone();
+            Some(Box::new(ShowSetting { page, row: *row, place }))
+        }
         Target::Ssh { reference, .. } => {
             let (target, name) = (ssh_ref_json(reference), entry.tab_name().to_owned());
             let action: Box<dyn Action> = match what {

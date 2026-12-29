@@ -10,7 +10,7 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::theme_file::Palette;
-use trunkr_ui::{Button, RowKey, Size, cut_text, focus_visible, hsla, list_ring};
+use trunkr_ui::{Button, RowKey, Size, cut_text, focus_visible, hsla, list_ring, typeahead_char};
 
 use super::SettingsPanel;
 use super::appearance::{ThemePick, ThemeRows, colours, group_of, short, theme_rows, use_theme};
@@ -22,6 +22,9 @@ const GROUPS: [&str; 3] = ["Dark", "Light", "Your theme files"];
 /// The group of the user's own files, and how many of them show before "Show all".
 const OWN: usize = 2;
 pub(super) const OWN_SHOWN: usize = 10;
+
+/// Where the tile of the theme a search found is drawn.
+const FOUND: &str = "set-theme-found";
 
 /// The height of a tile's picture.
 const TILE_H: f32 = 58.0;
@@ -167,10 +170,20 @@ impl SettingsPanel {
         if self.all_themes || rows.1 >= few { rows.0.len() } else { few.min(rows.0.len()) }
     }
 
-    /// The tile the keys are at: the one in use until they went elsewhere.
-    fn theme_at(&self, rows: &ThemeRows) -> usize {
+    /// The tile the keys are at: the one in use until they went elsewhere, of the first `shown`.
+    fn theme_at(&self, rows: &ThemeRows, shown: usize) -> usize {
         let at = self.theme_key.as_ref();
-        at.and_then(|at| rows.0.iter().position(|(_, pick)| pick == at)).unwrap_or(rows.1)
+        at.and_then(|at| rows.0[..shown].iter().position(|(_, pick)| pick == at)).unwrap_or(rows.1)
+    }
+
+    /// The search found the theme called `name`: its tile is what it leads to.
+    pub(super) fn found_theme(&mut self, name: &str, cx: &App) -> Option<&'static str> {
+        self.all_themes = true;
+        let rows = theme_rows(cx).0;
+        let (_, pick) = rows.into_iter().find(|(theme, _)| theme.as_ref() == name)?;
+        self.theme_key = Some(pick.clone());
+        self.theme_found = Some(pick);
+        Some(FOUND)
     }
 
     pub(super) fn pick_theme(&mut self, pick: ThemePick, cx: &mut Context<Self>) {
@@ -193,15 +206,28 @@ impl SettingsPanel {
     }
 
     fn theme_keys(&mut self, e: &KeyDownEvent, columns: usize, cx: &mut Context<Self>) {
-        let Some(key) = RowKey::of(&e.keystroke) else { return };
         let rows = theme_rows(cx);
-        let at = self.theme_at(&rows);
+        let shown = self.themes_shown(&rows, cx);
+        let at = self.theme_at(&rows, shown);
+        let Some(key) = RowKey::of(&e.keystroke) else {
+            // A letter goes to the next theme that begins with it, one that is folded away too.
+            let Some(letter) = typeahead_char(&e.keystroke) else { return };
+            cx.stop_propagation();
+            let names: Vec<&str> = rows.0.iter().map(|(name, _)| name.as_ref()).collect();
+            let now = trunkr_ui::mono_ms();
+            if let Some(to) = self.theme_typed.key(letter, now, &names, Some(at)) {
+                self.all_themes |= to >= shown;
+                self.theme_key = Some(rows.0[to].1.clone());
+                cx.notify();
+            }
+            return;
+        };
         if key == RowKey::Open {
             cx.stop_propagation();
             return self.pick_theme(rows.0[at].1.clone(), cx);
         }
-        let shown = &rows.0[..self.themes_shown(&rows, cx)];
-        let groups: Vec<usize> = shown.iter().map(|(_, pick)| group_of(pick, cx)).collect();
+        let groups: Vec<usize> =
+            rows.0[..shown].iter().map(|(_, pick)| group_of(pick, cx)).collect();
         if let Some(to) = step(key, at, &lines(&groups, columns)) {
             cx.stop_propagation();
             self.theme_key = Some(rows.0[to].1.clone());
@@ -219,12 +245,14 @@ impl SettingsPanel {
     ) -> AnyElement {
         let rows = theme_rows(cx);
         let columns = columns(width - 2.0 * tokens::SPACE_MD);
-        let (shown, keys) = (self.themes_shown(&rows, cx), self.theme_at(&rows));
+        let shown = self.themes_shown(&rows, cx);
+        let keys = self.theme_at(&rows, shown);
         let ringed = focus_visible(&self.themes, window);
         let mut groups = GROUPS.map(|_| Vec::new());
         for (i, (name, pick)) in rows.0[..shown].iter().enumerate() {
             let Some(palette) = colours(pick, cx) else { continue };
             let (group, pick) = (group_of(pick, cx), pick.clone());
+            let found = self.theme_found.as_ref() == Some(&pick);
             let press = cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.pick_theme(pick.clone(), cx);
             });
@@ -234,7 +262,7 @@ impl SettingsPanel {
                 .cursor_pointer()
                 .on_click(press)
                 .when(ringed && i == keys, |d| d.child(list_ring(i, tokens::RADIUS_MD, t)));
-            groups[group].push(tile);
+            groups[group].push(if found { spot(FOUND, tile) } else { tile.into_any_element() });
         }
         let groups = GROUPS.into_iter().zip(groups).filter(|(_, tiles)| !tiles.is_empty());
         let groups = groups.map(|(title, tiles)| {

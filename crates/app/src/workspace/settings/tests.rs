@@ -392,6 +392,9 @@ fn many_theme_files_do_not_make_the_page_endless(cx: &mut gpui::TestAppContext) 
     pick(&panel, ThemePick::Builtin(ThemeId::Graphite), cx);
     assert_eq!(shown(cx), all, "the tiles went away under the pointer");
     // Anew: the button shows them all, and the search.
+    let list = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| panel.read(cx).scroll.bounds());
+    let keys =
+        |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| panel.read(cx).theme_key.clone());
     for by_search in [false, true] {
         cx.update(|_, cx| panel.update(cx, |p, _| p.all_themes = false));
         assert_eq!(shown(cx), few);
@@ -399,6 +402,9 @@ fn many_theme_files_do_not_make_the_page_endless(cx: &mut gpui::TestAppContext) 
             true => {
                 let hit = cx.update(|_, cx| hits("mine 25", cx)).remove(0);
                 cx.update(|_, cx| panel.update(cx, |p, cx| p.go(hit, cx)));
+                (0..3).for_each(|_| draw_now(cx));
+                let (tile, list) = (cx.debug_bounds(tile(all - 5)).unwrap(), list(cx));
+                assert!(tile.top() >= list.top() && tile.bottom() <= list.bottom(), "out of view");
             }
             false => cx.update(|window, cx| {
                 panel.update(cx, |p, cx| p.show_all_themes(window, cx));
@@ -406,7 +412,26 @@ fn many_theme_files_do_not_make_the_page_endless(cx: &mut gpui::TestAppContext) 
             }),
         }
         assert_eq!(shown(cx), all);
+        let at = if by_search { "mine25" } else { "mine10" };
+        assert_eq!(keys(cx), Some(ThemePick::File(at.into())));
     }
+    // The keys at a tile that goes, as the way back folds the list: they go on from the one in use.
+    cx.update(|window, cx| {
+        window.activate_window();
+        panel.update(cx, |p, _| p.all_themes = false);
+        window.focus(&panel.read(cx).themes.clone(), cx);
+    });
+    assert_eq!(shown(cx), few);
+    cx.simulate_keystrokes("right enter");
+    draw_now(cx);
+    assert_eq!(marked_tile(cx), Some(1));
+    // End goes to the last, in view; a letter to the next theme called so.
+    cx.simulate_keystrokes("end");
+    (0..3).for_each(|_| draw_now(cx));
+    let (last, list) = (cx.debug_bounds(tile(few - 1)).unwrap(), list(cx));
+    assert!(last.top() >= list.top() && last.bottom() <= list.bottom(), "{last:?} in {list:?}");
+    cx.simulate_keystrokes("n enter");
+    assert_eq!(shown_theme(cx), ThemeId::Nord.label());
 }
 
 /// WHEN the window is narrow THEN the tiles stay on the page, fewer beside each other.

@@ -93,7 +93,7 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
     if let Some((name, _)) = themes.iter().find(theme)
         && !hits.iter().any(|hit| hit.row == Some("set-theme"))
     {
-        let place = format!("Appearance \u{b7} {name}");
+        let place = format!("{THEME_PLACE}{name}");
         hits.push(Hit {
             cat: Some(Cat::Appearance),
             row: Some("set-theme"),
@@ -130,6 +130,9 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
     hits.extend(others.into_iter().filter(says).map(page));
     hits
 }
+
+/// Before a theme's name, where a search found one.
+const THEME_PLACE: &str = "Appearance \u{b7} ";
 
 /// How many of Settings' own finds Ctrl+K lists.
 const IN_PICKER: usize = 8;
@@ -173,7 +176,7 @@ impl Workspace {
             return;
         };
         self.open_settings_on(cat, window, cx);
-        let hit = Hit { cat: Some(cat), row: action.row, label: "", place: String::new() };
+        let hit = Hit { cat: Some(cat), row: action.row, label: "", place: action.place.clone() };
         if let Some((panel, _)) = &self.open.settings {
             panel.update(cx, |panel, cx| panel.go(hit, cx));
         }
@@ -191,9 +194,10 @@ impl SettingsPanel {
             index::ROWS.iter().any(|r| r.id == id && r.section == index::SYNC_AREAS_IN)
         });
         self.sync_open |= area;
-        // The theme that was looked for can be one of many.
-        self.all_themes |= hit.row == Some("set-theme");
-        self.show_at(cat, hit.row, cx);
+        // A theme that was looked for can be one of many.
+        let theme = hit.place.strip_prefix(THEME_PLACE).filter(|_| hit.row == Some("set-theme"));
+        let theme = theme.and_then(|name| self.found_theme(name, cx));
+        self.show_at(cat, theme.or(hit.row), cx);
     }
 
     /// The hit Enter goes to: the first, or the one the arrows went to.
