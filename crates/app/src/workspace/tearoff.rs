@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Pixels,
-    Point, Render, SharedString, StyleRefinement, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowOptions, div, point, prelude::*, px, size,
+    Point, Render, SharedString, StyleRefinement, WeakEntity, Window, WindowHandle, WindowOptions,
+    div, point, prelude::*, px, size,
 };
 use trunkr_core::chrome::ChromeTheme;
 use trunkr_core::layout::{self, PaneId, TabKey, Tabs};
@@ -412,20 +412,19 @@ impl Workspace {
             || Origin { label: tab.title.clone(), kind: trunkr_core::tearoff::OriginKind::Tab },
             |config| origin(config, &tab.title, tab.workspace_id.as_deref()),
         );
-        let parent = window.window_bounds().get_bounds().origin;
+        // Where it is now, also maximised: its other bounds are those it goes back to.
+        let parent = window.bounds().origin;
         let screen = (f32::from(parent.x + at.x), f32::from(parent.y + at.y));
         let measured =
             self.drags.pane_bounds.get(&pane).map(|s| s.bounds.get().size).unwrap_or_default();
         let bounds = pane_window_bounds(screen, (measured.width.into(), measured.height.into()));
+        let bounds =
+            Bounds::new(point(px(bounds.0), px(bounds.1)), size(px(bounds.2), px(bounds.3)));
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(bounds.0), px(bounds.1)),
-                size(px(bounds.2), px(bounds.3)),
-            ))),
             titlebar: Some(window_chrome::titlebar(window_title(&name, Some(&origin)))),
             window_min_size: Some(size(px(PANE_WINDOW_MIN.width), px(PANE_WINDOW_MIN.height))),
             app_id: crate::linux_app_id(),
-            ..Default::default()
+            ..crate::placed(bounds, window, cx)
         };
         let workspace = cx.weak_entity();
         let Some(terminal) = self.panes.get(&pane).map(|pane| pane.view.clone()) else {
@@ -479,7 +478,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A child window is closing: put its pane back into the same still-open tab.
+    /// A child window is closing: put its pane back into the same still-open tab. It takes the
+    /// keyboard where that tab is what the user looks at, and brings nothing forward otherwise: a
+    /// page with something typed in it stays.
     pub(super) fn redock_detached(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         let Some(detached) = self.detached.panes.remove(&pane) else { return };
         self.detached.order.retain(|&candidate| candidate != pane);
@@ -493,14 +494,21 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.active = pane;
+        let front = self.tabs.index_of_key(detached.tab) == Some(self.tabs.active_index())
+            && self.panes_in_front();
+        match front {
+            true => self.active = pane,
+            false => self.mend_active(),
+        }
         let workspace = cx.weak_entity();
         let main = self.main_window;
         let _ = main.update(cx, move |_, window, cx| {
             window.defer(cx, move |window, cx| {
                 let _ = workspace.update(cx, |workspace, cx| {
                     workspace.bind_pane_events(pane, window, cx);
-                    workspace.activate(pane, window, cx);
+                    if front {
+                        workspace.activate(pane, window, cx);
+                    }
                 });
             });
         });
@@ -1185,6 +1193,43 @@ pub(super) mod tests {
         cx.update(|_, cx| assert!(view.read(cx).detached.panes.contains_key(&pane)));
     }
 
+    /// WHEN a pane is let go near a screen's edge THEN all of its window is on that screen.
+    #[gpui::test]
+    fn a_torn_off_panes_window_opens_whole_on_the_screen(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let screen = cx.update(|_, cx| cx.primary_display().unwrap().bounds());
+        let at = screen.bottom_right() - point(px(100.), px(50.));
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.tear_off(2, at, window, cx)));
+        cx.run_until_parked();
+        let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
+        let opened = own.update(cx, |_, window, _| window.bounds()).unwrap();
+        assert!(opened.size.width >= px(640.), "{opened:?}");
+        assert!(opened.origin.x >= screen.origin.x && opened.origin.y >= screen.origin.y);
+        assert!(opened.right() <= screen.right() && opened.bottom() <= screen.bottom());
+    }
+
+    /// WHEN the app's window is on another screen than the main one THEN a window of its own opens on
+    /// that one: a torn-off pane's, and the one that copies files.
+    #[gpui::test]
+    fn a_window_of_its_own_opens_on_the_screen_of_the_one_it_comes_from(cx: &mut TestAppContext) {
+        let [main, other] = [1, 2].map(gpui::DisplayId::new);
+        cx.simulate_display_added(other, None);
+        cx.simulate_display_removed(main);
+        let (_view, cx) = setup(cx);
+        // The main one is there again, and the first.
+        cx.simulate_display_added(main, None);
+        cx.simulate_display_removed(other);
+        cx.simulate_display_added(other, None);
+        cx.update(|window, cx| {
+            assert_eq!(cx.primary_display().map(|screen| screen.id()), Some(main));
+            assert_eq!(window.display(cx).map(|screen| screen.id()), Some(other));
+            let at = Bounds::new(point(px(40.), px(40.)), size(px(1040.), px(660.)));
+            let options = crate::placed(at, window, cx);
+            assert_eq!(options.display_id, Some(other));
+            assert_eq!(options.window_bounds.map(|bounds| bounds.get_bounds()), Some(at));
+        });
+    }
+
     /// macOS's Quit (`mac_menu`) is the window's ×: `should_close` decides, so a running session
     /// is asked about first. Dispatched in the window, as a menu item or Cmd+Q is.
     #[gpui::test]
@@ -1765,9 +1810,9 @@ pub(super) mod tests {
         let greyed = |item: &MenuItem| matches!(item, MenuItem::Item { disabled: true, .. });
         let (view, cx) = setup(cx);
         let bucket = BucketRef { profile: "default".into(), project: "p".into() };
-        let panel = cx.update(|_, cx| {
+        let panel = cx.update(|window, cx| {
             let workspace = view.downgrade();
-            cx.new(|cx| MemoryPanel::new(workspace, cx))
+            cx.new(|cx| MemoryPanel::new(workspace, window, cx))
         });
         let entry = panel.update(cx, |p, cx| p.send_entry("n".into(), bucket.clone(), cx));
         assert!(greyed(&entry), "no agent runs yet");
@@ -1809,9 +1854,9 @@ pub(super) mod tests {
     fn a_line_is_typed_only_into_claudes_composer(cx: &mut TestAppContext) {
         use trunkr_pulse::send::SUBMIT_GAP_MS;
         let (view, cx) = setup(cx);
-        let panel = cx.update(|_, cx| {
+        let panel = cx.update(|window, cx| {
             let workspace = view.downgrade();
-            cx.new(|cx| MemoryPanel::new(workspace, cx))
+            cx.new(|cx| MemoryPanel::new(workspace, window, cx))
         });
         let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.clone());
         let ready =
@@ -1845,5 +1890,23 @@ pub(super) mod tests {
         // took the pane back under its last frame.
         let crashed = format!("{claude}\r\nuser@box:~$ ");
         assert_eq!(send(&crashed, cx), refused, "typed into the shell after a crash");
+    }
+
+    /// The page of a new saved tab, and what is typed in it, stays while a torn-off pane's window
+    /// closes: the pane is back in its tab under the page.
+    #[gpui::test]
+    fn a_pane_that_comes_back_leaves_an_open_page_alone(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        tear_off(&view, 2, cx);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.new_saved_tab(None, window, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).page.is_some(), "the page did not open"));
+        view.update(cx, |ws, cx| ws.redock_detached(2, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.page.is_some(), "the page and what was typed in it are gone");
+            assert_eq!(ws.panes_in_tab(0), [1, 2]);
+        });
     }
 }

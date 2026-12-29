@@ -255,6 +255,8 @@ pub struct Wizard {
     picks: Picks,
     pane_name: Entity<TextField>,
     pane_cmd: Entity<TextArea>,
+    /// The command for all panes that went to the tab's one pane.
+    from_all: Option<String>,
     start: Entity<TextArea>,
     /// What `start` showed when the page opened ([`Save::shown_command`]), or after a Mode
     /// pick on a command not confirmed here (#742).
@@ -424,6 +426,7 @@ impl Wizard {
             picks: Picks { server: None, account: None, _events: Vec::new() },
             pane_name,
             pane_cmd,
+            from_all: None,
             start: start_area,
             shown_command,
             picked: Vec::new(),
@@ -669,7 +672,9 @@ impl Wizard {
         self.resize(rows, cols, cx);
     }
 
-    /// The tab's one pane has the form for itself: what was typed for all of them is its.
+    /// The tab's one pane has the form for itself: what was typed for all of them is its, and for all
+    /// of them again once there are more, unless it was changed there. A size typed anew is one pane
+    /// for a moment.
     fn resize(&mut self, rows: usize, cols: usize, cx: &mut Context<Self>) {
         let alone = self.count() == 1;
         (self.rows, self.cols) = (rows, cols);
@@ -678,11 +683,24 @@ impl Wizard {
             let typed = self.start.read(cx).text(cx).to_string();
             let own = self.cells.get(&0).is_some_and(|m| m.start_command.is_some());
             if !own && !typed.trim().is_empty() {
-                self.cells.entry(0).or_default().start_command = Some(typed);
+                self.cells.entry(0).or_default().start_command = Some(typed.clone());
+                self.from_all = Some(typed);
                 self.start.update(cx, |area, cx| area.set_text("", cx));
             }
             self.show_pane(Some(0), cx);
         } else if alone {
+            let all = self.from_all.take();
+            // A server's pane runs its own command, never the one for all.
+            let own = |m: &&mut PaneMeta| m.ssh.is_none() && m.start_command == all;
+            if let Some(all) = &all
+                && let Some(meta) = self.cells.get_mut(&0).filter(own)
+            {
+                meta.start_command = None;
+                if meta.is_empty() {
+                    self.cells.remove(&0);
+                }
+                self.start.update(cx, |area, cx| area.set_text(all, cx));
+            }
             self.show_pane(None, cx);
         } else if self.chosen.is_some_and(|i| i > last) {
             self.show_pane(Some(last), cx);
@@ -1411,6 +1429,52 @@ mod tests {
         assert_eq!(saved.len(), 2);
         assert!(!edited(&saved[0].0, &saved[0].1), "untouched: {saved:?}");
         assert!(edited(&saved[1].0, &saved[1].1), "typed: {saved:?}");
+    }
+
+    /// WHEN a size typed anew is one pane for a moment THEN the command for all panes is still for
+    /// all of them; what was changed at that one pane stays its own.
+    #[gpui::test]
+    fn a_size_typed_anew_keeps_the_command_for_all_panes(cx: &mut TestAppContext) {
+        cx.update(trunkr_ui::init);
+        let cx = cx.add_empty_window();
+        let start = WizardStart { fixed: true, folder: "/w".into(), ..WizardStart::default() };
+        let wizard = cx.update(|window, cx| {
+            cx.new(|cx| Wizard::new(None, start, pickers(Vec::new()), window, cx))
+        });
+        let size = |typed: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| wizard.update(cx, |w, cx| w.resize(1, clamp_dim(typed), cx)));
+            cx.run_until_parked();
+        };
+        // The command for all panes, and what each of the first two would run.
+        let commands = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let w = wizard.read(cx);
+                let own = |i: usize| w.cells.get(&i).and_then(|m| m.start_command.clone());
+                (w.start.read(cx).text(cx).to_string(), own(0), own(1))
+            })
+        };
+        let alone = |text: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                wizard.update(cx, |w, cx| w.pane_cmd.update(cx, |f, cx| f.set_text(text, cx)))
+            });
+            cx.run_until_parked();
+        };
+        cx.update(|_, cx| {
+            wizard.update(cx, |w, cx| {
+                w.set_size(1, 2, cx);
+                w.start.update(cx, |area, cx| area.set_text("claude", cx));
+            })
+        });
+        cx.run_until_parked();
+        // Backspace in Columns, then 4: what the field's two changes call.
+        size("", cx);
+        assert_eq!(commands(cx), ("".into(), Some("claude".into()), None), "one pane has it");
+        size("4", cx);
+        assert_eq!(commands(cx), ("claude".into(), None, None));
+        size("", cx);
+        alone("npm run dev", cx);
+        size("4", cx);
+        assert_eq!(commands(cx), ("".into(), Some("npm run dev".into()), None));
     }
 
     /// #681: the tab's command and a pane's own each take a mode from their Mode chip, the

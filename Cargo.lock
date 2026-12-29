@@ -6583,6 +6583,7 @@ dependencies = [
  "trunkr_config",
  "unicode-segmentation",
  "url",
+ "windows-sys 0.59.0",
  "zeroize",
 ]
 

@@ -42,6 +42,8 @@ pub struct Lists {
     pub failed: bool,
     /// An install under way (`None`), or why the last one of an entry failed.
     busy: HashMap<(Kind, String), Option<String>>,
+    /// The entries the user removed while an install of theirs ran on: what it brings goes again.
+    dropped: HashSet<(Kind, String)>,
 }
 
 impl Global for Lists {}
@@ -95,6 +97,7 @@ pub fn open(cx: &mut App) {
         fetched,
         failed: false,
         busy: HashMap::new(),
+        dropped: HashSet::new(),
     });
     // A test's window never asks the network.
     if trunkr_core::mcp_library::FETCH_LISTS && !cfg!(test) {
@@ -234,7 +237,7 @@ fn is_leftover(name: &str) -> bool {
 }
 
 /// The folders of an install the app ended in, and of what an update replaced.
-fn leftovers(data: &Path) -> Vec<PathBuf> {
+pub(crate) fn leftovers(data: &Path) -> Vec<PathBuf> {
     let entries = fs::read_dir(data).into_iter().flatten().flatten();
     let ours = entries.filter(|entry| {
         entry.file_name().to_str().is_some_and(is_leftover)
@@ -485,6 +488,9 @@ fn write_plugin_json(folder: &Path) -> std::io::Result<()> {
     write_atomic(&file, manifest.as_bytes())
 }
 
+/// Why an entry just removed is not installed anew at once: its last install still runs.
+pub(crate) const STILL_GOING: &str = "It is still being removed: try again in a moment.";
+
 /// Why `item` cannot be installed beside what is: a skill of the same name from elsewhere holds
 /// its folder.
 fn taken(item: &Item, installed: &[Installed]) -> Option<String> {
@@ -501,7 +507,10 @@ fn taken(item: &Item, installed: &[Installed]) -> Option<String> {
 /// being installed into the folder it would take.
 fn installing(cx: &App, item: &Item) -> Option<String> {
     let lists = cx.global::<Lists>();
-    let under_way = |i: &Item| lists.busy.get(&(i.kind, i.id.clone())) == Some(&None);
+    let under_way = |i: &Item| {
+        let key = (i.kind, i.id.clone());
+        lists.busy.get(&key) == Some(&None) || lists.dropped.contains(&key)
+    };
     let same = |i: &&Item| i.dir == item.dir && i.id != item.id && under_way(i);
     let other = lists.of(item.kind).items.iter().find(same)?;
     Some(format!("{} from {} is being installed into that folder.", other.name, other.repo))
@@ -529,9 +538,12 @@ pub fn install_in(
     if lists.busy.get(&key) == Some(&None) {
         return;
     }
+    let going = lists.dropped.contains(&key).then(|| STILL_GOING.to_owned());
     let refusal = match &data {
         None => Some("No data folder to install into.".to_owned()),
-        Some(_) => taken(item, &installed(cx, item.kind)).or_else(|| installing(cx, item)),
+        Some(_) => going
+            .or_else(|| taken(item, &installed(cx, item.kind)))
+            .or_else(|| installing(cx, item)),
     };
     let Some(data) = data.filter(|_| refusal.is_none()) else {
         cx.global_mut::<Lists>().busy.insert(key, refusal);
@@ -541,6 +553,7 @@ pub fn install_in(
     let (tx, rx) = async_channel::bounded(1);
     let job = item.clone();
     let had = installed(cx, item.kind).into_iter().find(|i| i.id == item.id);
+    let before = had.clone();
     let copied = had.filter(|had| had.shared.is_some()).zip(crate::agent_files::home(cx));
     let spawned = thread::Builder::new().name("library-install".into()).spawn(move || {
         let mut done = Installed { scope, at: Some(epoch_now_ms()), ..Installed::of(&job) };
@@ -563,15 +576,15 @@ pub fn install_in(
             Err(_) => Err("The install could not start.".into()),
         };
         cx.update(|cx| {
+            if cx.global_mut::<Lists>().dropped.remove(&key) {
+                if let Ok(done) = outcome {
+                    take_files(cx, done);
+                }
+                return;
+            }
             let said = match outcome {
                 Ok(done) => {
-                    let mut list = installed(cx, done.kind);
-                    let kind = done.kind;
-                    match list.iter_mut().find(|i| i.id == done.id) {
-                        Some(there) => *there = done,
-                        None => list.push(done),
-                    }
-                    save(cx, kind, &list);
+                    list_installed(cx, done, before.as_ref());
                     None
                 }
                 Err(why) => Some(Some(why)),
@@ -584,6 +597,32 @@ pub fn install_in(
         });
     })
     .detach();
+}
+
+/// `done` is in place: it is listed. What the user set of it while it was fetched (`before`: as it
+/// was listed then) is as they left it.
+fn list_installed(cx: &mut App, mut done: Installed, before: Option<&Installed>) {
+    let kind = done.kind;
+    let mut list = installed(cx, kind);
+    match list.iter_mut().find(|i| i.id == done.id) {
+        Some(there) => {
+            let before = before.unwrap_or(there);
+            if there.scope != before.scope {
+                done.scope = there.scope.clone();
+            }
+            if there.shared != before.shared {
+                // Copied meanwhile, or no longer: the copy this update may have made anew goes.
+                let copy = Installed { shared: done.shared.take(), ..there.clone() };
+                done.shared = there.shared.clone();
+                if done.shared.is_none() {
+                    take_copy(cx, copy);
+                }
+            }
+            *there = done;
+        }
+        None => list.push(done),
+    }
+    save(cx, kind, &list);
 }
 
 /// Who gets entry `id` of `kind` is `scope` from now on.
@@ -608,25 +647,51 @@ pub fn gone(cx: &App) -> Task<HashSet<(Kind, String)>> {
 }
 
 /// Entry `id` of `kind` is removed: off the list at once, so no pane started from now names it,
-/// then its folder goes, and the copy other agents read, unless the user changed that.
+/// then its folder goes, and the copy other agents read, unless the user changed that. An update of
+/// it that still runs brings nothing back.
 pub fn remove(cx: &mut App, kind: Kind, id: &str) {
     let mut list = installed(cx, kind);
     let Some(at) = list.iter().position(|i| i.id == id) else { return };
     let gone = list.remove(at);
     save(cx, kind, &list);
     if let Some(lists) = cx.try_global::<Lists>().is_some().then(|| cx.global_mut::<Lists>()) {
-        lists.busy.remove(&(kind, id.to_owned()));
+        let key = (kind, id.to_owned());
+        if lists.busy.remove(&key) == Some(None) {
+            lists.dropped.insert(key);
+        }
     }
-    let Some(folder) = crate::config::data_dir(cx).map(|data| gone.folder(&data)) else { return };
+    take_files(cx, gone);
+}
+
+/// The folder of `gone`, which is off the list, goes on a thread of its own, and its copy.
+fn take_files(cx: &App, gone: Installed) {
+    let folder = crate::config::data_dir(cx).map(|data| gone.folder(&data));
     let home = crate::agent_files::home(cx);
+    let name = gone.name.clone();
     let removal = move || {
-        take_away(&folder, kind);
-        if let Some(Err(why)) = home.map(|home| crate::shared_skills::take_out(&home, &gone)) {
-            log::warn!("library: the copy of {} was not removed: {why}", gone.name);
+        if let Some(folder) = folder {
+            take_away(&folder, gone.kind);
+        }
+        if let Some(home) = home {
+            take_copy_in(&home, &gone);
         }
     };
     if thread::Builder::new().name("library-remove".into()).spawn(removal).is_err() {
-        log::warn!("library: the folder of {id} was not removed");
+        log::warn!("library: the folder of {name} was not removed");
+    }
+}
+
+/// The copy of `skill` that other agents read goes, unless the user changed it.
+fn take_copy(cx: &App, skill: Installed) {
+    let Some(home) = crate::agent_files::home(cx).filter(|_| skill.shared.is_some()) else {
+        return;
+    };
+    cx.background_executor().spawn(async move { take_copy_in(&home, &skill) }).detach();
+}
+
+fn take_copy_in(home: &Path, skill: &Installed) {
+    if let Err(why) = crate::shared_skills::take_out(home, skill) {
+        log::warn!("library: the copy of {} was not removed: {why}", skill.name);
     }
 }
 
@@ -1116,6 +1181,108 @@ pub mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!folder.exists(), "the removed skill's folder stayed");
+    }
+
+    /// `web`, which says when it is asked, and answers only once the test drops what this gives
+    /// last.
+    pub fn slow(
+        web: Web,
+    ) -> (Arc<dyn Fetch>, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let ((asked, asks), (let_go, go)) =
+            (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+        let slow = Slow { web, asked: Mutex::new(asked), go: Mutex::new(go) };
+        (Arc::new(slow), asks, let_go)
+    }
+
+    struct Slow {
+        web: Web,
+        asked: Mutex<std::sync::mpsc::Sender<()>>,
+        go: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Fetch for Slow {
+        fn text(&self, url: &str, max: u64) -> Option<String> {
+            let _ = self.asked.lock().unwrap().send(());
+            let _ = self.go.lock().unwrap().recv_timeout(std::time::Duration::from_secs(20));
+            self.web.text(url, max)
+        }
+
+        fn download(
+            &self,
+            url: &str,
+            out: &mut dyn Write,
+            max: u64,
+            step: &mut dyn FnMut(u64),
+        ) -> bool {
+            self.web.download(url, out, max, step)
+        }
+    }
+
+    /// `item` is installed, and an update of it is being fetched until what this gives is dropped.
+    fn updating(
+        cx: &mut gpui::TestAppContext,
+        data: &Path,
+        item: &Item,
+    ) -> std::sync::mpsc::Sender<()> {
+        app_on(cx, data);
+        cx.update(|cx| save(cx, Kind::Skill, &[Installed::of(item)]));
+        let (slow, asks, let_go) = slow(web(item, &FILES));
+        let into = Some(data.to_path_buf());
+        cx.update(|cx| install_in(cx, item, Scope::default(), into, slow, SITE.into()));
+        asks.recv_timeout(std::time::Duration::from_secs(20)).expect("the fetch began");
+        let_go
+    }
+
+    /// Waits, bounded, until `holds`.
+    fn until(cx: &mut gpui::TestAppContext, what: &str, holds: impl Fn(&App) -> bool) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if cx.update(|cx| holds(cx)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("never: {what}");
+    }
+
+    /// A skill removed while its update is fetched stays removed, its files too; it can be
+    /// installed again once that ended.
+    #[gpui::test]
+    fn an_entry_removed_while_it_updates_stays_removed(cx: &mut gpui::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let item = skill(&FILES);
+        let let_go = updating(cx, data.path(), &item);
+        cx.update(|cx| remove(cx, Kind::Skill, &item.id));
+        assert_eq!(cx.update(|cx| installed(cx, Kind::Skill)), []);
+        let again = |cx: &mut gpui::TestAppContext| {
+            let fetch: Arc<dyn Fetch> = Arc::new(web(&item, &FILES));
+            let into = Some(data.path().to_path_buf());
+            cx.update(|cx| install_in(cx, &item, Scope::default(), into, fetch, SITE.into()));
+            installed_after(cx, &item)
+        };
+        assert_eq!(again(cx).flatten().as_deref(), Some(STILL_GOING));
+        drop(let_go);
+        until(cx, "the update ended", |cx| cx.global::<Lists>().dropped.is_empty());
+        assert_eq!(cx.update(|cx| installed(cx, Kind::Skill)), [], "it came back");
+        let folder = Installed::of(&item).folder(data.path());
+        until(cx, "its folder went", |_| !folder.exists());
+        assert_eq!(again(cx), None);
+        assert_eq!(cx.update(|cx| installed(cx, Kind::Skill)).len(), 1);
+    }
+
+    /// Who gets a skill, set while its update is fetched, stays as it was set.
+    #[gpui::test]
+    fn who_gets_an_entry_can_change_while_it_updates(cx: &mut gpui::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let item = skill(&FILES);
+        let let_go = updating(cx, data.path(), &item);
+        let scope = Scope { agents_off: ["claude".to_owned()].into(), ..Scope::default() };
+        cx.update(|cx| set_scope(cx, Kind::Skill, &item.id, scope.clone()));
+        drop(let_go);
+        assert_eq!(installed_after(cx, &item), None);
+        let listed = cx.update(|cx| installed(cx, Kind::Skill));
+        assert_eq!((listed.len(), &listed[0].scope), (1, &scope));
+        assert!(listed[0].at.is_some(), "it was updated");
     }
 
     /// #637: two skills of one name (`pdf` of two publishers) are never installed into its folder

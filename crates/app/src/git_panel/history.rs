@@ -434,6 +434,7 @@ impl History {
         self.here = here;
         if was != now {
             self.go_to_checkout(was, now);
+            self.pick_again(cx);
         }
         self.show_changes();
         if came_up || self.moved() {
@@ -456,6 +457,16 @@ impl History {
                 self.kept.remove(0);
             }
             self.kept.push((was, left));
+        }
+    }
+
+    /// The checkout was left before the picked commit's files were read: they are read now.
+    fn pick_again(&mut self, cx: &mut Context<Self>) {
+        let unread = |pick: &mut Pick| pick.found.is_none() && pick.failed.is_none();
+        let Some(pick) = self.listed.pick.take_if(unread) else { return };
+        let read = self.listed.read.as_ref();
+        if let Some(&at) = read.and_then(|read| read.lanes.places.get(&pick.commit.id)) {
+            self.pick(at, Duration::ZERO, cx);
         }
     }
 

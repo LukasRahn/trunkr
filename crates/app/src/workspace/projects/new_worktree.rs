@@ -856,11 +856,13 @@ impl Workspace {
     ) {
         let unnamed = is_named_later(form, project);
         let name = if unnamed { NEW_WORK.to_owned() } else { visible_name(&new.branch) };
-        if !self.projects.built.iter().any(|p| same_path(&p.folder, project, WINDOWS)) {
-            return self.say(Message::news(name, format!("Created. {REMOVED}")), cx);
-        }
         if let Some(folder) = from_disk(&on_disk(project).0, &new.path) {
             new.path = folder;
+        }
+        // One in the same folder may have gone while nobody looked, with a message still written.
+        self.forget_written(&new.path, cx);
+        if !self.projects.built.iter().any(|p| same_path(&p.folder, project, WINDOWS)) {
+            return self.say(Message::news(name, format!("Created. {REMOVED}")), cx);
         }
         self.list_checkout(project, &new, cx);
         // The user's own word for it is the branch; without one its agent names both.
@@ -1043,6 +1045,38 @@ mod tests {
         enter(cx);
         assert!(says(&view, cx).is_empty());
         assert_eq!(chosen(&view, cx), Some([project, folder]));
+    }
+
+    /// A worktree in the same folder went while Trunkr was closed. What was written for it is not the
+    /// new one's.
+    #[gpui::test]
+    fn a_new_worktree_begins_with_nothing_written(cx: &mut TestAppContext) {
+        use crate::workspace::projects::tests::window_in;
+        use trunkr_git::drafts::{Commit, Drafts};
+        let (root, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let [shop] = &folders(&root, ["shop"]);
+        real_repository(shop, true, cx);
+        let fix = beside(&Disk::Here, shop, "fix");
+        let commit = |at: &String| Commit { root: at.clone(), text: "Old".into(), amend: None };
+        let drafts = Drafts { commits: vec![commit(shop), commit(&fix)], ..Drafts::default() };
+        std::fs::write(data.path().join("git-drafts.json"), drafts.to_json()).unwrap();
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let tabs = vec![tab(1, "1", "/elsewhere", None)];
+        let (view, cx) = window_in(data.path(), entries, tabs, cx);
+        cx.update(|_, cx| config::update(cx, |c| with_ui(c, LAST, NOTHING)));
+        let written = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let git = view.read(cx).git_panel.as_ref().unwrap().read(cx);
+                [shop, &fix].map(|folder| git.has_draft(folder))
+            })
+        };
+        assert_eq!(written(cx), [true, true]);
+        ask(&view, "fix", cx);
+        enter(cx);
+        until(&view, cx, all_made);
+        assert_eq!(chosen(&view, cx), Some([shop.clone(), fix.clone()]));
+        assert_eq!(written(cx), [true, false]);
     }
 
     /// Someone who went on elsewhere stays there; a message leads to the worktree.

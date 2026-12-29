@@ -843,7 +843,8 @@ impl Git {
         Ok(NewWorktree { path, branch: name.to_owned(), note })
     }
 
-    /// Fetches one branch of a remote. `Ok(false)`: it could not, and what is known of it stays.
+    /// Fetches one branch of a remote, and writes nothing but what is known of it ([`Git::reach`]).
+    /// `Ok(false)`: it could not, and what is known of it stays.
     fn fetch_first(
         &self,
         root: &str,
@@ -853,7 +854,14 @@ impl Git {
     ) -> Result<bool, String> {
         let opts = Opts { timeout: FETCH_FIRST, ..self.net(root) };
         let name = format!("refs/heads/{name}");
-        let args = ["fetch", "--no-tags", "--no-recurse-submodules", "--", remote, &name];
+        let Ok(reach) = self.reach(root) else { return Ok(false) };
+        let inside = reach.outside.get(remote);
+        let maps: Vec<String> =
+            inside.into_iter().flatten().map(|spec| format!("--refmap={spec}")).collect();
+        let mut args = vec!["fetch", "--no-tags", "--no-recurse-submodules"];
+        args.extend(inside.map(|_| "--refmap="));
+        args.extend(maps.iter().map(String::as_str));
+        args.extend(["--", remote, &name]);
         match self.run(&Call { watch: Some(watch), ..Call::new(&args, root, &opts) }) {
             Err(Failed::Cancelled) => Err(not_run(Failed::Cancelled)),
             run => Ok(run.is_ok_and(|out| out.code == 0)),
@@ -2016,6 +2024,12 @@ mod tests {
         assert!(only(&calls, "update-ref").is_empty());
     }
 
+    /// `lines` without the look for links a step would go through, which only Windows needs.
+    fn but_the_look(mut lines: Vec<String>) -> Vec<String> {
+        lines.retain(|line| !line.starts_with("diff --name-only "));
+        lines
+    }
+
     #[test]
     fn a_pull_takes_in_what_is_only_there_and_nothing_else() {
         let pull = |counts: &'static str| {
@@ -2030,8 +2044,9 @@ mod tests {
         let count = format!("rev-list --left-right --count HEAD...{FAR} --");
         let (pulled, ran, calls) = pull("0\t3\n");
         assert_eq!(pulled, Ok(Pulled::New(3)));
-        assert_eq!(ran, [on.clone(), count.clone(), format!("merge --ff-only {FAR}")]);
-        assert_eq!(calls.lock().unwrap()[2].opts, HOOKS);
+        let merge = format!("merge --ff-only {FAR}");
+        assert_eq!(but_the_look(ran), [on.clone(), count.clone(), merge]);
+        assert_eq!(calls.lock().unwrap().last().unwrap().opts, HOOKS);
         assert_eq!(pull("2\t0\n").0, Ok(Pulled::UpToDate));
         let (pulled, ran, _) = pull("2\t3\n");
         assert_eq!(pulled, Ok(Pulled::Apart(Apart { ahead: 2, behind: 3 })));
@@ -2109,11 +2124,11 @@ mod tests {
         assert_eq!(*tries.lock().unwrap(), 2);
         let (git, calls) = make(&["/repo"], move |_, _| fail(128, held));
         assert_eq!(switch(&git), Err(LOCKED.into()));
-        assert_eq!(lines(&calls).len(), 1 + LOCK_WAITS.len());
+        assert_eq!(only(&calls, "checkout").len(), 1 + LOCK_WAITS.len());
         // Any other refusal is final.
         let (git, calls) = make(&["/repo"], |_, _| fail(128, "fatal: Unable to create '/x': No"));
         assert!(switch(&git).is_err());
-        assert_eq!(lines(&calls).len(), 1);
+        assert_eq!(only(&calls, "checkout").len(), 1);
     }
 
     #[test]
@@ -2152,7 +2167,8 @@ mod tests {
         git.switch(&at, &far).unwrap();
         git.new_branch(&at, "new").unwrap();
         let track = format!("checkout --track -b far {FAR} --");
-        assert_eq!(lines(&calls), ["checkout feat/x --", &track, "checkout -b new --"]);
+        let ran = but_the_look(lines(&calls));
+        assert_eq!(ran, ["checkout feat/x --", &track, "checkout -b new --"]);
         let dirty = "error: Your local changes would be overwritten by checkout.";
         let (git, _) = make(&["/repo"], move |_, _| fail(1, dirty));
         let commit = "Commit your changes or put them aside first".to_owned();
@@ -2286,6 +2302,8 @@ mod tests {
             let is = |all: &[&str]| all.iter().any(|w| line.starts_with(w));
             let long = is(&["worktree remove", "checkout"]);
             let want = if is(&["branch -d"]) { WRITE } else { LOCAL };
+            // What the switch would change, which takes a look at both commits.
+            let want = if is(&["diff --name-only"]) { SCAN } else { want };
             assert_eq!(c.opts, if long { HOOKS } else { want }, "{line}");
         }
         assert!(HOOKS.timeout > WRITE.timeout && WRITE.timeout > LOCAL.timeout);

@@ -56,7 +56,7 @@ const FORWARD_OPTIONS: [&str; 20] = [
     "ControlPath=none",
 ];
 
-/// What an automatic attempt gets when no askpass lease answers for it: ssh asks nothing at all,
+/// What an ssh gets when no askpass lease answers for it: ssh asks nothing at all,
 /// neither itself nor through the user's own askpass program, and fails instead.
 pub fn no_questions(args: Vec<String>) -> Vec<String> {
     ["-o", "BatchMode=yes"].into_iter().map(String::from).chain(args).collect()

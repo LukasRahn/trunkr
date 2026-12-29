@@ -468,6 +468,7 @@ pub fn note_label(note: &str) -> &str {
         }
         "internal" => "an unexpected error interrupted the sync",
         "email-unconfirmed" => "confirm your address first",
+        "premium-required" => "it is part of Premium; what changes here stays on this device",
         "vault-reset" => "sync was reset on another device; unlock with the new passphrase",
         other => other,
     }
@@ -642,6 +643,7 @@ pub fn memory_line(m: &MemoryState) -> MemoryLine {
             MemoryProblem::EmailUnconfirmed => {
                 line(Level::Error, "Confirm your address first", vec![])
             }
+            MemoryProblem::PremiumRequired => line(Level::Error, "Needs Premium", vec![]),
             MemoryProblem::RetryExhausted => line(
                 Level::Warn,
                 "Retrying",
@@ -1283,6 +1285,7 @@ mod tests {
             MemoryProblem::Offline,
             MemoryProblem::Unauthorized,
             MemoryProblem::EmailUnconfirmed,
+            MemoryProblem::PremiumRequired,
             MemoryProblem::TooLarge,
             MemoryProblem::RetryExhausted,
             MemoryProblem::Older,

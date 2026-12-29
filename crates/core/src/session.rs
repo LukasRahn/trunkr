@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use crate::js::js_truthy;
 use crate::layout::{PaneId, pane_of, panes};
 use crate::path_links::{effective_path, is_under, reroot_tree, ws_link_key};
-use crate::projects::Place;
+use crate::projects::{Place, entry_server};
+use crate::server_place::ServerPlace;
 use crate::tree::{Node, all_leaf_ids, all_leaves, map_leaves, normalize_tree};
 use crate::workspaces::{find, strip_agent_sessions};
 use serde_json::{Map, Value, json};
@@ -135,8 +136,9 @@ fn leaf_sessions(tree: &Node) -> impl Iterator<Item = (PaneId, Conversation)> + 
 
 /// The saved session as it opens on this device now. A workspace tab's panes move from the folder
 /// they ran in onto where the workspace is now (`open_root` becomes that; none for a workspace that
-/// is gone). No tree keeps the conversations: they come apart, in [`Restored::sessions`]. A
-/// tab whose tree cannot be loaded is left out. `None` without a tab.
+/// is gone). Those on a server stay where they run, and `open_root` with them. No tree keeps the
+/// conversations: they come apart, in [`Restored::sessions`]. A tab whose tree cannot be loaded is
+/// left out. `None` without a tab.
 pub fn restore(config: &Config) -> Option<Restored> {
     let layout = config.get("lastLayout")?;
     let at = layout.get("activeTab").and_then(Value::as_u64).unwrap_or(0);
@@ -146,8 +148,18 @@ pub fn restore(config: &Config) -> Option<Restored> {
     let mut seen: HashMap<PaneId, usize> = HashMap::new();
     for (i, saved) in layout.get("tabs")?.as_array()?.iter().enumerate() {
         let workspace_id = text(saved, "workspaceId");
-        let open_root = workspace_id.and_then(|id| root_of(config, id));
-        let moved = reroot_tree(&saved["tree"], text(saved, "openRoot"), open_root);
+        let ran_in = text(saved, "openRoot");
+        let there = workspace_id.and_then(|id| entry_server(find(config, id)?));
+        let (open_root, moved) = match there {
+            Some(there) => {
+                let ran_in = ran_in.filter(|root| ServerPlace::of_text(root).is_some());
+                (Some(ran_in.map_or_else(|| there.text(), Into::into)), saved["tree"].clone())
+            }
+            None => {
+                let root = workspace_id.and_then(|id| root_of(config, id));
+                (root.map(Into::into), reroot_tree(&saved["tree"], ran_in, root))
+            }
+        };
         let Some(tree) = normalize_tree(&strip_agent_sessions(&moved)) else { continue };
         if all_leaf_ids(&tree).is_empty() {
             continue;
@@ -165,7 +177,7 @@ pub fn restore(config: &Config) -> Option<Restored> {
             title: saved.get("title").and_then(Value::as_str).unwrap_or_default().into(),
             tree,
             workspace_id: workspace_id.map(Into::into),
-            open_root: open_root.map(Into::into),
+            open_root,
             place: saved.get("place").and_then(Place::from_json),
         });
     }
@@ -433,5 +445,27 @@ mod tests {
             restore(&c).unwrap().active
         };
         assert_eq!([active(0), active(1), active(2), active(3), active(9)], [0, 1, 1, 2, 2]);
+    }
+
+    /// The panes of a tab on a server run on where they were opened, also once its project moved to
+    /// another place: the tab keeps that place as its root, and has the project's where none was kept.
+    #[test]
+    fn a_tab_on_a_server_keeps_the_place_its_panes_run_in() {
+        let place = |profile: &str| json!({"profile": profile, "folder": "/srv/api"});
+        let on = json!({"type": "leaf", "id": "pane-1", "ssh": {"kind": "profile", "id": "p1"},
+            "sshFolder": "/srv/api"});
+        let here = leaf("pane-2", r"C:\code\shop");
+        let tabs = json!([
+            {"title": "1", "tree": on, "workspaceId": "api", "openRoot": "ssh:p1:/srv/api"},
+            {"title": "2", "tree": here, "workspaceId": "api"},
+        ]);
+        let c = config(json!({
+            "workspaces": [{"id": "api", "rootCwd": "", "server": place("p2")}],
+            "lastLayout": {"tabs": tabs, "activeTab": 0},
+        }));
+        let tabs = restore(&c).unwrap().tabs;
+        let roots: Vec<Option<&str>> = tabs.iter().map(|tab| tab.open_root.as_deref()).collect();
+        assert_eq!(roots, [Some("ssh:p1:/srv/api"), Some("ssh:p2:/srv/api")]);
+        assert_eq!((&tabs[0].tree, &tabs[1].tree), (&on, &here));
     }
 }

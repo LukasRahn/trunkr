@@ -60,9 +60,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Corners, CursorStyle, Div, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, HighlightStyle, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, StyledText, Subscription, Task,
-    Window, canvas, container_query, div, fill, outline, point, prelude::*, px, relative, size,
+    EventEmitter, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
+    ScrollHandle, SharedString, Stateful, Subscription, Task, Window, canvas, container_query, div,
+    fill, outline, point, prelude::*, px, relative, size,
 };
 use serde_json::Value;
 use trunkr_core::browser_pane::{
@@ -2137,6 +2137,59 @@ mod tests {
         let line = cx.debug_bounds("bp-note-line").expect("the note is drawn");
         let start = point(line.left() + px(4.0), line.center().y);
         assert_eq!(hovered(start, cx), None, "a whole note shows a tooltip");
+    }
+
+    /// Whose site it is always shows: a host too long for a narrow pane loses its beginning, in
+    /// the bar, in a question and in a log-in, and the address its path before that.
+    #[gpui::test]
+    fn a_long_host_shows_its_end_in_a_narrow_pane(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let name = "accounts.shop.example.other.example";
+        let url = format!("https://{name}/login");
+        cx.update(|window, _| window.record_painted_text(true));
+        // From wide to narrow: whether the host is whole.
+        let sweep = |check: &dyn Fn(bool, &[String]), cx: &mut VisualTestContext| {
+            let mut whole = Vec::new();
+            for width in (340..=900).rev().step_by(20) {
+                drawn_wide(&host, width as f32, cx);
+                let texts: Vec<String> = cx.update(|window, _| {
+                    window.painted_text().iter().map(|l| l.text.to_string()).collect()
+                });
+                let shown = texts.iter().find(|text| text.ends_with("other.example"));
+                let shown = shown.unwrap_or_else(|| panic!("{texts:?} at {width}"));
+                assert!(shown == name || shown.starts_with('\u{2026}'), "{texts:?} at {width}");
+                check(shown == name, &texts);
+                whole.push(shown == name);
+            }
+            (whole[0], whole[whole.len() - 1])
+        };
+
+        pane.update(cx, |p, cx| {
+            p.shown.url = url.clone();
+            cx.notify();
+        });
+        let path_goes_first = |whole: bool, texts: &[String]| {
+            assert!(whole || !texts.iter().any(|text| text.starts_with('/')), "{texts:?}");
+        };
+        assert_eq!(sweep(&path_goes_first, cx), (true, false));
+
+        let inward = Ask::Inward { from: url.clone(), to: "http://localhost:3000/".into() };
+        pane.update_in(cx, |p, window, cx| {
+            p.shown.url = "http://localhost:5173/".into();
+            p.on_ask(AskId(1), inward, true, window, cx);
+        });
+        let short_goes_last = |_: bool, texts: &[String]| {
+            let words = texts.iter().any(|text| text.starts_with(" wants"));
+            assert!(!words || texts.iter().any(|text| text == "localhost:3000"), "{texts:?}");
+        };
+        assert_eq!(sweep(&short_goes_last, cx), (true, false));
+        pane.update_in(cx, |p, window, cx| {
+            p.no_to_all(cx);
+            let login = Ask::Login { origin: url, realm: String::new(), again: false };
+            p.on_ask(AskId(2), login, true, window, cx);
+        });
+        assert!(!sweep(&|_, _| {}, cx).1);
     }
 
     /// The sweeps' least width: More with the bar's room around it.

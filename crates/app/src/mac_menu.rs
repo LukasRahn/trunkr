@@ -80,8 +80,9 @@ fn on_active_window(cx: &mut App, act: fn(&Window)) {
     }
 }
 
-/// Quit asks what the main window's × asks, so running sessions and unsaved edits never end
-/// unasked; the other windows go with it (#856).
+/// Quit asks what the main window's × asks, about running sessions and unsaved edits; the other
+/// windows go with it (#856). The Dock's Quit and a log-out come past it and ask nothing: what is
+/// unsaved then is offered at the next start (`workspace::unsaved`).
 /// Deferred: a menu item or Cmd+Q is dispatched inside the active window's update, and a window
 /// cannot be updated again from in there (the call fails, and Quit would do nothing).
 fn quit(cx: &mut App) {

@@ -20,7 +20,7 @@ use trunkr_core::home::{inside, same_path, short_path};
 use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path};
 use trunkr_core::projects::{
     self, Candidate, CloneAddress, NO_FILES, OFFERED, Place, clone_address, folder_candidates,
-    folder_name, has_no_files, is_path_text, matching,
+    folder_name, has_no_files, is_path_text, matching, own_git,
 };
 use trunkr_core::sftp::visible_name;
 use trunkr_core::workspaces;
@@ -49,7 +49,7 @@ const WIDTH: f32 = 560.0;
 /// How many of the folders agents worked in are offered at most.
 const WORKED: usize = 40;
 const GONE: &str = "This folder does not exist";
-const HOME: &str = "Your home folder cannot be a project";
+pub(super) const HOME: &str = "Your home folder cannot be a project";
 /// The longest name a button has room for.
 const ON_BUTTON: usize = 24;
 
@@ -116,7 +116,7 @@ pub(crate) fn subfolders(dir: &str, prefix: &str) -> Vec<Candidate> {
     }
     let candidate = |name: String| {
         let folder = Path::new(dir).join(name);
-        let repo = folder.join(".git").exists();
+        let repo = own_git(&folder).is_some();
         Candidate { folder: folder.to_string_lossy().into_owned(), repo, added: false }
     };
     names.into_iter().map(candidate).collect()
@@ -654,7 +654,7 @@ fn look_into(git: &Git, folder: &str, home: &str) -> Found {
     let whole = whole.to_string_lossy().into_owned();
     let whole = if WINDOWS { whole.replace('/', "\\") } else { whole };
     // A bare repository has no folder to work in, and one in the home folder is nobody's project.
-    let none = !Path::new(&whole).join(".git").exists() || same_path(&whole, home, WINDOWS);
+    let none = own_git(Path::new(&whole)).is_none() || same_path(&whole, home, WINDOWS);
     if none || is_whole(git, &whole, &folder) {
         return own(folder, untrusted);
     }

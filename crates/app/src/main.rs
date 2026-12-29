@@ -37,6 +37,7 @@ mod pulse;
 mod rename;
 mod resume;
 mod script;
+mod secret_clipboard;
 mod servers;
 mod sftp;
 mod shared_skills;
@@ -72,6 +73,7 @@ pub(crate) const APP_ID: &str = "dev.trunkr.app";
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
@@ -92,7 +94,7 @@ use trunkr_core::pasted_images;
 use trunkr_core::session;
 use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_core::theme_file::Palette;
-use trunkr_core::window_place::{Rect, Screen, WINDOW_MIN, WindowPlace};
+use trunkr_core::window_place::{self, Rect, Screen, WINDOW_MIN, WindowPlace};
 use trunkr_discord::{
     discord_paths, presence_enabled, resolve_client_id, service, show_tokens, show_workspace,
 };
@@ -155,8 +157,9 @@ struct Options {
     /// `--delete-user-data`: deletes this user's Trunkr data and ends, no window
     /// (`delete_user_data`): what Windows' uninstaller runs once the user said yes (#363).
     delete_user_data: bool,
-    /// `--end-kept-terminals`: ends this user's kept terminals and nothing else, no window
-    /// (`end_kept_terminals`): what an uninstall that keeps the data runs.
+    /// `--end-kept-terminals`: ends this user's kept terminals and takes Trunkr's servers out of
+    /// other agents' files, no window (`end_kept_terminals`): what an uninstall that keeps the data
+    /// runs.
     end_kept_terminals: bool,
     /// `--relaunched`: started by a quitting instance (an update's restart), so it waits for that
     /// one to end instead of handing over to it.
@@ -520,10 +523,10 @@ fn start_discord(config: &Config) -> Option<Discord> {
 }
 
 /// `--delete-user-data` (#363): this user's data folder, the updater's folder, the Trunkr home and
-/// the Pulse hook, under the app's former name too (`trunkr_pulse::uninstall`). `--data-dir` does
-/// not move it. Exit code 0 when all of it is gone, 1 when something stayed, 2 when nothing was
-/// deleted (the app runs, or a place is not ours). On Windows a release build has no console: the
-/// uninstaller reads the exit code.
+/// the Pulse hook, under the app's former name too (`trunkr_pulse::uninstall`), and what Trunkr put
+/// among the other agents' files. `--data-dir` does not move it. Exit code 0 when all of it is gone,
+/// 1 when something stayed, 2 when nothing was deleted (the app runs, or a place is not ours). On
+/// Windows a release build has no console: the uninstaller reads the exit code.
 fn delete_user_data() -> i32 {
     use trunkr_pulse::uninstall::{Refused, Targets};
     let (data_dirs, homes) = rename::user_folders();
@@ -533,11 +536,11 @@ fn delete_user_data() -> i32 {
         homes,
         claude_dir: pulse::claude_dir(),
         predecessor_dir: paths::predecessor_dir(),
-        // Kept terminals end first: on Windows their copies in the data folder are in use.
-        before: Some(holders::end_for_uninstall),
+        before: Some(before_delete),
     };
     match trunkr_pulse::uninstall::delete_user_data(&targets) {
         Ok(report) => {
+            agent_files::leave();
             for path in &report.deleted {
                 println!("deleted {}", path.display());
             }
@@ -557,9 +560,20 @@ fn delete_user_data() -> i32 {
     }
 }
 
-/// `--end-kept-terminals`: the terminals that run on without the app end, as at
-/// [`delete_user_data`], and nothing is deleted. After an uninstall nothing would show them, nor
-/// the agents that work in them. Exit code 0, or 2 where the app runs: they are its own then.
+/// The data folder `dir` is about to be deleted.
+fn before_delete(dir: &std::path::Path) {
+    // Kept terminals end first: on Windows their copies in the data folder are in use.
+    holders::end_for_uninstall(dir);
+    if let Some(home) = paths::home_dir() {
+        shared_skills::leave(dir, &home);
+    }
+}
+
+/// `--end-kept-terminals`, at an uninstall that keeps the data: the terminals that run on without
+/// the app end, as at [`delete_user_data`], and the other agents' files no longer name a program of
+/// Trunkr's. After an uninstall nothing would show the first, nor the agents that work in them, and
+/// the agents would try to start the second. Nothing is deleted. Exit code 0, or 2 where the app
+/// runs: they are its own then.
 fn end_kept_terminals() -> i32 {
     let mut code = 0;
     for dir in rename::user_folders().0 {
@@ -569,6 +583,9 @@ fn end_kept_terminals() -> i32 {
         } else {
             holders::end_for_uninstall(&dir);
         }
+    }
+    if code == 0 {
+        agent_files::leave();
     }
     code
 }
@@ -711,7 +728,8 @@ fn main() {
             Some(dir) => holders::RunsOn::of(dir, &leaves),
             None => Some(holders::RunsOn::default()),
         };
-        let left = saved.as_mut().map(|s| s.leave_gone(|folder| Path::new(folder).is_dir()));
+        let left =
+            saved.as_mut().map(|s| s.leave_gone(|folder| launch::is_there(Path::new(folder))));
         // As this device connects with them: its own SSH key files (#569).
         let settings = config.config.get("settings");
         let profiles = config.config.get("sshProfiles").and_then(|p| p.as_array());
@@ -906,13 +924,7 @@ fn window_at(
     asked: Option<(f32, f32)>,
     cx: &App,
 ) -> (WindowBounds, Option<gpui::DisplayId>) {
-    let main = cx.primary_display().map(|screen| screen.id());
-    let mut screens = cx.displays();
-    screens.sort_by_key(|screen| Some(screen.id()) != main);
-    let there: Vec<Screen> = screens
-        .iter()
-        .map(|s| Screen { name: screen_name(&**s), area: screen_rect(s.visible_bounds()) })
-        .collect();
+    let (screens, there) = screens(cx.primary_display(), cx);
     let opens = place.and_then(|place| Some((place.maximised, place.on(&there)?)));
     let Some((maximised, (Rect { x, y, w, h }, screen))) = opens else {
         let (w, h) = asked.unwrap_or(WINDOW_SIZE);
@@ -921,6 +933,42 @@ fn window_at(
     let at = Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h)));
     let at = if maximised { WindowBounds::Maximized(at) } else { WindowBounds::Windowed(at) };
     (at, Some(screens[screen].id()))
+}
+
+/// The start of the options of a window that opens at `at`, as `window` says where it is itself: its
+/// place, whole on the screen under its corner, and that screen. Without the screen Windows takes
+/// the main one, and the middle of it where the place is not on that.
+fn placed(at: Bounds<gpui::Pixels>, window: &Window, cx: &App) -> WindowOptions {
+    let (mut screens, mut there) = screens(window.display(cx), cx);
+    // There each screen counts from its own corner: the place says nothing of the others.
+    if cfg!(target_os = "macos") {
+        screens.truncate(1);
+        there.truncate(1);
+    }
+    let opens = window_place::beside(screen_rect(at), &there);
+    let bounds = opens.map_or(at, |(Rect { x, y, w, h }, _)| {
+        Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h)))
+    });
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: opens.map(|(_, screen)| screens[screen].id()),
+        ..WindowOptions::default()
+    }
+}
+
+/// The screens there are, `first` first, and as [`trunkr_core::window_place`] has them.
+fn screens(
+    first: Option<Rc<dyn gpui::PlatformDisplay>>,
+    cx: &App,
+) -> (Vec<Rc<dyn gpui::PlatformDisplay>>, Vec<Screen>) {
+    let first = first.map(|screen| screen.id());
+    let mut screens = cx.displays();
+    screens.sort_by_key(|screen| Some(screen.id()) != first);
+    let there = screens
+        .iter()
+        .map(|s| Screen { name: screen_name(&**s), area: screen_rect(s.visible_bounds()) })
+        .collect();
+    (screens, there)
 }
 
 /// `bounds` as [`trunkr_core::window_place`] has them.
@@ -1049,6 +1097,9 @@ fn start_shells(
             true => Err(holders::MAY_RUN.to_owned()),
             false => launcher.launch_pane(id, &launch, &workspace, profiles),
         };
+        if let Ok(started) = &mut launched {
+            started.comes_from(tabs.tab_of(id).and_then(|index| tabs.place(index)));
+        }
         let resumed = match (&mut launched, resumes) {
             (Ok(started), Some(resumes)) => resumes.apply(id, &launch, started),
             // It waits in the pane until that starts.

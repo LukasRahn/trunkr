@@ -29,6 +29,8 @@ pub struct VaultStore {
     pub last_rev: u64,
     /// The VMK sealed by this device's `safeStorage`, when the device is trusted.
     pub wrap_device: Option<String>,
+    /// This device in the vault's [`crate::lineage`]; none before its first push.
+    pub device: Option<String>,
 }
 
 /// Never the base: it holds the synced secrets.
@@ -53,6 +55,9 @@ impl VaultStore {
         if let Some(wrap) = &self.wrap_device {
             v.insert("wrapDevice".into(), wrap.clone().into());
         }
+        if let Some(device) = &self.device {
+            v.insert("device".into(), device.clone().into());
+        }
         let v = Value::Object(v);
         let text = Zeroizing::new(v.to_string());
         // The copy of the base inside `v` goes unwiped with it: serde_json cannot zeroize.
@@ -71,6 +76,7 @@ impl VaultStore {
             base: Zeroizing::new(v.get("base")?.as_str()?.into()),
             last_rev: v.get("lastRev")?.as_u64()?,
             wrap_device: v.get("wrapDevice").and_then(Value::as_str).map(Into::into),
+            device: v.get("device").and_then(Value::as_str).map(Into::into),
         })
     }
 }
@@ -153,6 +159,7 @@ mod tests {
             base: Zeroizing::new(r#"{"x":1}"#.into()),
             last_rev: 3,
             wrap_device: None,
+            device: None,
         }
     }
 
@@ -173,7 +180,11 @@ mod tests {
         let (_d, p) = path();
         assert!(save(&p, &s, &store()).unwrap());
         assert_eq!(load(&p, &s, None), Some(store()));
-        let trusted = VaultStore { wrap_device: Some("E:wrapped-vmk".into()), ..store() };
+        let trusted = VaultStore {
+            wrap_device: Some("E:wrapped-vmk".into()),
+            device: Some("d1".into()),
+            ..store()
+        };
         assert!(save(&p, &s, &trusted).unwrap());
         assert_eq!(load(&p, &s, None), Some(trusted));
     }

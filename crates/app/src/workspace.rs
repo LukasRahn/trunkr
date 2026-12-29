@@ -62,6 +62,7 @@ mod tearoff;
 mod titlebar;
 mod titles;
 pub(crate) mod tour;
+pub(crate) mod unsaved;
 
 pub(crate) use git::{
     GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, SwitchBranch, WriteCommit,
@@ -502,6 +503,8 @@ pub struct Workspace {
     /// Where this window stands, for the next start (`ui.window`).
     window_place: Option<Value>,
     quit: Quit,
+    /// Unsaved text the last run left, as the system ended it.
+    left: unsaved::Left,
     /// Whether the account was signed in at the last state seen; `None` before the first, which
     /// never says "signed out".
     signed_in: Option<bool>,
@@ -943,6 +946,7 @@ impl Workspace {
             autosave: Autosave { saver, ..Default::default() },
             window_place: Self::kept_window_place(cx),
             quit: Quit::default(),
+            left: unsaved::Left::default(),
             signed_in: None,
             saved: saved::Saved::default(),
             empty_focus: cx.focus_handle(),
@@ -983,9 +987,10 @@ impl Workspace {
         for (id, launch, shell) in shells {
             this.new_pane(id, shell, launch, window, cx);
         }
-        // No shell will print (only browser panes, or every shell failed): the boot screen goes
-        // now, not after the watchdog.
-        if this.panes.is_empty() {
+        // No shell will print soon (only browser panes, every shell failed, or their folders are on
+        // a server, which may not answer): the boot screen goes now, not after the watchdog.
+        let far = |pane: &Pane| pane.launch.cwd.as_deref().is_some_and(trunkr_term::on_network);
+        if this.panes.values().all(|pane| pane.launch.ssh.is_none() && far(pane)) {
             this.end_boot(cx);
         }
         let root = this.focus.clone();
@@ -1042,6 +1047,7 @@ impl Workspace {
             this.tell_kept_running(window, cx);
             // The switches the last run announced: once the window is up.
             cx.defer_in(window, Self::resume_switches);
+            this.offer_unsaved(cx);
         }
         let ws = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -1060,7 +1066,7 @@ impl Workspace {
         let git = cx.new(|cx| crate::git_panel::GitPanel::new(workspace.clone(), window, cx));
         self.git_panel = Some(git.clone());
         self.mount_side_tab(DocKind::Diff, git, window, cx);
-        let memory = cx.new(|cx| memory::MemoryPanel::new(workspace, cx));
+        let memory = cx.new(|cx| memory::MemoryPanel::new(workspace, window, cx));
         self.memory = Some(memory.clone());
         self.mount_side_tab(DocKind::Note, memory, window, cx);
         let files = cx.new(|cx| crate::files_panel::FilesPanel::new(window, cx));
@@ -1400,7 +1406,10 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE_EVERY).await;
-                let left = this.update(cx, |this, cx| (this.persist(cx), this.unsaved_drafts(cx)));
+                let left = this.update(cx, |this, cx| {
+                    this.settle_left(cx);
+                    (this.persist(cx), this.unsaved_drafts(cx))
+                });
                 let Ok((job, drafts)) = left else { break };
                 if let Some(drafts) = drafts {
                     cx.background_spawn(async move { drafts.save() }).await;
@@ -1421,6 +1430,7 @@ impl Workspace {
         })
         .detach();
         let quit = cx.on_app_quit(|this, cx| {
+            this.keep_unsaved(cx);
             this.flush(cx);
             async {}
         });
@@ -1434,6 +1444,7 @@ impl Workspace {
 
     /// Writes the session now, on this thread: the app is about to end.
     fn flush(&mut self, cx: &mut Context<Self>) {
+        self.settle_left(cx);
         self.finish_starts();
         self.end_chats(cx);
         self.quit_pending(cx);
@@ -1457,6 +1468,10 @@ impl Workspace {
         }
         if let Some(drafts) = self.unsaved_drafts(cx) {
             drafts.save();
+        }
+        // Nor does a quit ask about what was typed in Run on open: closing Settings saves it.
+        if let Some((settings, _)) = &self.open.settings {
+            settings.update(cx, |settings, cx| settings.commit_start_command(cx));
         }
         if self.font_save.is_some() {
             self.save_font_size(cx);
@@ -2243,8 +2258,12 @@ impl Workspace {
             self.leave_switch(id, cx);
         }
         // An agent that goes on by itself still has its helpers, and is still the one's that
-        // started it.
-        if on.as_ref().is_some_and(|on| on.by_itself) {
+        // started it. So is a pane that has yet to run the command it was started for.
+        let to_run = self.panes.get(&id).is_some_and(|pane| {
+            let once = &pane.agent.place.runs_once;
+            pane.refusal.is_some() && once.is_some() && *once == launch.start_command
+        });
+        if to_run || on.as_ref().is_some_and(|on| on.by_itself) {
             self.forget_session(id);
         } else {
             self.forget_started(id);
@@ -2257,13 +2276,21 @@ impl Workspace {
         workspace.note = launch.ssh_folder.as_ref().and_then(|_| self.note_of_pane(id, cx));
         let profiles = crate::config::ssh_profiles(cx);
         let mut launched = self.launcher.launch_pane(id, &launch, &workspace, &profiles);
+        if let Ok(started) = &mut launched {
+            let index = self.tab_index_of_pane(id);
+            started.comes_from(index.and_then(|index| self.tabs.place(index)));
+        }
+        let left = self.panes.get(&id).and_then(|pane| pane.agent.place.left.clone());
         let goes = on.zip(launched.as_mut().ok()).and_then(|(on, launch)| on.apply(launch));
         let (agent, mut thread) =
             goes.map_or((None, None), |(agent, thread)| (Some(agent), thread));
         if let Some(waited) = waited.filter(|_| agent.is_none()) {
             let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
             thread = match config.filter(|_| again) {
-                Some(config) => crate::resume::again(config, id, waited, &launch, &mut launched),
+                Some(config) => {
+                    let left = left.clone();
+                    crate::resume::again(config, id, waited, left, &launch, &mut launched)
+                }
                 None if launched.as_ref().is_ok_and(|l| l.account_error.is_none()) => None,
                 None => Some(waited),
             };
@@ -2286,6 +2313,9 @@ impl Workspace {
         let pending =
             Shell::pending(&launched, label.clone(), theme).named(&launch).resumed(thread);
         self.new_pane(id, pending, launch, window, cx);
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.agent.place.left = left;
+        }
         // Typed by hand the first time, so the pane's picks do not name it.
         if agent.is_some() {
             self.started_with(id, agent, cx);

@@ -202,6 +202,14 @@ impl DrawnAt {
     }
 }
 
+/// Whether a question or a menu is up in `window`, which may be about what a tab shows.
+pub(crate) fn is_asked(window: &Window, cx: &App) -> bool {
+    trunkr_ui::OverlayHost::for_window(window, cx).is_some_and(|host| {
+        let host = host.read(cx);
+        host.menu_open() || host.dialog_count() > 0
+    })
+}
+
 type CloseDoc = Box<dyn Fn(&mut Window, &mut App)>;
 type SetContext = Box<dyn Fn(&SideContext, &mut Window, &mut App)>;
 

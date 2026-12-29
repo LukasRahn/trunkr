@@ -25,7 +25,7 @@ use super::Workspace;
 use crate::agent_sign_in::{self, AgentSignIn, Who};
 use crate::chat_pane::{ChatView, Started, Turn};
 use crate::icons;
-use crate::launch::Launch;
+use crate::launch::{Gone, Launch, NOT_HERE};
 use crate::pane::ChatAsks;
 
 /// An agent to talk to over its pipes, as its pane's start line has it.
@@ -64,6 +64,8 @@ enum Up {
     Late,
     /// The pane's account cannot be used: nothing runs under another one.
     NoAccount(String),
+    /// Its folder is not there.
+    Gone(Gone),
     Not(String),
 }
 
@@ -80,11 +82,15 @@ struct Go {
 impl Go {
     /// Starts the agent. It may wait for the disk and for the account: never on the UI's thread.
     fn run(mut self) -> Up {
-        self.launch.make_ready();
+        if let Err(gone) = self.launch.make_ready() {
+            return Up::Gone(gone);
+        }
         if let Some(why) = self.launch.account_error {
             return Up::NoAccount(why);
         }
         let ChatStart { def, start } = self.chat;
+        // The conversation it goes on with may have been found only now.
+        let start = command::read(def, &self.launch.lines).unwrap_or(start);
         let cwd = self.launch.spec.cwd;
         let config = self.side.as_ref().map(|side| side.claude_config.as_path());
         if start.protocol == Protocol::Claude
@@ -219,9 +225,12 @@ impl Workspace {
         let go = Go { launch, chat, side, trusted, turn };
         let up = cx.background_spawn(async move { go.run() });
         let shown = terminal.entity_id();
+        let main = self.main_window;
         cx.spawn(async move |this, cx| {
             let up = up.await;
-            let _ = this.update(cx, |ws, cx| ws.chat_up(id, shown, &view, up, cx));
+            let _ = main.update(cx, |_, window, cx| {
+                this.update(cx, |ws, cx| ws.chat_up(id, shown, &view, up, window, cx))
+            });
         })
         .detach();
     }
@@ -234,6 +243,7 @@ impl Workspace {
         shown: EntityId,
         chat: &Entity<ChatView>,
         up: Up,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.quit.under_way {
@@ -242,6 +252,7 @@ impl Workspace {
         let Some(pane) = self.panes.get_mut(&id).filter(|p| p.view.entity_id() == shown) else {
             return;
         };
+        let goes_back = matches!(up, Up::Gone(Gone { goes_back: true }));
         let why = match up {
             Up::Runs(started) => {
                 self.launcher.bind_pane(id, started.running.pid());
@@ -254,12 +265,16 @@ impl Workspace {
                 pane.account_error = Some(why.clone());
                 why
             }
+            Up::Gone(_) => NOT_HERE.into(),
             Up::Not(why) => why,
         };
         pane.agent.not_started();
         self.launcher.ssh_ended(id);
         chat.update(cx, |chat, cx| chat.failed(&why, cx));
         cx.notify();
+        if goes_back {
+            self.start_back(id, window, cx);
+        }
     }
 
     /// What the chat in pane `id` asks for.
@@ -499,6 +514,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use trunkr_chat::model::{Answer, AskKind, Phase};
     use trunkr_core::layout::Tabs;
+    use trunkr_core::projects::Place;
 
     fn chat(line: &str, folder: &std::path::Path) -> PaneLaunch {
         PaneLaunch {
@@ -560,6 +576,34 @@ mod tests {
         cx.update(|_, cx| {
             assert!(matches!(shown.read(cx).chat().phase, Phase::Ended(_)));
             assert!(view.read(cx).trusted.is_empty());
+        });
+    }
+
+    /// WHEN the worktree a chat's tab went into is gone on a server THEN the chat starts where the tab
+    /// came from, and asks about that folder.
+    #[gpui::test]
+    fn a_chat_leaves_a_worktree_that_is_gone_on_a_server(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let from = folder.path().to_string_lossy().into_owned();
+        // A name of this computer's folder that reads as a server's.
+        let mark = if cfg!(windows) { r"\\?\" } else { "/" };
+        let gone = format!("{mark}{}", folder.path().join("gone").display());
+        let (view, cx) = window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                let place = Place { from: Some(from.clone()), ..Place::here(&from, &gone) };
+                ws.tabs.set_place(0, Some(place));
+                ws.start_pane(1, chat("claude", gone.as_ref()), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.tabs.place(0).map(|place| &place.folder), Some(&from));
+            let shown = ws.chat_in(1, cx).expect("no chat").read(cx);
+            let ask = shown.chat().asks.first().expect("it did not start there");
+            let AskKind::Permission { what, .. } = &ask.kind else { panic!() };
+            assert_eq!(what, &from);
         });
     }
 

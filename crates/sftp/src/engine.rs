@@ -1038,9 +1038,10 @@ impl Engine {
             drop_temp();
             return Err(e);
         }
-        if let Err(e) = self.place(place, &temp, &dest, &name, &parent, action) {
+        if let Err(e) = self.place(place, &temp, &dest, &name, &parent, &mut action) {
             // A Replace that removed the old file and could not rename the new one: the part
-            // file is the only copy left. It stays, and the notes say where.
+            // file is the only copy left. It stays, and the notes say where. The Replace may have
+            // been answered only as the file was put in place.
             let only_copy = action == Some(ConflictAction::Replace)
                 && to.lstat(&dest).ok().flatten().is_none()
                 && to.lstat(&temp).ok().flatten().is_some();
@@ -1055,7 +1056,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Puts a finished part file at `dest`, the name checked again under the lock (rule 5).
+    /// Puts a finished part file at `dest`, the name checked again under the lock (rule 5). `decided`:
+    /// what was answered about a file there, and what it was last when this ends.
     fn place(
         &self,
         place: &Places,
@@ -1063,12 +1065,11 @@ impl Engine {
         dest: &str,
         name: &str,
         parent: &str,
-        action: Option<ConflictAction>,
+        decided: &mut Option<ConflictAction>,
     ) -> Result<()> {
         let job = &place.job;
         let fs = &place.to;
         let mut target = dest.to_string();
-        let mut decided = action;
         // `rename` IS the check: every side refuses a taken name with `Exists`, inside the lock.
         let rename_if_free = |to: &str| -> Result<bool> {
             match fs.rename(temp, to) {
@@ -1088,7 +1089,7 @@ impl Engine {
             let outcome = {
                 let gate = lock(&self.shared.place).entry(job.to_id.clone()).or_default().clone();
                 let _held = lock(&gate);
-                let outcome = match decided {
+                let outcome = match *decided {
                     Some(ConflictAction::Replace) => match fs.lstat(&target)? {
                         None => {
                             fs.rename(temp, &target)?;
@@ -1142,7 +1143,7 @@ impl Engine {
                 }
                 Outcome::Ask => {}
             }
-            if decided == Some(ConflictAction::KeepBoth) && target != dest {
+            if *decided == Some(ConflictAction::KeepBoth) && target != dest {
                 continue; // the fresh name was taken: the next one
             }
             let existing = fs.lstat(&target)?;
@@ -1158,7 +1159,7 @@ impl Engine {
                     job.with(|s| s.skipped += 1);
                     return Ok(());
                 }
-                Ok(other) => decided = Some(other),
+                Ok(other) => *decided = Some(other),
             }
         }
         Err(Error::new(ErrorKind::Failed, format!("Could not find a free name for {name}")))

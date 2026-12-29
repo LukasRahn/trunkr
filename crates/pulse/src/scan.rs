@@ -5,8 +5,11 @@
 //! CAN and SUB abort it; other C0 controls inside it are dropped. Works across reads, since a line
 //! can arrive in two. Any other OSC is skipped as soon as its first bytes rule out every wanted
 //! one, so it is never collected. An OSC of any number that runs past [`OSC_MAX`] (a title past
-//! [`TITLE_MAX`]) is aborted, and [`OscScanner::aborted`] says where, so the terminal's own parser
-//! (which keeps every byte of an OSC) gets a CAN there too.
+//! [`TITLE_MAX`]) is aborted, and [`OscScanner::cuts`] says where, so the terminal's own parser
+//! (which keeps every byte of an OSC) gets a CAN there too. A link (OSC 8) is left out of what that
+//! parser gets: nothing here opens one, and alacritty keeps its whole address in every cell.
+
+use std::ops::Range;
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -42,6 +45,16 @@ pub struct Osc {
     pub payload: String,
 }
 
+/// Where the terminal's own parser gets something else than the bytes as they came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cut {
+    /// A [`CAN`] before this byte: an OSC ran past its cap.
+    Abort(usize),
+    /// Not these bytes: a link's, after the number that makes it one. What is left of the
+    /// sequence says nothing.
+    Link(Range<usize>),
+}
+
 /// One per pane, fed every chunk the pty delivers.
 #[derive(Default)]
 pub struct OscScanner {
@@ -49,7 +62,7 @@ pub struct OscScanner {
     buf: Vec<u8>,
     /// The bytes of the OSC under way, collected or not.
     len: usize,
-    aborted: Vec<usize>,
+    cuts: Vec<Cut>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -67,7 +80,7 @@ impl OscScanner {
     /// follows `777;`) is for [`crate::parse_pulse_osc`].
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Osc> {
         let mut out = Vec::new();
-        self.aborted.clear();
+        self.cuts.clear();
         for (i, &b) in bytes.iter().enumerate() {
             self.state = match (self.state, b) {
                 (State::Osc, BEL | ESC) => {
@@ -80,7 +93,7 @@ impl OscScanner {
                 (State::Osc | State::Skip, 0..=0x1f) => self.state,
                 // As if a CAN came before this byte, which is plain output then.
                 (State::Osc | State::Skip, _) if self.len == self.max() => {
-                    self.aborted.push(i);
+                    self.cuts.push(Cut::Abort(i));
                     State::Ground
                 }
                 (State::Osc, _) => {
@@ -90,6 +103,9 @@ impl OscScanner {
                 }
                 (State::Skip, _) => {
                     self.len += 1;
+                    if self.buf == b"8" {
+                        self.leave_out(i);
+                    }
                     State::Skip
                 }
                 (_, ESC) => State::Esc,
@@ -106,10 +122,18 @@ impl OscScanner {
         out
     }
 
-    /// Where the last [`Self::feed`] aborted an OSC past its cap, in order: offsets into its
-    /// bytes, before which the terminal's parser gets a [`CAN`].
-    pub fn aborted(&self) -> &[usize] {
-        &self.aborted
+    /// What the terminal's parser is to get otherwise of the last [`Self::feed`]'s bytes, in
+    /// order.
+    pub fn cuts(&self) -> &[Cut] {
+        &self.cuts
+    }
+
+    /// Byte `i` of a link: one more of its [`Cut::Link`], or the first of a new one.
+    fn leave_out(&mut self, i: usize) {
+        match self.cuts.last_mut() {
+            Some(Cut::Link(bytes)) if bytes.end == i => bytes.end += 1,
+            _ => self.cuts.push(Cut::Link(i..i + 1)),
+        }
     }
 
     /// The most bytes the OSC under way may have. Its first byte is in `buf` as long as it lasts:
@@ -141,7 +165,7 @@ impl OscScanner {
 
 #[cfg(test)]
 mod tests {
-    use super::{OSC_MAX, Osc, OscScanner, TITLE_MAX, WANTED};
+    use super::{Cut, OSC_MAX, Osc, OscScanner, TITLE_MAX, WANTED};
     use crate::{Key, PULSE_PREFIX, parse_pulse_osc};
 
     const SHELL: &str = r#"{"k":"shell","label":"Shell"}"#;
@@ -284,22 +308,54 @@ mod tests {
 
     #[test]
     fn an_osc_that_never_ends_is_aborted_at_the_cap() {
-        let mut s = OscScanner::default();
-        // `8;;` and the link fill it to the byte; the controls inside do not count.
-        assert!(s.feed(b"\x1b]8;;\r\n").is_empty());
-        let link = vec![b'x'; 64 * 1024];
-        let mut left = OSC_MAX - 3;
-        while left > 0 {
-            let n = left.min(link.len());
-            s.feed(&link[..n]);
-            assert!(s.aborted().is_empty());
-            left -= n;
+        // A link (`8`) has cuts before that too: its bytes, left out.
+        for number in *b"89" {
+            let aborts = |s: &OscScanner| -> Vec<Cut> {
+                s.cuts().iter().filter(|cut| matches!(cut, Cut::Abort(_))).cloned().collect()
+            };
+            let mut s = OscScanner::default();
+            // `8;;` and what follows fill it to the byte; the controls inside do not count.
+            assert!(s.feed(&[0x1b, b']', number, b';', b';', b'\r', b'\n']).is_empty());
+            let link = vec![b'x'; 64 * 1024];
+            let mut left = OSC_MAX - 3;
+            while left > 0 {
+                let n = left.min(link.len());
+                s.feed(&link[..n]);
+                assert_eq!(aborts(&s), []);
+                left -= n;
+            }
+            assert!(s.feed(b"ab\x07").is_empty());
+            assert_eq!(s.cuts(), [Cut::Abort(0)], "before the byte past the cap");
+            // Plain output since: the BEL ended nothing, the next OSC is found.
+            assert_eq!(s.feed(b"\x1b]7;file:///x\x07"), [osc(7, "file:///x")]);
+            assert!(s.cuts().is_empty(), "cleared by the next feed");
         }
-        assert!(s.feed(b"ab\x07").is_empty());
-        assert_eq!(s.aborted(), [0], "before the byte past the cap");
-        // Plain output since: the BEL ended nothing, the next OSC is found.
-        assert_eq!(s.feed(b"\x1b]7;file:///x\x07"), [osc(7, "file:///x")]);
-        assert!(s.aborted().is_empty(), "cleared by the next feed");
+    }
+
+    /// Whatever way a link comes in, its number and its end are all that is left of it.
+    #[test]
+    fn a_link_is_left_out_but_for_its_number_and_its_end() {
+        let left = |chunks: &[&[u8]]| -> Vec<u8> {
+            let mut s = OscScanner::default();
+            let mut out = Vec::new();
+            for chunk in chunks {
+                s.feed(chunk);
+                let mut from = 0;
+                for cut in s.cuts() {
+                    let Cut::Link(bytes) = cut else { panic!("{cut:?}") };
+                    out.extend_from_slice(&chunk[from..bytes.start]);
+                    from = bytes.end;
+                }
+                out.extend_from_slice(&chunk[from..]);
+            }
+            out
+        };
+        let link = b"a\x1b]8;id=1;https://x.test\x1b\\b\x1b]8;;\x07c\x1b]0;8;t\x07";
+        let rest = b"a\x1b]8\x1b\\b\x1b]8\x07c\x1b]0;8;t\x07";
+        assert_eq!(left(&[link]), rest);
+        let bytes: Vec<&[u8]> = link.chunks(1).collect();
+        assert_eq!(left(&bytes), rest, "byte by byte");
+        assert_eq!(left(&[b"a\x1b]8;;https://x"]), b"a\x1b]8", "one that never ends");
     }
 
     #[test]
@@ -310,13 +366,13 @@ mod tests {
             let mut title = vec![0x1b, b']', number, b';'];
             title.resize(2 + TITLE_MAX, b'x');
             s.feed(&title);
-            assert!(s.aborted().is_empty());
+            assert!(s.cuts().is_empty());
             s.feed(b"\x07");
-            assert!(s.aborted().is_empty(), "a title of the most bytes stays whole");
+            assert!(s.cuts().is_empty(), "a title of the most bytes stays whole");
             // 100 KB of title: cut before the byte past the cap, the rest is plain output.
             title.resize(100_000, b'x');
             s.feed(&title);
-            assert_eq!(s.aborted(), [2 + TITLE_MAX]);
+            assert_eq!(s.cuts(), [Cut::Abort(2 + TITLE_MAX)]);
         }
     }
 
@@ -337,7 +393,7 @@ mod tests {
         copy.push(0x07);
         let mut s = OscScanner::default();
         assert_eq!(s.feed(&copy).len(), 1);
-        assert!(s.aborted().is_empty());
+        assert!(s.cuts().is_empty());
         assert!(WANTED.iter().all(|&(_, max)| max <= OSC_MAX));
     }
 

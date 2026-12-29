@@ -20,13 +20,14 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Global, Pixels, Render,
-    StyleRefinement, Task, WeakEntity, Window, WindowBounds, WindowOptions, actions, div, point,
-    prelude::*, px, size,
+    StyleRefinement, Task, WeakEntity, Window, WindowOptions, actions, div, point, prelude::*, px,
+    size,
 };
 use trunkr_askpass::Prompter;
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::sftp::{format_rate, format_size};
+use trunkr_core::sftp::{format_rate, format_size, visible_name};
 use trunkr_core::ssh::SshRef;
+use trunkr_core::unsaved::{At, Unsaved};
 use trunkr_core::window_layout::Block;
 use trunkr_sftp::engine::{Ask, ConflictAction, Endpoint, Engine, Snapshot, State};
 use trunkr_ui::{
@@ -38,6 +39,7 @@ pub use column::{Column, Place, bindings as column_bindings};
 pub use editor::bindings as editor_bindings;
 
 use crate::window_chrome;
+use crate::workspace::unsaved::{Done, NotBack};
 use crate::workspace::{Message, Workspace};
 
 actions!(workspace, [OpenSftp]);
@@ -144,6 +146,8 @@ pub struct SftpWindow {
     /// Where each transfer lands (location, folder): that folder is read again when it is done.
     landing: HashMap<u64, (String, String)>,
     editor: Option<Entity<editor::Editor>>,
+    /// A file with a text from the last run, until its server is connected.
+    to_put_back: Option<(SshRef, String, Unsaved, Done)>,
     /// The close was confirmed: unsaved edits go with the window.
     closing: bool,
     ask_tx: Sender<Question>,
@@ -211,20 +215,16 @@ impl Workspace {
         }
         let origin = window.bounds().origin + point(px(40.0), px(40.0));
         let mut bounds = Bounds { origin, size: size(px(1040.0), px(660.0)) };
-        if let Some(area) = window.display(cx).map(|d| d.visible_bounds()) {
-            let room = (f32::from(area.size.width), f32::from(area.size.height));
+        if let Some(room) = window.display(cx).map(|d| d.visible_bounds().size) {
+            let room = (f32::from(room.width), f32::from(room.height));
             let (w, h) = trunkr_core::tearoff::sftp_window_size(room, MIN_SIZE);
             bounds.size = size(px(w), px(h));
-            let far = area.origin + point(area.size.width, area.size.height);
-            bounds.origin.x = bounds.origin.x.min(far.x - bounds.size.width).max(area.origin.x);
-            bounds.origin.y = bounds.origin.y.min(far.y - bounds.size.height).max(area.origin.y);
         }
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(window_chrome::titlebar(TITLE)),
             window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
             app_id: crate::linux_app_id(),
-            ..WindowOptions::default()
+            ..crate::placed(bounds, window, cx)
         };
         let workspace = cx.entity().downgrade();
         let opened = cx.open_window(options, |window, cx| {
@@ -237,6 +237,34 @@ impl Workspace {
                 self.say(Message::failed(trunkr_core::sftp::NAME, "Its window did not open"), cx);
             }
         }
+    }
+
+    /// The SFTP browser with the file of `was` in its editor, that text as unsaved.
+    pub(crate) fn put_back_in_sftp(
+        &mut self,
+        was: Unsaved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: Done,
+    ) {
+        if let At::Sftp { server: Some((SshRef::Profile { id }, _)), .. } = &was.at
+            && crate::servers::name(id, cx).is_none()
+        {
+            return done(Err(NotBack::for_good(trunkr_core::projects::NO_SERVER)), cx);
+        }
+        if self.go_to_block_pane(Block::Sftp, window, cx) {
+            let Some(view) = self.sftp_view() else { return };
+            let view = view.clone();
+            return window.defer(cx, move |window, cx| {
+                view.update(cx, |w, cx| w.put_back(was, window, cx, done));
+            });
+        }
+        self.open_sftp_window(None, window, cx);
+        let Some(handle) = self.sftp_window() else { return };
+        // After this update: the column asks the workspace how to open the host.
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |w, window, cx| w.put_back(was, window, cx, done));
+        });
     }
 
     pub(crate) fn open_sftp(&mut self, _: &OpenSftp, window: &mut Window, cx: &mut Context<Self>) {
@@ -322,6 +350,8 @@ impl SftpWindow {
             })
             .detach();
         }
+        cx.observe_in(&columns[1], window, |w, _, window, cx| w.right_side_moved(window, cx))
+            .detach();
         // The left side starts on this device; the right on the host asked for, or the hosts.
         columns[0].update(cx, |c, cx| c.show_local(None, cx));
         if !embedded {
@@ -343,6 +373,7 @@ impl SftpWindow {
             seen: u64::MAX,
             landing: HashMap::new(),
             editor: None,
+            to_put_back: None,
             closing: false,
             ask_tx,
             ask_rx,
@@ -435,13 +466,7 @@ impl SftpWindow {
         cx: &mut Context<Self>,
     ) {
         let Some(dest) = self.columns[to].read(cx).place.clone() else { return };
-        let local = Place {
-            fs: Arc::new(trunkr_sftp::LocalFs::default()),
-            id: "local".into(),
-            label: "Local".into(),
-            session: None,
-        };
-        self.start(local, sources, dest, dir, cx);
+        self.start(Place::local(), sources, dest, dir, cx);
     }
 
     fn start(
@@ -466,6 +491,66 @@ impl SftpWindow {
         editor.is_dirty().then(|| editor.name())
     }
 
+    /// The open file's text while it is unsaved, for the next start.
+    pub(crate) fn unsaved_text(&self, cx: &App) -> Option<Unsaved> {
+        self.editor.as_ref()?.read(cx).unsaved_text(cx)
+    }
+
+    /// Opens the file `was` was typed into, that text over it as unsaved; one on a server once the
+    /// right side is connected to that.
+    pub(crate) fn put_back(
+        &mut self,
+        was: Unsaved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: Done,
+    ) {
+        if let Some(open) = self.unsaved(cx) {
+            return done(Err(NotBack::after(&open)), cx);
+        }
+        let At::Sftp { server, path } = was.at.clone() else { return };
+        let Some((host, label)) = server else {
+            return self.lay_back(Place::local(), path, was, window, cx, done);
+        };
+        let column = self.columns[1].clone();
+        if let Some(Ok(place)) = column.read(cx).is_on(&host)
+            && !place.fs.closed()
+        {
+            return self.lay_back(place, path, was, window, cx, done);
+        }
+        let folder = path.rsplit_once('/').map(|(folder, _)| folder);
+        let folder = folder.map(|folder| if folder.is_empty() { "/" } else { folder }.to_owned());
+        self.to_put_back = Some((host.clone(), path, was, done));
+        column.update(cx, |c, cx| c.connect_to(Host { to: host, label, folder }, cx));
+    }
+
+    /// The right side changed: the file that waits for its server opens, or hears why it cannot.
+    fn right_side_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((host, ..)) = &self.to_put_back else { return };
+        let Some(on) = self.columns[1].read(cx).is_on(host) else { return };
+        let Some((_, path, was, done)) = self.to_put_back.take() else { return };
+        match (on, self.unsaved(cx)) {
+            (Err(why), _) => done(Err(NotBack::for_now(visible_name(&why))), cx),
+            (_, Some(open)) => done(Err(NotBack::after(&open)), cx),
+            (Ok(place), None) => self.lay_back(place, path, was, window, cx, done),
+        }
+    }
+
+    fn lay_back(
+        &mut self,
+        place: Place,
+        path: String,
+        was: Unsaved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: Done,
+    ) {
+        self.open_editor(place, path, window, cx);
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |e, _| e.put_back(was, done));
+        }
+    }
+
     /// Whether it can go with nothing lost: no unsaved file, and no transfer waiting to ask about
     /// a name taken where it lands (#940: its pane closed).
     pub(crate) fn can_go(&self, cx: &App) -> bool {
@@ -480,9 +565,7 @@ impl SftpWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fs = Arc::new(trunkr_sftp::LocalFs::default());
-        let place = Place { fs, id: "local".into(), label: "Local".into(), session: None };
-        self.open_editor(place, path, window, cx);
+        self.open_editor(Place::local(), path, window, cx);
     }
 
     /// Types `text` into the open editor, as a key press would.

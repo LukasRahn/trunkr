@@ -47,6 +47,24 @@ impl SshRef {
             _ => None,
         }
     }
+
+    /// What [`Self::from_json`] reads.
+    pub fn to_json(&self) -> Value {
+        match self {
+            SshRef::Profile { id } => json!({"kind": "profile", "id": id}),
+            SshRef::ConfigHost { host } => json!({"kind": "config-host", "host": host}),
+            SshRef::Adhoc(to) => {
+                let mut out = json!({"kind": "adhoc", "host": to.host});
+                if let Some(user) = &to.user {
+                    out["user"] = user.as_str().into();
+                }
+                if let Some(port) = to.port {
+                    out["port"] = port.into();
+                }
+                out
+            }
+        }
+    }
 }
 
 /// Why a leaf's `ssh` that [`SshRef::from_json`] cannot read does not connect: an ad-hoc one in the
@@ -1256,7 +1274,7 @@ pub fn duplicate_group(groups: &[Value], id: &str, new_id: &str) -> Option<Value
 
 #[cfg(test)]
 mod tests {
-    use super::{Destination, adhoc_allowed, parse_destination, user_problem};
+    use super::{Destination, SshRef, adhoc_allowed, parse_destination, user_problem};
 
     fn dest(host: &str, user: Option<&str>, port: Option<u16>) -> Destination {
         Destination { host: host.into(), user: user.map(Into::into), port }
@@ -1277,6 +1295,16 @@ mod tests {
         parses("@host", "host", None, None);
         parses("host:0022", "host", None, Some(22));
         parses("host:65535", "host", None, Some(65535));
+    }
+
+    #[test]
+    fn where_a_pane_connects_to_is_read_as_it_was_written() {
+        let to = |user, port| SshRef::Adhoc(dest("box", user, port));
+        let profile = SshRef::Profile { id: "p1".into() };
+        let host = SshRef::ConfigHost { host: "build".into() };
+        for at in [profile, host, to(None, None), to(Some("me"), Some(2222))] {
+            assert_eq!(SshRef::from_json(&at.to_json()), Some(at));
+        }
     }
 
     #[test]

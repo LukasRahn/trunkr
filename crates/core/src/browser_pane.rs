@@ -448,10 +448,23 @@ pub enum Move {
     Refuse,
 }
 
-/// Schemes that never reach a program: what they name would run, or is a file of this computer.
-/// Nor does a drive letter, which the parser reads as a scheme.
-const NEVER_HANDED_OVER: [&str; 8] =
-    ["file", "javascript", "data", "blob", "vbscript", "ms-msdt", "search-ms", "ms-officecmd"];
+/// Schemes that never reach a program: what they name would run, or is a file or a folder, this
+/// computer's or another's. Nor does a drive letter, which the parser reads as a scheme.
+const NEVER_HANDED_OVER: [&str; 13] = [
+    "file",
+    "javascript",
+    "data",
+    "blob",
+    "vbscript",
+    "ms-msdt",
+    "search-ms",
+    "search",
+    "ms-search",
+    "shell",
+    "res",
+    "mk",
+    "ms-officecmd",
+];
 
 /// Whether the page's top frame, now at `from`, may go to `to`. `from` is `None` when the user
 /// typed or picked the address. `known`: the origins on this computer and its network this pane
@@ -844,17 +857,36 @@ const HOST_LABEL_MAX: usize = 60;
 /// The host of a URL for a one-line message (`data:` for one without a host), or the text itself
 /// when it does not parse; cut to [`HOST_LABEL_MAX`] characters.
 pub fn host_of(url: &str) -> String {
-    let label = match Url::parse(url) {
+    host_within(url, HOST_LABEL_MAX)
+}
+
+/// [`host_of`], cut to `max` characters. A host loses its beginning: whose site it is stands at
+/// its end, and before that its owner writes what they like.
+pub fn host_within(url: &str, max: usize) -> String {
+    let (label, is_host) = whole_host(url);
+    let over = label.chars().count().saturating_sub(max);
+    let at = |n: usize| label.char_indices().nth(n).map_or(label.len(), |(at, _)| at);
+    match (over, is_host) {
+        (0, _) => label,
+        (_, true) => format!("\u{2026}{}", &label[at(over)..]),
+        (_, false) => format!("{}\u{2026}", &label[..at(max)]),
+    }
+}
+
+/// Whether two addresses are of one host and port; without a host, of one scheme.
+pub fn same_host(a: &str, b: &str) -> bool {
+    whole_host(a) == whole_host(b)
+}
+
+/// What [`host_of`] cuts, and whether it is a host.
+fn whole_host(url: &str) -> (String, bool) {
+    match Url::parse(url) {
         Ok(u) => match (u.host_str().filter(|h| !h.is_empty()), u.port()) {
-            (Some(host), Some(port)) => format!("{host}:{port}"),
-            (Some(host), None) => host.to_owned(),
-            (None, _) => format!("{}:", u.scheme()),
+            (Some(host), Some(port)) => (format!("{host}:{port}"), true),
+            (Some(host), None) => (host.to_owned(), true),
+            (None, _) => (format!("{}:", u.scheme()), false),
         },
-        Err(_) => url.to_owned(),
-    };
-    match label.char_indices().nth(HOST_LABEL_MAX) {
-        Some((at, _)) => format!("{}\u{2026}", &label[..at]),
-        None => label,
+        Err(_) => (url.to_owned(), false),
     }
 }
 
@@ -1549,6 +1581,24 @@ mod tests {
         assert_eq!(allowed_url("blob:http://localhost/123"), None);
     }
 
+    /// What Windows opens the same way as a refused scheme is refused too.
+    #[test]
+    fn a_scheme_that_opens_files_or_folders_never_reaches_a_program() {
+        let known = HashSet::new();
+        let from = Some("https://example.com/");
+        for raw in [
+            "search-ms:query=x",
+            "SEARCH:query=x",
+            "ms-search:x",
+            "shell:Downloads",
+            "res://a.dll/x.htm",
+            "mk:@MSITStore:a.chm",
+        ] {
+            assert_eq!(top_move(Zone::Web, from, raw, &known), Move::Refuse, "{raw}");
+            assert_eq!(external_url(raw), None, "{raw}");
+        }
+    }
+
     /// A sign-in that began on this computer comes back to it; the same way back without that
     /// start does not pass.
     #[test]
@@ -2005,6 +2055,29 @@ mod tests {
         {
             assert!(host_of(&long).chars().count() <= HOST_LABEL_MAX + 1, "{}", &long[..20]);
         }
+    }
+
+    /// Whose site it is stands at a host's end: that much always shows, with the port.
+    #[test]
+    fn a_long_host_loses_its_beginning() {
+        let long = format!("accounts.shop.example.{}.other.example", "session".repeat(20));
+        let shown = host_of(&format!("https://{long}:8443/shop.example"));
+        assert!(shown.starts_with('\u{2026}'), "{shown}");
+        assert!(shown.ends_with("session.other.example:8443"), "{shown}");
+        assert_eq!(shown.chars().count(), HOST_LABEL_MAX + 1);
+        assert_eq!(host_within("https://a.example/", 7), "\u{2026}example");
+        assert_eq!(host_within("https://a.example/", 9), "a.example");
+    }
+
+    /// Two hosts are one only when all of them is the same, not what a message shows of them.
+    #[test]
+    fn hosts_are_compared_whole() {
+        let of = |first: &str| format!("https://{first}.{}.example/", "x".repeat(60));
+        assert_eq!(host_of(&of("a")), host_of(&of("b")));
+        assert!(!same_host(&of("a"), &of("b")));
+        assert!(same_host("https://a.example/x", "https://a.example/y?z"));
+        assert!(!same_host("https://a.example/", "https://a.example:8443/"));
+        assert!(same_host("about:blank", "about:srcdoc"));
     }
 
     #[test]

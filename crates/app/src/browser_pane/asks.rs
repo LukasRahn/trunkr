@@ -9,6 +9,7 @@ use trunkr_core::chrome::BACKDROP;
 use trunkr_core::page_asks::{ASK_FOR, Answer, Ask, AskId, AskQueue, DialogKind, DialogRun};
 use trunkr_ui::{ButtonVariant, GUARD, plain_font, tabbing};
 
+use super::strips::host_line;
 use super::*;
 
 /// The widest a card gets.
@@ -389,7 +390,7 @@ impl BrowserPane {
                     .text_size(px(tokens::UI_FONT_MD))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(hsla(t.text))
-                    .child(cut_text("bp-card-title", ask.line()).chrome(t)),
+                    .child(host_line("bp-card-title", &ask.pieces()).chrome(t)),
             )
             .children(lines)
             .children(text)

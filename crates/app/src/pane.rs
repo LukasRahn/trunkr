@@ -58,7 +58,7 @@ use trunkr_ui::{
 
 use crate::find_bar::{FindPress, Over, find_bar};
 use crate::holders::{Kept, OnHolder};
-use crate::launch::Launch;
+use crate::launch::{Launch, NOT_HERE};
 use crate::pane_start::GUESS;
 use crate::paste_confirm::{Answer, confirm_multiline_paste};
 use crate::timing;
@@ -156,6 +156,8 @@ pub struct Shell {
     pub attached: bool,
     /// What its agent did when the app was closed.
     pub left: Option<LeftState>,
+    /// It did not start, and its pane belongs elsewhere now ([`crate::launch::Gone::goes_back`]).
+    pub goes_back: bool,
 }
 
 impl Shell {
@@ -221,6 +223,7 @@ impl Shell {
             on_holder,
             attached: false,
             left: None,
+            goes_back: false,
         })
     }
 
@@ -245,6 +248,7 @@ impl Shell {
             on_holder: Some(on_holder),
             attached: true,
             left: None,
+            goes_back: false,
         })
     }
 
@@ -253,13 +257,18 @@ impl Shell {
     /// terminal that runs nothing and says why, an SSH pane never with a local shell, and is never
     /// dropped from the session or the workspace. `Err` only when not even that terminal opens.
     pub fn start_pane(
-        mut launch: Result<Launch, String>,
+        launch: Result<Launch, String>,
         ssh_label: Option<String>,
         palette: Palette,
     ) -> Result<Shell, String> {
-        if let Ok(launch) = &mut launch {
-            launch.make_ready();
-        }
+        let mut goes_back = false;
+        let launch = launch.and_then(|mut launch| match launch.make_ready() {
+            Ok(()) => Ok(launch),
+            Err(gone) => {
+                goes_back = gone.goes_back;
+                Err(NOT_HERE.to_owned())
+            }
+        });
         // A local pane keeps its folder and why it runs without its account: its header says both.
         let local = launch.as_ref().ok().filter(|_| ssh_label.is_none());
         let cwd = local.map(|l| l.spec.cwd.clone());
@@ -293,6 +302,7 @@ impl Shell {
             on_holder: None,
             attached: false,
             left: None,
+            goes_back,
         })
     }
 
@@ -329,6 +339,7 @@ impl Shell {
             on_holder: None,
             attached: false,
             left: None,
+            goes_back: false,
         }
     }
 
@@ -399,6 +410,7 @@ impl Shell {
             on_holder: None,
             attached: false,
             left: None,
+            goes_back: false,
         }
     }
 }
@@ -580,6 +592,9 @@ fn command_of(pid: u32, _: Option<std::time::SystemTime>, _: Instant) -> Option<
 /// The process id of a shell that a test takes for one that runs nothing. No process has it.
 #[cfg(test)]
 const EMPTY_SHELL: u32 = i32::MAX as u32;
+/// The same of a shell that a test takes for one with an OpenCode running in it.
+#[cfg(test)]
+const OPENCODE_SHELL: u32 = EMPTY_SHELL - 1;
 
 /// Whether an agent runs in the shell with process id `pid` at `since` or later: a program it
 /// started, or, where a shell can become one (`exec claude`), itself. Asks the system: off the UI
@@ -590,6 +605,26 @@ pub fn runs_one(pid: u32, since: Instant) -> bool {
         return false;
     }
     trunkr_askpass::peer::has_children(pid, since) || trunkr_term::foreground::became_agent(pid)
+}
+
+/// Whether the agent with id `id` runs in the shell with process id `pid`, which started or became it.
+/// Asks the system: off the UI thread.
+pub fn runs_agent(pid: u32, id: &str) -> bool {
+    #[cfg(test)]
+    if pid == OPENCODE_SHELL {
+        return id == "opencode";
+    }
+    let is = |args: &[String]| {
+        let name = command_name::command_name(args);
+        name.and_then(|name| of_line(&name)).is_some_and(|def| def.id == id)
+    };
+    #[cfg(windows)]
+    {
+        let children = trunkr_askpass::peer::children(pid, Instant::now());
+        children.iter().any(|child| is(&command_name::split_line(&child.line)))
+    }
+    #[cfg(not(windows))]
+    trunkr_term::foreground::front_args(pid).is_some_and(|args| is(&args))
 }
 
 /// The answers about printed paths, for one [`PathContext`]: whether each is a file of it, and
@@ -1301,6 +1336,12 @@ impl TerminalView {
     #[cfg(test)]
     pub(crate) fn pretend_empty(&mut self) {
         self.pretended_pid = Some(EMPTY_SHELL);
+    }
+
+    /// As if its program were a shell with an OpenCode running in it.
+    #[cfg(test)]
+    pub(crate) fn pretend_opencode(&mut self) {
+        self.pretended_pid = Some(OPENCODE_SHELL);
     }
 
     /// As if its shell were there and nobody had said anything yet: one that never started says that
@@ -2055,8 +2096,8 @@ impl TerminalView {
                 cx.emit(PaneEvent::Prompted);
             }
             cx.stop_propagation();
-            // Esc ends a turn without any hook to report it (#1355). Of a question Claude Code may
-            // say itself whether it did.
+            // Esc, and Claude Code's Ctrl+C, end a turn without any hook to report it (#1355). Of
+            // a question Claude Code may say itself whether it did.
             let after = status_after_key(&bytes, self.pulse.as_ref());
             if let Some(after) = after.filter(|_| !self.asking.tells_the_end()) {
                 self.asking.forget();
@@ -3471,6 +3512,7 @@ mod tests {
             keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned(), account: None }),
             start: crate::pane_start::PaneStart::now(),
             after: None,
+            far: None,
         };
         let theme = trunkr_core::palette::ThemeId::default();
         let palette = trunkr_core::theme_file::Palette::builtin(theme);
@@ -3593,6 +3635,7 @@ mod tests {
             keep: None,
             start: crate::pane_start::PaneStart::now(),
             after: None,
+            far: None,
         };
         let theme =
             trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());
@@ -4100,12 +4143,35 @@ mod window_tests {
             key: Some(Key::Tool),
             ..PulseInfo::default()
         };
-        cx.update(|_, cx| pane.update(cx, |p, cx| p.set_status(working, cx)));
-        assert_eq!(press("escape", cx), sent("\x1b[27u"));
-        let status = cx.update(|_, cx| pane.read(cx).pulse.as_ref().map(|p| p.status));
-        assert_ne!(status, Some(Status::Working), "Esc ended the turn");
+        for (key, bytes) in [("escape", "\x1b[27u"), ("ctrl-c", "\x1b[99;5u")] {
+            let works = working.clone();
+            cx.update(|_, cx| pane.update(cx, |p, cx| p.set_status(works, cx)));
+            assert_eq!(press(key, cx), sent(bytes));
+            let status = cx.update(|_, cx| pane.read(cx).pulse.as_ref().map(|p| p.status));
+            assert_ne!(status, Some(Status::Working), "{key} ended the turn");
+        }
         set(0, cx);
         assert_eq!(press("shift-enter", cx), sent("\n"), "turned off again");
+    }
+
+    /// An agent is found among what a shell started, by its own name alone.
+    #[cfg(windows)]
+    #[test]
+    fn a_shells_agent_is_known_by_its_name() {
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("opencode.cmd");
+        std::fs::write(&file, "@set /p wait=\r\n").unwrap();
+        let mut runs = Command::new("cmd");
+        runs.arg("/c").arg(&file).stdin(Stdio::piped()).stdout(Stdio::null());
+        std::os::windows::process::CommandExt::creation_flags(&mut runs, 0x0800_0000);
+        let mut runs = runs.spawn().unwrap();
+        let here = std::process::id();
+        let found = (runs_agent(here, "opencode"), runs_agent(here, "goose"));
+        runs.kill().unwrap();
+        runs.wait().unwrap();
+        assert_eq!(found, (true, false));
+        assert!(!runs_agent(EMPTY_SHELL, "opencode"));
     }
 
     /// Acceptance (#892): a multi-line paste cancelled at its question is no input of the user's:

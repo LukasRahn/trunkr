@@ -14,6 +14,9 @@ use crate::agent_tools::{SOCK_VAR, TOKEN_VAR, put_codex_entry_right};
 use crate::mcp_import::json_of;
 use crate::mcp_library::{RUN_ARG, Server, valid_id};
 
+mod leave;
+pub use leave::without_ours;
+
 /// The setting with the agents whose own file Trunkr may write, by their ids: the user said yes to
 /// each. Never synced: the files are this device's.
 pub const ALLOWED_KEY: &str = "libraryAgentFiles";

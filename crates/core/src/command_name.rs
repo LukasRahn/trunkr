@@ -190,6 +190,24 @@ fn installed(path: &str) -> Option<String> {
     program_name(name)
 }
 
+/// `args` with the script a runner was given as the file it is, which `real` finds. npm puts a link into
+/// `bin` on macOS and Linux: `node /usr/local/bin/opencode` says nothing of the package behind it. Only
+/// for a path from the root: where any other starts is not known here.
+pub fn behind_link(
+    mut args: Vec<String>,
+    real: impl FnOnce(&str) -> Option<String>,
+) -> Vec<String> {
+    if let [runner, script, ..] = args.as_mut_slice()
+        && program_name(runner).is_some_and(|of| RUNNERS.contains(&of.to_lowercase().as_str()))
+        && script.starts_with('/')
+        && installed(script).is_none()
+        && let Some(file) = real(script)
+    {
+        *script = file;
+    }
+    args
+}
+
 /// The last part of a path.
 fn file(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
@@ -379,6 +397,37 @@ mod tests {
         assert_eq!(name(&[]), None);
         let long = name(&["a-program-with-a-name", "a-long-first-word", "and-second-word"]);
         assert_eq!(long.as_deref(), Some("a-program-with-a-name a-long-first-word"));
+    }
+
+    /// WHEN node runs an agent by the link npm made for it THEN it is that agent, and no other script
+    /// becomes one.
+    #[test]
+    fn a_script_behind_a_link_goes_by_its_package() {
+        let agent = |args: &[&str], file: Option<&str>| {
+            let args = args.iter().map(|arg| arg.to_string()).collect();
+            let name = command_name(&behind_link(args, |_| file.map(str::to_owned)))?;
+            crate::agents::of_line(&name).map(|def| def.id)
+        };
+        let link = "/usr/local/bin/opencode";
+        let package = Some("/usr/local/lib/node_modules/opencode-ai/bin/opencode");
+        for args in [&["node", link][..], &["node", link, "serve"], &["/opt/bun", link]] {
+            assert_eq!(agent(args, package), Some("opencode"), "{args:?}");
+        }
+        // One in a package is known without its link, wherever that leads.
+        let own = Some("/home/u/src/opencode.js");
+        assert_eq!(agent(&["node", "/w/node_modules/.bin/opencode"], own), Some("opencode"));
+        for (args, file) in [
+            (&["node", link][..], own),
+            (&["node", link], None),
+            (&["node", link], Some("/usr/local/lib/node_modules/serve/build/main.js")),
+            (&["node", "opencode"], package),
+            (&["node", "--check", link], package),
+            (&["vim", link], package),
+            (&["node"], package),
+            (&[], package),
+        ] {
+            assert_eq!(agent(args, file), None, "{args:?} {file:?}");
+        }
     }
 
     #[test]

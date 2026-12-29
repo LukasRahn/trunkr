@@ -546,6 +546,18 @@ fn when_the_notes_are_too_large_for_the_server_the_settings_still_sync() {
     assert!(server_names(&p.s, PASS).is_empty(), "the notes did not go up");
 }
 
+/// Premium that ended is no sign-in that ended.
+#[test]
+fn notes_refused_without_premium_say_so() {
+    let p = pair();
+    p.start();
+    p.s.answer_memory_put(|| Err(SyncError::PremiumRequired));
+    claude_writes(&p.a.dir, "a.md", "A.");
+    p.a.sync();
+    assert_eq!(p.a.problem(), Some(MemoryProblem::PremiumRequired));
+    assert_eq!(crate::report::memory_line(&p.a.memory()).summary, "Needs Premium");
+}
+
 #[test]
 fn when_the_servers_copy_is_older_the_round_stops_and_this_devices_notes_can_go_on() {
     let p = pair();

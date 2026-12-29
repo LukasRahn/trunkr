@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use async_channel::{Receiver, Sender};
 use trunkr_core::browser_pane::{
     LoadError, Move, NewWindow, Zone, frame_allowed, host_of, is_here, near_origin, new_window,
-    request_allowed, top_move,
+    request_allowed, same_host, top_move,
 };
 use trunkr_core::page_asks::{Answer, Ask, AskId};
 use trunkr_core::page_downloads::{MAX_RUNNING, State};
@@ -140,7 +140,7 @@ impl PageState {
     /// The address of the page shown. WebKit names one that is still on its way there too, over
     /// the page before it; a page itself never changes its host.
     pub fn own_url(&self) -> Option<&str> {
-        (host_of(&self.url) == host_of(&self.committed)).then_some(&self.url)
+        same_host(&self.url, &self.committed).then_some(&self.url)
     }
 }
 

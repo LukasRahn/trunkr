@@ -94,14 +94,14 @@ pub struct Message {
     brief: bool,
     target: Target,
     action: Option<(&'static str, Run)>,
-    or: Option<(&'static str, Run)>,
+    or: Vec<(&'static str, Run)>,
     key: Option<&'static str>,
 }
 
 impl Message {
     fn new(kind: Kind, title: impl Into<String>, line: impl Into<String>) -> Self {
         let (title, line) = (title.into(), line.into());
-        let (why, target, action, or, key) = (None, Target::None, None, None, None);
+        let (why, target, action, or, key) = (None, Target::None, None, Vec::new(), None);
         Message { kind, title, line, why, brief: false, target, action, or, key }
     }
 
@@ -153,13 +153,15 @@ impl Message {
         Message { action: Some((label, Rc::new(run))), ..self }
     }
 
-    /// A second button beside [`Self::action`]'s, the quieter of the two.
+    /// One more button beside [`Self::action`]'s, quieter than that. Two are the most a message has
+    /// the room for.
     pub(super) fn or(
-        self,
+        mut self,
         label: &'static str,
         run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
-        Message { or: Some((label, Rc::new(run))), ..self }
+        self.or.push((label, Rc::new(run)));
+        self
     }
 
     /// It shows until [`Workspace::unsay`] with `key`, or its ×: what it says still holds.
@@ -293,7 +295,7 @@ impl Workspace {
         card.by_pane = by_pane;
         (card.why, card.brief) = (m.why, m.brief);
         card.action = m.action.map(|(label, run)| (label.to_owned(), run));
-        card.or = m.or.map(|(label, run)| (label.to_owned(), run));
+        card.or = m.or.into_iter().map(|(label, run)| (label.to_owned(), run)).collect();
         card.key = m.key.map(str::to_owned);
         card.entry = entry;
         cx.notify();
@@ -782,15 +784,21 @@ impl Workspace {
             }))
             .child(div().flex_none().child(mark))
             .child(words.min_w(px(0.0)))
-            .children(self.message_button(card, false, cx))
+            .children(self.message_button(card, None, cx))
             .child(self.message_close(card, 0, CLOSE_IN_LINE, t, cx))
             .children(card.key.as_deref().and_then(|key| self.question_place(key)))
     }
 
-    /// The button of message `card`, or the quieter one beside it (`or`).
-    fn message_button(&self, card: &Card<Run>, or: bool, cx: &mut Context<Self>) -> Option<Button> {
+    /// The button of message `card`, or the quieter one `or` of those beside it.
+    fn message_button(
+        &self,
+        card: &Card<Run>,
+        or: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Option<Button> {
         let (id, notice) = (card.id, card.key.clone());
-        let (label, run) = if or { &card.or } else { &card.action }.as_ref()?;
+        let button = or.map_or(card.action.as_ref(), |or| card.or.get(or));
+        let (label, run) = button?;
         let run = run.clone();
         let press = cx.listener(move |ws, _: &Pressed, window, cx| {
             // Not a click on the message too.
@@ -802,9 +810,13 @@ impl Workspace {
                 run(ws, window, cx);
             }
         });
-        let key = if or { "message-or" } else { "message-action" };
+        let key = match or {
+            None => "message-action",
+            Some(0) => "message-or",
+            Some(_) => "message-or-too",
+        };
         let button = Button::new((key, id), label.clone()).size(Size::Compact).on_press(press);
-        Some(if or { button.variant(ButtonVariant::Ghost) } else { button })
+        Some(if or.is_some() { button.variant(ButtonVariant::Ghost) } else { button })
     }
 
     /// The × of message `card`.
@@ -946,7 +958,7 @@ impl Workspace {
         let words = div().line_clamp(3).text_ellipsis().child(said.clone());
         let line = self.read_whole(card, &line, 2.0, words);
         let fits =
-            if card.action.is_some() && card.or.is_none() { LINE_FITS_BESIDE } else { LINE_FITS };
+            if card.action.is_some() && card.or.is_empty() { LINE_FITS_BESIDE } else { LINE_FITS };
         let long = said.chars().count() > fits;
         let more: Vec<&str> =
             long.then_some(&*said).into_iter().chain(card.why.as_deref()).collect();
@@ -956,15 +968,16 @@ impl Workspace {
         } else {
             line.into_any_element()
         };
-        let action = self.message_button(card, false, cx);
-        let or = self.message_button(card, true, cx);
-        // Two buttons stand under the line, which would have no room beside them.
-        let (beside, under) = match or {
-            Some(or) => {
-                let row = div().flex().items_center().justify_end().gap(px(8.0)).pt(px(4.0));
-                (None, Some(row.child(or).children(action)))
-            }
-            None => (action, None),
+        let action = self.message_button(card, None, cx);
+        let or = (0..card.or.len()).filter_map(|or| self.message_button(card, Some(or), cx));
+        let or: Vec<Button> = or.collect();
+        // Several buttons stand under the line, which would have no room beside them; where the
+        // message is narrow, in rows.
+        let (beside, under) = if or.is_empty() {
+            (action, None)
+        } else {
+            let row = div().flex().flex_wrap().items_center().justify_end();
+            (None, Some(row.gap(px(8.0)).pt(px(4.0)).children(or).children(action)))
         };
         let tall = under.is_some();
         let column = self.messages.column.clone();
@@ -2048,7 +2061,7 @@ mod tests {
                 cx.notify();
             })
         });
-        for wide in [1100.0, 760.0, 700.0] {
+        let as_wide = |wide: f32, cx: &mut VisualTestContext| {
             cx.simulate_resize(gpui::size(px(wide), px(600.0)));
             draw(cx);
             draw(cx);
@@ -2061,12 +2074,32 @@ mod tests {
             });
             draw(cx);
             draw(cx);
+        };
+        for wide in [1100.0, 760.0, 700.0] {
+            as_wide(wide, cx);
             let panes = cx.update(|_, cx| view.read(cx).panes_area());
             assert!(f32::from(panes.right()) < wide - 100.0, "no side panel at {wide}: {panes:?}");
             let card = at("message-0", cx).expect("the message is drawn");
             assert!(card.right() <= panes.right(), "over the panel at {wide}: {card:?} {panes:?}");
             assert!(card.left() >= panes.left(), "over the sidebar at {wide}: {card:?} {panes:?}");
             assert!(card.size.width <= free.size.width);
+        }
+        // All the buttons of one stay in it, in rows where it is narrow.
+        as_wide(640.0, cx);
+        let mut m = Message::news("Files", "Not opened").stays("test");
+        for label in ["Discard", "Copy text"] {
+            m = m.or(label, |_, _, _| {});
+        }
+        tell(&view, m.action("Open", |_, _, _| {}), cx);
+        let id = cx.update(|_, cx| view.read(cx).last_message()).unwrap();
+        let card = at("message-1", cx).expect("the message is drawn");
+        assert!(card.size.width < free.size.width, "not narrow: {card:?}");
+        for key in ["or", "or-too", "action"] {
+            let button = at(format!("button:message-{key}-{id}").leak(), cx).expect(key);
+            assert!(
+                card.contains(&button.origin) && card.contains(&button.bottom_right()),
+                "{key}"
+            );
         }
     }
 

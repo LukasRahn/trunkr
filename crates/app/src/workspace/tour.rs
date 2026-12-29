@@ -2,9 +2,9 @@
 //! What it shows and where its card goes is `trunkr_core::first_steps`. It follows the introduction's
 //! last step, and Ctrl+K and Settings start it again.
 //!
-//! It takes the mouse and the keyboard while it is up: Enter and → go on, ← goes back, Esc ends it. A
-//! dialog or an agent's question that comes meanwhile stands alone, and the tour is there again after
-//! it.
+//! It takes the mouse and the keyboard while it is up: Enter and → go on, ← goes back, Esc ends it, and
+//! the shortcut its card shows ends it and does what it always does. A dialog or an agent's question
+//! that comes up meanwhile stands alone, and the tour is there again after it.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -19,6 +19,7 @@ use trunkr_core::keybindings::{Action, chord_tokens};
 use trunkr_core::placement::Rect;
 use trunkr_ui::{Button, ButtonVariant, Size, hsla, tabbing_in, ui_font};
 
+use super::messages::Message;
 use super::{Boot, Workspace};
 use crate::config::AppConfig;
 
@@ -74,8 +75,13 @@ impl Workspace {
         self.tour_here(window, cx);
     }
 
-    /// The tour over what shows now. A dialog that is open keeps the keyboard until it goes.
+    /// The tour over what shows now. A dialog that is open keeps the keyboard until it goes. Behind a
+    /// question it would come up at the answer, in the middle of what the user does then: it does not
+    /// start, and says so.
     pub(super) fn tour_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asks_on_screen() {
+            return self.say(Message::news("Tour", "Answer the question first"), cx);
+        }
         let main = cx.focus_handle().tab_stop(true);
         if !self.overlay.update(cx, |o, cx| o.focus_after_dialogs(&main, cx)) {
             window.focus(&main, cx);
@@ -103,7 +109,7 @@ impl Workspace {
         let covered = open.settings.is_some() || open.picker.is_some() || open.prompts.is_some();
         self.tour.up.is_some()
             && !covered
-            && self.asks.is_empty()
+            && !self.asks_on_screen()
             && self.boot == Boot::Gone
             && self.overlay.read(cx).dialog_count() == 0
     }
@@ -167,8 +173,19 @@ impl Workspace {
         let sight = sights[at];
         let size = window.viewport_size();
         let (vw, vh) = (f32::from(size.width), f32::from(size.height));
-        let over = tabbing_in(div(), "Tour", &up.focus)
+        // The window's context too: beside the content the tour is in none, and the card's shortcut is
+        // one of the window's.
+        let over = tabbing_in(div(), "Tour Workspace", &up.focus)
             .track_focus(&up.focus)
+            .when_some(crate::key_action(sight.key()), |d, (action, _)| {
+                d.on_boxed_action(
+                    &*action,
+                    cx.listener(|this, action: &dyn gpui::Action, window, cx| {
+                        this.end_tour(window, cx);
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    }),
+                )
+            })
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.modifiers.modified() {
                     return;
@@ -434,5 +451,83 @@ mod tests {
         at("tour-card", cx);
         cx.simulate_keystrokes("right");
         assert_eq!(sight(&view, cx), Some(Sight::NewTab));
+    }
+
+    /// WHEN an agent in a pane that is not on screen has asked something THEN its line among the
+    /// messages is no reason to hold the tour back.
+    #[gpui::test]
+    fn a_question_elsewhere_leaves_the_tour_be(cx: &mut TestAppContext) {
+        use super::super::agent_asks::tests as asks;
+        let data = tempfile::tempdir().unwrap();
+        cx.update(trunkr_ui::init);
+        let (view, cx) = asks::setup_with(cx, data.path(), 2, None);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.maximize_pane(1, window, cx)));
+        asks::ask(&view, 2, data.path().to_path_buf(), cx);
+        draw(cx);
+        assert!(cx.update(|_, cx| view.read(cx).asking_pane(2)));
+        start(&view, true, cx);
+        at("tour-card", cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sight(&view, cx), Some(Sight::NewTab));
+    }
+
+    /// WHEN the tour is asked for while a question's card is on screen THEN a message says what has
+    /// to go first, and the keyboard stays where it was.
+    #[gpui::test]
+    fn a_question_on_screen_is_named_as_the_reason(cx: &mut TestAppContext) {
+        use super::super::agent_asks::tests as asks;
+        let data = tempfile::tempdir().unwrap();
+        cx.update(trunkr_ui::init);
+        let (view, cx) = asks::setup_with(cx, data.path(), 1, None);
+        asks::ask(&view, 1, data.path().to_path_buf(), cx);
+        draw(cx);
+        let before = cx.update(|window, cx| window.focused(cx));
+        start(&view, true, cx);
+        assert_eq!(sight(&view, cx), None);
+        assert!(cx.debug_bounds("tour-card").is_none());
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), before);
+        let said = cx.update(|_, cx| {
+            let shown = view.read(cx).messages.stack.visible();
+            shown.iter().any(|m| m.title == "Tour" && m.line == "Answer the question first")
+        });
+        assert!(said);
+    }
+
+    /// WHEN the shortcut a card shows is pressed THEN the tour ends and the shortcut does what it
+    /// always does. Any other one does nothing, and the shortcut overlay does not say it did.
+    #[gpui::test]
+    fn the_shortcut_a_card_shows_works(cx: &mut TestAppContext) {
+        const HELD: gpui::Modifiers = gpui::Modifiers {
+            platform: cfg!(target_os = "macos"),
+            control: !cfg!(target_os = "macos"),
+            alt: false,
+            shift: false,
+            function: false,
+        };
+        let (view, cx) = two_tabs(cx);
+        cx.update(|_, cx| cx.bind_keys(crate::key_bindings(None)));
+        // The search's shortcut, its modifier held for the overlay's moment. Whether the search is
+        // open, and whether the overlay says the shortcut did something.
+        let press = |cx: &mut VisualTestContext| {
+            cx.simulate_modifiers_change(HELD);
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            cx.simulate_keystrokes("secondary-k");
+            let seen = cx.update(|_, cx| {
+                let ws = view.read(cx);
+                (ws.open.picker.is_some(), ws.hud_result().is_some())
+            });
+            cx.simulate_modifiers_change(gpui::Modifiers::none());
+            seen
+        };
+        start(&view, true, cx);
+        assert_eq!(sight(&view, cx), Some(Sight::Projects));
+        assert_eq!(press(cx), (false, false), "not this card's");
+        assert_eq!(sight(&view, cx), Some(Sight::Projects));
+        while sight(&view, cx) != Some(Sight::Search) {
+            cx.simulate_keystrokes("right");
+        }
+        assert!(press(cx).0);
+        assert_eq!(sight(&view, cx), None);
+        cx.update(|_, cx| assert!(view.read(cx).tour_focus().is_none()));
     }
 }

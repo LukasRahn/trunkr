@@ -7,8 +7,9 @@
 //! user's login (NTLM) to that host: no click, no trust needed. So before git runs, this reads
 //! what git reads to find the repository, and the probe does not run when that
 //! - includes another file at all (`include`, `includeIf`): what that file says is not read here;
-//! - names a network or device path: a `.git` file, `commondir`, a config value (a remote's URL
-//!   aside: only fetch and push go there);
+//! - names a network or device path: a `.git` file, `commondir`, a config value, git's own prefixes
+//!   of a path taken off (a remote's URL aside: only fetch and push go there), or a path git looks
+//!   for as it reads the config, through a link to a share;
 //! - holds a symbolic link or a junction where git looks, or on the way to a path the folder
 //!   names: its target is the folder's choice too;
 //! - cannot be read, or parsed as git parses it.
@@ -24,6 +25,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use trunkr_core::path_links::is_network_path;
+use trunkr_core::share_links::leads_to_a_share;
 
 /// Larger than any config, `.git` file or `commondir` git writes; a larger one is refused unread.
 const MAX_FILE: u64 = 1 << 20;
@@ -152,8 +154,7 @@ fn check_config(cwd: &Path, git_dir: &Path, file: &Path) -> Result<(), Unsafe> {
         }
         let Some(value) = entry.value.as_deref() else { return Ok(()) };
         let url = ["url", "pushurl", "insteadof", "pushinsteadof"].contains(&entry.key.as_str());
-        // A share starts with plain ASCII, which a lossy reading keeps.
-        if is_network_path(&String::from_utf8_lossy(value)) && !url {
+        if !url && names_a_share(cwd, value, &leads_to_a_share) {
             return Err(Unsafe::NetworkPath);
         }
         // A relative `core.worktree` counts from the repository folder, and git goes there. By its
@@ -164,6 +165,39 @@ fn check_config(cwd: &Path, git_dir: &Path, file: &Path) -> Result<(), Unsafe> {
         }
         Ok(())
     })
+}
+
+/// Whether git may go to a share for this value: it leaves a whole path behind `%(prefix)/` as it is.
+/// One behind `:(optional)` it looks for already as it reads the config, from the folder it stands in or
+/// the checkout's, so no link on the way there may lead to a share either: `away` answers that. Windows
+/// takes a `..` and the step before it away by the text alone, whatever that step is a link to, and
+/// counts `C:x` from a folder of that drive nobody here knows: such a way is not to be told.
+fn names_a_share(cwd: &Path, value: &[u8], away: &dyn Fn(&Path, &Path) -> bool) -> bool {
+    const OPTIONAL: &str = ":(optional)";
+    // A share starts with plain ASCII, which a lossy reading keeps.
+    let text = String::from_utf8_lossy(value);
+    let (mut path, mut optional) = (&*text, false);
+    while let Some(prefix) = [OPTIONAL, "%(prefix)/"].into_iter().find(|prefix| {
+        path.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+    }) {
+        optional |= prefix == OPTIONAL;
+        path = &path[prefix.len()..];
+    }
+    let through_a_link = |dir: &Path| {
+        let whole = dir.join(path);
+        whole.ancestors().last().is_some_and(|top| away(top, &whole))
+    };
+    let untold = |path: &Path| {
+        let on_a_drive = matches!(path.components().next(), Some(Component::Prefix(_)));
+        on_a_drive && !path.has_root()
+            || cfg!(windows) && path.components().any(|step| step == Component::ParentDir)
+    };
+    is_network_path(path)
+        // Not text: git would look at another path than this.
+        || optional
+            && (std::str::from_utf8(value).is_err()
+                || untold(Path::new(path))
+                || cwd.ancestors().any(through_a_link))
 }
 
 /// A file or folder, looked at without following a link: a link is refused, and so is anything
@@ -538,6 +572,60 @@ mod tests {
         }
         // In a comment it is no value.
         assert_eq!(check(&repo(tmp.path(), "c", "[x]\n\ty = a ; //host/x\n")), Ok(()));
+    }
+
+    #[test]
+    fn a_path_behind_a_prefix_of_git_s_own_counts_like_the_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checked = |name: &str, value: &str| {
+            let config = format!("[core]\n\tbare = false\n\texcludesFile = \"{value}\"\n");
+            check(&repo(tmp.path(), name, &config))
+        };
+        for (i, value) in [
+            ":(optional)//host/share/x",
+            ":(OPTIONAL)//host/share/x",
+            ":(optional)%(prefix)///host/share/x",
+            "%(prefix)/:(optional)//host/share/x",
+            "%(prefix)///host/share/x",
+            "%(PREFIX)/%(prefix)///host/share/x",
+            ":(optional)\\\\\\\\host\\\\share\\\\x",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(checked(&format!("r{i}"), value), Err(Unsafe::NetworkPath), "{value}");
+        }
+        assert_eq!(checked("own", "%(prefix)/etc/ignore"), Ok(()));
+        for (i, value) in [":(optional).git-blame-ignore-revs", ":(optional)~/x"].iter().enumerate()
+        {
+            assert_eq!(checked(&format!("here{i}"), value), Ok(()), "{value}");
+        }
+        // An address is no path: only a fetch goes there.
+        let url = "[remote \"o\"]\n\turl = :(optional)//server/git/app.git\n";
+        assert_eq!(check(&repo(tmp.path(), "remote", url)), Ok(()));
+    }
+
+    #[test]
+    fn an_optional_path_goes_through_no_link_to_a_share() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, cwd) = (tmp.path().join("app"), tmp.path().join("app").join("src"));
+        let link = root.join("docs");
+        let away = |top: &Path, whole: &Path| {
+            assert!(top.has_root() && top.parent().is_none(), "{top:?}");
+            whole.starts_with(&link)
+        };
+        let names = |value: &str| names_a_share(&cwd, value.as_bytes(), &away);
+        assert!(names(":(optional)docs/ignore"), "from the checkout's folder");
+        assert!(names(&format!(":(optional){}", link.join("x").display())), "by its whole path");
+        assert!(!names(":(optional)ignore") && !names(":(optional)src/docs/ignore"));
+        // Elsewhere no path leads to a share, and `C:` is a name as any other.
+        for way in ["a/../docs/x", r"a\..\docs\x", "../x", "C:docs/x", "C:"] {
+            assert_eq!(names(&format!(":(optional){way}")), cfg!(windows), "{way}");
+            assert!(!names(way), "nobody looks for {way} yet");
+        }
+        assert!(!names(":(optional)C:/x") && !names(":(optional)a..b/x"));
+        assert!(!names("docs/ignore"), "nobody looks for that one yet");
+        assert!(names_a_share(&cwd, b":(optional)\xff", &away), "not text");
     }
 
     #[test]

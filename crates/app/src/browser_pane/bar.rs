@@ -373,22 +373,28 @@ impl BrowserPane {
             .child(inside)
     }
 
-    /// The address without the keys: the host stands out, so nobody takes one site for another. A
-    /// click gives the field the keys with the whole address selected.
+    /// The address without the keys: the host stands out, so nobody takes one site for another.
+    /// Where it does not fit, what follows the host goes first; the host then loses its beginning,
+    /// as its end says whose site it is. A click gives the field the keys with the whole address
+    /// selected.
     fn address_text(&self, url: &str, t: &ChromeTheme) -> Tip {
         let (before, host, rest) = shown_address(url);
         let text = SharedString::from(format!("{before}{host}{rest}"));
-        let end = before.len() + host.len();
-        let faint = HighlightStyle { color: Some(hsla(t.text_faint)), ..Default::default() };
-        let parts = [0..before.len(), end..text.len()].into_iter().filter(|part| !part.is_empty());
-        let shown = StyledText::new(text.clone()).with_highlights(parts.map(|part| (part, faint)));
+        let part = |text: String| div().min_w(px(0.0)).overflow_hidden().child(text);
+        let faint = |text: String| part(text).text_color(hsla(t.text_faint));
+        let shown = div()
+            .flex()
+            .children((!before.is_empty()).then(|| faint(before).flex_none()))
+            .child(part(host).text_ellipsis_start())
+            .children(
+                (!rest.is_empty()).then(|| faint(rest).flex_shrink(10_000.0).text_ellipsis()),
+            );
         Tip::new("bp-address-text", text, shown)
             .when_cut()
             .flex_1()
             .min_w(px(0.0))
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_ellipsis()
     }
 
     /// What stands before the address `url` of the page in front.

@@ -22,9 +22,10 @@
 //! - The server never gets the pane's way to the app (the helper, the pipe, the token), by today's
 //!   names or the former ones: it is a program of someone else's.
 //! - A server from a list runs as its list names it, and with its own keys alone: the project has no
-//!   say in what npx runs, a server with a key starts in a folder of its own
-//!   ([`trunkr_core::mcp_library::spawn_reply`]), and the key of the agent's account stays with the
-//!   agent.
+//!   say in what npx runs, a server with a key starts in a folder of its own, and the key of the
+//!   agent's account stays with the agent. One of the user's own with a key gets such a folder too
+//!   where npx or its like runs it, and nothing else ([`trunkr_core::mcp_library::spawn_reply`]): it
+//!   finds what the user installed.
 //! - No program is taken from the folder a server starts in because it has the name of one.
 //! - The server ends with the helper. Off Windows the helper becomes it (`exec`). On Windows it
 //!   sits in a job that ends the server (and what it started) when the helper goes, however.

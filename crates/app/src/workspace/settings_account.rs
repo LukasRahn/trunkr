@@ -179,7 +179,7 @@ impl AccountPage {
                 .debug_selector(|| "password-lock".into())
                 .into_any_element(),
         };
-        list_row(Some(lead), row.label.into(), row.status, false, control, &t)
+        list_row(Some(lead), row.label.into(), row.status, control, &t)
     }
 
     fn device_row(&self, row: DeviceRow, cx: &mut Context<Self>) -> AnyElement {
@@ -195,7 +195,7 @@ impl AccountPage {
                     })
                 }))
         });
-        list_row(None, row.name, row.detail, false, div().children(button), &t)
+        list_row(None, row.name, row.detail, div().children(button), &t)
     }
 
     /// How many of `row`'s rows there are, once the server answered.
