@@ -2437,6 +2437,39 @@ fn a_vault_that_gets_its_lineage_is_the_same_vault() {
     assert!(a.ssh_ids().is_empty(), "read as a vault made anew");
 }
 
+/// Without a keystore a device keeps no id over a restart, so to the vault it is another one at
+/// each run. Its runs push each other out of the lineage, and that is no push the vault lost.
+#[test]
+fn what_a_device_without_a_keystore_changes_counts_after_any_number_of_runs() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let a = device(&s, &c, "ocean");
+    setup(&a, PASS);
+    a.add_ssh("v");
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    let k = device(&s, &c, "ocean");
+    k.secrets.available.store(false, Ordering::SeqCst);
+    let run = || {
+        let mgr = k.reboot(ACCOUNT);
+        assert!(mgr.unlock(PASS, Secret::Passphrase));
+        mgr
+    };
+    for size in 20..90 {
+        let mgr = run();
+        k.set_font(size);
+        mgr.sync_now();
+    }
+    a.mgr.sync_now();
+    assert_eq!((a.config()["settings"]["fontSize"].as_u64(), a.ssh_ids().len()), (Some(89), 2));
+    let mgr = run();
+    k.edit(|c| c["sshProfiles"] = json!([{"id": "w", "name": "renamed", "host": "h"}]));
+    mgr.sync_now();
+    a.mgr.sync_now();
+    assert_eq!(a.ssh_ids(), ["w"], "the deletion counts");
+    assert_eq!(a.config()["sshProfiles"][0]["name"], "renamed");
+    assert_eq!((a.status(), a.mgr.state().conflicts), (Status::Synced, vec![]));
+}
+
 // --- A config that fell back to defaults (#1334) ---
 
 #[test]

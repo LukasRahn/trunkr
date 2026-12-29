@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 /// The payload's field.
 pub const FIELD: &str = "lineage";
 /// The devices a payload names: past it the one that pushed longest ago goes. (A device without a
-/// keystore keeps no id over a restart.)
+/// keystore keeps no id over a restart: one alone fills the list in time.)
 const DEVICES: usize = 64;
 
 /// 128 random bits as hex: a making of a vault, or a device in it.
@@ -105,7 +105,14 @@ impl Revision {
     // syncs any more.
     pub fn follows(&self, own: &Revision) -> bool {
         let (vault, mine) = (&self.lineage, &own.lineage);
-        let has = |(d, at): (&String, &u64)| vault.devices.get(d).is_some_and(|v| v >= at);
+        // A device missing from a full list was pushed out of it, unless it pushed after one that
+        // is still there: that push the vault lost.
+        let full = vault.devices.len() >= DEVICES;
+        let oldest = vault.devices.values().min().filter(|_| full);
+        let has = |(d, at): (&String, &u64)| match vault.devices.get(d) {
+            Some(v) => v >= at,
+            None => oldest.is_some_and(|oldest| at <= oldest),
+        };
         if !mine.devices.iter().all(has) {
             return false;
         }
@@ -159,6 +166,31 @@ mod tests {
         assert!(revision(Some("v"), 9, &[("a", 3), ("b", 8), ("c", 1)]).follows(&own));
         assert!(!revision(Some("v"), 9, &[("a", 3), ("b", 6)]).follows(&own));
         assert!(!revision(Some("v"), 9, &[("b", 7)]).follows(&own));
+    }
+
+    /// The list is full and goes on: what it has no room for is no push the vault lost.
+    #[test]
+    fn a_vault_that_let_a_device_go_follows() {
+        let mut vault = revision(Some("v"), 5, &[]);
+        for n in 0..DEVICES as u64 {
+            vault.lineage.pushed(&format!("d{n}"), 10 + n);
+        }
+        let own = vault.clone();
+        for n in 0..3 {
+            vault.lineage.pushed(&format!("new{n}"), 100 + n);
+            vault.rev += 1;
+            assert!(vault.follows(&own), "{n}");
+        }
+        let lost = |d: &str, at| {
+            let mut own = own.clone();
+            own.lineage.devices.insert(d.into(), at);
+            !vault.follows(&own)
+        };
+        assert!(lost("d40", 60), "a later push of one that is there");
+        assert!(lost("x", 60), "a push after others that are there");
+        assert!(!lost("x", 13), "none after the oldest there");
+        vault.lineage.devices.pop_last();
+        assert!(!vault.follows(&own), "a list with room lets nobody go");
     }
 
     #[test]
