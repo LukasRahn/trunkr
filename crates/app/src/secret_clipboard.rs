@@ -230,6 +230,11 @@ pub(crate) mod tests {
         cx.read_from_clipboard().and_then(|item| item.text()).filter(|text| !text.is_empty())
     }
 
+    /// The app ends, the test does not: gpui's own `quit` frees `cx`.
+    pub(crate) fn quit(cx: &mut VisualTestContext) {
+        cx.cx.update(|cx| cx.shutdown());
+    }
+
     /// A minute, and the clock's next step.
     fn minute(cx: &mut VisualTestContext) {
         cx.executor().advance_clock(STAYS);
@@ -262,7 +267,7 @@ pub(crate) mod tests {
         assert_eq!(there(cx).as_deref(), Some("mine"));
         secret("key", cx);
         cx.write_to_clipboard(ClipboardItem::new_string("mine".into()));
-        cx.cx.quit();
+        quit(cx);
         assert_eq!(there(cx).as_deref(), Some("mine"));
     }
 
@@ -271,7 +276,7 @@ pub(crate) mod tests {
     fn a_quit_takes_the_secret_along(cx: &mut TestAppContext) {
         let cx = window(cx);
         secret("key", cx);
-        cx.cx.quit();
+        quit(cx);
         assert_eq!(there(cx), None);
     }
 

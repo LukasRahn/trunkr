@@ -568,7 +568,7 @@ mod tests {
         let (view, cx) = started(data.path(), &shop, Some(&key), run);
         assert_eq!(offered(&view, cx), Vec::<String>::new());
         typed(&view, "a.txt", "password ", cx);
-        cx.cx.quit();
+        crate::secret_clipboard::tests::quit(cx);
         let sealed = std::fs::read_to_string(&kept).expect("nothing was kept");
         assert!(!sealed.contains("password") && !sealed.contains("a.txt"), "{sealed}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\r\ntwo\r\n");
@@ -1027,7 +1027,7 @@ mod tests {
             if key.is_some() {
                 change(&view, cx, |ws, _, cx| ws.quit_now(false, cx));
             }
-            cx.cx.quit();
+            crate::secret_clipboard::tests::quit(cx);
             assert!(!data.path().join(FILE).exists(), "with a key: {}", key.is_some());
         }
     }

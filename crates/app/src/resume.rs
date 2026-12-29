@@ -195,7 +195,10 @@ mod tests {
 
     /// Pane 1 was running SID in `project`, and its transcript is where System's claude looks.
     fn machine() -> Machine {
-        let tmp = tempfile::tempdir().unwrap();
+        // By its true path: macOS' temp folder lies behind a link.
+        let temp = std::env::temp_dir();
+        let temp = if cfg!(windows) { temp } else { temp.canonicalize().unwrap() };
+        let tmp = tempfile::tempdir_in(temp).unwrap();
         let system = tmp.path().join("dot-claude");
         let project = tmp.path().join("work");
         fs::create_dir_all(&project).unwrap();
