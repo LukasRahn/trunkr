@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, Global};
 use serde_json::{Map, Value};
-use trunkr_chat::model::Chat;
 use trunkr_chat::offer::Offer;
 
 #[derive(Default)]
@@ -37,17 +36,13 @@ pub(super) fn of(agent: &str, cx: &mut App) -> Option<Offer> {
     offers(cx).all.get(agent).cloned()
 }
 
-/// Keeps what `chat` of `agent` shows, where that is new.
-pub(super) fn learn(agent: &str, chat: &Chat, cx: &mut App) {
-    if chat.models.is_empty() {
-        return;
-    }
+/// Keeps `offer` of `agent`, where that is new.
+pub(super) fn learn(agent: &str, offer: &Offer, cx: &mut App) {
     let known = offers(cx);
-    if known.all.get(agent).is_some_and(|offer| offer.is_of(chat)) {
+    if known.all.get(agent) == Some(offer) {
         return;
     }
-    let Some(offer) = Offer::of(chat) else { return };
-    known.all.insert(agent.to_owned(), offer);
+    known.all.insert(agent.to_owned(), offer.clone());
     let Some(file) = &known.file else { return };
     let all: Map<String, Value> = known.all.iter().map(|(id, o)| (id.clone(), o.json())).collect();
     if let Err(e) =
@@ -59,6 +54,8 @@ pub(super) fn learn(agent: &str, chat: &Chat, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use gpui::AppContext as _;
+
     use super::*;
 
     /// WHEN the app starts again THEN what an agent offered is still there, whatever else is in the
@@ -73,5 +70,42 @@ mod tests {
         let all = read(&file);
         assert_eq!(all.keys().collect::<Vec<_>>(), ["codex"]);
         assert_eq!(all["codex"].models[0].name, "A");
+    }
+
+    /// WHEN two chats of an agent have another model each THEN the one that changed last is kept,
+    /// and no word of the other's work changes that.
+    #[gpui::test]
+    fn two_chats_of_an_agent_do_not_take_turns(cx: &mut gpui::TestAppContext) {
+        let config =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
+        cx.update(|cx| {
+            trunkr_ui::init(cx);
+            cx.set_global(crate::config::AppConfig(config));
+        });
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        let def = trunkr_core::agents::find("codex").unwrap();
+        let mut chat =
+            || cx.new(|cx| super::super::ChatView::new(def, folder.path().into(), None, 13.0, cx));
+        let chats = [chat(), chat()];
+        let model = |id: &str| trunkr_chat::model::Model {
+            id: id.into(),
+            resolved: id.into(),
+            name: id.into(),
+            about: String::new(),
+            efforts: Vec::new(),
+        };
+        cx.update(|cx| {
+            for (view, id) in chats.iter().zip(["a", "b"]) {
+                view.update(cx, |view, cx| {
+                    let chat = view.talk.engine.chat_mut();
+                    chat.models = vec![model("a"), model("b")];
+                    chat.model = Some(id.to_owned());
+                    view.changed(cx);
+                });
+            }
+            chats[0].update(cx, |view, cx| view.changed(cx));
+            assert_eq!(of("codex", cx).unwrap().model.as_deref(), Some("b"));
+        });
     }
 }

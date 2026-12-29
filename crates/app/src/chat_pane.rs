@@ -47,7 +47,7 @@ use gpui::{
 };
 use trunkr_chat::engine::{Engine, Message, Starting};
 use trunkr_chat::model::{Answer, Chat, Kind, Phase};
-use trunkr_chat::offer::Choice;
+use trunkr_chat::offer::{Choice, Offer};
 use trunkr_chat::rows::{self, Folds, Row};
 use trunkr_chat::talk::Talk;
 use trunkr_chat::text::Block;
@@ -155,6 +155,8 @@ pub(crate) struct ChatView {
     first: Option<String>,
     /// What was chosen for it before it starts.
     choice: Option<Choice>,
+    /// What the agent offered when it was looked at last.
+    offered: Option<Offer>,
     /// The folder it works in.
     folder: PathBuf,
     ground: Ground,
@@ -279,6 +281,7 @@ impl ChatView {
             starts: Arc::default(),
             first,
             choice: None,
+            offered: None,
             files: files::Files::of(folder.clone()),
             ground: Ground { folder: folder.clone(), checkout: None },
             accounts: None,
@@ -504,7 +507,13 @@ impl ChatView {
             self.place = None;
         }
         self.ask.follow(self.talk.chat());
-        offers::learn(self.agent.id, self.talk.chat(), cx);
+        // Only what is new here: another chat of this agent may have something else in use.
+        if !self.offered.as_ref().is_some_and(|offer| offer.is_of(self.talk.chat())) {
+            self.offered = Offer::of(self.talk.chat());
+            if let Some(offer) = &self.offered {
+                offers::learn(self.agent.id, offer, cx);
+            }
+        }
         self.away.changed(epoch_now_ms());
         let folder = crate::config::data_dir(cx);
         self.pins.follow(self.talk.chat().session.as_deref(), folder.as_deref());

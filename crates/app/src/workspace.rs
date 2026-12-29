@@ -217,6 +217,8 @@ actions!(workspace, [GoToProjects, GoToPanel, OpenMessages, OpenPaneMenu]);
 pub struct ShowSetting {
     pub page: &'static str,
     pub row: Option<&'static str>,
+    /// Where Ctrl+K said it is: of many themes, which.
+    pub place: String,
 }
 
 /// Opens the Ctrl+K picker (#16), its field filled with `query`.
@@ -1073,7 +1075,6 @@ impl Workspace {
         cx.observe_global::<AppConfig>(|this, cx| {
             this.refresh_missing(cx);
             this.refresh_projects(cx);
-            this.tell_all_accounts(cx);
             cx.notify();
         })
         .detach();

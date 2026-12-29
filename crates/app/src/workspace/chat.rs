@@ -577,13 +577,12 @@ mod tests {
         let accounts = serde_json::json!({
             "claudeAccounts": [{"id": "second", "name": "Second", "kind": "login"}]
         });
-        let accounts = accounts.as_object().expect("settings");
+        let accounts = accounts.as_object().expect("settings").clone();
+        let none = cx.update(|_, cx| cx.global::<AppConfig>().0.config.clone());
+        cx.update(|_, cx| crate::config::update(cx, |_| accounts));
+        cx.run_until_parked();
         cx.update(|_, cx| {
-            let rows = view.update(cx, |ws, cx| {
-                ws.launcher = crate::launch::Launcher::new(accounts, None, None);
-                ws.tell_all_accounts(cx);
-                ws.account_list(1, cx)
-            });
+            let rows = view.update(cx, |ws, cx| ws.account_list(1, cx));
             let own = shown.read(cx).accounts().expect("no word of the other").own;
             let choices = rows.iter().filter_map(|row| match row {
                 trunkr_ui::MenuItem::Item { label, current: Some(on), .. } => {
@@ -594,6 +593,9 @@ mod tests {
             let own = (own.to_string(), true);
             assert_eq!(choices.collect::<Vec<_>>(), [own, ("Second".to_owned(), false)]);
         });
+        cx.update(|_, cx| crate::config::update(cx, |_| none));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(shown.read(cx).accounts().is_none(), "it is the only one again"));
     }
 
     /// WHEN a pane shows as a terminal again THEN its chat is gone and its layout says so.

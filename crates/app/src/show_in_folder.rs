@@ -32,7 +32,8 @@ pub(crate) fn show(path: &Path, cx: &App) -> Task<bool> {
     }
     #[cfg(not(windows))]
     {
-        match path.is_dir() {
+        // On macOS an app is a folder too, and opening it would start it.
+        match path.is_dir() && !cfg!(target_os = "macos") {
             true => cx.open_with_system(&path),
             false => cx.reveal_path(&path),
         }

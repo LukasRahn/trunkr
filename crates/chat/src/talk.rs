@@ -132,7 +132,10 @@ impl Talk {
         self.engine.set_now(time);
         let phase = &self.chat().phase;
         // Signed out nobody would read it: it waits for the sign-in.
-        let free = *phase == Phase::Ready && self.chat().asks.is_empty() && !self.chat().signed_out;
+        let free = *phase == Phase::Ready
+            && self.chat().asks.is_empty()
+            && !self.chat().signed_out
+            && !self.begins();
         if free || (now && *phase == Phase::Working && self.engine.steers()) {
             // What the user writes now goes before what waits; that goes on behind it.
             (self.held, self.halt) = (None, None);
@@ -158,8 +161,13 @@ impl Talk {
             && chat.limit.is_none()
             && !chat.signed_out
             && self.halt.is_none()
-            && self.opening.is_none()
+            && !self.begins()
             && self.queue.is_empty()
+    }
+
+    /// What was chosen or meant for its start still comes first.
+    fn begins(&self) -> bool {
+        self.choice.is_some() || self.opening.is_some()
     }
 
     /// A text that is not the user's own: it goes at once, or waits like the rest.
@@ -451,9 +459,14 @@ mod tests {
             about: String::new(),
             efforts: vec!["high".into()],
         };
+        // What the user writes meanwhile waits behind it.
+        talk.submit(says("and this"), false, 1_500);
+        assert!(!talk.free() && talk.engine.take_out().is_empty());
         talk.engine.chat_mut().models = vec![model("a"), model("b")];
         assert!(talk.tick(2_000));
         assert_eq!(talk.engine.take_out(), ["model b", "effort high", "go on"]);
+        talk.receive("done", 3_000);
+        assert_eq!(talk.engine.take_out(), ["and this"]);
         let mut talk = begins();
         assert!(!talk.tick(5_999));
         assert!(talk.tick(6_000));

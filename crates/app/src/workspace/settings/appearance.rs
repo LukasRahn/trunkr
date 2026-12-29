@@ -1,19 +1,16 @@
 //! Settings › Appearance: the theme and the theme files, the panes' headers, motion, the title-bar cat
 //! and the gallery's themes.
 
-use gpui::{
-    AnyElement, App, Context, Div, Entity, SharedString, Subscription, WeakEntity, Window, div,
-    prelude::*, px,
-};
+use gpui::{AnyElement, App, Context, Div, SharedString, WeakEntity, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 use trunkr_core::cat as title_cat;
-use trunkr_core::chrome::ChromeTheme;
+use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
 use trunkr_core::palette::ThemeId;
 use trunkr_core::theme_file::{Palette, Problem};
 use trunkr_ui::motion::{self, Motion};
-use trunkr_ui::{Button, MenuItem, Select, SelectEvent, Size, flash_refused};
+use trunkr_ui::{Button, MenuItem, Size, flash_refused};
 
 use super::rows::{Line, card, heading, icheck, irow, more, row, seg};
 use super::{
@@ -21,14 +18,14 @@ use super::{
 };
 use crate::workspace::Workspace;
 
-/// A row of the Theme select (#815): a built-in theme, or a theme file by its id.
+/// A theme to pick (#815): a built-in theme, or a theme file by its id.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::workspace) enum ThemePick {
     Builtin(ThemeId),
     File(String),
 }
 
-/// The Theme select's rows, and the one it shows.
+/// The themes with their names, and which of them is in use.
 pub(in crate::workspace) type ThemeRows = (Vec<(SharedString, ThemePick)>, usize);
 
 const FRAMES: [(&str, FrameSize); 3] =
@@ -89,10 +86,7 @@ pub(in crate::workspace) fn use_theme(
     let _ = workspace.update(cx, |ws, cx| ws.apply_theme(palette, file, cx));
 }
 
-/// The groups of the Theme select, in its order.
-const GROUPS: [&str; 3] = ["Dark", "Light", "Your theme files"];
-
-/// Which of [`GROUPS`] a theme is in.
+/// Which group a theme is in: the dark ones, the light ones, the user's own files.
 pub(in crate::workspace) fn group_of(pick: &ThemePick, cx: &App) -> usize {
     match pick {
         ThemePick::Builtin(theme) => theme.is_light().into(),
@@ -148,53 +142,28 @@ pub(super) fn open_theme_folder(window: &mut Window, cx: &mut App) {
 }
 
 impl SettingsPanel {
-    /// The Theme select, its rows as [`theme_rows`] has them now.
-    pub(super) fn theme_select(cx: &mut Context<Self>) -> (Entity<Select>, Subscription) {
-        let (rows, at) = theme_rows(cx);
-        let labels = rows.iter().map(|(label, pick)| short(label, group_of(pick, cx))).collect();
-        let first = |group| rows.iter().position(|(_, pick)| group_of(pick, cx) == group);
-        let headings = GROUPS.iter().enumerate();
-        let headings = headings.filter_map(|(i, name)| Some((first(i)?, (*name).into()))).collect();
-        let select =
-            cx.new(|cx| Select::new(Size::Compact, labels, at, cx).with_headings(headings));
-        let changed = cx.subscribe(&select, move |this, _, SelectEvent::Changed(i), cx| {
-            if let Some((_, pick)) = rows.get(*i) {
-                this.pick_theme(pick.clone(), cx);
-            }
-        });
-        (select, changed)
-    }
-
-    /// The theme files or the config's theme changed: the Theme select follows.
-    pub(super) fn themes_changed(&mut self, cx: &mut Context<Self>) {
-        (self.theme, self._theme_changed) = Self::theme_select(cx);
-        self.theme_from = theme_rows(cx);
-        cx.notify();
-    }
-
-    pub(super) fn pick_theme(&mut self, pick: ThemePick, cx: &mut Context<Self>) {
-        use_theme(pick, &self.workspace, cx);
-        self.theme_from = theme_rows(cx);
-    }
-
-    pub(super) fn render_appearance(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+    /// `width` is the page's.
+    pub(super) fn render_appearance(
+        &self,
+        width: f32,
+        window: &Window,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let frame = FrameSize::parse(setting_value(cx, "frameSize").and_then(Value::as_str));
         let mut rows = vec![
-            irow(
-                "set-theme",
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(div().w(px(220.0)).child(self.theme.clone()))
-                    .children(theme_history::history_button(cx)),
-                t,
-            ),
+            self.render_themes(width, window, t, cx),
             irow(
                 "set-theme-folder",
-                Button::new("set-theme-folder-button", "Open folder")
-                    .size(Size::Compact)
-                    .on_press(|_, window, cx| open_theme_folder(window, cx)),
+                div()
+                    .flex()
+                    .gap(px(tokens::SPACE_SM))
+                    .children(theme_history::history_button(cx))
+                    .child(
+                        Button::new("set-theme-folder-button", "Open folder")
+                            .size(Size::Compact)
+                            .on_press(|_, window, cx| open_theme_folder(window, cx)),
+                    ),
                 t,
             ),
         ];

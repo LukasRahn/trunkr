@@ -935,6 +935,9 @@ impl ChatView {
         let mut sheet = Sheet::default();
         if self.place.is_none() && (thumb.is_some() || self.rail.reel.shows()) {
             self.tell_reel(window);
+            if self.rail.reel.is_empty() {
+                self.close_rail(window, cx);
+            }
             if let Some(here) = self.reads(&tops) {
                 self.rail.reel.reads(here);
             }
