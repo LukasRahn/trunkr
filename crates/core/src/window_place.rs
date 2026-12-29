@@ -1,6 +1,7 @@
 //! Where the main window stood when the app ended, and where it opens again, UI-free. It is kept on
 //! this device only (`ui.window`). A screen may be gone or smaller by then: the window always opens
-//! whole on one that is there, and anything odd in what was kept means none was.
+//! whole on one that is there, and anything odd in what was kept means none was. And where a window
+//! of its own opens beside another ([`beside`]).
 
 use serde_json::{Value, json};
 
@@ -25,6 +26,20 @@ impl Rect {
             ((a + a_len).min(b + b_len) - a.max(b)).max(0.0)
         };
         along(self.x, self.w, other.x, other.w) * along(self.y, self.h, other.y, other.h)
+    }
+
+    /// Whether the corner a window is placed by lies in `area`.
+    fn starts_in(&self, area: &Rect) -> bool {
+        (area.x..area.x + area.w).contains(&self.x) && (area.y..area.y + area.h).contains(&self.y)
+    }
+
+    /// `self` no bigger than `area` and all in it.
+    fn whole_in(&self, area: &Rect) -> Rect {
+        let (w, h) = (self.w.min(area.w), self.h.min(area.h));
+        // Not `clamp`: with odd scales the room left can round to just under none, where that panics.
+        let x = self.x.min(area.x + area.w - w).max(area.x);
+        let y = self.y.min(area.y + area.h - h).max(area.y);
+        Rect { x, y, w, h }
     }
 }
 
@@ -95,13 +110,17 @@ impl WindowPlace {
             there.iter().copied().reduce(|best, i| if shared(i) > shared(best) { i } else { best })
         };
         let screen = same.or_else(most)?;
-        let area = screens[screen].area;
-        let (w, h) = (self.rect.w.min(area.w), self.rect.h.min(area.h));
-        // Not `clamp`: with odd scales the room left can round to just under none, where that panics.
-        let x = self.rect.x.min(area.x + area.w - w).max(area.x);
-        let y = self.rect.y.min(area.y + area.h - h).max(area.y);
-        Some((Rect { x, y, w, h }, screen))
+        Some((self.rect.whole_in(&screens[screen].area), screen))
     }
+}
+
+/// Where a window opens that is to stand at `rect`, as the window it comes from says it: on the
+/// screen under its corner, no bigger than that and all on it. `screens`: that window's own first,
+/// which it is where two lie at one place, as their scales differ, and where the corner is on none.
+/// With the index of that screen; `None` without one.
+pub fn beside(rect: Rect, screens: &[Screen]) -> Option<(Rect, usize)> {
+    let under = screens.iter().position(|screen| rect.starts_in(&screen.area)).unwrap_or(0);
+    Some((rect.whole_in(&screens.get(under)?.area), under))
 }
 
 #[cfg(test)]
@@ -190,6 +209,28 @@ mod tests {
         let place = rect(1000.0, 100.0, 800.0, 600.0);
         assert_eq!(at(place, "sharp").on(&screens), Some((place, 1)));
         assert_eq!(at(place, "main").on(&screens), Some((place, 0)));
+    }
+
+    #[test]
+    fn a_window_beside_another_opens_whole_on_the_screen_under_its_corner() {
+        let [main, left] = two();
+        let from_main = [main.clone(), left.clone()];
+        let from_left = [left.clone(), main.clone()];
+        let at = |x: f32, y: f32| rect(x, y, 800.0, 600.0);
+        assert_eq!(beside(at(300.0, 200.0), &from_main), Some((at(300.0, 200.0), 0)));
+        assert_eq!(beside(at(-2000.0, 0.0), &from_main), Some((at(-2000.0, 0.0), 1)));
+        assert_eq!(beside(at(-2000.0, 0.0), &from_left), Some((at(-2000.0, 0.0), 0)));
+        assert_eq!(beside(at(300.0, 200.0), &from_left), Some((at(300.0, 200.0), 1)));
+        // At a screen's edge it moves in; on no screen it is on the one it comes from.
+        assert_eq!(beside(at(1900.0, 1000.0), &from_main), Some((at(1120.0, 440.0), 0)));
+        assert_eq!(beside(at(300.0, 1100.0), &from_main), Some((at(300.0, 440.0), 0)));
+        assert_eq!(beside(at(-10.0, 1100.0), &from_left), Some((at(-800.0, 600.0), 0)));
+        let big = rect(-2000.0, 0.0, 4000.0, 3000.0);
+        assert_eq!(beside(big, &from_left), Some((left.area, 0)));
+        // Of two at one place it is its own.
+        let sharp = screen("sharp", rect(960.0, 0.0, 1920.0, 1040.0));
+        assert_eq!(beside(at(1000.0, 0.0), &[sharp, main]), Some((at(1000.0, 0.0), 0)));
+        assert_eq!(beside(at(0.0, 0.0), &[]), None);
     }
 
     #[test]
