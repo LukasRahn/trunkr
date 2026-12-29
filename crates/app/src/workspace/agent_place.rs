@@ -22,10 +22,10 @@ use trunkr_core::shell::PaneLaunch;
 use trunkr_git::agent_folder::{spelled_in, worktree_of};
 use trunkr_pulse::{Key, PulseInfo, Status};
 
-use super::Workspace;
 use super::agent_asks::Line;
 use super::messages::Message;
 use super::projects::{is_linked, on_disk};
+use super::{Pane, Workspace};
 use crate::config::AppConfig;
 
 const WINDOWS: bool = cfg!(windows);
@@ -56,8 +56,8 @@ pub(super) struct AgentPlace {
     /// The worktree its tab went back from as that was gone: the conversation that waits in the pane
     /// may still be kept for it.
     pub(super) left: Option<String>,
-    /// Its start runs a command for this once ([`Workspace::ran_once`]).
-    runs_once: bool,
+    /// The command that its start runs for this once ([`Workspace::ran_once`]).
+    pub(super) runs_once: Option<String>,
 }
 
 /// Where a new pane is that an agent started.
@@ -470,7 +470,9 @@ impl Workspace {
     /// it leaves is in that worktree too.
     pub(super) fn agent_left(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         self.agent_went(pane, None, cx);
-        let Some(p) = self.panes.get_mut(&pane) else { return };
+        // No agent was in one that did not start: its tab keeps its way back.
+        let started = |p: &&mut Pane| p.refusal.is_none();
+        let Some(p) = self.panes.get_mut(&pane).filter(started) else { return };
         let AgentPlace { home, left, .. } = std::mem::take(&mut p.agent.place);
         p.agent.place = AgentPlace { home, left, ..AgentPlace::default() };
         let shell = p.git.reported().unwrap_or(&p.cwd).to_string_lossy().into_owned();
@@ -516,8 +518,7 @@ impl Workspace {
     /// shell.
     pub(super) fn ran_once(&mut self, pane: PaneId) {
         if let Some(p) = self.panes.get_mut(&pane) {
-            p.launch.start_command = None;
-            p.agent.place.runs_once = true;
+            p.agent.place.runs_once = p.launch.start_command.take();
         }
     }
 
@@ -527,7 +528,7 @@ impl Workspace {
     /// its conversation. Not one that was to run a command for this once: that would be lost without a
     /// word, so it goes on saying that its folder is not there.
     pub(super) fn start_back(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panes.get(&pane).is_some_and(|p| p.agent.place.runs_once) {
+        if self.panes.get(&pane).is_some_and(|p| p.agent.place.runs_once.is_some()) {
             return;
         }
         let Some(index) = self.tab_index_of_pane(pane) else { return };
@@ -536,8 +537,12 @@ impl Workspace {
         if let Some(Place { project, folder, from: Some(from) }) = place {
             let mut was_there = self.panes_in_tab(index);
             was_there.retain(|id| {
-                let cwd = self.panes.get(id).and_then(|p| p.launch.cwd.as_ref());
-                cwd.is_some_and(|cwd| is_under(&cwd.to_string_lossy(), &folder))
+                let Some(p) = self.panes.get(id) else { return false };
+                // The command that one is still to run was agreed to for its own folder.
+                let starts = self.starts.under_way.contains_key(id) || p.refusal.is_some();
+                let to_run = starts && p.agent.place.runs_once.is_some();
+                let cwd = p.launch.cwd.as_ref();
+                !to_run && cwd.is_some_and(|cwd| is_under(&cwd.to_string_lossy(), &folder))
             });
             // Moved into another tab meanwhile, the pane says nothing of that one's worktree.
             if was_there.contains(&pane) {
@@ -602,7 +607,11 @@ mod tests {
             moves,
             ..PulseInfo::default()
         };
-        change(view, cx, |ws, window, cx| ws.on_pane_status(1, &info, window, cx));
+        change(view, cx, |ws, window, cx| {
+            // No shell of these tests runs, but an agent speaks only where one does.
+            ws.panes.get_mut(&1).unwrap().refusal = None;
+            ws.on_pane_status(1, &info, window, cx);
+        });
     }
 
     /// Which checkout tab 0 belongs to, where it goes back to, and where its pane starts again.
@@ -838,6 +847,28 @@ mod tests {
         // The tab's own checkout is the worktree now: work in the project's folder leaves it there.
         says(&view, done, own, false, cx);
         assert_eq!(stands(&view, cx).0, Some(1));
+    }
+
+    /// A pane that did not start had no agent that could leave: the tab still knows where it came from.
+    #[gpui::test]
+    fn a_pane_that_did_not_start_leaves_its_tab_the_way_back(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [own, fix] = &folders(&root, ["shop", "fix"]);
+        repository(&[own.clone(), fix.clone()], true, cx);
+        let (view, cx) = window(shop(own), vec![tab(1, "1", own, None)], cx);
+        says(&view, (Status::Idle, Key::Ready), own, false, cx);
+        says(&view, (Status::Working, Key::Thinking), fix, true, cx);
+        let ended = |refusal: Option<&str>, cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, _, cx| {
+                ws.pane_reported_cwd(1, Path::new(fix), cx);
+                ws.panes.get_mut(&1).unwrap().refusal = refusal.map(str::to_owned);
+                ws.shell_exited(1, cx);
+            });
+            stands(&view, cx)
+        };
+        let away = (Some(1), Some(own.clone()), fix.clone());
+        assert_eq!(ended(Some(crate::launch::NOT_HERE), cx), away);
+        assert_eq!(ended(None, cx), (Some(1), None, fix.clone()), "a shell that was there");
     }
 
     /// A tab with somebody else in it, and a saved one, stay where the user has them.

@@ -153,7 +153,7 @@ impl Starting {
 /// The starts under way, by pane.
 #[derive(Default)]
 pub(super) struct Starts {
-    under_way: HashMap<PaneId, Starting>,
+    pub(super) under_way: HashMap<PaneId, Starting>,
     /// The app ends ([`Workspace::finish_starts`]): no pane starts any more.
     finished: bool,
     /// The window tests: with `None` a pane starts inline, as before #862, so a test reads its
