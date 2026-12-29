@@ -56,6 +56,8 @@ pub(super) struct AgentPlace {
     /// The worktree its tab went back from as that was gone: the conversation that waits in the pane
     /// may still be kept for it.
     pub(super) left: Option<String>,
+    /// Its start runs a command for this once ([`Workspace::ran_once`]).
+    runs_once: bool,
 }
 
 /// Where a new pane is that an agent started.
@@ -510,11 +512,24 @@ impl Workspace {
         }
     }
 
+    /// The command that pane `pane` just started with was for this once: started again, it is a plain
+    /// shell.
+    pub(super) fn ran_once(&mut self, pane: PaneId) {
+        if let Some(p) = self.panes.get_mut(&pane) {
+            p.launch.start_command = None;
+            p.agent.place.runs_once = true;
+        }
+    }
+
     /// Pane `pane` did not start: the worktree on a server that it was in is gone, and where its tab
     /// came from is there ([`crate::launch::Gone::goes_back`]). The tab goes back with all its panes,
     /// as one on this computer does at the app's start, and this one starts there and goes on with
-    /// its conversation.
+    /// its conversation. Not one that was to run a command for this once: that would be lost without a
+    /// word, so it goes on saying that its folder is not there.
     pub(super) fn start_back(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panes.get(&pane).is_some_and(|p| p.agent.place.runs_once) {
+            return;
+        }
         let Some(index) = self.tab_index_of_pane(pane) else { return };
         // It may be back by now: another of its panes was here first, or git listed the worktrees.
         let place = self.tabs.place(index).cloned();
