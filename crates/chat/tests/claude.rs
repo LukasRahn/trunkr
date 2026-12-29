@@ -119,3 +119,78 @@ fn a_question_shows_all_that_a_yes_allows() {
     let (_, cut, _) = asks_for("Write", serde_json::json!({"file_path": "/a", "content": long}));
     assert!(cut);
 }
+
+/// Answers the last request of `subtype` in what `c` sent, and gives back that request.
+fn answers(c: &mut Claude, subtype: &str, response: serde_json::Value) -> serde_json::Value {
+    let sent = c.take_out();
+    let sent = sent.iter().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+    let request = sent.filter(|m| m["request"]["subtype"] == subtype).last().expect(subtype);
+    let answer = serde_json::json!({"type": "control_response", "response":
+        {"subtype": "success", "request_id": request["request_id"], "response": response}});
+    c.receive(&answer.to_string());
+    request["request"].clone()
+}
+
+fn applied(effort: &str, ultracode: bool) -> serde_json::Value {
+    serde_json::json!({"applied":
+        {"effort": effort, "ultracode": ultracode, "ultracodeAvailable": true}})
+}
+
+/// WHEN a model can think at Extra high THEN Ultracode is offered above its levels, goes out as
+/// Claude Code's own mode, and ends with the next level; what counts is what Claude Code says.
+#[test]
+fn ultracode_is_a_mode_above_the_levels() {
+    let mut c = Claude::new(None, false);
+    let levels = ["low", "medium", "high", "xhigh", "max"];
+    let models = serde_json::json!({"models": [
+        {"value": "opus", "displayName": "Opus", "resolvedModel": "claude-opus-5-6",
+         "description": "Opus 5.6 \u{b7} For complex work \u{b7} $4/$20", "supportedEffortLevels": levels},
+        {"value": "old", "displayName": "Haiku 4.5", "resolvedModel": "claude-haiku-4-5",
+         "description": "Haiku 4.5 \u{b7} The fastest", "supportedEffortLevels": ["low", "high"]},
+        {"value": "own", "displayName": "Mine", "description": "Mine and mine alone"},
+    ]});
+    answers(&mut c, "initialize", models);
+    let said: Vec<(&str, &str)> =
+        c.chat().models.iter().map(|m| (m.name.as_str(), m.about.as_str())).collect();
+    let want = [
+        ("Opus 5.6", "For complex work \u{b7} $4/$20"),
+        ("Haiku 4.5", "The fastest"),
+        ("Mine", "Mine and mine alone"),
+    ];
+    assert_eq!(said, want, "the name has the version, the description does not repeat it");
+    assert_eq!(c.chat().models[0].efforts.last().unwrap(), "ultracode");
+    assert_eq!(c.chat().models[1].efforts, ["low", "high"]);
+
+    answers(&mut c, "get_settings", applied("medium", false));
+    assert_eq!(c.chat().effort.as_deref(), Some("medium"), "the user's own setting shows");
+
+    c.set_model("opus");
+    answers(&mut c, "set_model", serde_json::json!({"model": "claude-opus-5-6"}));
+    c.set_effort("ultracode");
+    // What counted before the click says nothing about it.
+    answers(&mut c, "get_settings", applied("medium", false));
+    assert_eq!(c.chat().effort.as_deref(), Some("ultracode"));
+    c.set_effort("ultracode");
+    let sent = answers(&mut c, "apply_flag_settings", serde_json::Value::Null);
+    let want = serde_json::json!({"effortLevel": "xhigh", "ultracode": true});
+    assert_eq!(sent["settings"], want);
+
+    c.set_effort("high");
+    let sent = answers(&mut c, "apply_flag_settings", serde_json::Value::Null);
+    let want = serde_json::json!({"effortLevel": "high", "ultracode": false});
+    assert_eq!(sent["settings"], want);
+}
+
+/// WHEN Claude Code says that Ultracode is not to be had THEN it is not offered.
+#[test]
+fn ultracode_goes_where_it_is_not_to_be_had() {
+    let mut c = Claude::new(None, false);
+    let models = serde_json::json!({"models": [
+        {"value": "opus", "displayName": "Opus 5.6", "supportedEffortLevels": ["high", "xhigh"]},
+    ]});
+    answers(&mut c, "initialize", models);
+    let none = serde_json::json!({"applied": {"effort": "xhigh", "ultracodeAvailable": false}});
+    answers(&mut c, "get_settings", none);
+    assert_eq!(c.chat().models[0].efforts, ["high", "xhigh"]);
+    assert_eq!(c.chat().effort.as_deref(), Some("xhigh"));
+}

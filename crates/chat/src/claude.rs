@@ -27,6 +27,8 @@ enum Call {
     Model(Option<String>),
     Mode(Option<String>),
     Effort(Option<String>),
+    /// What of the settings counts now.
+    Applied,
     Context,
     Title,
     Stop(String),
@@ -64,6 +66,23 @@ pub struct Claude {
     denied: HashSet<String>,
     /// Ask for a title with the first message.
     untitled: bool,
+}
+
+/// Claude Code's own mode above its levels: it thinks at [`ULTRA_LEVEL`] and may share big work out
+/// to many agents. Chosen here as an effort is.
+const ULTRACODE: &str = "ultracode";
+const ULTRA_LEVEL: &str = "xhigh";
+
+/// A model's name with its version, which some lists only say at the start of the description
+/// (`Opus` and `Opus 5.6 \u{b7} For complex work`), and the description without its name.
+fn named(name: String, about: String) -> (String, String) {
+    let (first, rest) = about.split_once(" \u{b7} ").unwrap_or((&about, ""));
+    let version = first.strip_prefix(name.as_str()).and_then(|v| v.strip_prefix(' '));
+    let version = version.is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
+    match version || (first == name && !rest.is_empty()) {
+        true => (first.to_owned(), rest.to_owned()),
+        false => (name, about),
+    }
 }
 
 /// `(id, name, about, asks for nothing)`.
@@ -866,7 +885,9 @@ impl Claude {
                     }
                     self.chat.notice(at, &why, Level::Warning);
                 }
-                Call::Context | Call::Title | Call::Output(_) | Call::Interrupt => {}
+                // An older one does not say what counts.
+                Call::Applied | Call::Context | Call::Title | Call::Output(_) | Call::Interrupt => {
+                }
             }
             return;
         }
@@ -877,7 +898,10 @@ impl Claude {
                 if let Some(model) = tool::text(v, "model") {
                     self.chat.model = Some(line(model));
                 }
+                // Another model can bring another effort.
+                self.look_applied();
             }
+            Call::Applied => self.applied(v.get("applied").unwrap_or(&Value::Null)),
             Call::Mode(_) => self.set_mode_now(tool::text(v, "mode")),
             Call::Context => {
                 let n = |key: &str| v.get(key).and_then(Value::as_u64);
@@ -899,8 +923,31 @@ impl Claude {
                 }
             }
             // It stopped already, before its own word came.
-            Call::Stop(_) | Call::Effort(_) | Call::Interrupt => {}
+            Call::Effort(_) => self.look_applied(),
+            Call::Stop(_) | Call::Interrupt => {}
         }
+    }
+
+    fn look_applied(&mut self) {
+        if !self.calls.values().any(|c| *c == Call::Applied) {
+            self.request(Call::Applied, json!({"subtype": "get_settings"}));
+        }
+    }
+
+    /// The effort that counts, whoever set it: the user's own settings, the model, a click here.
+    fn applied(&mut self, v: &Value) {
+        // Something else was picked meanwhile, and its own answer says what counts then.
+        if v.is_null() || self.calls.values().any(|c| matches!(c, Call::Effort(_) | Call::Model(_)))
+        {
+            return;
+        }
+        let flag = |key: &str| v.get(key).and_then(Value::as_bool);
+        if flag("ultracodeAvailable") == Some(false) {
+            self.chat.models.iter_mut().for_each(|m| m.efforts.retain(|e| e != ULTRACODE));
+        }
+        let effort = tool::text(v, "effort").map(line);
+        let ultra = flag("ultracode") == Some(true) && effort.as_deref() == Some(ULTRA_LEVEL);
+        self.chat.effort = if ultra { Some(ULTRACODE.to_owned()) } else { effort };
     }
 
     fn initialized(&mut self, v: &Value) {
@@ -922,18 +969,19 @@ impl Claude {
             .filter_map(|m| {
                 let id = tool::text(m, "value").filter(|n| id_ok(n))?.to_owned();
                 let efforts = m.get("supportedEffortLevels").and_then(Value::as_array);
-                Some(Model {
-                    name: tool::text(m, "displayName").map_or_else(|| id.clone(), line),
-                    about: words(m, "description"),
-                    resolved: tool::text(m, "resolvedModel").unwrap_or(&id).to_owned(),
-                    efforts: efforts
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|e| e.as_str().map(line))
-                        .take(16)
-                        .collect(),
-                    id,
-                })
+                let mut efforts: Vec<String> = efforts
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e.as_str().map(line))
+                    .take(16)
+                    .collect();
+                if efforts.iter().any(|e| e == ULTRA_LEVEL) {
+                    efforts.push(ULTRACODE.to_owned());
+                }
+                let name = tool::text(m, "displayName").map_or_else(|| id.clone(), line);
+                let (name, about) = named(name, words(m, "description"));
+                let resolved = tool::text(m, "resolvedModel").unwrap_or(&id).to_owned();
+                Some(Model { id, resolved, name, about, efforts })
             })
             .collect();
         if self.chat.model.is_none() {
@@ -950,6 +998,7 @@ impl Claude {
         if self.chat.phase == Phase::Starting {
             self.chat.phase = Phase::Ready;
         }
+        self.look_applied();
         self.refresh();
     }
 }
@@ -1361,9 +1410,15 @@ impl Engine for Claude {
         }
         let was = self.chat.effort.replace(effort.to_owned());
         self.chat.revision += 1;
+        let ultra = effort == ULTRACODE;
+        let level = if ultra { ULTRA_LEVEL } else { effort };
+        let mut settings = json!({"effortLevel": level});
+        if ultra || was.as_deref() == Some(ULTRACODE) {
+            settings["ultracode"] = json!(ultra);
+        }
         self.request(
             Call::Effort(was),
-            json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}),
+            json!({"subtype": "apply_flag_settings", "settings": settings}),
         );
     }
 
