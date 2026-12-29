@@ -62,6 +62,7 @@ pub mod status {
     pub const NO_SUCH_FILE: u32 = 2;
     pub const PERMISSION_DENIED: u32 = 3;
     pub const FAILURE: u32 = 4;
+    pub const BAD_MESSAGE: u32 = 5;
     pub const OP_UNSUPPORTED: u32 = 8;
 }
 

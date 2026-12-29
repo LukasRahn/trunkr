@@ -727,6 +727,33 @@ fn remote_path(dir: &Path) -> String {
     if cfg!(windows) { format!("/{p}") } else { p }
 }
 
+/// A junction on a Windows host is no folder of the tree that is copied from there.
+#[cfg(windows)]
+#[test]
+fn a_junction_on_a_windows_host_is_not_followed() {
+    let Some(server) = server() else { return };
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let src = tree(a.path());
+    let shared = a.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::write(shared.join("big.bin"), "big").unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J", &s(&src.join("link")), &s(&shared)])
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let session = trunkr_sftp::connect::start(&server, &[], &[]).unwrap();
+    let fs = Arc::new(RemoteFs::with_home(session, &remote_path(a.path())));
+    let host = Endpoint { fs, label: "host".into(), id: "c1".into() };
+    let engine = Engine::default();
+    let (ask, _) = answering(ConflictAction::Cancel, false);
+    let id = engine.start(host, vec![remote_path(&src)], local("local"), s(b.path()), ask);
+    let snap = engine.wait(id).unwrap();
+    assert_eq!((snap.state, snap.files_done), (State::Done, 3), "{snap:?}");
+    assert!(snap.notes.iter().any(|n| n.contains("not followed")), "{:?}", snap.notes);
+    assert!(b.path().join("src").is_dir() && !b.path().join("src").join("link").exists());
+}
+
 #[test]
 fn a_folder_goes_up_and_comes_back_byte_for_byte() {
     let Some(server) = server() else { return };

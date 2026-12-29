@@ -901,6 +901,21 @@ impl RemoteFs {
             Err(Error::new(ErrorKind::Invalid, format!("Not an absolute path: {p}")))
         }
     }
+
+    /// Asks a Windows host what the folder `p` links to; [`leads_elsewhere`] reads the answer.
+    fn ask_link(&self, p: &str) -> Result<Ticket> {
+        self.session.send(|id| wire::Packet::request(wire::fxp::READLINK, id).str(p).finish())
+    }
+}
+
+/// Whether what a Windows host calls a folder is a junction, which rule 1 takes for the link it is.
+/// Every other answer of the server calls it a folder; asked for its target, it gives none for a real
+/// one ("Failure"), and cannot put a junction's into words ("Bad message").
+// shortcut: a folder kept in a cloud (OneDrive's) answers as a junction does, so it counts as a link
+// too: not followed, not emptied. Tell them apart once SFTP says more.
+fn leads_elsewhere(reply: &wire::Reply) -> bool {
+    use wire::{Reply, status};
+    matches!(reply, Reply::Name { .. } | Reply::Status { code: status::BAD_MESSAGE, .. })
 }
 
 fn remote_stat(a: &Attrs) -> FsStat {
@@ -1123,6 +1138,14 @@ impl Fs for RemoteFs {
                 asks.push((i, ticket));
             }
         }
+        // Which of a Windows host's folders are junctions, the same way. No other host is asked.
+        let folder = |attrs: &Attrs| self.windows_host && remote_stat(attrs).kind == Kind::Dir;
+        let folders: Vec<_> = kept
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, attrs))| folder(attrs))
+            .map(|(i, (name, _))| (i, self.ask_link(&self.join(&path, name))))
+            .collect();
         let mut entries: Vec<Entry> = kept
             .iter()
             .map(|(name, attrs)| {
@@ -1156,6 +1179,12 @@ impl Fs for RemoteFs {
                 None => LinkTo::Broken,
             });
         }
+        for (i, ticket) in folders {
+            if leads_elsewhere(&ticket.and_then(Ticket::wait)?) {
+                entries[i].kind = Kind::Link;
+                entries[i].link_to = Some(LinkTo::Dir);
+            }
+        }
         Ok(Listing { path, entries, truncated, invalid })
     }
 
@@ -1166,7 +1195,15 @@ impl Fs for RemoteFs {
 
     fn lstat(&self, p: &str) -> Result<Option<FsStat>> {
         self.assert_abs(p)?;
-        absent(self.session.lstat(p))
+        let mut stat = absent(self.session.lstat(p))?;
+        if self.windows_host
+            && let Some(st) = &mut stat
+            && st.kind == Kind::Dir
+            && leads_elsewhere(&self.ask_link(p)?.wait()?)
+        {
+            st.kind = Kind::Link;
+        }
+        Ok(stat)
     }
 
     fn realpath(&self, p: &str) -> Result<String> {
@@ -1229,7 +1266,13 @@ impl Fs for RemoteFs {
 
     fn unlink(&self, p: &str) -> Result<()> {
         self.assert_abs(p)?;
-        self.session.remove(p)
+        self.session.remove(p).or_else(|e| {
+            // Windows removes a link to a folder as a folder: the link alone, never what is in there.
+            let link = self.windows_host
+                && e.kind != ErrorKind::Disconnected
+                && self.lstat(p)?.is_some_and(|st| st.kind == Kind::Link);
+            if link { self.session.rmdir(p).map_err(|_| e) } else { Err(e) }
+        })
     }
 
     fn rmdir(&self, p: &str) -> Result<()> {
