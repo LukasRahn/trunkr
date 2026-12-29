@@ -152,6 +152,8 @@ pub(crate) struct ChatView {
     /// The subagent or command whose own page shows.
     place: Option<String>,
     tasks_open: bool,
+    /// The list shows those of earlier messages too.
+    tasks_before: bool,
     todos_open: bool,
     /// The workflows opened over the field.
     flows_open: HashSet<String>,
@@ -263,6 +265,7 @@ impl ChatView {
             folds: HashMap::new(),
             place: None,
             tasks_open: false,
+            tasks_before: false,
             todos_open: false,
             flows_open: HashSet::new(),
             pages: RefCell::default(),

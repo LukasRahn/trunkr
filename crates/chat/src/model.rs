@@ -724,6 +724,16 @@ impl Chat {
         (runs(TaskKind::Agent), runs(TaskKind::Command))
     }
 
+    /// The subagents and commands of now, and those before: now is what runs and what ended since
+    /// the user's last message. So each message counts anew, and the numbers of a long
+    /// conversation never add up.
+    pub fn now_and_before(&self) -> (Vec<&Task>, Vec<&Task>) {
+        let own = |e: &&Entry| matches!(e.kind, Kind::User { sent: Sent::Read, .. });
+        let since = self.thread.entries().iter().rev().find(own).and_then(|e| e.at);
+        let counts = |t: &&Task| t.status.runs() || t.ended.is_some_and(|at| Some(at) >= since);
+        self.tasks.iter().filter(|t| t.listed()).partition(counts)
+    }
+
     pub fn notice(&mut self, at: Option<u64>, text: &str, level: Level) {
         self.thread.push(at, "", Kind::Notice { text: cut(text), level });
     }
@@ -818,6 +828,64 @@ mod tests {
 
     fn text(text: &str, open: bool) -> Kind {
         Kind::Text { text: text.into(), open }
+    }
+
+    /// WHEN a conversation set subagents to work again and again THEN only those of now count: what
+    /// runs, and what ended since the user's last message that the agent read.
+    #[test]
+    fn subagents_count_anew_with_each_message() {
+        let mut chat = Chat::default();
+        let says = |chat: &mut Chat, at, sent| {
+            let kind = Kind::User { text: "x".into(), images: Vec::new(), sent };
+            chat.thread.push(Some(at), "", kind);
+        };
+        let starts = |chat: &mut Chat, id: &str, at| {
+            chat.add_task(Task {
+                id: id.into(),
+                tool: None,
+                parent: None,
+                kind: TaskKind::Agent,
+                title: id.into(),
+                role: None,
+                status: TaskStatus::Running,
+                background: true,
+                now: String::new(),
+                started: Some(at),
+                ended: None,
+                tokens: None,
+                calls: None,
+                flow: None,
+                step_of: None,
+                thread: Thread::default(),
+                output: String::new(),
+                output_cut: false,
+                result: None,
+            });
+        };
+        let ends = |chat: &mut Chat, id: &str, at| {
+            let task = chat.task_mut(id).unwrap();
+            (task.status, task.ended) = (TaskStatus::Done, Some(at));
+        };
+        let counts = |chat: &Chat| {
+            let (now, before) = chat.now_and_before();
+            (now.len(), before.len())
+        };
+        says(&mut chat, 10, Sent::Read);
+        ["a", "b", "c"].iter().for_each(|id| starts(&mut chat, id, 20));
+        ends(&mut chat, "a", 30);
+        ends(&mut chat, "b", 30);
+        assert_eq!(counts(&chat), (3, 0));
+        // One that still runs stays, and one that waits to be read changes nothing yet.
+        says(&mut chat, 40, Sent::Waiting);
+        assert_eq!(counts(&chat), (3, 0));
+        says(&mut chat, 41, Sent::Read);
+        assert_eq!(counts(&chat), (1, 2));
+        ["d", "e", "f"].iter().for_each(|id| starts(&mut chat, id, 50));
+        assert_eq!(counts(&chat), (4, 2));
+        ["c", "d", "e", "f"].iter().for_each(|id| ends(&mut chat, id, 60));
+        assert_eq!(counts(&chat), (4, 2));
+        says(&mut chat, 70, Sent::Read);
+        assert_eq!(counts(&chat), (0, 6));
     }
 
     #[test]

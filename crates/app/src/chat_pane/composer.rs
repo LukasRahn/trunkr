@@ -467,7 +467,7 @@ impl ChatView {
             .flex()
             .flex_col()
             .gap(px(tokens::SPACE_SM))
-            .when(self.tasks_open && self.chat().tasks.iter().any(tasks::shows), |d| {
+            .when(self.tasks_open && tasks::words(self.chat()).is_some(), |d| {
                 d.child(self.render_tasks(t, cx))
             })
             .when(self.todos_open && !self.chat().todos.is_empty(), |d| {
@@ -553,6 +553,7 @@ impl ChatView {
                         .child(words)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.tasks_open = !this.tasks_open;
+                            this.tasks_before = false;
                             this.todos_open = false;
                             cx.notify();
                         }))

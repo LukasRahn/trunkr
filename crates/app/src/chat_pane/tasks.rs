@@ -41,9 +41,12 @@ pub(super) fn running(chat: &Chat) -> (usize, usize) {
     (of(TaskKind::Agent), of(TaskKind::Command))
 }
 
-/// `2 subagents · 1 command`, or what there was once none runs.
+/// `2 subagents · 1 command`, or once none runs what there was since the user's last message.
 pub(super) fn words(chat: &Chat) -> Option<String> {
-    let all = |kind| chat.tasks.iter().filter(|t| shows(t) && t.kind == kind).count();
+    let all = |kind| {
+        let now = chat.now_and_before().0;
+        now.into_iter().filter(|t| shows(t) && t.kind == kind).count()
+    };
     let say = |n: usize, one: &str| match n {
         0 => None,
         1 => Some(format!("1 {one}")),
@@ -92,9 +95,12 @@ impl ChatView {
     /// The list over the message field.
     pub(super) fn render_tasks(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let chat = self.chat();
-        // What runs on top, the newest first; then what ended.
-        let mut all: Vec<&Task> = chat.tasks.iter().filter(|t| shows(t)).rev().collect();
-        all.sort_by_key(|t| !t.status.runs());
+        // What runs on top, the newest first; then what ended, and folded what is long over.
+        let (now, before) = chat.now_and_before();
+        let mut now: Vec<&Task> = now.into_iter().filter(|t| shows(t)).rev().collect();
+        now.sort_by_key(|t| !t.status.runs());
+        let before: Vec<&Task> = before.into_iter().filter(|t| shows(t)).rev().collect();
+        let (first, open) = (now.len(), self.tasks_before);
         let (agents, commands) = running(chat);
         let stoppable = agents + commands;
         panel("chat-tasks", t)
@@ -125,9 +131,53 @@ impl ChatView {
                         )
                     }),
             )
-            .child(div().id("task-list").max_h(px(260.0)).overflow_y_scroll().children(
-                all.into_iter().enumerate().map(|(i, task)| self.task_row(i, task, t, cx)),
-            ))
+            .child(
+                div()
+                    .id("task-list")
+                    .max_h(px(260.0))
+                    .overflow_y_scroll()
+                    .children(now.iter().enumerate().map(|(i, task)| self.task_row(i, task, t, cx)))
+                    .when(!before.is_empty(), |d| {
+                        d.child(self.before_row(before.len(), open, t, cx))
+                    })
+                    .when(open, |d| {
+                        d.children(
+                            before
+                                .iter()
+                                .enumerate()
+                                .map(|(i, task)| self.task_row(first + i, task, t, cx)),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// `12 earlier`: a click shows them too.
+    fn before_row(
+        &self,
+        n: usize,
+        open: bool,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id("tasks-before")
+            .debug_selector(|| "tasks-before".into())
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_SM))
+            .h(px(28.0))
+            .px(px(10.0))
+            .cursor_pointer()
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_faint))
+            .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
+            .child(icons::icon(if open { icons::CHEVRON } else { icons::RIGHT }, 11.0))
+            .child(format!("{n} earlier"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tasks_before = !this.tasks_before;
+                cx.notify();
+            }))
             .into_any_element()
     }
 
