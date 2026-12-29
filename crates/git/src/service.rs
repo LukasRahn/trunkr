@@ -843,7 +843,8 @@ impl Git {
         Ok(NewWorktree { path, branch: name.to_owned(), note })
     }
 
-    /// Fetches one branch of a remote. `Ok(false)`: it could not, and what is known of it stays.
+    /// Fetches one branch of a remote, and writes nothing but what is known of it ([`Git::reach`]).
+    /// `Ok(false)`: it could not, and what is known of it stays.
     fn fetch_first(
         &self,
         root: &str,
@@ -853,7 +854,14 @@ impl Git {
     ) -> Result<bool, String> {
         let opts = Opts { timeout: FETCH_FIRST, ..self.net(root) };
         let name = format!("refs/heads/{name}");
-        let args = ["fetch", "--no-tags", "--no-recurse-submodules", "--", remote, &name];
+        let Ok(reach) = self.reach(root) else { return Ok(false) };
+        let inside = reach.outside.get(remote);
+        let maps: Vec<String> =
+            inside.into_iter().flatten().map(|spec| format!("--refmap={spec}")).collect();
+        let mut args = vec!["fetch", "--no-tags", "--no-recurse-submodules"];
+        args.extend(inside.map(|_| "--refmap="));
+        args.extend(maps.iter().map(String::as_str));
+        args.extend(["--", remote, &name]);
         match self.run(&Call { watch: Some(watch), ..Call::new(&args, root, &opts) }) {
             Err(Failed::Cancelled) => Err(not_run(Failed::Cancelled)),
             run => Ok(run.is_ok_and(|out| out.code == 0)),

@@ -8,6 +8,7 @@ use trunkr_git::changes::Entry;
 use trunkr_git::operation::{self, Choice, Go, Kind, Operation, Resolved};
 use trunkr_git::remote::{Apart, Ended, Overwrites, Pulled, Pushed, Standing, Step, There};
 use trunkr_git::run::{Watch, run_git};
+use trunkr_git::service::NewBranch;
 use trunkr_git::stash::Back;
 use trunkr_git::ticks::Ticks;
 
@@ -116,6 +117,99 @@ fn a_new_branch_is_published_under_its_own_name_and_then_only_pushed() {
     fetch(here);
     let at = stands(here);
     assert_eq!((at.next_step(), at.removed), (None, true));
+}
+
+/// The names of the refs below `at` of the repository `dir`.
+fn refs(dir: &Path, at: &str) -> Vec<String> {
+    let all = plain(dir, &["for-each-ref", "--format=%(refname:short)", at]);
+    all.lines().map(str::to_owned).collect()
+}
+
+/// In a worktree of a `git clone --mirror` the remote's branches are the local ones: no fetch deletes
+/// those that only exist here, nor puts one back to where the remote has it.
+#[test]
+fn a_fetch_in_a_mirror_keeps_the_branches_made_here() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = repo(tmp.path(), "first");
+    plain(tmp.path(), &["clone", "-q", "--mirror", path(&first), "app.git"]);
+    let mirror = real(&tmp.path().join("app.git"));
+    plain(&mirror, &["worktree", "add", "-q", "-b", "feature", "../wt", "main"]);
+    plain(&mirror, &["branch", "idle", "main"]);
+    plain(&mirror, &["tag", "mine"]);
+    let here = Checkout::at(&real(&tmp.path().join("wt")), Box::new(run_git));
+    here.write("mine.txt", "mine\n");
+    here.commit("not pushed");
+    here.write("mine.txt", "put aside\n");
+    here.git.stash(&here.at, &here.changes()).unwrap();
+    let before = refs(&mirror, "refs");
+    assert_eq!(refs(&mirror, "refs/heads"), ["feature", "idle", "main"]);
+    let why = Err("A fetch would overwrite local branches here".to_owned());
+    let watch = Watch::default();
+    assert_eq!(here.git.fetch_quietly(&here.at, "origin", &watch), why);
+    assert_eq!(refs(&mirror, "refs"), before);
+    assert_eq!(here.git.fetch(&here.at, Some("origin"), &watch), why);
+    assert_eq!(here.git.fetch(&here.at, None, &watch), why);
+    assert_eq!(refs(&mirror, "refs"), before);
+    assert_eq!(here.git.stashes(&here.at).unwrap().len(), 1);
+}
+
+/// A remote that also has a place outside `refs/remotes/` is asked only for what belongs there, and
+/// what is only here stays.
+#[test]
+fn a_fetch_writes_only_what_is_known_of_the_remote() {
+    let pair = Pair::new();
+    let (here, other) = (&pair.here, pair.other());
+    for name in ["dev", "gone"] {
+        plain(&other.dir, &["push", "-q", "origin", &format!("main:refs/heads/{name}")]);
+    }
+    fetch(here);
+    plain(&here.dir, &["checkout", "-q", "-b", "dev", "origin/dev"]);
+    here.write("mine.txt", "mine\n");
+    let mine = here.commit("mine");
+    plain(&here.dir, &["checkout", "-q", "main"]);
+    plain(&here.dir, &["tag", "mine"]);
+    for spec in ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"] {
+        plain(&here.dir, &["config", "--add", "remote.origin.fetch", spec]);
+    }
+    let news = |text: &str| {
+        plain(&other.dir, &["checkout", "-q", "-B", "dev", "origin/dev"]);
+        other.write("theirs.txt", text);
+        let id = other.commit(text);
+        plain(&other.dir, &["push", "-q", "origin", "dev"]);
+        id
+    };
+    let at = |name: &str| plain(&here.dir, &["rev-parse", name]);
+    let theirs = news("one\n");
+    assert!(here.git.fetch_quietly(&here.at, "origin", &Watch::default()).is_err());
+    fetch(here);
+    assert_eq!((at("refs/heads/dev"), at("refs/remotes/origin/dev")), (mine.clone(), theirs));
+    let theirs = news("two\n");
+    here.git.fetch(&here.at, None, &Watch::default()).unwrap();
+    assert_eq!((at("refs/heads/dev"), at("refs/remotes/origin/dev")), (mine.clone(), theirs));
+    // A worktree that starts from the remote's branch has that one fetched first.
+    let theirs = news("three\n");
+    let branches = here.git.branches(&here.at.root).unwrap().all;
+    let base = branches.iter().find(|it| it.full == "refs/remotes/origin/dev").unwrap();
+    let new = NewBranch::From { name: "next", base };
+    let made = here.git.add_worktree(&here.at.root, &new, &Watch::default()).unwrap();
+    assert_eq!((made.note, at("refs/heads/next")), (None, theirs.clone()));
+    assert_eq!((at("refs/heads/dev"), at("refs/remotes/origin/dev")), (mine, theirs));
+    assert_eq!(refs(&here.dir, "refs/tags"), ["mine"]);
+}
+
+/// Settings that have a fetch tidy up the tags too are for the user's own.
+#[test]
+fn a_fetch_keeps_the_tags_made_here() {
+    let pair = Pair::new();
+    let here = &pair.here;
+    plain(&here.dir, &["tag", "mine"]);
+    for key in ["fetch.pruneTags", "remote.origin.pruneTags"] {
+        plain(&here.dir, &["config", key, "true"]);
+        here.git.fetch_quietly(&here.at, "origin", &Watch::default()).unwrap();
+        fetch(here);
+        here.git.fetch(&here.at, None, &Watch::default()).unwrap();
+        assert_eq!(refs(&here.dir, "refs/tags"), ["mine"], "{key}");
+    }
 }
 
 #[test]

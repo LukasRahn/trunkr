@@ -5,6 +5,8 @@
 //! by then. It never forces but by [`Git::force_push`], which takes only what was shown away, and
 //! never from the remote's default branch.
 
+use std::collections::HashMap;
+
 use crate::changes::BRANCH_MOVED;
 use crate::operation::UNCHECKED;
 use crate::run::{Call, Failed, HOOKS, LOCAL, Output, SCAN, Watch, one_line};
@@ -28,6 +30,8 @@ pub const SIGN_IN: &str = "Sign-in failed. Push once in a terminal";
 pub const SSH_SIGN_IN: &str = "SSH sign-in failed";
 /// Said of a push as of a fetch.
 const NO_RIGHTS: &str = "This account has no rights there";
+/// Of a remote whose settings leave nothing to fetch but over what is here ([`Reach`]).
+pub(crate) const OVER_OWN: &str = "A fetch would overwrite local branches here";
 const BAD_CERTIFICATE: &str = "The server's certificate is not trusted";
 
 /// What a server says to one who is signed in and may not do it: with its answer's number, or before
@@ -489,14 +493,60 @@ impl Git {
         })
     }
 
-    /// Asks `remote`, or all of them, what is new. Branches gone there go here too, not the local
-    /// ones.
+    /// Asks `remote`, or all of them, what is new. What is gone there goes from `refs/remotes/` too.
+    /// The local branches, the tags and the rest stay as they are, whatever the remote's settings say
+    /// ([`Reach`]).
     pub fn fetch(&self, at: &RepoAt, remote: Option<&str>, watch: &Watch) -> Result<(), String> {
         self.gate(&at.root)?;
-        let from = remote.map_or(vec!["--all"], |remote| vec!["--", remote]);
-        let (args, opts) = ([&["fetch", "--prune"], &from[..]].concat(), self.net(&at.root));
+        let reach = self.reach(&at.root)?;
+        let remotes = match remote {
+            None if !reach.outside.is_empty() => self.remotes(at)?,
+            remote => vec![remote.unwrap_or("--all").to_owned()],
+        };
+        let mut done = Ok(());
+        for remote in &remotes {
+            let asked = self.fetch_one(at, remote, &reach, watch);
+            done = done.and(asked);
+        }
+        done
+    }
+
+    /// `remote`: `--all` too, where none of them writes outside `refs/remotes/`.
+    fn fetch_one(
+        &self,
+        at: &RepoAt,
+        remote: &str,
+        reach: &Reach,
+        watch: &Watch,
+    ) -> Result<(), String> {
+        let mut args = vec!["fetch"];
+        // Only where it says something: an older git on a server does not know the word.
+        args.extend(reach.prunes_tags.then_some("--no-prune-tags"));
+        match reach.outside.get(remote) {
+            Some(inside) if inside.is_empty() => return Err(OVER_OWN.into()),
+            // Named, they are all that git goes by.
+            Some(inside) => {
+                args.extend(["--no-prune", "--refmap=", "--", remote]);
+                args.extend(inside.iter().map(String::as_str));
+            }
+            None if remote == "--all" => args.extend(["--prune", remote]),
+            None => args.extend(["--prune", "--", remote]),
+        }
+        let opts = self.net(&at.root);
         let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &opts) };
         worked("fetch", self.write(&call))
+    }
+
+    /// What the settings let a fetch write.
+    pub(crate) fn reach(&self, root: &str) -> Result<Reach, String> {
+        let args = ["config", "-z", "--get-regexp", r"^(remote\..*|fetch)\.(fetch|prunetags)$"];
+        let out = self.run(&Call::new(&args, root, &LOCAL)).map_err(not_run)?;
+        match out.code {
+            0 => Ok(Reach::of(&out.stdout)),
+            // There is no such setting.
+            1 => Ok(Reach::default()),
+            _ => Err(failure(&out.stderr, "git config failed")),
+        }
     }
 
     /// Whether `branch` is still the one checked out: a fetch or a question may take a while, and an
@@ -691,6 +741,47 @@ impl Git {
     }
 }
 
+/// What the remotes' settings let a fetch write besides `refs/remotes/`, where git keeps what it knows
+/// of them. In a clone made with `--mirror` a remote's branches are the local ones: a fetch there puts
+/// them back to where the remote has them and deletes those it does not have.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reach {
+    /// The remotes that reach further, each with those of its refspecs that do not.
+    pub outside: HashMap<String, Vec<String>>,
+    /// A tag the remote does not have goes with a fetch that tidies up.
+    prunes_tags: bool,
+}
+
+impl Reach {
+    /// From `git config -z --get-regexp`: a name, a line break and the value of each setting.
+    fn of(stdout: &str) -> Reach {
+        let mut reach = Reach::default();
+        let mut inside: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (key, value) in stdout.split('\0').filter_map(|line| line.split_once('\n')) {
+            let remote = key.strip_prefix("remote.").and_then(|key| key.strip_suffix(".fetch"));
+            let Some(remote) = remote else {
+                reach.prunes_tags = true;
+                continue;
+            };
+            // One without a place here (`refs/heads/x`, `^refs/heads/y`) writes nothing.
+            let place = value.split_once(':').map(|(_, place)| place).filter(|it| !it.is_empty());
+            if place.is_none_or(|place| place.starts_with("refs/remotes/")) {
+                inside.entry(remote).or_default().push(value);
+            } else {
+                reach.outside.insert(remote.to_owned(), Vec::new());
+            }
+        }
+        for (remote, stays) in &mut reach.outside {
+            let own = inside.remove(remote.as_str()).unwrap_or_default();
+            // What is only left out says nothing of what to ask for.
+            if own.iter().any(|spec| !spec.starts_with('^')) {
+                *stays = own.into_iter().map(str::to_owned).collect();
+            }
+        }
+        reach
+    }
+}
+
 /// What came of the call `git <verb>`, which has nothing to answer but that it worked.
 fn worked(verb: &str, ran: Result<Output, Failed>) -> Result<(), String> {
     let out = ran.map_err(not_run)?;
@@ -816,6 +907,33 @@ mod tests {
         assert!(two.has_remote());
         assert_eq!(several(&["me"]).fetch_from(), Some("me"));
         assert_eq!(several(&["me", "origin"]).fetch_from(), Some("origin"));
+    }
+
+    #[test]
+    fn a_remote_that_writes_outside_its_own_refs_is_known_by_its_settings() {
+        let of = |lines: &[&str]| {
+            let raw: String = lines.iter().map(|line| format!("{line}\0")).collect();
+            Reach::of(&raw)
+        };
+        let usual = "remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*";
+        assert_eq!(of(&[]), Reach::default());
+        // Of one branch, of one left out, and what goes nowhere but into `FETCH_HEAD`.
+        let some = "remote.a.b.fetch\n+refs/heads/main:refs/remotes/a.b/main";
+        let harmless = [usual, some, "remote.a.b.fetch\n^refs/heads/x", "remote.c.fetch\nHEAD"];
+        assert_eq!(of(&harmless), Reach::default());
+        let outside = |lines: &[&str], remote: &str| of(lines).outside.get(remote).cloned();
+        let mirror = "remote.origin.fetch\n+refs/*:refs/*";
+        assert_eq!(outside(&[mirror], "origin"), Some(Vec::new()));
+        assert_eq!(outside(&[mirror, "remote.origin.fetch\n^refs/pull/*"], "origin"), Some(vec![]));
+        let tags = "remote.origin.fetch\n+refs/tags/*:refs/tags/*";
+        let left = vec!["+refs/heads/*:refs/remotes/origin/*".to_owned()];
+        assert_eq!(outside(&[usual, tags, some], "origin"), Some(left));
+        assert_eq!(outside(&[usual, tags, some], "a.b"), None);
+        // A name without `refs/` in front is a branch here.
+        assert_eq!(outside(&["remote.x.fetch\nmain:main"], "x"), Some(Vec::new()));
+        for tags in ["fetch.prunetags\ntrue", "remote.origin.prunetags\ntrue"] {
+            assert!(of(&[usual, tags]).prunes_tags && of(&[usual, tags]).outside.is_empty());
+        }
     }
 
     #[test]
