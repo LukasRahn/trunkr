@@ -47,7 +47,7 @@ use trunkr_ui::{
 use super::Workspace;
 use super::about::note_card;
 use super::send::AgentPane;
-use super::side_panel::{DocEvent, DrawnAt, SideContext, SideTabView};
+use super::side_panel::{DocEvent, DrawnAt, SideContext, SideTabView, is_asked};
 use crate::config::AppConfig;
 use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use crate::editor_dialogs::{Conflict, Leave, ask_conflict, ask_save, unmark};
@@ -140,7 +140,8 @@ pub struct MemoryPanel {
     /// out of date (#890).
     follow_gen: u64,
     /// The bucket the user did not want to go to over an unsaved edit: not asked again until the
-    /// panel stands elsewhere, or the pane does.
+    /// panel stands elsewhere, or the pane does, and gone to once the edit is out of the way
+    /// ([`Self::move_on`]).
     declined: Option<Option<BucketRef>>,
     watching: Option<PathBuf>,
     _watch: Option<Task<()>>,
@@ -158,7 +159,11 @@ pub struct MemoryPanel {
 impl EventEmitter<DocEvent> for MemoryPanel {}
 
 impl MemoryPanel {
-    pub fn new(workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| {
             let mut input = TextInput::new(false, "", cx);
             input.set_placeholder("Search notes…".into(), cx);
@@ -183,6 +188,13 @@ impl MemoryPanel {
             body: ScrollHandle::new(),
             parsed: None,
         });
+        cx.observe_in(&doc, window, |this, _, window, cx| this.move_on_later(window, cx)).detach();
+        let keys = ListKeys::new(cx);
+        let note = doc.read(cx).focus.clone();
+        for focus in [&note, &keys.focus] {
+            cx.on_focus_out(focus, window, |this, _, window, cx| this.move_on_later(window, cx))
+                .detach();
+        }
         MemoryPanel {
             workspace,
             profiles: Vec::new(),
@@ -200,7 +212,7 @@ impl MemoryPanel {
             query: String::new(),
             matches: None,
             list: ScrollHandle::new(),
-            keys: ListKeys::new(cx),
+            keys,
             problem: Problem::default(),
             open: None,
             editor,
@@ -342,6 +354,28 @@ impl MemoryPanel {
     fn go_on(&mut self, then: Option<Move>, cx: &mut Context<Self>) {
         if let Some(to) = then.filter(|to| to.generation == self.follow_gen) {
             self.switch_to(to.next, to.cwd, cx);
+        }
+    }
+
+    /// [`Self::move_on`], after what goes on now: the edit may be saved only to open another note.
+    fn move_on_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.declined.is_some() {
+            cx.defer_in(window, Self::move_on);
+        }
+    }
+
+    /// Goes to the notes of where the user is, once the one they stayed for is saved or closed.
+    /// Never away from under their hands: while the keyboard is in the note or in the panel, it
+    /// waits.
+    fn move_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let writes = self.doc.read(cx).focus.contains_focused(window, cx)
+            || self.keys.focus.contains_focused(window, cx);
+        if self.dirty(cx) || (self.open.is_some() && writes) || is_asked(window, cx) {
+            return;
+        }
+        // Said as the user stayed, with the folder.
+        if self.declined.take().is_some_and(|next| next == self.pane_bucket) {
+            self.switch_to(self.pane_bucket.clone(), self.pane_cwd.clone(), cx);
         }
     }
 
@@ -2115,7 +2149,7 @@ mod tests {
             cx.set_global(FixedProfiles(vec![profile]));
         });
         let (host, cx) = cx.add_window_view(|window, cx| Host {
-            panel: cx.new(|cx| MemoryPanel::new(WeakEntity::new_invalid(), cx)),
+            panel: cx.new(|cx| MemoryPanel::new(WeakEntity::new_invalid(), window, cx)),
             overlay: trunkr_ui::OverlayHost::install(window, cx),
         });
         let panel = cx.update(|_, cx| host.read(cx).panel.clone());
@@ -2353,6 +2387,32 @@ Body
         assert_eq!(goes_to("C:/work/c", &panel, &context, cx), 1, "never asked again");
     }
 
+    /// Once the edit the user stayed for is saved, the panel is where they are, but not while the
+    /// keyboard is still in that note.
+    #[gpui::test]
+    fn the_panel_moves_on_once_the_note_it_stayed_for_is_saved(cx: &mut TestAppContext) {
+        let (panel, cx, context, _root) = setup(cx, &[("kept.md", "Body\n")]);
+        edited(&panel, cx);
+        assert_eq!(goes_to("C:/work/b", &panel, &context, cx), 1);
+        choose(1, cx); // Cancel
+        let note = here(cx, &panel);
+        cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                window.focus(&p.doc.read(cx).focus.clone(), cx);
+                assert!(p.save(None, window, cx));
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(here(cx, &panel), note, "taken from under the user's hands");
+        cx.update(|window, cx| {
+            window.blur(cx);
+            panel.update(cx, |p, cx| p.doc.update(cx, |_, cx| cx.notify()));
+        });
+        cx.run_until_parked();
+        assert_eq!(here(cx, &panel).project, mangle_project_dir("C:/work/b"));
+        cx.update(|_, cx| assert!(panel.read(cx).open.is_none()));
+    }
+
     /// WHEN "Save" before a switch meets a note that changed on disk THEN Overwrite saves the edit
     /// and the panel goes where the pane is.
     #[gpui::test]
@@ -2497,8 +2557,9 @@ B
         let at = BucketRef { profile: "default".into(), project };
         let system = Profile { id: "default".into(), label: OWN_LOGIN.into(), root };
         cx.update(|_, cx| cx.set_global(FixedProfiles(vec![system])));
-        let (panel, cx) =
-            cx.cx.add_window_view(|_, cx| MemoryPanel::new(WeakEntity::new_invalid(), cx));
+        let (panel, cx) = cx
+            .cx
+            .add_window_view(|window, cx| MemoryPanel::new(WeakEntity::new_invalid(), window, cx));
         cx.update(|_, cx| {
             panel.update(cx, |p, cx| {
                 p.profiles = profiles(cx);

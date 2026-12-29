@@ -1058,7 +1058,7 @@ impl Workspace {
         let git = cx.new(|cx| crate::git_panel::GitPanel::new(workspace.clone(), window, cx));
         self.git_panel = Some(git.clone());
         self.mount_side_tab(DocKind::Diff, git, window, cx);
-        let memory = cx.new(|cx| memory::MemoryPanel::new(workspace, cx));
+        let memory = cx.new(|cx| memory::MemoryPanel::new(workspace, window, cx));
         self.memory = Some(memory.clone());
         self.mount_side_tab(DocKind::Note, memory, window, cx);
         let files = cx.new(|cx| crate::files_panel::FilesPanel::new(window, cx));

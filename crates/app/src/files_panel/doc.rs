@@ -168,6 +168,11 @@ impl FileDoc {
         self.input.focus_handle(cx)
     }
 
+    /// The whole of it: the text, the bar over it and its head.
+    pub fn whole_focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     pub fn path(&self) -> Option<&str> {
         self.open.as_ref().map(|o| o.path.as_str())
     }

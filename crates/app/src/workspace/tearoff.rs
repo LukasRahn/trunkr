@@ -1765,9 +1765,9 @@ pub(super) mod tests {
         let greyed = |item: &MenuItem| matches!(item, MenuItem::Item { disabled: true, .. });
         let (view, cx) = setup(cx);
         let bucket = BucketRef { profile: "default".into(), project: "p".into() };
-        let panel = cx.update(|_, cx| {
+        let panel = cx.update(|window, cx| {
             let workspace = view.downgrade();
-            cx.new(|cx| MemoryPanel::new(workspace, cx))
+            cx.new(|cx| MemoryPanel::new(workspace, window, cx))
         });
         let entry = panel.update(cx, |p, cx| p.send_entry("n".into(), bucket.clone(), cx));
         assert!(greyed(&entry), "no agent runs yet");
@@ -1809,9 +1809,9 @@ pub(super) mod tests {
     fn a_line_is_typed_only_into_claudes_composer(cx: &mut TestAppContext) {
         use trunkr_pulse::send::SUBMIT_GAP_MS;
         let (view, cx) = setup(cx);
-        let panel = cx.update(|_, cx| {
+        let panel = cx.update(|window, cx| {
             let workspace = view.downgrade();
-            cx.new(|cx| MemoryPanel::new(workspace, cx))
+            cx.new(|cx| MemoryPanel::new(workspace, window, cx))
         });
         let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.clone());
         let ready =

@@ -43,7 +43,7 @@ use crate::icons;
 use crate::list_keys::ListKeys;
 use crate::servers::{self, Link, Reached, Servers};
 use crate::workspace::Message;
-use crate::workspace::side_panel::{DocEvent, DrawnAt, SideContext, SideTabView};
+use crate::workspace::side_panel::{DocEvent, DrawnAt, SideContext, SideTabView, is_asked};
 use doc::{DocOut, FileDoc};
 
 /// Folders picked with "Change folder", per workspace, for this session: the Files tab browses
@@ -389,6 +389,13 @@ impl Look {
     }
 }
 
+/// A workspace the panel did not go to, and its name.
+#[derive(Clone)]
+struct Declined {
+    workspace: Option<String>,
+    name: Option<String>,
+}
+
 /// Said of a file git names.
 pub(crate) const OUTSIDE: &str = "It is outside the folder Files shows";
 
@@ -427,9 +434,9 @@ pub struct FilesPanel {
     /// Bumped with every switch asked for: an answer to an older one's dialog is dropped.
     switch_gen: u64,
     shown: bool,
-    /// The workspace the user did not want to leave over unsaved changes: not asked again until
-    /// the window moves on to another.
-    declined: Option<Option<String>>,
+    /// Where the user went while they stayed here for unsaved changes: not asked again until the
+    /// window moves on to another, and gone to once the file is out of the way ([`Self::move_on`]).
+    declined: Option<Declined>,
     /// What the last action here failed at, under the header until the next one.
     problem: Problem,
     scroll: ScrollHandle,
@@ -463,13 +470,20 @@ impl FilesPanel {
             DocOut::ToList => cx.emit(DocEvent::ToList),
         });
         // The tree marks the file it shows, and its tab says whether it is unsaved.
-        cx.observe(&doc, |this, doc, cx| {
+        cx.observe_in(&doc, window, |this, doc, window, cx| {
             if doc.read(cx).is_dirty() != this.told_unsaved {
                 this.report(false, cx);
             }
+            this.move_on_later(window, cx);
             cx.notify();
         })
         .detach();
+        let keys = ListKeys::new(cx);
+        let keyboard = doc.read(cx).whole_focus();
+        for focus in [&keyboard, &keys.focus] {
+            cx.on_focus_out(focus, window, |this, _, window, cx| this.move_on_later(window, cx))
+                .detach();
+        }
         // The panel is not on the focus path the action comes down, so it listens app-wide and
         // opens the file once the window is free again.
         #[cfg(debug_assertions)]
@@ -506,7 +520,7 @@ impl FilesPanel {
             declined: None,
             problem: Problem::default(),
             scroll: ScrollHandle::new(),
-            keys: ListKeys::new(cx),
+            keys,
             doc,
             told_unsaved: false,
             poll: None,
@@ -707,12 +721,13 @@ impl FilesPanel {
         self.switch_gen += 1;
         let generation = self.switch_gen;
         let Some(dirty) = self.unsaved(cx) else {
-            self.declined = None;
             return self.commit(workspace, name, root, home, cx);
         };
-        if self.declined.as_ref() == Some(&workspace) {
+        if let Some(declined) = self.declined.as_mut().filter(|to| to.workspace == workspace) {
+            declined.name = name;
             return;
         }
+        self.declined = None;
         // Its project was removed meanwhile: there is nowhere to save it any more (#591).
         let gone = self.workspace.as_deref().is_none_or(|id| self.roots(id, cx).0.is_none());
         if gone {
@@ -730,7 +745,7 @@ impl FilesPanel {
                     return;
                 }
                 if choice == Leave::Stay {
-                    this.declined = Some(workspace);
+                    this.declined = Some(Declined { workspace, name });
                     return;
                 }
                 this.left_file(choice, window, cx, move |this, _, cx| {
@@ -743,6 +758,32 @@ impl FilesPanel {
         });
     }
 
+    /// [`Self::move_on`], after what goes on now: the file may be saved only to open another.
+    fn move_on_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.declined.is_some() {
+            cx.defer_in(window, Self::move_on);
+        }
+    }
+
+    /// Goes where the user is, once the file they stayed for is saved or closed. Never away from
+    /// under their hands: while the keyboard is in the file or in the tree, it waits.
+    fn move_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.doc.read(cx);
+        let writes = doc.whole_focus().contains_focused(window, cx)
+            || self.keys.focus.contains_focused(window, cx);
+        if doc.is_dirty()
+            || (doc.is_open() && writes)
+            || self.loading.is_some()
+            || is_asked(window, cx)
+        {
+            return;
+        }
+        let Some(Declined { workspace, name }) = self.declined.take() else { return };
+        let (root, home) =
+            workspace.as_deref().map_or((None, None), |workspace| self.roots(workspace, cx));
+        self.commit(workspace, name, root, home, cx);
+    }
+
     /// Shows `root` for `workspace`: the tree read anew, the open file closed. The header names
     /// the workspace only from here: a switch that was cancelled leaves it on the one shown.
     fn commit(
@@ -753,6 +794,7 @@ impl FilesPanel {
         home: Option<Root>,
         cx: &mut Context<Self>,
     ) {
+        self.declined = None;
         self.workspace = workspace;
         self.name = name;
         self.root = root;
@@ -1916,11 +1958,8 @@ mod tests {
         assert!(moved(&open, "notes", "").is_some());
     }
 
-    /// A panel over two saved workspaces, Alpha and Beta, each folder holding `a.txt`; it shows
-    /// Alpha with `a.txt` open.
-    fn two_workspaces(
-        cx: &mut gpui::TestAppContext,
-    ) -> (Entity<FilesPanel>, &mut gpui::VisualTestContext, [tempfile::TempDir; 2]) {
+    /// Two saved workspaces, Alpha and Beta, each folder holding `a.txt`.
+    fn alpha_and_beta(cx: &mut gpui::TestAppContext) -> [tempfile::TempDir; 2] {
         let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         for d in &dirs {
             std::fs::write(d.path().join("a.txt"), "one\n").unwrap();
@@ -1936,7 +1975,11 @@ mod tests {
             file.config.insert("workspaces".into(), workspaces);
             cx.set_global(AppConfig(file));
         });
-        let (panel, cx) = cx.add_window_view(FilesPanel::new);
+        dirs
+    }
+
+    /// Alpha with `a.txt` open.
+    fn on_alpha(panel: &Entity<FilesPanel>, cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
             panel.update(cx, |p, cx| {
                 p.set_context(&at("wa", "Alpha"), window, cx);
@@ -1945,6 +1988,15 @@ mod tests {
         });
         // The folder and the file are read off the UI thread.
         cx.run_until_parked();
+    }
+
+    /// A panel over [`alpha_and_beta`]; it shows Alpha with `a.txt` open.
+    fn two_workspaces(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<FilesPanel>, &mut gpui::VisualTestContext, [tempfile::TempDir; 2]) {
+        let dirs = alpha_and_beta(cx);
+        let (panel, cx) = cx.add_window_view(FilesPanel::new);
+        on_alpha(&panel, cx);
         (panel, cx, dirs)
     }
 
@@ -1954,6 +2006,122 @@ mod tests {
             name: Some(name.into()),
             files: Some(id.into()),
             ..Default::default()
+        }
+    }
+
+    /// The panel and its open file with their questions, and a place beside them for the keyboard.
+    struct Host {
+        panel: Entity<FilesPanel>,
+        beside: FocusHandle,
+        overlay: Entity<trunkr_ui::OverlayHost>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let doc = self.panel.read(cx).doc.clone();
+            let beside = div().track_focus(&self.beside);
+            let all = div().size_full().child(self.panel.clone()).child(doc).child(beside);
+            trunkr_ui::window_root(all, &self.overlay)
+        }
+    }
+
+    /// [`two_workspaces`] in such a window.
+    fn hosted(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Host>, &mut gpui::VisualTestContext, [tempfile::TempDir; 2]) {
+        let dirs = alpha_and_beta(cx);
+        cx.update(crate::bind_all_keys);
+        let (host, cx) = cx.add_window_view(|window, cx| Host {
+            panel: cx.new(|cx| FilesPanel::new(window, cx)),
+            beside: cx.focus_handle(),
+            overlay: trunkr_ui::OverlayHost::install(window, cx),
+        });
+        // The focus tells of itself only there.
+        cx.update(|window, _| window.activate_window());
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        on_alpha(&panel, cx);
+        (host, cx, dirs)
+    }
+
+    /// The keyboard goes into the open file, or beside the panel.
+    fn keys_to(host: &Entity<Host>, file: bool, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            let host = host.read(cx);
+            let to = if file { host.panel.read(cx).doc_focus(cx) } else { host.beside.clone() };
+            window.focus(&to, cx);
+        });
+        settle(cx);
+    }
+
+    /// What the focus and the open file tell is heard as the window is drawn.
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    /// The workspace shown, the open file, and how many questions are up.
+    fn stands(
+        host: &Entity<Host>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (Option<String>, Option<String>, usize) {
+        cx.update(|_, cx| {
+            let host = host.read(cx);
+            let panel = host.panel.read(cx);
+            let file = panel.doc.read(cx).path().map(str::to_owned);
+            (panel.name.clone(), file, host.overlay.read(cx).dialog_count())
+        })
+    }
+
+    fn goes(host: &Entity<Host>, to: &SideContext, cx: &mut gpui::VisualTestContext) {
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        cx.update(|window, cx| panel.update(cx, |p, cx| p.set_context(to, window, cx)));
+        settle(cx);
+    }
+
+    fn some(text: &str) -> Option<String> {
+        Some(text.to_owned())
+    }
+
+    /// The user went on to Beta and stayed with Alpha's file for what is unsaved in it. Once that
+    /// is saved or closed the panel is in Beta too, but never while the keyboard is in the file.
+    #[gpui::test]
+    fn the_panel_moves_on_once_the_file_it_stayed_for_is_saved(cx: &mut gpui::TestAppContext) {
+        let (host, cx, _dirs) = hosted(cx);
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        let save = |cx: &mut gpui::VisualTestContext| {
+            let doc = cx.update(|_, cx| panel.read(cx).doc.clone());
+            doc.update_in(cx, |doc, window, cx| doc.save_then(window, cx, |_, _| {}));
+            settle(cx);
+        };
+        let (alpha, beta) = (at("wa", "Alpha"), at("wb", "Beta"));
+        for (in_file, saves) in [(true, true), (false, true), (false, false)] {
+            goes(&host, &alpha, cx);
+            on_alpha(&panel, cx);
+            keys_to(&host, in_file, cx);
+            cx.update(|_, cx| {
+                panel.update(cx, |p, cx| p.doc.update(cx, |d, cx| d.type_text("x", cx)))
+            });
+            goes(&host, &beta, cx);
+            assert_eq!(stands(&host, cx), (some("Alpha"), some("a.txt"), 1));
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert_eq!(stands(&host, cx), (some("Alpha"), some("a.txt"), 0));
+            match saves {
+                true => save(cx),
+                false => cx.update(|_, cx| panel.update(cx, |p, cx| p.close_now(cx))),
+            }
+            if in_file {
+                let still = (some("Alpha"), some("a.txt"), 0);
+                assert_eq!(stands(&host, cx), still, "taken from under the user's hands");
+                keys_to(&host, false, cx);
+            }
+            settle(cx);
+            assert_eq!(stands(&host, cx), (some("Beta"), None, 0), "saved: {saves}");
         }
     }
 
