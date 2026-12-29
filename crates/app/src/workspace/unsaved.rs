@@ -103,11 +103,13 @@ fn version(text: &Unsaved) -> Version {
 }
 
 /// `text`, just put back, as its editor among `now` has it. SFTP may have two: the one with this
-/// very text.
+/// very text, and of two with the same the one at its place.
 fn in_its_editor<'a>(text: &Unsaved, now: &'a [Unsaved]) -> Option<&'a Unsaved> {
     let kind = std::mem::discriminant(&text.at);
     let mut kin = now.iter().filter(|now| std::mem::discriminant(&now.at) == kind);
-    kin.clone().find(|now| now.text == text.text).or_else(|| kin.next_back())
+    let mut same = kin.clone().filter(|now| now.text == text.text);
+    let here = same.clone().find(|now| now.at == text.at);
+    here.or_else(|| same.next()).or_else(|| kin.next_back())
 }
 
 impl Left {
@@ -316,6 +318,9 @@ impl Workspace {
     }
 
     fn open_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One saved or dropped a moment ago goes first: where both files are gone, nothing tells it
+        // from the one that takes its place in the editor.
+        self.settle_left(cx);
         let Some(text) = self.left.next().map(|kept| kept.text.clone()) else { return };
         let tab = match &text.at {
             At::File { .. } => Some(SideTab::Files),
@@ -670,13 +675,41 @@ mod tests {
         assert!(!kept.exists(), "it would be offered once more");
     }
 
+    /// Two texts whose files are gone, the second opened right after the first was saved: only the
+    /// second stays kept.
+    #[gpui::test]
+    fn a_saved_text_goes_though_the_next_one_is_opened_at_once(cx: &mut TestAppContext) {
+        let (_root, data, shop, key) = shop("one\n");
+        let (view, cx) = started(data.path(), &shop, Some(&key), cx);
+        let folder = crate::files_panel::folder_key(&shop).unwrap();
+        let at = |path: &str| {
+            let (folder, path) = (folder.clone(), path.into());
+            At::File { folder, name: Some("Shop".into()), path }
+        };
+        leave(&view, vec![was(at("b.txt"), "first\n"), was(at("c.txt"), "second\n")], cx);
+        answer(&view, "Open", cx);
+        save(&view, cx);
+        assert_eq!(std::fs::read_to_string(Path::new(&shop).join("b.txt")).unwrap(), "first\n");
+        answer(&view, "Open", cx);
+        a_while(cx);
+        cx.update(|_, cx| {
+            let kept: Vec<_> = view.read(cx).left.texts.iter().map(|k| &*k.text.text).collect();
+            assert_eq!(kept, ["second\n"]);
+        });
+        assert!(data.path().join(FILE).exists(), "a kill would lose the second");
+    }
+
     /// SFTP can be in a pane and in its window: a text is told from what the other one has unsaved.
     #[test]
     fn a_text_is_found_in_the_editor_it_went_to() {
         let at = |path: &str| At::Sftp { server: None, path: path.into() };
         let (ours, other) = (was(at("w.txt"), "ours"), was(at("p.txt"), "other"));
-        for now in [[ours.clone(), other.clone()], [other.clone(), ours.clone()]] {
-            assert_eq!(in_its_editor(&ours, &now), Some(&ours));
+        // The same text for two servers' files.
+        let twin = was(at("p.txt"), "ours");
+        for other in [other, twin] {
+            for now in [[ours.clone(), other.clone()], [other.clone(), ours.clone()]] {
+                assert_eq!(in_its_editor(&ours, &now), Some(&ours));
+            }
         }
         let file = At::File { folder: "f".into(), name: None, path: "w.txt".into() };
         assert_eq!(in_its_editor(&ours, &[was(file, "ours")]), None);

@@ -292,7 +292,9 @@ fn a_sign_in_is_sealed_for_one_server_at_one_address() {
     let kept = Kept::ended(&server);
     let file = kept.dir.path().join(FILE);
     let on_disk = std::fs::read_to_string(&file).unwrap();
-    assert!(on_disk.contains("\"s1\"") && !on_disk.contains("access-") && !on_disk.contains("app"));
+    // With its quote and its hyphen: three letters alone turn up in sealed text by chance.
+    let clear = ["access-", "\"app"].iter().any(|word| on_disk.contains(word));
+    assert!(on_disk.contains("\"s1\"") && !clear, "{on_disk}");
     // Copied to another server, or its server moved to another address.
     let all: Value = serde_json::from_str(&on_disk).unwrap();
     std::fs::write(&file, json!({"s1": all["s1"], "s2": all["s1"]}).to_string()).unwrap();
