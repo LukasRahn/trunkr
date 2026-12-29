@@ -1789,6 +1789,10 @@ impl SyncManager {
                 let shared = payload::shared_base(&b, r);
                 let Some(mut inner) = self.lock_if(vmk_gen_at) else { return Ok(Step::Done) };
                 inner.base = Some(shared.clone());
+                // The older one the store keeps while a config is not saved is no ancestor either.
+                if let Some(kept) = inner.unsaved.as_mut().and_then(|u| u.base.as_mut()) {
+                    *kept = payload::shared_base(kept, r);
+                }
                 Some(shared)
             }
             (_, base) => base,

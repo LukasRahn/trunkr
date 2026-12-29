@@ -2506,6 +2506,34 @@ fn a_forward_changed_here_stands_against_a_vault_made_anew() {
     assert_eq!(b.config()["settings"]["portForwards"], expected);
 }
 
+/// The server loses the vault while the app has not said that a config is saved, the push that
+/// would bring this device's entries back fails, and the app ends: what it stored must not read
+/// the new vault's gaps as deletions either.
+#[test]
+fn a_base_kept_for_an_unsaved_config_deletes_nothing_a_new_vault_lacks() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let (a, b) = two_in_step(&s, &c);
+    a.mgr.trust_device().unwrap();
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    // `b` stays off from here. A write of `a`'s gets no answer.
+    *a.held.lock().unwrap() = Some(Vec::new());
+    a.set_font(20);
+    a.mgr.sync_now();
+    s.lose();
+    b.mgr.sync_now();
+    s.answer_put(|| SyncPut::Network);
+    a.mgr.sync_now();
+    assert_eq!((a.status(), a.ssh_ids()), (Status::Offline, vec!["w".to_owned()]));
+    *s.put_override.lock().unwrap() = None;
+    *a.held.lock().unwrap() = None;
+    let restarted = a.reboot(ACCOUNT);
+    restarted.sync_now();
+    assert_eq!(a.ssh_ids(), ["w"]);
+    b.mgr.sync_now();
+    assert_eq!(b.ssh_ids(), ["w"]);
+}
+
 // --- A config that fell back to defaults (#1334) ---
 
 #[test]
