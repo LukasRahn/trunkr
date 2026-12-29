@@ -67,7 +67,7 @@ pub(super) struct Popup {
 }
 
 impl ChatView {
-    fn at_composer(&self, window: &Window, cx: &Context<Self>) -> bool {
+    pub(super) fn at_composer(&self, window: &Window, cx: &Context<Self>) -> bool {
         self.composer.focus_handle(cx).is_focused(window)
     }
 
@@ -432,22 +432,36 @@ impl ChatView {
                 cx.stop_propagation();
                 self.submit(true, window, cx);
             }
-            "up" | "down" if held.alt && !held.shift && !held.control && !held.platform => {
+            // With Alt the arrows go from pane to pane on Windows and Linux, unless set otherwise.
+            "up" | "down" if held.alt != held.control && !held.shift && !held.platform => {
                 cx.stop_propagation();
                 self.jump(key == "up", cx);
             }
-            "up" | "down" if held.alt && held.shift && !held.control && !held.platform => {
+            "up" | "down" if held.alt != held.control && held.shift && !held.platform => {
                 cx.stop_propagation();
                 self.jump_pin(key == "up", cx);
             }
-            "pageup" | "pagedown" if !held.modified() => {
-                let page = self.list.viewport_bounds().size.height * 0.85;
-                self.list.scroll_by(if key == "pageup" { -page } else { page });
-                cx.stop_propagation();
-                cx.notify();
-            }
+            "end" if here && !held.modified() => self.end_key(window, cx),
+            "pageup" | "pagedown" if !held.modified() => self.scroll_page(key, cx),
             _ => {}
         }
+    }
+
+    /// Page Up and Page Down in the message field, which hears them first: nothing in it is a page
+    /// long, so they go through the chat.
+    pub(super) fn pages(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let over = self.card.is_some() || self.viewer.is_some() || self.rail.reel.open;
+        if self.at_composer(window, cx) && self.popup.is_none() && !over {
+            self.scroll_page(key, cx);
+        }
+    }
+
+    fn scroll_page(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.scrolled_by_hand();
+        let page = self.list.viewport_bounds().size.height * 0.85;
+        self.list.scroll_by(if key == "pageup" { -page } else { page });
+        cx.stop_propagation();
+        cx.notify();
     }
 
     // ---- drawing -------------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-//! The way through a conversation as it moves: a strip of strokes on a drum, one for each message
+//! The way through a conversation as it moves: a strip of strokes on a drum, one for each prompt
 //! of the user's, and the plate that the one looked at opens into, its neighbours on a roll behind
 //! it. Looked for, both unroll into a list. Here are the numbers and what is drawn from them; the
 //! conversation, the pointer's events and the keys are [`super::rail`]'s.
@@ -45,7 +45,7 @@ const PIN: f32 = 20.0;
 /// How many lines the words take: the words, whether they are bold, the room, the most.
 pub(super) type Lines<'a> = &'a dyn Fn(&str, bool, f32, usize) -> usize;
 
-/// One message of the user's, as it shows.
+/// One prompt of the user's, as it shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Mark {
     pub entry: u64,

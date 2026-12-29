@@ -576,6 +576,7 @@ mod tests {
     use crate::workspace::projects::tests::{
         change, folders, forget_listings, plain, real_repository, repository, tab, window,
     };
+    use crate::workspace::ssh_exit::wait_until_ended;
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
 
@@ -767,6 +768,7 @@ mod tests {
         let [own] = &folders(&root, ["shop"]);
         real_repository(own, true, cx);
         let (view, cx) = window(shop(own), vec![tab(1, "1", own, None)], cx);
+        wait_until_ended(&view, cx);
         let base = trunkr_git::preflight::real(root.path());
         let [fix, link] =
             ["fix", "link"].map(|name| base.join(name).to_string_lossy().into_owned());
@@ -819,6 +821,7 @@ mod tests {
         repository(&[own.clone(), fix.clone()], true, cx);
         let tabs = vec![tab(1, "1", own, None), tab(2, "2", own, None)];
         let (view, cx) = window(shop(own), tabs, cx);
+        wait_until_ended(&view, cx);
         let (ready, works, done) = (
             (Status::Idle, Key::Ready),
             (Status::Working, Key::Thinking),
@@ -914,6 +917,7 @@ mod tests {
         shared.tree = json!({"type": "split", "id": "split-9", "direction": "row",
             "sizes": [0.5, 0.5], "children": [leaf("pane-1"), leaf("pane-3")]});
         let (view, cx) = window(shop(own), vec![shared], cx);
+        wait_until_ended(&view, cx);
         says(&view, (Status::Idle, Key::Ready), fix, false, cx);
         assert_eq!(stands(&view, cx), (Some(0), None, own.clone()));
         // Its worktree takes its name from it all the same.
@@ -942,6 +946,7 @@ mod tests {
         let tabs = [(1, "Tab 1", fix), (2, "Tab 2", fix), (3, "Tab 3", own)];
         let tabs = tabs.map(|(pane, title, folder)| tab(pane, title, folder, None)).to_vec();
         let (view, cx) = window(shop(own), tabs, cx);
+        wait_until_ended(&view, cx);
         change(&view, cx, |ws, _, cx| {
             ws.projects.kept.topic_mut(fix, WINDOWS).name = Some("Fix login".into());
             ws.refresh_projects(cx);

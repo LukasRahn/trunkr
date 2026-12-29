@@ -266,6 +266,7 @@ impl ChatView {
                         if let Some(entry) = entry.map(|e| e.id) {
                             this.folds().open.insert(entry);
                             this.lay_out();
+                            this.scrolled_by_hand();
                             this.reveal(entry);
                             cx.notify();
                         }
@@ -304,6 +305,7 @@ impl ChatView {
         };
         match entries.rev().find(changes).map(|e| e.id) {
             Some(id) => {
+                self.scrolled_by_hand();
                 self.reveal(id);
                 cx.notify();
             }
@@ -378,7 +380,7 @@ impl ChatView {
                         } else {
                             format!("{asks} questions")
                         })
-                        .on_click(cx.listener(|this, _, _, cx| this.go_to_end(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.glide_to_end(cx))),
                 )
             })
             .into_any_element()
