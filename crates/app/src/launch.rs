@@ -1153,7 +1153,8 @@ fn check_route(route: &Route, ssh: &Path, args: &[String]) {
 const PROBE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// How the SFTP window opens a host (#21): the ssh to run, its arguments and environment, and
-/// what its asking askpass lease is taken with ([`SftpStart::lease`], off the UI thread).
+/// what its asking askpass lease is taken with ([`crate::ssh_exec::lease_or_no_questions`], off the
+/// UI thread).
 pub struct SftpStart {
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -1191,9 +1192,19 @@ impl Drop for SftpLease {
 }
 
 impl SftpStart {
+    /// One for which there is no lease to be had.
+    #[cfg(test)]
+    pub fn unanswered(args: &[&str]) -> SftpStart {
+        let args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let (program, env, label) = ("ssh".into(), Vec::new(), "h".into());
+        SftpStart { program, args, env, label, asking: None }
+    }
+
     /// Takes the askpass lease (none where askpass does not work here) and puts its variables
     /// into [`SftpStart::env`]. Waits for the `ssh -V` verdict up to [`PROBE_WAIT`]: call it on
-    /// the thread that runs the ssh, never the UI thread.
+    /// the thread that runs the ssh, never the UI thread. Only
+    /// [`crate::ssh_exec::lease_or_no_questions`] calls it: an ssh without a lease would ask where
+    /// nobody sees it.
     pub fn lease(&mut self) -> Option<SftpLease> {
         let Asking { askpass, password_enc, identity_file, decrypt, prompter } =
             self.asking.take()?;
