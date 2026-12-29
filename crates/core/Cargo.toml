@@ -33,9 +33,14 @@ sha2 = "0.10"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# A saved file put in the old one's place with its rights and attributes (`ReplaceFileW`), and how
-# many names it has. Already locked (trunkr_sftp uses it).
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+# A saved file put in the old one's place with its rights and attributes (`ReplaceFileW`), how many
+# names it has, and what is attached to it (`NtQueryEaFile`). Already locked (trunkr_sftp uses it).
+windows-sys = { version = "0.59", features = [
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
 
 [dev-dependencies]
 # The config file's own JSON text, to compare trees and answers as JavaScript writes them.
