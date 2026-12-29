@@ -13,7 +13,7 @@
 //! look, read by `theme_file::parse`, and only then written into the themes folder whole. A first
 //! install puts it in use; the watcher shows it within a second.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -30,7 +30,7 @@ use trunkr_core::theme_file::{self, Palette, ThemeFile};
 use trunkr_update::keys::UpdateKeys;
 use trunkr_update::updater::{Fetch, HttpFetch};
 
-use crate::library_items::{fetch_into, sha256_hex, site};
+use crate::library_items::{STILL_GOING, fetch_into, sha256_hex, site};
 use crate::theme_files;
 
 /// How long a look's list counts as fresh: the part looks again when it shows after that.
@@ -47,6 +47,8 @@ pub struct Shelf {
     last_look: Option<Instant>,
     /// An install under way (`None`), or why the last one (or a Try) of an entry failed, by id.
     busy: HashMap<String, Option<String>>,
+    /// The themes the user removed while an update of theirs ran on: what it brings goes again.
+    dropped: HashSet<String>,
     /// What fetches the list and the themes, and the website the list is from: a test's own.
     pub fetch: Arc<dyn Fetch>,
     pub site: String,
@@ -144,6 +146,7 @@ fn open_with(cx: &mut App, keys: &UpdateKeys) {
         failed: false,
         last_look: None,
         busy: HashMap::new(),
+        dropped: HashSet::new(),
         fetch: Arc::new(HttpFetch::new()),
         site: site(),
     });
@@ -323,9 +326,10 @@ pub fn install_in(
         return;
     };
     let (fetch, site) = (shelf.fetch.clone(), shelf.site.clone());
-    let Some(data) = data else {
-        let why = "No data folder to install into.".to_owned();
-        cx.global_mut::<Shelf>().busy.insert(id, Some(why));
+    let going = shelf.dropped.contains(&id);
+    let Some(data) = data.filter(|_| !going) else {
+        let why = if going { STILL_GOING } else { "No data folder to install into." };
+        cx.global_mut::<Shelf>().busy.insert(id, Some(why.to_owned()));
         return;
     };
     cx.global_mut::<Shelf>().busy.insert(id.clone(), None);
@@ -343,6 +347,12 @@ pub fn install_in(
             Err(_) => Err("The install could not start.".into()),
         };
         cx.update(|cx| {
+            if cx.global_mut::<Shelf>().dropped.remove(&id) {
+                if let Ok((done, _)) = outcome {
+                    take_file(cx, done);
+                }
+                return;
+            }
             let failed = match outcome {
                 Ok((done, palette)) => {
                     let file = done.file.clone();
@@ -370,14 +380,23 @@ pub fn install_in(
 
 /// The user's Remove of the installed theme `id`: off the list at once. Its file goes only while
 /// it is the gallery's own, unchanged; the themes folder's watcher then shows the built-in theme
-/// if it was in use. `Some(line)`: what the page says, as the file stays as the user's own.
+/// if it was in use. An update of it that still runs brings nothing back. `Some(line)`: what the
+/// page says, as the file stays as the user's own.
 pub fn remove(cx: &mut App, id: &str) -> Option<String> {
     let mut list = installed(cx);
     let gone = list.remove(list.iter().position(|t| t.id == id)?);
     save(cx, &list);
     if cx.has_global::<Shelf>() {
-        cx.global_mut::<Shelf>().busy.remove(id);
+        let shelf = cx.global_mut::<Shelf>();
+        if shelf.busy.remove(id) == Some(None) {
+            shelf.dropped.insert(id.to_owned());
+        }
     }
+    take_file(cx, gone)
+}
+
+/// The file of `gone`, which is off the list, goes: what [`remove`] says of it.
+fn take_file(cx: &mut App, gone: InstalledTheme) -> Option<String> {
     let themes = crate::config::data_dir(cx)?.join(theme_files::FOLDER);
     let file = themes.join(format!("{}.json", gone.file));
     let now = fs::read(&file).ok().map(|bytes| sha256_hex(&bytes));
@@ -769,6 +788,30 @@ pub(crate) mod tests {
         assert_eq!(record[0].file_sha256, sha256_hex(NORD.as_bytes()));
         assert_eq!(in_use(cx).as_deref(), Some("nord-night"));
         assert!(nothing_staged(data.path()), "something was left in the staging folder");
+    }
+
+    /// A theme removed while its update is fetched stays removed, its file too, and is installed
+    /// again only once that ended.
+    #[gpui::test]
+    fn a_theme_removed_while_it_updates_stays_removed(cx: &mut gpui::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        app_on(cx, data.path());
+        let entry = nord(NORD);
+        installs(cx, data.path(), &entry, NORD);
+        let (slow, asks, let_go) = crate::library_items::tests::slow(serve(&entry, NORD));
+        cx.update(|cx| cx.global_mut::<Shelf>().fetch = slow);
+        let into = Some(data.path().to_path_buf());
+        let install = |cx: &mut App| install_in(cx, &entry, into.clone(), |_, _, _| {});
+        cx.update(install);
+        asks.recv_timeout(Duration::from_secs(20)).expect("the fetch began");
+        cx.update(|cx| remove(cx, "nord-night"));
+        cx.update(install);
+        let said = cx.update(|cx| cx.global::<Shelf>().install_of("nord-night").cloned());
+        assert_eq!(said, Some(Some(STILL_GOING.to_owned())));
+        drop(let_go);
+        until(cx, "the update", |cx| cx.global::<Shelf>().dropped.is_empty());
+        assert!(record(cx).is_empty(), "it came back");
+        assert_eq!(theme_file(data.path(), "nord-night"), None);
     }
 
     #[gpui::test]

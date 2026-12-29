@@ -1227,7 +1227,7 @@ pub fn edit_target(server: &Server) -> String {
 /// `server` as an edit in the custom dialog leaves it ([`custom`]'s fields): its id, switch and
 /// scope stay, and with no variable or header entered the stored ones do too, headers only while
 /// the address is at the same place: a key never goes anywhere else by itself. It is no longer the
-/// catalog's.
+/// catalog's, unless only its name changed.
 pub fn custom_edited(
     server: &Server,
     name: &str,
@@ -1259,6 +1259,9 @@ pub fn custom_edited(
             *secrets = kept.clone();
         }
         _ => {}
+    }
+    if next.run == server.run {
+        next.catalog = server.catalog.clone();
     }
     Ok(next)
 }
@@ -1627,7 +1630,7 @@ pub const ACCOUNT_KEY: &str = "ANTHROPIC_API_KEY";
 /// npx's option for the folder it takes for the project's ([`spawn_reply`]).
 pub const NPX_FOLDER: &str = "--prefix";
 
-/// The folders a list's server gets, both there by now ([`spawn_reply`]).
+/// The folders a server that starts apart from the agent's gets, both there by now ([`spawn_reply`]).
 #[derive(Clone, Debug, Default)]
 pub struct Folders {
     /// It has nothing in it, and no server ever starts there.
@@ -1636,18 +1639,41 @@ pub struct Folders {
     pub own: PathBuf,
 }
 
+/// The programs that fetch a package and run it, whatever the folder they start in says about how.
+const PACKAGE_RUNNERS: [&str; 4] = ["npx", "uvx", "pnpx", "bunx"];
+
+/// The package runner that `command` with `args` starts, and which of `args` is the first of its
+/// own: by its file name (`npx`, `C:\\tools\\npx.cmd`), or behind cmd's `/c`, as other apps write it.
+fn package_runner(command: &str, args: &[String]) -> Option<(&'static str, usize)> {
+    let runner = |word: &str| {
+        let file = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
+        let ends = [".exe", ".cmd", ".bat", ".ps1"];
+        let name = ends.iter().find_map(|end| file.strip_suffix(end)).unwrap_or(&file);
+        PACKAGE_RUNNERS.into_iter().find(|known| *known == name)
+    };
+    if let Some(runs) = runner(command) {
+        return Some((runs, 0));
+    }
+    let shell = command.rsplit(['/', '\\']).next().unwrap_or(command).to_ascii_lowercase();
+    let line = args.iter().position(|arg| arg.eq_ignore_ascii_case("/c"))? + 1;
+    let runs = runner(args.get(line)?).filter(|_| matches!(&*shell, "cmd" | "cmd.exe"))?;
+    Some((runs, line + 1))
+}
+
 /// What a helper asking for a server is told ([`SPAWN`]), as JSON ([`parse_spawn`]): the command,
 /// its arguments and its variables, or the address and its headers, with the keys opened by `open`
 /// and the token of its sign-in (`access`, which also hears of a token the server refused), or that
 /// there is nothing to run here; or, as an error, why it does not start (a key that cannot be
 /// read). `args`: [`spawn_args`]'; `project`: all ids of the project of the pane that asks.
 ///
-/// `folders`: those of a list's server, or why there are none, and it does not start. The agent's
-/// folder may be a repository the user has only cloned, and it has a say in what starts there: npm
-/// reads its settings, packages and programs, cmd runs its files by their bare names, and many a
-/// server reads its `.env`, which may name another place to send the key to. So a list's server that
-/// has a key of the user's starts in a folder of its own, whatever runs it. One without a key still
-/// works in the agent's folder. The npx of both takes the empty folder for the project's.
+/// `folders`: those of a server that starts apart, or why there are none, and it does not start. The
+/// agent's folder may be a repository the user has only cloned, and it has a say in what starts
+/// there: npm reads its settings, packages and programs, cmd runs its files by their bare names, and
+/// many a server reads its `.env`, which may name another place to send the key to. So a list's
+/// server that has a key of the user's starts in a folder of its own, whatever runs it, and so does
+/// one of the user's own (entered, edited or imported) that a [package runner](PACKAGE_RUNNERS)
+/// starts. A list's server without a key still works in the agent's folder. The npx of all of them
+/// takes the empty folder for the project's. Any other command of the user's own stays as it is.
 pub fn spawn_reply(
     servers: &[Server],
     project: &[String],
@@ -1675,14 +1701,15 @@ pub fn spawn_reply(
             let listed = server.catalog.is_some();
             let mut args = args.clone();
             let (mut folder, mut aside) = (None, None);
-            if listed {
+            let runner = package_runner(command, &args);
+            if listed || (runner.is_some() && !keys.is_empty()) {
                 let of = match folders(server) {
                     Ok(folders) => folders,
                     Err(why) => return Outcome::error(why),
                 };
                 let text = |path: PathBuf| path.to_string_lossy().into_owned();
-                if command == "npx" {
-                    args.splice(0..0, [NPX_FOLDER.into(), text(of.empty)]);
+                if let Some(("npx", at)) = runner {
+                    args.splice(at..at, [NPX_FOLDER.into(), text(of.empty)]);
                 }
                 let own = if keys.is_empty() { &mut aside } else { &mut folder };
                 *own = Some(text(of.own));
@@ -2482,28 +2509,47 @@ mod tests {
         super::spawn_reply(servers, project, args, folders, open, access)
     }
 
-    /// A list's server with a key starts in a folder of its own, as a repository would get the key
-    /// otherwise, and npx takes one with nothing in it for the project's; the user's own command
-    /// stays as it is.
+    /// A server with a key starts in a folder of its own where a repository would get the key
+    /// otherwise: a list's, and the user's own that a package runner starts. npx takes one with
+    /// nothing in it for the project's; any other command of the user's own stays as it is.
     #[test]
-    fn a_lists_server_reads_nothing_of_the_project() {
+    fn a_server_with_a_key_reads_nothing_of_the_project() {
         let open = |_: &str| Some(format!("{SEAL_TAG}k"));
-        let told = |command: &str, catalog: Option<&str>| {
+        let told = |command: &str, catalog: Option<&str>, keyed: bool| {
             let mut server = program("obsidian");
             server.catalog = catalog.map(str::to_owned);
-            let Run::Program { command: runs, .. } = &mut server.run else { panic!() };
-            *runs = command.into();
+            let words: Vec<String> = command.split(' ').map(str::to_owned).collect();
+            let Run::Program { command: runs, args, secrets, .. } = &mut server.run else {
+                panic!()
+            };
+            (*runs, *args) = (words[0].clone(), words[1..].to_vec());
+            if !keyed {
+                secrets.clear();
+            }
             let told = spawn_reply(&[server], &[], &spawn_args("obsidian"), open, without);
-            let Some(Spawn::Program { args, listed, folder, .. }) = parse_spawn(&told.text) else {
+            let Some(Spawn::Program { args, listed, folder, aside, .. }) = parse_spawn(&told.text)
+            else {
                 panic!("{}", told.text)
             };
-            assert_eq!(folder.as_deref(), listed.then_some("/data/obsidian"), "it has a key");
-            (args.join(" "), listed)
+            assert_eq!(listed, catalog.is_some(), "whose it is");
+            assert!(folder.as_deref().is_none_or(|own| own == "/data/obsidian"));
+            (args.join(" "), folder.is_some(), aside.is_some())
         };
-        let apart = "--prefix /data/npx -y obsidian-mcp".to_owned();
-        assert_eq!(told("npx", Some("obsidian")), (apart, true));
-        assert_eq!(told("uvx", Some("obsidian")), ("-y obsidian-mcp".to_owned(), true));
-        assert_eq!(told("npx", None), ("-y obsidian-mcp".to_owned(), false));
+        let list = Some("obsidian");
+        let is = |args: &str, own: bool| (args.to_owned(), own, false);
+        assert_eq!(told("npx -y x", list, true), is("--prefix /data/npx -y x", true));
+        assert_eq!(told("uvx x", list, true), is("x", true));
+        assert_eq!(told("docker run x", list, true), is("run x", true));
+        assert_eq!(told("npx -y x", None, true), is("--prefix /data/npx -y x", true));
+        assert_eq!(told("uvx x", None, true), is("x", true));
+        let path = r"C:\tools\NPX.cmd -y x";
+        assert_eq!(told(path, None, true), is("--prefix /data/npx -y x", true));
+        let behind = "cmd /c npx -y x";
+        assert_eq!(told(behind, None, true), is("/c npx --prefix /data/npx -y x", true));
+        // The user's own works where its agent does: without a key, and what is no such runner.
+        assert_eq!(told("npx -y x", None, false), is("-y x", false));
+        assert_eq!(told("node server.js", None, true), is("server.js", false));
+        assert_eq!(told("cmd /c start.cmd npx", None, true), is("/c start.cmd npx", false));
         // Without a key it works in the agent's folder, unless that one brings a node along.
         let mut keyless = program("notes");
         let Run::Program { secrets, .. } = &mut keyless.run else { panic!() };
@@ -2976,8 +3022,11 @@ mod tests {
             assert_eq!(secrets, &[("API_KEY".to_owned(), "sealed:k".to_owned())]);
             assert_eq!(stored_variables(&next), ["API_KEY"]);
         }
-        // Variables entered replace the stored ones; an address has none.
+        // Another name for a list's server leaves it the list's, which goes on updating it.
         let server = program("mine");
+        let next = custom_edited(&server, "Other", &edit_target(&server), "", seal).unwrap();
+        assert_eq!((&next.run, next.catalog.as_deref()), (&server.run, Some("mine")));
+        // Variables entered replace the stored ones; an address has none.
         let next = custom_edited(&server, "Mine", "uvx other", "TOKEN=t", seal).unwrap();
         let Run::Program { env, secrets, .. } = &next.run else { panic!() };
         assert!(env.is_empty());

@@ -23,7 +23,8 @@ use trunkr_core::permission_mode::{self, BYPASS};
 use trunkr_core::settings_index::row_of;
 use trunkr_pulse::account_card::{CardResets, USAGE_PAGE, UsageLine, usage_line};
 use trunkr_pulse::accounts::{
-    AccountStatus, account_dir, account_key, account_statuses, default_of, used_when_full,
+    AccountStatus, account_dir, account_key, account_statuses, default_of, forget_login,
+    used_when_full,
 };
 use trunkr_pulse::codex;
 use trunkr_pulse::failover::Mark;
@@ -225,6 +226,18 @@ fn codex_homes(accounts: &[Value], home: &Path, system: &Path) -> Vec<(String, P
     std::iter::once(None).chain(accounts.iter().map(Some)).filter_map(folder).collect()
 }
 
+/// What a signed-in account of `agent` without any reading says where there can be none: on a Mac
+/// (`mac`) Claude Code keeps its login in the Keychain, and the reading is asked with the login.
+fn no_reading(agent: &AgentDef, mac: bool) -> Option<UsageLine> {
+    let tip = "Claude Code keeps its login in the Keychain on macOS, which Trunkr does not read";
+    (mac && agent.home == Some(Home::Claude)).then(|| UsageLine {
+        text: "No plan usage".into(),
+        full: false,
+        tip: tip.into(),
+        resets: None,
+    })
+}
+
 /// What an account's row says of its plan at `now`: when it has room again, else what it has used,
 /// else that this is still being asked (`reading`).
 fn room_line(
@@ -249,14 +262,22 @@ fn room_line(
     Some(UsageLine { full: true, resets: resets.flatten(), ..say(text, tip.join("\n")) })
 }
 
-/// What the question about removing an account says: what becomes of the panes `open` on it, and
-/// where a login's chats stay (`folder`); without one it is an API key, which goes.
-fn what_goes(open: bool, folder: Option<&str>) -> String {
-    let panes = if open { "Open panes keep it until they close.\n" } else { "" };
-    match folder {
-        Some(folder) => format!("{panes}Your chats stay in {folder}."),
-        None => format!("{panes}Its key is deleted."),
-    }
+/// What the question about removing an account says: what becomes of the panes `open` on it, and of
+/// a login and its chats (`folder`); without one it is an API key, which goes. `keychain`: macOS
+/// has the login there, where it stays.
+fn what_goes(open: bool, folder: Option<&str>, keychain: bool) -> String {
+    let (panes, what) = match folder {
+        None => ("Open panes keep it until they close.\n", "Its key is deleted.".to_owned()),
+        Some(folder) if keychain => (
+            "Open panes keep it until they close.\n",
+            format!("Its login stays in the Keychain, your chats stay in {folder}."),
+        ),
+        Some(folder) => (
+            "Open panes may be signed out.\n",
+            format!("Its login here is deleted, your chats stay in {folder}."),
+        ),
+    };
+    format!("{}{what}", if open { panes } else { "" })
 }
 
 /// What Copy plugins says when it is done.
@@ -663,14 +684,35 @@ impl AgentsPage {
         let agent = account.def.id;
         let ws = self.panel.upgrade().and_then(|panel| panel.read(cx).workspace.upgrade());
         let open = ws.is_some_and(|ws| ws.read(cx).open_on(agent, &id));
-        let folder = trunkr_home().filter(|_| account.login);
-        let folder = folder.and_then(|home| account_dir(&home, agent, &id));
+        let home = trunkr_home().filter(|_| account.login);
+        let folder = home.as_ref().and_then(|home| account_dir(home, agent, &id));
         let folder = folder.map(|dir| shown_folder(&dir.to_string_lossy()));
-        let body = what_goes(open, folder.as_deref());
+        let keychain = cfg!(target_os = "macos") && account.def.home == Some(Home::Claude);
+        let body = what_goes(open, folder.as_deref(), keychain);
+        self.problem.clear();
+        cx.notify();
+        let page = cx.weak_entity();
         confirm(window, cx, title, body, "Remove account", "Cancel", move |remove, _, cx| {
-            if remove {
-                crate::config::update(cx, |config| without_account(config, agent, &id));
+            if !remove {
+                return;
             }
+            crate::config::update(cx, |config| without_account(config, agent, &id));
+            if let Some(sign_in) = crate::agent_sign_in::under_way(agent, Some(&id), cx) {
+                sign_in.update(cx, |sign_in, cx| sign_in.cancel(cx));
+            }
+            let Some(home) = home else { return };
+            let gone = cx.background_executor().spawn(async move {
+                forget_login(&home, agent, &id, &crate::agents::system_homes())
+            });
+            cx.spawn(async move |cx| {
+                let Err(e) = gone.await else { return };
+                log::warn!("a removed account's login is still there: {e}");
+                let _ = page.update(cx, |page, cx| {
+                    page.problem.set(format!("Its login could not be deleted: {e}"));
+                    cx.notify();
+                });
+            })
+            .detach();
         });
     }
 
@@ -840,6 +882,7 @@ impl AgentsPage {
             Some(AccountStatus::Login { signed_in: true, usage, .. }) => {
                 let usage = usage.as_ref().or(said.and_then(|said| said.usage.as_ref()));
                 let usage = usage.and_then(|usage| usage_line(usage, now as f64));
+                let usage = usage.or_else(|| no_reading(def, cfg!(target_os = "macos")));
                 room_line(usage, reading, full(&key, cx).as_ref(), now)
             }
             _ => None,
@@ -1150,6 +1193,32 @@ mod tests {
         assert_eq!((&*key(true, false), &*key(false, true)), ("API key", "No key on this device"));
         // One the switch at a limit passes over does not do so in silence.
         assert_eq!(key(true, true), "API key \u{b7} not used at a limit, it costs money");
+    }
+
+    /// Only Claude Code's accounts on a Mac say that there is no reading: anywhere else one comes.
+    #[test]
+    fn a_mac_says_why_claudes_plan_usage_is_missing() {
+        let said = no_reading(def("claude"), true).expect("the hint");
+        assert_eq!(said.text, "No plan usage");
+        assert!(said.tip.contains("Keychain") && !said.full);
+        assert!(no_reading(def("claude"), false).is_none());
+        assert!(no_reading(def("codex"), true).is_none());
+    }
+
+    /// The question about removing an account says what goes and what stays, each in one line.
+    #[test]
+    fn removing_an_account_says_what_goes_and_what_stays() {
+        let of = |open, folder, keychain| what_goes(open, folder, keychain);
+        assert_eq!(of(false, None, false), "Its key is deleted.");
+        assert_eq!(
+            of(true, None, false),
+            "Open panes keep it until they close.\nIts key is deleted."
+        );
+        let folder = Some("~/a");
+        assert_eq!(of(false, folder, false), "Its login here is deleted, your chats stay in ~/a.");
+        assert!(of(true, folder, false).starts_with("Open panes may be signed out.\n"));
+        let mac = of(false, folder, true);
+        assert_eq!(mac, "Its login stays in the Keychain, your chats stay in ~/a.");
     }
 
     /// An account's room: when it has some again, else what is used, else that Codex is asked.

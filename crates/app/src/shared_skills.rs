@@ -11,10 +11,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, Task};
-use trunkr_core::library_items::{Installed, Kind};
+use trunkr_config::format::parse;
+use trunkr_core::library_items::{self as items, Installed, Kind};
+use trunkr_core::names;
 
 use crate::agent_files::home;
-use crate::library_items::{OLD, PART, copy_folder, installed, placing, save, sha256_hex, stamped};
+use crate::library_items::{
+    OLD, PART, copy_folder, installed, leftovers, placing, save, sha256_hex, stamped,
+};
 
 /// The agents that read it, by their ids.
 pub const READERS: [&str; 3] = ["codex", "opencode", "gemini"];
@@ -151,6 +155,24 @@ pub fn take_out(home: &Path, skill: &Installed) -> Result<bool, String> {
             let _ = fs::remove_dir_all(old);
             Ok(true)
         }
+    }
+}
+
+/// The data folder `data` is about to be deleted, and with it what is known of the copies made of
+/// its skills into `home`: each goes with it while it is what was copied, and so does what a copy
+/// left beside the shared folder. One the user changed is theirs and stays.
+pub fn leave(data: &Path, home: &Path) {
+    for name in [names::CONFIG_FILE, names::OLD_CONFIG_FILE] {
+        let config = fs::read_to_string(data.join(name)).ok().and_then(|text| parse(&text).ok());
+        let settings = config.as_ref().and_then(|config| config.get("settings"));
+        for skill in items::installed(settings, Kind::Skill) {
+            if let Err(why) = take_out(home, &skill) {
+                eprintln!("the copy of {} in ~/.agents/skills stays: {why}", skill.name);
+            }
+        }
+    }
+    for folder in leftovers(&home.join(".agents")) {
+        let _ = fs::remove_dir_all(folder);
     }
 }
 
@@ -292,6 +314,36 @@ mod tests {
             assert_eq!(shared(home), there);
             fs::remove_dir_all(&folder).unwrap();
         }
+    }
+
+    /// The data folder goes: its skills' copies go with it, but for one the user changed.
+    #[test]
+    fn the_copies_go_with_the_data_folder() {
+        let (home, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (home, data) = (home.path(), data.path());
+        let mut pdf = install(data, &FILES);
+        for (name, changed) in [(names::CONFIG_FILE, false), (names::OLD_CONFIG_FILE, true)] {
+            pdf.shared = Some(put(home, data, &pdf).unwrap());
+            let skills = items::to_setting(std::slice::from_ref(&pdf));
+            let mut settings = serde_json::Map::new();
+            settings.insert(Kind::Skill.key().into(), skills);
+            let config = serde_json::json!({"version": 4, "settings": settings}).to_string();
+            fs::write(data.join(name), &config).unwrap();
+            let theirs = folder(home).join("mine").join("SKILL.md");
+            fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+            fs::write(&theirs, "mine").unwrap();
+            if changed {
+                fs::write(folder(home).join("pdf").join("SKILL.md"), "mine").unwrap();
+            }
+            leave(data, home);
+            let left = if changed { COPY.len() } else { 0 };
+            assert_eq!(shared(home).len(), left + 1, "{name}");
+            assert!(theirs.is_file());
+            assert_eq!(fs::read_to_string(data.join(name)).unwrap(), config);
+            fs::remove_file(data.join(name)).unwrap();
+        }
+        // A data folder without a config, or without a skill.
+        leave(&data.join("none"), home);
     }
 
     #[test]

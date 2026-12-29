@@ -155,8 +155,9 @@ struct Options {
     /// `--delete-user-data`: deletes this user's Trunkr data and ends, no window
     /// (`delete_user_data`): what Windows' uninstaller runs once the user said yes (#363).
     delete_user_data: bool,
-    /// `--end-kept-terminals`: ends this user's kept terminals and nothing else, no window
-    /// (`end_kept_terminals`): what an uninstall that keeps the data runs.
+    /// `--end-kept-terminals`: ends this user's kept terminals and takes Trunkr's servers out of
+    /// other agents' files, no window (`end_kept_terminals`): what an uninstall that keeps the data
+    /// runs.
     end_kept_terminals: bool,
     /// `--relaunched`: started by a quitting instance (an update's restart), so it waits for that
     /// one to end instead of handing over to it.
@@ -520,10 +521,10 @@ fn start_discord(config: &Config) -> Option<Discord> {
 }
 
 /// `--delete-user-data` (#363): this user's data folder, the updater's folder, the Trunkr home and
-/// the Pulse hook, under the app's former name too (`trunkr_pulse::uninstall`). `--data-dir` does
-/// not move it. Exit code 0 when all of it is gone, 1 when something stayed, 2 when nothing was
-/// deleted (the app runs, or a place is not ours). On Windows a release build has no console: the
-/// uninstaller reads the exit code.
+/// the Pulse hook, under the app's former name too (`trunkr_pulse::uninstall`), and what Trunkr put
+/// among the other agents' files. `--data-dir` does not move it. Exit code 0 when all of it is gone,
+/// 1 when something stayed, 2 when nothing was deleted (the app runs, or a place is not ours). On
+/// Windows a release build has no console: the uninstaller reads the exit code.
 fn delete_user_data() -> i32 {
     use trunkr_pulse::uninstall::{Refused, Targets};
     let (data_dirs, homes) = rename::user_folders();
@@ -533,11 +534,11 @@ fn delete_user_data() -> i32 {
         homes,
         claude_dir: pulse::claude_dir(),
         predecessor_dir: paths::predecessor_dir(),
-        // Kept terminals end first: on Windows their copies in the data folder are in use.
-        before: Some(holders::end_for_uninstall),
+        before: Some(before_delete),
     };
     match trunkr_pulse::uninstall::delete_user_data(&targets) {
         Ok(report) => {
+            agent_files::leave();
             for path in &report.deleted {
                 println!("deleted {}", path.display());
             }
@@ -557,9 +558,20 @@ fn delete_user_data() -> i32 {
     }
 }
 
-/// `--end-kept-terminals`: the terminals that run on without the app end, as at
-/// [`delete_user_data`], and nothing is deleted. After an uninstall nothing would show them, nor
-/// the agents that work in them. Exit code 0, or 2 where the app runs: they are its own then.
+/// The data folder `dir` is about to be deleted.
+fn before_delete(dir: &std::path::Path) {
+    // Kept terminals end first: on Windows their copies in the data folder are in use.
+    holders::end_for_uninstall(dir);
+    if let Some(home) = paths::home_dir() {
+        shared_skills::leave(dir, &home);
+    }
+}
+
+/// `--end-kept-terminals`, at an uninstall that keeps the data: the terminals that run on without
+/// the app end, as at [`delete_user_data`], and the other agents' files no longer name a program of
+/// Trunkr's. After an uninstall nothing would show the first, nor the agents that work in them, and
+/// the agents would try to start the second. Nothing is deleted. Exit code 0, or 2 where the app
+/// runs: they are its own then.
 fn end_kept_terminals() -> i32 {
     let mut code = 0;
     for dir in rename::user_folders().0 {
@@ -569,6 +581,9 @@ fn end_kept_terminals() -> i32 {
         } else {
             holders::end_for_uninstall(&dir);
         }
+    }
+    if code == 0 {
+        agent_files::leave();
     }
     code
 }

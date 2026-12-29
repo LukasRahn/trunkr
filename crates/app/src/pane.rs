@@ -590,6 +590,22 @@ pub fn runs_one(pid: u32, since: Instant) -> bool {
     trunkr_askpass::peer::has_children(pid, since) || trunkr_term::foreground::became_agent(pid)
 }
 
+/// Whether the agent with id `id` runs in the shell with process id `pid`, which started it. Asks the
+/// system: off the UI thread.
+pub fn runs_agent(pid: u32, id: &str) -> bool {
+    let is = |args: &[String]| {
+        let name = command_name::command_name(args);
+        name.and_then(|name| of_line(&name)).is_some_and(|def| def.id == id)
+    };
+    #[cfg(windows)]
+    {
+        let children = trunkr_askpass::peer::children(pid, Instant::now());
+        children.iter().any(|child| is(&command_name::split_line(&child.line)))
+    }
+    #[cfg(not(windows))]
+    trunkr_term::foreground::foreground_args(pid).is_some_and(|args| is(&args))
+}
+
 /// The answers about printed paths, for one [`PathContext`]: whether each is a file of it, and
 /// its path from the root.
 #[derive(Default)]
@@ -2053,8 +2069,8 @@ impl TerminalView {
                 cx.emit(PaneEvent::Prompted);
             }
             cx.stop_propagation();
-            // Esc ends a turn without any hook to report it (#1355). Of a question Claude Code may
-            // say itself whether it did.
+            // Esc, and Claude Code's Ctrl+C, end a turn without any hook to report it (#1355). Of
+            // a question Claude Code may say itself whether it did.
             let after = status_after_key(&bytes, self.pulse.as_ref());
             if let Some(after) = after.filter(|_| !self.asking.tells_the_end()) {
                 self.asking.forget();
@@ -4100,12 +4116,35 @@ mod window_tests {
             key: Some(Key::Tool),
             ..PulseInfo::default()
         };
-        cx.update(|_, cx| pane.update(cx, |p, cx| p.set_status(working, cx)));
-        assert_eq!(press("escape", cx), sent("\x1b[27u"));
-        let status = cx.update(|_, cx| pane.read(cx).pulse.as_ref().map(|p| p.status));
-        assert_ne!(status, Some(Status::Working), "Esc ended the turn");
+        for (key, bytes) in [("escape", "\x1b[27u"), ("ctrl-c", "\x1b[99;5u")] {
+            let works = working.clone();
+            cx.update(|_, cx| pane.update(cx, |p, cx| p.set_status(works, cx)));
+            assert_eq!(press(key, cx), sent(bytes));
+            let status = cx.update(|_, cx| pane.read(cx).pulse.as_ref().map(|p| p.status));
+            assert_ne!(status, Some(Status::Working), "{key} ended the turn");
+        }
         set(0, cx);
         assert_eq!(press("shift-enter", cx), sent("\n"), "turned off again");
+    }
+
+    /// An agent is found among what a shell started, by its own name alone.
+    #[cfg(windows)]
+    #[test]
+    fn a_shells_agent_is_known_by_its_name() {
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("opencode.cmd");
+        std::fs::write(&file, "@set /p wait=\r\n").unwrap();
+        let mut runs = Command::new("cmd");
+        runs.arg("/c").arg(&file).stdin(Stdio::piped()).stdout(Stdio::null());
+        std::os::windows::process::CommandExt::creation_flags(&mut runs, 0x0800_0000);
+        let mut runs = runs.spawn().unwrap();
+        let here = std::process::id();
+        let found = (runs_agent(here, "opencode"), runs_agent(here, "goose"));
+        runs.kill().unwrap();
+        runs.wait().unwrap();
+        assert_eq!(found, (true, false));
+        assert!(!runs_agent(EMPTY_SHELL, "opencode"));
     }
 
     /// Acceptance (#892): a multi-line paste cancelled at its question is no input of the user's:

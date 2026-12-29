@@ -339,16 +339,16 @@ impl Replay {
         }
     }
 
-    /// A bare Esc puts an agent at work or asking back at its prompt, which no hook reports
-    /// (`status_after_key`, #1355): a pane says so itself, so the replay says nothing.
-    // shortcut: a pane attached after such an Esc shows the start report's Ready, without the
+    /// A bare Esc or Ctrl+C (`key`) puts an agent at work or asking back at its prompt, which no
+    /// hook reports (`status_after_key`, #1355): a pane says so itself, so the replay says nothing.
+    // shortcut: a pane attached after such a key shows the start report's Ready, without the
     // mode and usage the pane had; replay `status_after_key`'s status as a line if that is missed.
-    fn escape(&mut self) {
+    fn interrupt(&mut self, key: &[u8]) {
         // Of a question Claude Code says itself whether it was the end.
         if self.report.as_ref().is_some_and(|(_, said)| said.status == Status::Waiting) {
             return;
         }
-        if status_after_key(b"\x1b", self.shown().as_ref()).is_some() {
+        if status_after_key(key, self.shown().as_ref()).is_some() {
             (self.line, self.report) = (None, None);
         }
     }
@@ -950,8 +950,14 @@ impl Terminal {
     /// Bytes the user sends (keys, a paste): the view jumps back to the bottom, as xterm's does.
     pub fn input(&self, bytes: &[u8]) {
         self.term.lock().scroll_display(Scroll::Bottom);
-        if bytes == b"\x1b" || bytes == b"\x1b[27u" {
-            self.shared.replay.lock().unwrap().escape();
+        // Esc and Ctrl+C, as they are and under the Kitty keyboard protocol (#1153).
+        let key: Option<&[u8]> = match bytes {
+            b"\x1b" | b"\x1b[27u" => Some(b"\x1b"),
+            b"\x03" | b"\x1b[99;5u" => Some(b"\x03"),
+            _ => None,
+        };
+        if let Some(key) = key {
+            self.shared.replay.lock().unwrap().interrupt(key);
         }
         self.write(bytes);
     }
@@ -2536,11 +2542,12 @@ mod tests {
         let pane = read_all(&painted);
         assert_eq!(pane.take_pulse_lines(), [ours(ASKS)]);
         assert!(pane.screen_rows().iter().any(|row| row.contains("ask")));
-        // Esc as it is, and as the Kitty keyboard protocol sends it (#1153).
-        for (esc, ends) in [("\x1b", true), ("\x1b[27u", true), ("\x1b[27;2u", false)] {
+        // Esc and Ctrl+C as they are, and as the Kitty keyboard protocol sends them (#1153).
+        let ends = ["\x1b", "\x1b[27u", "\x03", "\x1b[99;5u"].map(|key| (key, true));
+        for (key, ends) in ends.into_iter().chain([("\x1b[27;2u", false), ("c", false)]) {
             let held = read_all(&line(WORKING));
-            held.input(esc.as_bytes());
-            assert_eq!(!paint(&held).contains("\x1b]777;"), ends, "the turn after {esc:?}");
+            held.input(key.as_bytes());
+            assert_eq!(!paint(&held).contains("\x1b]777;"), ends, "the turn after {key:?}");
         }
     }
 
@@ -2606,7 +2613,7 @@ mod tests {
         assert_eq!(state(osc(7501, "state=idle:app=claude-code")), None);
         // An Esc that only left a part of the question.
         let mut stands = replay(&[&[pulse(ASKS)], &[blocked()]]);
-        stands.escape();
+        stands.interrupt(b"\x1b");
         assert_eq!(stands.state(), Some(AgentState::NeedsYou));
     }
 
@@ -2646,19 +2653,19 @@ mod tests {
     fn an_esc_that_ends_a_turn_ends_the_replay() {
         for said in [pulse(WORKING), pulse(ASKS)] {
             let mut ended = replay(&[std::slice::from_ref(&said)]);
-            ended.escape();
+            ended.interrupt(b"\x1b");
             assert_eq!(written(&ended), "", "{said:?}");
         }
         // #860: a program says itself when it goes on, so its own status stays.
         let mut program = replay(&[&[osc(7501, "state=working")]]);
-        program.escape();
+        program.interrupt(b"\x1b");
         assert_eq!(written(&program), report("state=working"));
         let mut done = replay(&[&[pulse(DONE)]]);
-        done.escape();
+        done.interrupt(b"\x1b");
         assert_eq!(written(&done), line(DONE));
         // Behind Claude's Done a pane shows no program's report: Done stays, and so does it.
         let mut behind = replay(&[&[pulse(DONE), osc(7501, "state=working")]]);
-        behind.escape();
+        behind.interrupt(b"\x1b");
         assert_eq!(written(&behind), line(DONE) + &report("state=working"));
     }
 
