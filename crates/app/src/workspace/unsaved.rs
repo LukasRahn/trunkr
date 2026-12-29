@@ -92,14 +92,22 @@ impl Kept {
     }
 }
 
-/// What a text lies over: another version once it is saved, or its editor has another document. A
-/// file is told by its version alone, as it may get another name meanwhile; one that has none, by
-/// its place.
+/// What a text lies over: another version once it is saved, or its editor has another document. One
+/// in Files is told by its version alone, also where its file is gone: the file, a folder over it
+/// and the project's branch may get another name meanwhile. The others by their place too.
 type Version = (FileStamp, Option<At>);
 
 fn version(text: &Unsaved) -> Version {
-    let is_file = matches!(text.at, At::File { .. }) && text.seen != FileStamp::Absent;
+    let is_file = matches!(text.at, At::File { .. });
     (text.seen, (!is_file).then(|| text.at.clone()))
+}
+
+/// `text`, just put back, as its editor among `now` has it. SFTP may have two: the one with this
+/// very text.
+fn in_its_editor<'a>(text: &Unsaved, now: &'a [Unsaved]) -> Option<&'a Unsaved> {
+    let kind = std::mem::discriminant(&text.at);
+    let mut kin = now.iter().filter(|now| std::mem::discriminant(&now.at) == kind);
+    kin.clone().find(|now| now.text == text.text).or_else(|| kin.next_back())
 }
 
 impl Left {
@@ -284,13 +292,11 @@ impl Workspace {
 
     /// `text` is back in its editor. The file has it until it is saved or dropped there.
     fn left_opened(&mut self, text: &Unsaved, cx: &mut Context<Self>) {
-        // The last of its kind: with a place for SFTP among the panes, a text opens there, and not
-        // in the window. With none its file has the text already, and it is settled.
-        let kind = std::mem::discriminant(&text.at);
         let texts = self.unsaved_texts(cx);
-        let now = texts.iter().rfind(|now| std::mem::discriminant(&now.at) == kind);
+        // In no editor: its file has the text already, and it is settled.
+        let now = in_its_editor(text, &texts).unwrap_or(text);
         if let Some(kept) = self.left.texts.iter_mut().find(|kept| kept.text == *text) {
-            kept.back = Some(version(now.unwrap_or(text)));
+            kept.back = Some(version(now));
         }
         self.settle_left(cx);
         self.offer_left(cx);
@@ -641,6 +647,38 @@ mod tests {
             a_while(cx);
             assert!(!kept.exists(), "{end}: an older text would be offered");
         }
+    }
+
+    /// Its file is gone, and what is over it gets another name: the text is in the editor alone, so
+    /// it stays kept until it is saved there.
+    #[gpui::test]
+    fn a_text_whose_file_is_gone_stays_kept_under_another_name(cx: &mut TestAppContext) {
+        let (_root, data, shop, key) = shop("one\n");
+        let kept = data.path().join(FILE);
+        let (view, cx) = started(data.path(), &shop, Some(&key), cx);
+        let folder = crate::files_panel::folder_key(&shop).unwrap();
+        let at = At::File { folder, name: Some("Shop".into()), path: "b.txt".into() };
+        leave(&view, vec![was(at, "mine\n")], cx);
+        answer(&view, "Open", cx);
+        std::fs::create_dir(Path::new(&shop).join("in")).unwrap();
+        doc(&view, cx).update(cx, |doc, cx| doc.retarget("in/b.txt".into(), cx));
+        a_while(cx);
+        assert!(kept.exists(), "a kill would lose it");
+        save(&view, cx);
+        a_while(cx);
+        assert!(!kept.exists(), "it would be offered once more");
+    }
+
+    /// SFTP can be in a pane and in its window: a text is told from what the other one has unsaved.
+    #[test]
+    fn a_text_is_found_in_the_editor_it_went_to() {
+        let at = |path: &str| At::Sftp { server: None, path: path.into() };
+        let (ours, other) = (was(at("w.txt"), "ours"), was(at("p.txt"), "other"));
+        for now in [[ours.clone(), other.clone()], [other.clone(), ours.clone()]] {
+            assert_eq!(in_its_editor(&ours, &now), Some(&ours));
+        }
+        let file = At::File { folder: "f".into(), name: None, path: "w.txt".into() };
+        assert_eq!(in_its_editor(&ours, &[was(file, "ours")]), None);
     }
 
     /// The system ends the app again with the text open: the next start offers it as it was then,
