@@ -157,8 +157,8 @@ pub fn together(new: Vec<Unsaved>, before: Vec<Unsaved>) -> (Vec<Unsaved>, usize
 }
 
 /// The list as text, to be sealed.
-pub fn to_json(list: &[Unsaved]) -> String {
-    let texts: Vec<Value> = list.iter().map(Unsaved::to_value).collect();
+pub fn to_json<'a>(list: impl IntoIterator<Item = &'a Unsaved>) -> String {
+    let texts: Vec<Value> = list.into_iter().map(Unsaved::to_value).collect();
     json!({"version": VERSION, "unsaved": texts}).to_string()
 }
 

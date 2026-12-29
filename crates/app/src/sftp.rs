@@ -247,6 +247,11 @@ impl Workspace {
         cx: &mut Context<Self>,
         done: Done,
     ) {
+        if let At::Sftp { server: Some((SshRef::Profile { id }, _)), .. } = &was.at
+            && crate::servers::name(id, cx).is_none()
+        {
+            return done(Err(NotBack::for_good(trunkr_core::projects::NO_SERVER)), cx);
+        }
         if self.go_to_block_pane(Block::Sftp, window, cx) {
             let Some(view) = self.sftp_view() else { return };
             let view = view.clone();

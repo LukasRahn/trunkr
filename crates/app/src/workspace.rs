@@ -1404,7 +1404,10 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE_EVERY).await;
-                let left = this.update(cx, |this, cx| (this.persist(cx), this.unsaved_drafts(cx)));
+                let left = this.update(cx, |this, cx| {
+                    this.settle_left(cx);
+                    (this.persist(cx), this.unsaved_drafts(cx))
+                });
                 let Ok((job, drafts)) = left else { break };
                 if let Some(drafts) = drafts {
                     cx.background_spawn(async move { drafts.save() }).await;
@@ -1439,6 +1442,7 @@ impl Workspace {
 
     /// Writes the session now, on this thread: the app is about to end.
     fn flush(&mut self, cx: &mut Context<Self>) {
+        self.settle_left(cx);
         self.finish_starts();
         self.end_chats(cx);
         self.quit_pending(cx);
