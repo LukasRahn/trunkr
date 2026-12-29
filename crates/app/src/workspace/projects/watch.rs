@@ -458,7 +458,7 @@ impl Workspace {
             let was = self.projects.listings.insert(key.to_owned(), listing);
             self.refresh_projects(cx);
             self.leave_gone(cx);
-            self.forget_removed(key, was);
+            self.forget_removed(key, was, cx);
             self.tell_git_panel(cx);
             cx.notify();
         }
@@ -466,19 +466,30 @@ impl Workspace {
     }
 
     /// The worktrees that git listed for a project in `was` and no longer does are over, and what
-    /// they were called with them: another one made in such a folder has a name of its own. One with
-    /// a tab still has its row.
-    fn forget_removed(&mut self, key: &str, was: Option<Listing>) {
+    /// was written for them with them: another one made in such a folder begins with nothing of
+    /// theirs. What it was called stays for as long as a tab still has its row.
+    fn forget_removed(&mut self, key: &str, was: Option<Listing>, cx: &mut Context<Self>) {
         let projects = &mut self.projects;
         let now = projects.listings.get(key);
         if now.is_none_or(|now| now.state != GitState::Repo || now.error.is_some()) {
             return;
         }
+        let mut over = Vec::new();
         for row in was.into_iter().flat_map(|was| was.rows) {
+            let is = |folder: &str| same_path(folder, &row.folder, WINDOWS);
             let mut there = projects.built.iter().flat_map(|project| &project.checkouts);
-            if !there.any(|checkout| same_path(&checkout.folder, &row.folder, WINDOWS)) {
+            if !there.any(|checkout| is(&checkout.folder)) {
                 projects.kept.forget(&row.folder, WINDOWS);
             }
+            let known = |p: &Project| projects.listings.get(&listing_key(&p.folder, WINDOWS));
+            let mut listed = projects.built.iter().filter_map(known).flat_map(|said| &said.rows);
+            // The main one is the repository itself, which no worktree takes the place of.
+            if !row.main && !listed.any(|listed| is(&listed.folder)) {
+                over.push(row.folder);
+            }
+        }
+        for folder in over {
+            self.forget_written(&folder, cx);
         }
     }
 

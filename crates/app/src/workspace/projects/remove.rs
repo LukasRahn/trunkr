@@ -551,6 +551,14 @@ impl Workspace {
         }
     }
 
+    /// The worktree in `folder` is gone, and with it the notes and the commit that were written for it.
+    pub(super) fn forget_written(&self, folder: &str, cx: &mut Context<Self>) {
+        crate::git_panel::forget_notes(folder, cx);
+        if let Some(git) = &self.git_panel {
+            git.update(cx, |git, cx| git.forget_drafts(folder, cx));
+        }
+    }
+
     /// The worktree is gone: its row too, before git lists again.
     fn worktree_removed(&mut self, target: &Target, removed: Removed, cx: &mut Context<Self>) {
         let Place { project, folder, .. } = &target.place;
@@ -561,10 +569,7 @@ impl Workspace {
         self.refresh_projects(cx);
         self.project_changed(project, cx);
         self.tell_git_panel(cx);
-        crate::git_panel::forget_notes(folder, cx);
-        if let Some(git) = &self.git_panel {
-            git.update(cx, |git, cx| git.forget_drafts(folder, cx));
-        }
+        self.forget_written(folder, cx);
         // Its saved tabs stay, in a folder that is no more.
         self.refresh_missing(cx);
         cx.notify();
@@ -588,10 +593,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::workspace::projects::clone::tests::{title, until};
+    use crate::workspace::git::WriteCommit;
+    use crate::workspace::projects::clone::tests::{draw, title, until};
     use crate::workspace::projects::tests::{
         change, folders, plain, real_repository, shown, tab, window,
     };
+    use crate::workspace::side_panel::ShowSideTab;
 
     #[test]
     fn the_question_counts_what_ends_and_what_is_lost() {
@@ -719,6 +726,40 @@ mod tests {
         change(&view, cx, |ws, _, cx| ws.project_changed(&at[0], cx));
         until(&view, cx, |ws| ws.projects.built[0].checkouts.len() == 1);
         assert_eq!(names(&view, cx), 0);
+    }
+
+    /// So does the commit message that was written for it, though a tab is still there: the next
+    /// worktree in that folder is another one. What was written in the project's own folder stays.
+    #[gpui::test]
+    fn a_worktree_removed_outside_takes_what_was_written_along(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let (at, view, cx) = with_worktree(&root, cx);
+        change(&view, cx, |ws, window, cx| {
+            ws.show_side_tab(&ShowSideTab { tab: "git".into() }, window, cx)
+        });
+        for folder in &at {
+            fs::write(Path::new(folder).join("a.txt"), "typed\n").unwrap();
+            change(&view, cx, |ws, window, cx| ws.choose(Place::here(&at[0], folder), window, cx));
+            draw(cx);
+            change(&view, cx, |ws, window, cx| ws.write_commit(&WriteCommit, window, cx));
+            draw(cx);
+            cx.simulate_input("Fix the login");
+            cx.run_until_parked();
+        }
+        let written = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let git = view.read(cx).git_panel.as_ref().unwrap().read(cx);
+                at.each_ref().map(|folder| git.has_draft(folder))
+            })
+        };
+        assert_eq!(written(cx), [true, true]);
+        change(&view, cx, |ws, window, cx| ws.choose(Place::here(&at[0], &at[0]), window, cx));
+        plain(&at[0], &["worktree", "remove", "--force", &at[1]]);
+        change(&view, cx, |ws, _, cx| ws.project_changed(&at[0], cx));
+        let listed = listing_key(&at[0], WINDOWS);
+        until(&view, cx, |ws| ws.projects.listings[&listed].rows.len() == 1);
+        assert_eq!(written(cx), [true, false]);
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.count(), 2));
     }
 
     /// The question names what is lost. What came while it was up is asked about once more, and only
