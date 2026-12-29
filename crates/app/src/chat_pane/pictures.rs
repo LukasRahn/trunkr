@@ -18,13 +18,13 @@ use trunkr_chat::picture::Data;
 use trunkr_chat::rows::Row;
 use trunkr_chat::text::Block;
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::page_files::there_without_links;
 use trunkr_core::path_links::is_network_path;
 use trunkr_ui::{Button, Size, Tip, cut_text, hsla};
 
 use super::ChatView;
 use super::menus::About;
 use super::rich::{Paper, To};
-use crate::workspace::chat_ways::there_without_links;
 
 /// The longer side of a small one, for twice the size it is drawn at.
 const SMALL: u32 = 960;

@@ -18,9 +18,9 @@ use webview2_com::{
 use windows::core::{HSTRING, PWSTR};
 
 use super::guard::Done;
+#[cfg(test)]
+use super::guard::PICTURE_MAX;
 
-/// The longest side of a picture, in its own pixels.
-const PICTURE_MAX: f64 = 1600.0;
 /// What a picture has around an element, in CSS pixels.
 const AROUND: f64 = 16.0;
 /// How many lines of the console are kept, the last ones, and how much of each, in characters.
@@ -68,8 +68,9 @@ pub fn run(view: &ICoreWebView2, js: String, done: Done<Option<String>>) {
 }
 
 /// A picture of what the page shows, as PNG: `at` of it (left, top, width, height in the viewport,
-/// CSS pixels) with a little around it, or all. `None` where the page shows nothing of it.
-pub fn picture(view: &ICoreWebView2, at: Option<[f64; 4]>, done: Done<Option<Vec<u8>>>) {
+/// CSS pixels) with a little around it, or all; no side longer than `most` of its own pixels.
+/// `None` where the page shows nothing of it.
+pub fn picture(view: &ICoreWebView2, at: Option<[f64; 4]>, most: f64, done: Done<Option<Vec<u8>>>) {
     let page = view.clone();
     call(view, "Page.getLayoutMetrics", json!({}), move |metrics| {
         let clip = metrics.and_then(|m| clip_of(&m, at));
@@ -77,9 +78,9 @@ pub fn picture(view: &ICoreWebView2, at: Option<[f64; 4]>, done: Done<Option<Vec
         let again = page.clone();
         capture(&page, clip, 1.0, move |png| {
             let longest = png.as_deref().and_then(longest_side);
-            match longest.filter(|side| *side > PICTURE_MAX) {
+            match longest.filter(|side| *side > most) {
                 // Its size is known only now: it has the screen's own pixels.
-                Some(side) => capture(&again, clip, PICTURE_MAX / side, done),
+                Some(side) => capture(&again, clip, most / side, done),
                 None => done(png),
             }
         });
@@ -273,7 +274,7 @@ mod tests {
     use super::*;
     use crate::browser_pane::guard::{Loads, PageEvent};
     use crate::browser_pane::page::{Emptier, Page};
-    use crate::browser_pane::pick;
+    use crate::browser_pane::{pick, shot};
     use trunkr_core::browser_pane::{Store, Zone};
     use trunkr_core::page_pick::{Pick, label, parse};
 
@@ -541,6 +542,99 @@ mod tests {
         }
     }
 
+    /// Runs `work` with the window's messages, as the app does.
+    fn finish<T>(work: impl Future<Output = T>) -> T {
+        let mut work = std::pin::pin!(work);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let since = Instant::now();
+        loop {
+            if let std::task::Poll::Ready(value) = work.as_mut().poll(&mut cx) {
+                return value;
+            }
+            assert!(since.elapsed() < Duration::from_secs(30), "nothing came");
+            Real::pump();
+        }
+    }
+
+    /// WHEN a page is to be shown in a chat THEN its picture has all of it, taken out of sight, and
+    /// nothing of it reaches a network: not what a rule holds, nor a connection made ahead, nor
+    /// WebRTC from an empty frame.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn a_picture_taken_out_of_sight_has_the_whole_page() {
+        assert_ne!(desktop(), "Default", "it opens a window: give it a desktop of its own");
+        // Another computer, as far as the rules go.
+        let web = std::net::TcpListener::bind("127.0.0.2:0").expect("a port");
+        let udp = std::net::UdpSocket::bind("127.0.0.2:0").expect("a port");
+        web.set_nonblocking(true).unwrap();
+        udp.set_nonblocking(true).unwrap();
+        let (to, stun) = (web.local_addr().unwrap(), udp.local_addr().unwrap());
+        // And another program on this one.
+        let near = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        near.set_nonblocking(true).unwrap();
+        let by = near.local_addr().unwrap();
+        let html = format!(
+            "<!doctype html><title>T</title><link rel=preconnect href='http://{to}'>\
+             <body style='margin:0;background:#00f'>\
+             <img style='position:absolute' src='http://{to}/a'>\
+             <div style='height:600px'></div><div style='aspect-ratio:4/1'></div>\
+             <div id=last style='height:60px;background:#f00;opacity:0;animation:in 9s forwards'>\
+             </div><style>@keyframes in {{ to {{ opacity: 1 }} }}</style>\
+             <link rel=preconnect href='http://{by}'><link rel=prefetch href='http://{by}/p'>\
+             <script type=speculationrules>{{\"prefetch\":[{{\"source\":\"list\",\
+             \"urls\":[\"http://{by}/s\"],\"eagerness\":\"immediate\"}}]}}</script><script>\
+             fetch('http://{to}/b').catch(() => {{}}); fetch('http://{by}/b').catch(() => {{}});\
+             navigator.serviceWorker.register('worker.js').then(() => last.remove(), () => {{}});\
+             print(); alert('a'); window.open('http://{by}/o'); location.href = 'http://{by}/l';\
+             const frame = document.createElement('iframe'); document.head.append(frame);\
+             for (const from of [window, frame.contentWindow]) try {{\
+                const relay = to => ({{urls: `turn:${{to}}?transport=tcp`, username: 'a', credential: 'b'}});\
+                const peer = new from.RTCPeerConnection({{iceServers: [{{urls: 'stun:{stun}'}},\
+                    relay('{to}'), relay('{by}')]}});\
+                peer.createDataChannel('a'); peer.createOffer().then(o => peer.setLocalDescription(o));\
+             }} catch {{}}</script>"
+        );
+        let site = tempfile::tempdir().expect("a folder");
+        std::fs::write(site.path().join("a.html"), html).unwrap();
+        std::fs::write(site.path().join("worker.js"), "").unwrap();
+        let site = shot::Site::of(&site.path().join("a.html")).expect("a site");
+
+        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        let (class, ex, title) = (w!("STATIC"), WINDOW_EX_STYLE::default(), w!("page"));
+        let window = unsafe {
+            CreateWindowExW(ex, class, title, style, 0, 0, 900, 700, None, None, None, None)
+        };
+        let window = Window(window.expect("a window"));
+        let folder = tempfile::tempdir().expect("a folder");
+        let (known, chords) = Default::default();
+        let (tx, events) = async_channel::unbounded();
+        let loads = Loads::new().0;
+        let page = Page::open(window.0, folder.path(), Store::Shut, known, &loads, chords, tx);
+        let page = page.expect("a page");
+        drop(loads);
+        let since = Instant::now();
+        finish(shot::started(&events)).expect("an engine");
+        let shot =
+            finish(shot::steps(&page, &events, &site, (500.0, 1.25, 1.0))).expect("a picture");
+        println!("taken in {:?}", since.elapsed());
+        if let Some(to) = std::env::var_os("SHOT_TO") {
+            std::fs::write(to, &shot.png).unwrap();
+        }
+        let picture = image::load_from_memory(&shot.png).expect("a png").into_rgb8();
+        // 760 CSS pixels high, drawn at 1.25: a part of it only at its whole width, without a
+        // scroll bar.
+        let (wide, high) = picture.dimensions();
+        assert!(!shot.cut && (shot.high - 950.0).abs() <= 2.0, "{}", shot.high);
+        assert_eq!(wide, 500);
+        assert!(high.abs_diff(950) <= 2, "{high}");
+        assert_eq!(picture.get_pixel(250, 100).0, [0, 0, 255]);
+        assert_eq!(picture.get_pixel(250, high - 20).0, [255, 0, 0], "what moves in is there");
+        Real::rest(1500);
+        assert!(web.accept().is_err(), "it reached another computer");
+        assert!(udp.recv_from(&mut [0; 64]).is_err(), "WebRTC did");
+        assert!(near.accept().is_err(), "it reached a program on this one");
+    }
+
     #[test]
     fn a_line_of_the_console_says_what_and_where() {
         let line = |event: &str, said: Value| line_of(event, &said).map(|(_, line)| line);
@@ -626,15 +720,17 @@ mod tests {
         // The same element at every zoom, with what is around it.
         for zoom in [1.0, 0.5, 1.5] {
             real.place(zoom);
-            let png =
-                Real::answer(|done| real.page.picture(Some([100.0, 60.0, 200.0, 100.0]), done));
+            let png = Real::answer(|done| {
+                real.page.picture(Some([100.0, 60.0, 200.0, 100.0]), PICTURE_MAX, done)
+            });
             let picture = image::load_from_memory(&png.expect("a picture")).unwrap().to_rgb8();
             assert_eq!(f64::from(picture.width()), 232.0 * zoom, "{zoom}");
             let inside = (24.0 * zoom) as u32;
             assert_eq!(picture.get_pixel(inside, inside).0, [255, 0, 0]);
             assert_eq!(picture.get_pixel(2, 2).0, [255, 255, 255]);
         }
-        let whole = Real::answer(|done| real.page.picture(None, done)).expect("a picture");
+        let whole =
+            Real::answer(|done| real.page.picture(None, PICTURE_MAX, done)).expect("a picture");
         assert_eq!(longest_side(&whole), Some(785.0), "without the scrollbar");
         // A page that goes ends what waits in it.
         let gone: Rc<Cell<Option<Option<String>>>> = Rc::default();

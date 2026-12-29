@@ -47,8 +47,13 @@ pub struct HtmlFile {
 impl HtmlFile {
     /// Its `file:` address: what the leaf stores and the address bar shows.
     pub fn url(&self) -> String {
-        Url::from_file_path(self.folder.join(&self.name)).map(String::from).unwrap_or_default()
+        url_of(&self.folder.join(&self.name)).unwrap_or_default()
     }
+}
+
+/// The `file:` address of `path`; `None` where it is not a whole one.
+pub fn url_of(path: &Path) -> Option<String> {
+    Url::from_file_path(path).map(String::from).ok()
 }
 
 /// `path` (from [`crate::browser_pane::file_input`]) as the pane opens it, resolved on the disk
@@ -101,6 +106,15 @@ fn plain(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+/// What a page may load that no click of the user's leads to ([`FileServer::start_shut`]): what
+/// lies beside it and what it has in itself, nothing else, and it opens nothing: no window, no
+/// dialog, a printer's neither. Every answer says so, one without a file too: in a frame it would
+/// be a page of the same origin without rules. No worker of any kind: a service worker could answer
+/// for this server without them ([`route`]), and a shared one has them in some engines only.
+const SHUT: &str = "Content-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval' \
+    data: blob:; worker-src 'none'; form-action 'none'; object-src 'none'; \
+    sandbox allow-scripts allow-same-origin\r\n";
+
 /// Serves one folder until dropped.
 pub struct FileServer {
     zone: Zone,
@@ -111,6 +125,17 @@ pub struct FileServer {
 impl FileServer {
     /// Serves `folder` (an [`HtmlFile`]'s) on a new port under a new token.
     pub fn start(folder: &Path) -> io::Result<FileServer> {
+        FileServer::with(folder, "")
+    }
+
+    /// The same for pages that may ask nobody else for anything. A link gives them nothing, wherever
+    /// it leads: one to a share would sign the user in there.
+    pub fn start_shut(folder: &Path) -> io::Result<FileServer> {
+        FileServer::with(folder, SHUT)
+    }
+
+    /// `rules`: a line of every file's head.
+    fn with(folder: &Path, rules: &'static str) -> io::Result<FileServer> {
         let root = std::fs::canonicalize(folder)?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
@@ -121,7 +146,7 @@ impl FileServer {
         let flag = stop.clone();
         thread::Builder::new()
             .name("page-files".into())
-            .spawn(move || serve(listener, root, port, token, flag))?;
+            .spawn(move || serve(listener, root, (port, token), rules, flag))?;
         Ok(FileServer { zone: Zone::File { port, token }, folder: folder.to_owned(), stop })
     }
 
@@ -176,7 +201,13 @@ impl Drop for FileServer {
 }
 
 /// The accept loop: a thread per connection, at most [`MAX_CONNECTIONS`] at once.
-fn serve(listener: TcpListener, root: PathBuf, port: u16, token: u128, stop: Arc<AtomicBool>) {
+fn serve(
+    listener: TcpListener,
+    root: PathBuf,
+    at: (u16, u128),
+    rules: &'static str,
+    stop: Arc<AtomicBool>,
+) {
     let busy = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         if stop.load(Ordering::Relaxed) {
@@ -193,7 +224,7 @@ fn serve(listener: TcpListener, root: PathBuf, port: u16, token: u128, stop: Arc
         busy.fetch_add(1, Ordering::Relaxed);
         let (root, done) = (root.clone(), busy.clone());
         let spawned = thread::Builder::new().name("page-file".into()).spawn(move || {
-            answer(conn, &root, port, token);
+            answer(conn, &root, at, rules);
             done.fetch_sub(1, Ordering::Relaxed);
         });
         if spawned.is_err() {
@@ -203,11 +234,11 @@ fn serve(listener: TcpListener, root: PathBuf, port: u16, token: u128, stop: Arc
 }
 
 /// One request on `conn`, then the connection closes.
-fn answer(mut conn: TcpStream, root: &Path, port: u16, token: u128) {
+fn answer(mut conn: TcpStream, root: &Path, (port, token): (u16, u128), rules: &str) {
     let _ = conn.set_read_timeout(Some(READ_WAIT));
     let _ = conn.set_write_timeout(Some(WRITE_WAIT));
     let asked = match read_head(&mut conn) {
-        Some(head) => route(&head, root, port, token),
+        Some(head) => route(&head, root, port, token, !rules.is_empty()),
         None => Err(400),
     };
     // shortcut: the file is opened by the path that was checked; one swapped for a link between
@@ -217,8 +248,8 @@ fn answer(mut conn: TcpStream, root: &Path, port: u16, token: u128) {
         Err(_) => Err(404),
     });
     let _ = match file {
-        Ok((file, path, body)) => send(&mut conn, file, &path, body),
-        Err(status) => conn.write_all(status_head(status).as_bytes()),
+        Ok((file, path, body)) => send(&mut conn, file, &path, rules, body),
+        Err(status) => conn.write_all(status_head(status, rules).as_bytes()),
     };
 }
 
@@ -237,8 +268,14 @@ fn read_head(conn: &mut TcpStream) -> Option<String> {
 }
 
 /// What a request's head asks for: the file to send and whether with its body (not for `HEAD`),
-/// or the status that refuses it.
-fn route(head: &str, root: &Path, port: u16, token: u128) -> Result<(PathBuf, bool), u16> {
+/// or the status that refuses it. `shut`: a link gives nothing, and no script is a service worker's.
+fn route(
+    head: &str,
+    root: &Path,
+    port: u16,
+    token: u128,
+    shut: bool,
+) -> Result<(PathBuf, bool), u16> {
     let mut lines = head.split("\r\n");
     let line: Vec<&str> = lines.next().unwrap_or_default().split(' ').collect();
     let &[method, target, version] = line.as_slice() else { return Err(400) };
@@ -251,24 +288,33 @@ fn route(head: &str, root: &Path, port: u16, token: u128) -> Result<(PathBuf, bo
         _ => return Err(405),
     };
     // A public name that resolves to loopback is another site: it gets nothing.
-    let host = lines.take_while(|l| !l.is_empty()).find_map(|l| {
-        let (key, value) = l.split_once(':')?;
-        key.trim().eq_ignore_ascii_case("host").then(|| value.trim())
-    });
-    if host != Some(format!("127.0.0.1:{port}").as_str()) {
+    let heads: Vec<(&str, &str)> =
+        lines.take_while(|l| !l.is_empty()).filter_map(|l| l.split_once(':')).collect();
+    let of = |name: &str| {
+        let is = |(key, _): &&(&str, &str)| key.trim().eq_ignore_ascii_case(name);
+        heads.iter().find(is).map(|(_, value)| value.trim())
+    };
+    if of("host") != Some(format!("127.0.0.1:{port}").as_str()) {
+        return Err(403);
+    }
+    // The engine says so itself, and no page can keep it from that.
+    if shut && of("service-worker").is_some() {
         return Err(403);
     }
     let url = Url::parse(&format!("http://127.0.0.1:{port}{target}")).map_err(|_| 400u16)?;
     let rest = url.path().strip_prefix(&format!("/{token:032x}/")).ok_or(404u16)?;
-    resolve(root, rest).map(|path| (path, body)).ok_or(404)
+    resolve(root, rest, shut).map(|path| (path, body)).ok_or(404)
 }
 
 /// The file `rest` (the address's path below the token, still percent-encoded, without `..`)
 /// names in `root` (as the disk resolves it): a file whose resolved path lies inside `root` and
 /// holds no dot-name and no `:`. Never a folder. Nothing outside `root`'s address is looked at
-/// on the disk ([`below`]).
-fn resolve(root: &Path, rest: &str) -> Option<PathBuf> {
+/// on the disk ([`below`]); with `shut` nothing behind a link either.
+fn resolve(root: &Path, rest: &str, shut: bool) -> Option<PathBuf> {
     let asked = below(&plain(root), rest)?.to_file_path().ok()?;
+    if shut && !there_without_links(&asked) {
+        return None;
+    }
     let real = std::fs::canonicalize(asked).ok()?;
     let inside = real.strip_prefix(root).ok()?;
     let plain_name = |c: Component| match c {
@@ -281,13 +327,50 @@ fn resolve(root: &Path, rest: &str) -> Option<PathBuf> {
     (named && real.is_file()).then_some(real)
 }
 
+/// What [`way_to`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// It is there, with no link on the way to it.
+    Clear,
+    /// A link, or what may not be looked at: nothing behind it was.
+    Barred,
+    Missing,
+}
+
+/// The way to `path`. Looked at from the root down, so a link, which could lead to a share, is seen
+/// before anything behind it is. Reads the disk.
+pub fn way_to(path: &Path) -> Way {
+    let mut way: Vec<&Path> = path.ancestors().collect();
+    way.reverse();
+    for at in way {
+        match std::fs::symlink_metadata(at) {
+            Ok(meta) if meta.file_type().is_symlink() => return Way::Barred,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Way::Missing,
+            Err(_) => return Way::Barred,
+        }
+    }
+    Way::Clear
+}
+
+/// Whether `path` is there with no link on the way to it ([`way_to`]). Reads the disk.
+pub fn there_without_links(path: &Path) -> bool {
+    way_to(path) == Way::Clear
+}
+
 /// The answer's head and, unless it is a `HEAD`, the file.
-fn send(conn: &mut TcpStream, mut file: File, path: &Path, body: bool) -> io::Result<()> {
+fn send(
+    conn: &mut TcpStream,
+    mut file: File,
+    path: &Path,
+    rules: &str,
+    body: bool,
+) -> io::Result<()> {
     let len = file.metadata()?.len();
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {len}\r\n\
          Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
-         Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
+         Referrer-Policy: no-referrer\r\n{rules}Connection: close\r\n\r\n",
         content_type(path)
     );
     conn.write_all(head.as_bytes())?;
@@ -297,14 +380,14 @@ fn send(conn: &mut TcpStream, mut file: File, path: &Path, body: bool) -> io::Re
     Ok(())
 }
 
-fn status_head(status: u16) -> String {
+fn status_head(status: u16, rules: &str) -> String {
     let reason = match status {
         400 => "Bad Request",
         403 => "Forbidden",
         405 => "Method Not Allowed",
         _ => "Not Found",
     };
-    format!("HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    format!("HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\n{rules}Connection: close\r\n\r\n")
 }
 
 /// The type a page's file goes out as. Text as UTF-8, what agents write.
@@ -476,6 +559,15 @@ mod tests {
         for path in ["link.txt", "up/secret.txt", "env.txt"] {
             assert!(get(&server, path).starts_with("HTTP/1.1 404"), "{path}");
         }
+        // One that stays in the folder is followed for the user, not for a page nobody clicked for.
+        std::os::unix::fs::symlink(site.join("sub"), site.join("in")).unwrap();
+        assert!(get(&server, "in/b.html").starts_with("HTTP/1.1 200"));
+        let shut = FileServer::start_shut(&site).unwrap();
+        assert!(get(&shut, "in/b.html").starts_with("HTTP/1.1 404"));
+        assert!(get(&shut, "sub/b.html").starts_with("HTTP/1.1 200"));
+        let top = std::fs::canonicalize(&site).unwrap();
+        let ways = ["sub/b.html", "in/b.html", "in/no", "no/b.html"].map(|p| way_to(&top.join(p)));
+        assert_eq!(ways, [Way::Clear, Way::Barred, Way::Barred, Way::Missing]);
     }
 
     /// #691: a junction inside the folder that leads out of it gives nothing.
@@ -483,17 +575,53 @@ mod tests {
     #[test]
     fn a_junction_out_of_the_folder_gives_nothing() {
         let (top, site) = site();
-        let made = std::process::Command::new("cmd")
-            .arg("/C")
-            .arg("mklink")
-            .arg("/J")
-            .arg(site.join("up"))
-            .arg(top.path())
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        for (link, to) in [("up", top.path()), ("in", &*site.join("sub"))] {
+            let mut made = std::process::Command::new("cmd");
+            let made = made.args(["/C", "mklink", "/J"]).arg(site.join(link)).arg(to).output();
+            let made = made.unwrap();
+            assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        }
         let server = FileServer::start(&site).unwrap();
         assert!(get(&server, "up/secret.txt").starts_with("HTTP/1.1 404"));
+        // One that stays in the folder is followed for the user, not for a page nobody clicked for.
+        assert!(get(&server, "in/b.html").starts_with("HTTP/1.1 200"));
+        let shut = FileServer::start_shut(&site).unwrap();
+        assert!(get(&shut, "in/b.html").starts_with("HTTP/1.1 404"));
+        assert!(get(&shut, "sub/b.html").starts_with("HTTP/1.1 200"));
+        let top = plain(&std::fs::canonicalize(&site).unwrap());
+        let ways = ["sub/b.html", "in/b.html", "in/no", "no/b.html"].map(|p| way_to(&top.join(p)));
+        assert_eq!(ways, [Way::Clear, Way::Barred, Way::Barred, Way::Missing]);
+    }
+
+    /// WHEN the app itself asks for a page THEN every file comes with the rule that it may ask
+    /// nobody else, none is a service worker's script, which could answer without that rule, and
+    /// one the user opened comes without.
+    #[test]
+    fn a_page_nobody_clicked_for_may_ask_nobody_else() {
+        let (_top, site) = site();
+        let rule = "\r\nContent-Security-Policy: default-src 'self' ";
+        let shut = FileServer::start_shut(&site).unwrap();
+        for file in ["index.html", "sub/b.html", "style.css"] {
+            let got = get(&shut, file);
+            let (head, _) = got.split_once("\r\n\r\n").unwrap();
+            assert!(head.contains(rule) && head.ends_with("Connection: close"), "{got}");
+        }
+        let worker = "127.0.0.1:{port}\r\nService-Worker: script";
+        let open = FileServer::start(&site).unwrap();
+        assert!(request(&open, "GET", "style.css", worker).starts_with("HTTP/1.1 200"));
+        let odd = [
+            get(&shut, "gone.html"),
+            request(&shut, "POST", "index.html", "127.0.0.1:{port}"),
+            request(&shut, "GET", "index.html", "example.com"),
+            request(&shut, "GET", "style.css", worker),
+        ];
+        for (got, status) in odd.iter().zip([404, 405, 403, 403]) {
+            assert!(got.starts_with(&format!("HTTP/1.1 {status}")) && got.contains(rule), "{got}");
+        }
+        assert!(!SHUT.contains("http") && !SHUT.contains('*'));
+        assert!(SHUT.contains("; worker-src 'none'; "));
+        assert!(["modals", "popups", "forms", "downloads"].iter().all(|no| !SHUT.contains(no)));
+        assert!(!get(&open, "index.html").contains(rule));
     }
 
     #[test]

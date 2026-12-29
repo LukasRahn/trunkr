@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::claude::{choice, visible};
 use crate::engine::{Engine, Message};
 use crate::model::*;
+use crate::page;
 use crate::picture::{self, Picture};
 use crate::tool;
 
@@ -58,6 +59,8 @@ pub struct Acp {
     methods: Vec<Choice>,
     /// The history comes in again.
     loading: bool,
+    /// Whether it heard [`page::NOTE`]: with the first message, as nothing else goes to it.
+    told: bool,
     model: Option<Switch>,
     mode: Option<Switch>,
     effort: Option<Switch>,
@@ -88,6 +91,7 @@ impl Acp {
             resumes: false,
             methods: Vec::new(),
             loading: false,
+            told: resume.is_some(),
             model: None,
             mode: None,
             effort: None,
@@ -417,6 +421,10 @@ impl Acp {
         let key = str_of(u, "messageId").to_owned();
         let text = u.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
         let picture = u.get("content").and_then(picture::of_block);
+        let text = page::without_aside(text);
+        if text.is_empty() && picture.is_none() {
+            return;
+        }
         let last = self.chat.thread.entries().last();
         let same = last.filter(|e| e.key == key && matches!(e.kind, Kind::User { .. }));
         if let Some(id) = same.map(|e| e.id) {
@@ -667,6 +675,11 @@ impl Engine for Acp {
         }
         if prompt.is_empty() {
             return;
+        }
+        // A command stands alone, or the agent may not take it for one.
+        if !self.told && !text.starts_with('/') {
+            self.told = true;
+            prompt.push(json!({"type": "text", "text": page::aside()}));
         }
         self.chat.thread.begin(at);
         (self.chat.phase, self.chat.live) = (Phase::Working, Live::Thinking);

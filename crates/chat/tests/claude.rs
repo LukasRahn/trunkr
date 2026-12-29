@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use trunkr_chat::claude::Claude;
+use trunkr_chat::claude::{Claude, has_own_rules};
 use trunkr_chat::engine::{Engine, Message};
 use trunkr_chat::model::{AskKind, Phase};
 
@@ -66,6 +66,32 @@ fn a_message_goes_out_as_one_line() {
     let out = c.take_out();
     assert!(out.iter().all(|l| !l.contains('\n')));
     assert!(out.iter().any(|l| l.contains(r#""a\nb""#)), "{out:?}");
+}
+
+/// WHEN a conversation begins or goes on THEN the agent hears how a page is shown, beside the
+/// user's own instructions and not in their place.
+#[test]
+fn the_agent_hears_of_pages_at_the_start() {
+    for resumes in [false, true] {
+        let first = Claude::new(None, resumes).take_out().remove(0);
+        let first: serde_json::Value = serde_json::from_str(&first).unwrap();
+        let request = &first["request"];
+        assert_eq!(request["subtype"], "initialize");
+        assert_eq!(request["appendSystemPrompt"], trunkr_chat::page::NOTE);
+        assert!(request.get("systemPrompt").is_none());
+    }
+}
+
+/// WHEN the user's start line has rules of their own THEN the agent has those, and no note in their
+/// place.
+#[test]
+fn the_users_own_rules_stay() {
+    let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    assert!(has_own_rules(&args("-p --append-system-prompt Never")));
+    assert!(has_own_rules(&args("-p --append-system-prompt-file=a.md")));
+    assert!(!has_own_rules(&args("-p --model opus")));
+    let first = Claude::told(None, false, None).take_out().remove(0);
+    assert!(first.contains("initialize") && !first.contains("appendSystemPrompt"), "{first}");
 }
 
 #[test]

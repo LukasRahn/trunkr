@@ -11,6 +11,7 @@ use crate::engine::{Engine, Message};
 use crate::flow::{Flow, StepState};
 use crate::history::Past;
 use crate::model::*;
+use crate::page;
 use crate::picture::{self, Picture};
 use crate::tool;
 
@@ -94,10 +95,21 @@ const MODES: [(&str, &str, &str, bool); 5] = [
     ("bypassPermissions", "Full access", "Runs everything and never asks", true),
 ];
 
+/// Whether the user's start line adds words of their own to Claude Code's instructions.
+pub fn has_own_rules(args: &[String]) -> bool {
+    args.iter().any(|arg| arg.starts_with("--append-system-prompt"))
+}
+
 impl Claude {
     /// `mode`: the one it was started with, `None` for the user's own setting. `resumes`: it goes
     /// on with a conversation that has its title.
     pub fn new(mode: Option<&str>, resumes: bool) -> Claude {
+        Claude::told(mode, resumes, Some(page::NOTE))
+    }
+
+    /// The same with other words beside its instructions than [`page::NOTE`]. They take the place of
+    /// what its command line has for that ([`has_own_rules`]).
+    pub fn told(mode: Option<&str>, resumes: bool, words: Option<&str>) -> Claude {
         let mut chat = Chat { mode: mode.map(str::to_owned), ..Chat::default() };
         // Claude Code only switches to it where it was started with it.
         let full = mode == Some("bypassPermissions");
@@ -125,7 +137,11 @@ impl Claude {
             denied: HashSet::new(),
             untitled: !resumes,
         };
-        claude.request(Call::Initialize, json!({"subtype": "initialize"}));
+        let mut begin = json!({"subtype": "initialize"});
+        if let Some(words) = words {
+            begin["appendSystemPrompt"] = json!(words);
+        }
+        claude.request(Call::Initialize, begin);
         claude
     }
 

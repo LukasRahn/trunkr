@@ -276,7 +276,8 @@ mod tests {
         }
         let was = on_top(&view, cx);
         view.update(cx, |view, cx| view.glide_to_end(cx));
-        for _ in 0..4 {
+        // Until it is past that prompt, however fast it is drawn.
+        while on_top(&view, cx) <= was {
             draw(&view, cx);
         }
         view.update(cx, |view, cx| view.jump(true, cx));

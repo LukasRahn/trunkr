@@ -15,3 +15,5 @@ base64 = "0.22"
 # The reader's clock for when something was said.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 uuid = { version = "1", features = ["v4"] }
+# The name of a page's file, by what is in it.
+sha2 = "0.10"

@@ -606,6 +606,50 @@ mod tests {
         });
     }
 
+    /// WHEN the user opens a page of an answer beside the chat THEN it has a pane of its own, the
+    /// next one takes its place there, and the keyboard stays in the chat.
+    #[cfg(page)]
+    #[gpui::test]
+    fn the_pages_of_answers_share_a_pane_beside(cx: &mut TestAppContext) {
+        use crate::pane::PageWay::Beside;
+        cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
+        let data = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx);
+        // macOS has a link on the way to it, and Windows' `\\?\` is the spelling of a device.
+        let real = data.path().canonicalize().unwrap();
+        let real = std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
+        let folder = real.join(crate::chat_pane::stills::FOLDER);
+        std::fs::create_dir_all(&folder).unwrap();
+        let [one, two] = ["one.html", "two.html"].map(|name| folder.join(name));
+        for page in [&one, &two] {
+            std::fs::write(page, "<p>Hi").unwrap();
+        }
+        cx.update(|_, cx| cx.set_global(AppConfig(crate::config::load_isolated(data.path()))));
+        for page in [&one, &one, &two] {
+            view.update_in(cx, |ws, window, cx| ws.open_page_way(1, page, Beside, window, cx));
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                assert_eq!((ws.tabs.count(), ws.active), (1, 1));
+                assert_eq!(ws.panes_in_tab(0), [1, 2]);
+                let shown = ws.browser_view(2).read(cx).url().to_owned();
+                assert_eq!(Some(shown), trunkr_core::page_files::url_of(page));
+                assert_ne!(ws.browser_view(1).read(cx).url(), ws.browser_view(2).read(cx).url());
+                assert_eq!(ws.pages_opened_by(1).count(), 0, "the agent has it without asking");
+            });
+        }
+        // One that went meanwhile is not gone to.
+        std::fs::remove_file(&one).unwrap();
+        view.update_in(cx, |ws, window, cx| ws.open_page_way(1, &one, Beside, window, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let shown = ws.browser_view(2).read(cx).url().to_owned();
+            assert_eq!(Some(shown), trunkr_core::page_files::url_of(&two));
+            assert_eq!(ws.panes_in_tab(0), [1, 2]);
+        });
+    }
+
     /// A link to a file opens no page: its tab goes again, and the download goes on where the
     /// link was. One that ends out of sight is told, with a way to its pane.
     #[cfg(page)]

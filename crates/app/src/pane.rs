@@ -66,7 +66,7 @@ use crate::timing;
 mod chat;
 pub(crate) mod file_paste;
 mod glance;
-pub(crate) use chat::{ChatAsks, Face, FileWay, WebWay};
+pub(crate) use chat::{ChatAsks, Face, FileWay, PageWay, WebWay};
 pub(crate) use file_paste::{clipboard_png, clipboard_text};
 pub(crate) use glance::Glance;
 

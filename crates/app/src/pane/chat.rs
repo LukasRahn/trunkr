@@ -44,6 +44,17 @@ pub enum WebWay {
     System,
 }
 
+/// Where a page of an answer opens: its file, which the chat knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageWay {
+    /// In a browser pane beside the chat.
+    Beside,
+    /// In the user's browser.
+    Browser,
+    /// In its folder.
+    Folder,
+}
+
 /// What a chat asks its workspace for.
 #[derive(Clone, Debug)]
 pub enum ChatAsks {
@@ -53,6 +64,7 @@ pub enum ChatAsks {
     },
     File(String, FileWay),
     Web(String, WebWay),
+    Page(std::path::PathBuf, PageWay),
     /// A terminal beside it, in its folder, with these words typed into it and not sent.
     Terminal(Option<String>),
     /// What is not committed here.

@@ -207,6 +207,7 @@ impl ChatView {
             part: Cell::new(0),
             whole: true,
             pictures: HashMap::new(),
+            stills: HashMap::new(),
             room: 600.0,
             about: None,
         }
