@@ -86,6 +86,48 @@ pub struct Release {
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
     Release {
+        version: "0.73.0",
+        notes: &[
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Agents can show as a chat instead of a terminal",
+                body: Some(
+                    "Their questions, plans and pictures in one place. The terminal stays a click away.",
+                ),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "An agent can show a page in its chat: a chart, a table, a mockup",
+                body: Some("A click opens it beside the chat, or in your browser."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Themes are picked by their picture",
+                body: Some("Settings shows each one as a small window, your own ones too."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Improvement,
+                title: "The way back to any prompt of a long chat",
+                body: Some("Point at the scroll bar: your prompts show, and typing finds one."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Improvement,
+                title: "A server that does not answer no longer holds the window up",
+                body: Some("Its panes and projects open at once, the rest goes on."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Fix,
+                title: "Unsaved text is offered again after a sign-out or a restart",
+                body: Some("In Files, notes and SFTP. A save that breaks off leaves no half file."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Fix,
+                title: "Settings Sync keeps every entry when the server loses its copy",
+                body: Some("Also after a device's own settings file was damaged."),
+            },
+        ],
+    },
+    Release {
         version: "0.72.0",
         notes: &[
             ReleaseNote {
