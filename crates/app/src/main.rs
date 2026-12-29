@@ -710,7 +710,8 @@ fn main() {
             Some(dir) => holders::RunsOn::of(dir, &leaves),
             None => Some(holders::RunsOn::default()),
         };
-        let left = saved.as_mut().map(|s| s.leave_gone(|folder| Path::new(folder).is_dir()));
+        let left =
+            saved.as_mut().map(|s| s.leave_gone(|folder| launch::is_there(Path::new(folder))));
         // As this device connects with them: its own SSH key files (#569).
         let settings = config.config.get("settings");
         let profiles = config.config.get("sshProfiles").and_then(|p| p.as_array());

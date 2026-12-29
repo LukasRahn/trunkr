@@ -39,6 +39,7 @@ use crate::frame::{Frame, frame, frame_with};
 use crate::guard::{Ending, Guard, Utf8Chunks};
 use crate::marks::{MAX_PUSHES, MarkCap};
 use crate::mouse::{Action, MouseEvent, Tracking, encode, wanted};
+use crate::network::on_network;
 use crate::osc::{hostname, resolve_osc7};
 use crate::search;
 use trunkr_core::osc::decode_osc52_payload;
@@ -1501,14 +1502,52 @@ fn fit<T: EventListener>(term: &mut Term<T>, size: WindowSize) {
     }
 }
 
-/// Where program `cmd` is on this process's `PATH`, absolute folders only (`find_in_path`). On
-/// Windows only `.exe` is tried, not all of `PATHEXT` (a dozen extensions on a developer's PC, each
-/// a file check per folder): what is looked up here is started directly, and only an `.exe` can be.
-/// A folder on an unreachable network drive still makes the search slow; the caller's cache keeps
-/// that to once a minute.
+/// Where program `cmd` is on the `PATH` a pane's program gets, which has what was installed while
+/// this app runs, else on this process's own; absolute folders only (`find_in_path`). On Windows
+/// only `.exe` is tried, not all of `PATHEXT` (a dozen extensions on a developer's PC, each a file
+/// check per folder): what is looked up here is started directly, and only an `.exe` can be. This
+/// computer's folders come first, and [`SERVERS_WITHIN`] is all that a server has to answer for its
+/// own.
 pub fn which(cmd: &str) -> Option<PathBuf> {
-    let path = std::env::var("PATH").ok()?;
-    find_in_path(cmd, &path, Some(".exe"), cfg!(windows), is_program)
+    let paths = [pane_path(), std::env::var("PATH").ok()];
+    which_in(cmd, paths, on_network, is_program, SERVERS_WITHIN)
+}
+
+/// How long a program is looked for in the `PATH`'s folders on other computers. The UI's thread
+/// waits that long, once a minute at most (the caller's cache).
+const SERVERS_WITHIN: Duration = Duration::from_millis(300);
+
+/// [`which`] in `paths`, the first one first: `far` says of a folder that it is on another
+/// computer, `is_program` looks whether a program is there, on a thread of its own in those.
+fn which_in(
+    cmd: &str,
+    paths: [Option<String>; 2],
+    far: impl Fn(&Path) -> bool,
+    is_program: impl Fn(&Path) -> bool + Send + 'static,
+    within: Duration,
+) -> Option<PathBuf> {
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let mut folders: Vec<&str> = Vec::new();
+    for folder in paths.iter().flatten().flat_map(|path| path.split(separator)) {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    let (far, near): (Vec<&str>, Vec<&str>) =
+        folders.into_iter().partition(|folder| far(Path::new(folder.trim_matches('"'))));
+    let (far, near) = (far.join(separator), near.join(separator));
+    if let Some(found) = find_in_path(cmd, &near, Some(".exe"), cfg!(windows), &is_program) {
+        return Some(found);
+    }
+    if far.is_empty() {
+        return None;
+    }
+    let (cmd, (send, found)) = (cmd.to_owned(), mpsc::channel());
+    let look = move || {
+        let _ = send.send(find_in_path(&cmd, &far, Some(".exe"), cfg!(windows), is_program));
+    };
+    let thread = thread::Builder::new().name("far-path".into()).spawn(look);
+    thread.ok().and_then(|_| found.recv_timeout(within).ok()?)
 }
 
 /// The `PATH` a pane's program gets: on Windows the registry's, so what was installed after the
@@ -1682,7 +1721,7 @@ mod tests {
         MarkCap, NamedColor, NeverRan, Osc, OscScanner, Processor, Remote, Replay, Shared, Term,
         Terminal, WindowSize, advance, clamp_scroll, focus_report, in_cmd, mouse_bytes, mpsc,
         parser_bytes, paste_bytes, resize_term, retheme, scroll_page, tail_text, term_config,
-        term_size, wheel_key,
+        term_size, wheel_key, which_in,
     };
     use crate::frame::frame;
     use crate::marks::{MAX_MARKS, MAX_PUSHES};
@@ -1690,6 +1729,9 @@ mod tests {
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::{Column, Line, Point, Side};
     use alacritty_terminal::selection::{Selection, SelectionType};
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::time::Duration;
     use trunkr_core::palette::{Rgb, Theme, ThemeId};
 
     /// A terminal without a shell: what it answers lands in the returned channel.
@@ -2090,6 +2132,52 @@ mod tests {
         scanned_in(&mut term, b"see \x1b]8;;https://x.test\x1b[1mhere", 7);
         assert_eq!(term.grid().cursor.point.column.0, 8);
         assert_eq!(links_kept(&term), Vec::<String>::new());
+    }
+
+    /// What was installed since the app started is on the panes' `PATH` alone, and found there.
+    #[test]
+    fn a_program_is_looked_for_on_the_panes_path_first() {
+        let [new, old] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+        let path = |dir: &tempfile::TempDir| Some(dir.path().to_string_lossy().into_owned());
+        let find =
+            |paths| which_in("tool", paths, |_| false, |file| file.is_file(), Duration::ZERO);
+        std::fs::write(new.path().join(name), "").unwrap();
+        assert_eq!(find([path(&new), path(&old)]), Some(new.path().join(name)));
+        assert_eq!(find([None, path(&new)]), Some(new.path().join(name)), "without a pane's");
+        std::fs::write(old.path().join(name), "").unwrap();
+        assert_eq!(find([path(&new), path(&old)]), Some(new.path().join(name)));
+        assert_eq!(find([path(&old), path(&new)]), Some(old.path().join(name)));
+    }
+
+    /// WHEN a folder of the `PATH` is on a server that does not answer THEN a program in another
+    /// one is found without it, and one that is nowhere is missed in a moment.
+    #[test]
+    fn a_server_that_does_not_answer_holds_no_search_up() {
+        let here = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+        std::fs::write(here.path().join(name), "").unwrap();
+        let far = here.path().join("server");
+        let separator = if cfg!(windows) { ";" } else { ":" };
+        let path = format!("{}{separator}{}", far.display(), here.path().display());
+        // The server answers once the test is over: a search that waits for it finds a program there.
+        let (over, answers) = mpsc::channel::<()>();
+        let answers = Arc::new(Mutex::new(answers));
+        let look = |cmd: &str| {
+            let (at, server, answers) = (far.clone(), far.clone(), answers.clone());
+            let is_program = move |file: &Path| {
+                if !file.starts_with(&server) {
+                    return file.is_file();
+                }
+                let _ = answers.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                true
+            };
+            let within = Duration::from_millis(50);
+            which_in(cmd, [Some(path.clone()), None], move |dir| dir == at, is_program, within)
+        };
+        assert_eq!(look("tool"), Some(here.path().join(name)));
+        assert_eq!(look("no-such-tool"), None);
+        drop(over);
     }
 
     #[test]

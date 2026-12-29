@@ -981,9 +981,10 @@ impl Workspace {
         for (id, launch, shell) in shells {
             this.new_pane(id, shell, launch, window, cx);
         }
-        // No shell will print (only browser panes, or every shell failed): the boot screen goes
-        // now, not after the watchdog.
-        if this.panes.is_empty() {
+        // No shell will print soon (only browser panes, every shell failed, or their folders are on
+        // a server, which may not answer): the boot screen goes now, not after the watchdog.
+        let far = |pane: &Pane| pane.launch.cwd.as_deref().is_some_and(trunkr_term::on_network);
+        if this.panes.values().all(|pane| pane.launch.ssh.is_none() && far(pane)) {
             this.end_boot(cx);
         }
         let root = this.focus.clone();
