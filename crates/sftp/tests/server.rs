@@ -120,6 +120,50 @@ fn both_sides_do_the_same() {
     exercise(&fs, &remote_path(dir.path()));
 }
 
+/// A junction in a folder of a Windows host is a link: a listing says so, and a delete takes the
+/// junction and leaves what it points at. The folders beside it are folders.
+#[cfg(windows)]
+#[test]
+fn a_junction_on_a_windows_host_is_a_link() {
+    use trunkr_core::sftp::LinkTo;
+    let Some(server) = server() else {
+        eprintln!("no sftp-server on this machine: skipped");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let (folder, outside) = (tmp.path().join("node_modules"), tmp.path().join("packages"));
+    std::fs::create_dir_all(folder.join("own").join("deep")).unwrap();
+    std::fs::write(folder.join("own").join("deep").join("a.txt"), "a").unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("keep.txt"), "precious").unwrap();
+    let junction = |at: &Path, to: &Path| {
+        let mut make = std::process::Command::new("cmd");
+        let made = make.args(["/C", "mklink", "/J"]).arg(at).arg(to).output().unwrap();
+        assert!(made.status.success());
+    };
+    junction(&folder.join("shared"), &outside);
+    junction(&folder.join("own").join("gone"), &tmp.path().join("nowhere"));
+    junction(&tmp.path().join("alone"), &outside);
+    let session = start(&server, &[], &[]).expect("the server speaks SFTP");
+    let fs = RemoteFs::with_home(session, &remote_path(tmp.path()));
+    let at = |path: &Path| remote_path(path);
+    let mut entries = fs.list(&at(&folder), 100).unwrap().entries;
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let kinds: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.kind, e.link_to)).collect();
+    let link = ("shared", Kind::Link, Some(LinkTo::Dir));
+    assert_eq!(kinds, [("own", Kind::Dir, None), link]);
+    let kind = |path: &Path| fs.lstat(&at(path)).unwrap().map(|st| st.kind);
+    assert_eq!(kind(&folder.join("shared")), Some(Kind::Link));
+    assert_eq!((kind(&folder), kind(&outside)), (Some(Kind::Dir), Some(Kind::Dir)));
+    trunkr_sftp::fs::remove_tree(&fs, &at(&folder), &|| false).unwrap();
+    assert!(!folder.exists());
+    trunkr_sftp::fs::remove_tree(&fs, &at(&tmp.path().join("alone")), &|| false).unwrap();
+    assert!(!tmp.path().join("alone").exists());
+    assert_eq!(std::fs::read_to_string(outside.join("keep.txt")).unwrap(), "precious");
+    // What is no link does not go this way.
+    assert!(fs.unlink(&at(&outside)).is_err() && outside.exists());
+}
+
 /// What the tab Files does in a folder, and what came of each step.
 fn work_in(files: &Files) -> Vec<String> {
     use trunkr_core::file_stamp::{FileStamp, SaveExpect};

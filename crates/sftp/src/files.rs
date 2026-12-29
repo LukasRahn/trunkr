@@ -100,11 +100,15 @@ impl Files {
     }
 
     /// The version of file `rel` that a save of `content` left when it broke off. `None`: something
-    /// else is there, or the file is here, where a save is whole or not at all.
+    /// else is there.
     pub fn left_of(&self, rel: &str, content: &str, eol: Eol) -> Option<FileStamp> {
-        let Files::There { fs, root } = self else { return None };
-        let (path, _) = There::of(fs, root).real(rel).ok()?;
-        left_of(fs.as_ref(), &path, content, eol)
+        match self {
+            Files::Here(root) => here::left_of(root, rel, content, eol),
+            Files::There { fs, root } => {
+                let (path, _) = There::of(fs, root).real(rel).ok()?;
+                left_of(fs.as_ref(), &path, content, eol)
+            }
+        }
     }
 
     /// A new, empty file, with any missing folders on the way; never over an existing entry.
@@ -322,6 +326,21 @@ mod tests {
 
     fn save(files: &Files, rel: &str) -> std::result::Result<FileStamp, FileError> {
         files.write(rel, "new\n", Eol::Lf, SaveExpect::Overwrite)
+    }
+
+    #[test]
+    fn a_save_goes_over_what_the_last_one_left_when_it_broke_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        for files in [Files::Here(dir.path().into()), posing(dir.path())] {
+            fs::write(&path, "one\r\ntw").unwrap();
+            let left = files.left_of("a.txt", "one\ntwo\n", Eol::Crlf).expect("its own");
+            let expect = SaveExpect::Stamp(left);
+            assert!(files.write("a.txt", "one\ntwo\n", Eol::Crlf, expect).is_ok());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "one\r\ntwo\r\n");
+            fs::write(&path, "one\r\nof another").unwrap();
+            assert_eq!(files.left_of("a.txt", "one\ntwo\n", Eol::Crlf), None);
+        }
     }
 
     #[test]

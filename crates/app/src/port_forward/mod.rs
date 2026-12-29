@@ -21,12 +21,12 @@ use serde_json::{Map, Value};
 use trunkr_askpass::Prompter;
 use trunkr_core::port_forward::{self as pf, Ended, Next};
 use trunkr_core::ssh_reconnect::Reconnect;
-use trunkr_core::ssh_tmux::EXEC_ENV;
 use trunkr_pulse::bell::Target;
 
 use crate::config;
 use crate::launch::SftpLease;
 use crate::ssh_ask::{self, Questions};
+use crate::ssh_exec::lease_or_no_questions;
 use crate::workspace::{Message, Workspace};
 use run::{Run, RunState};
 
@@ -438,13 +438,8 @@ fn start(
     this.failed.remove(id);
     // The lease may wait for the `ssh -V` verdict: off this thread.
     let made = cx.background_executor().spawn(async move {
-        let lease = ssh.lease();
-        // Without a lease nothing answers for an automatic attempt: it must not ask at all.
-        if lease.is_none() && automatic {
-            ssh.args = pf::no_questions(std::mem::take(&mut ssh.args));
-            let scrub = EXEC_ENV.iter().map(|(k, v)| ((*k).to_owned(), v.map(str::to_owned)));
-            ssh.env.extend(scrub);
-        }
+        // Without a lease nothing answers, whoever switched it on: it must not ask at all.
+        let lease = lease_or_no_questions(&mut ssh);
         if cfg!(windows) {
             let listens = |at| TcpStream::connect_timeout(&at, PROBE).is_ok();
             pf::pin_localhost(&f, &mut ssh.args, listens);

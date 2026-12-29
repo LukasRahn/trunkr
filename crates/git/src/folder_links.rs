@@ -4,10 +4,19 @@
 //! is there, which belongs to another folder (`npm link`, a `node_modules` joined with the main
 //! checkout's). So these links leave the worktree before git comes. Elsewhere git removes a link as
 //! what it is.
+//!
+//! A step to another commit goes into one as well, where it took the place of a folder git knows. There
+//! the link cannot leave and come back, as git makes the folder in its place: the step is refused.
 
+use std::collections::HashSet;
 use std::fs::{self, FileType};
 use std::io::{self, ErrorKind::NotADirectory, ErrorKind::NotFound};
 use std::path::{Path, PathBuf};
+
+use trunkr_core::sftp::visible_name;
+
+use crate::run::{Call, SCAN};
+use crate::service::{Git, RepoAt, not_run};
 
 /// The links out of a worktree, in a folder of their own beside it. Dropped, each goes back to its
 /// place: git refused.
@@ -58,6 +67,40 @@ impl Drop for Aside {
         // Only an empty one goes.
         let _ = fs::remove_dir(&self.folder);
     }
+}
+
+impl Git {
+    /// Refuses a step that would write or delete in another folder, through a link: `between` names the
+    /// commits whose difference it takes in, as `git diff` reads them. Commits git cannot compare are
+    /// for the step itself to say.
+    pub(crate) fn past_no_link(&self, at: &RepoAt, between: &str) -> Result<(), String> {
+        if !cfg!(windows) || !self.is_here() {
+            return Ok(());
+        }
+        let args = ["diff", "--name-only", "--no-renames", "-z", between, "--"];
+        let out = self.run(&Call::new(&args, &at.root, &SCAN)).map_err(not_run)?;
+        let changed = out.stdout.split('\0').filter(|_| out.code == 0);
+        match link_on_the_way(Path::new(&at.root), changed) {
+            Some(link) => Err(format!(
+                "{} leads to another folder. Remove that link first",
+                visible_name(link)
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The first folder on the way to one of `paths` below `root` that is a link git may take for one.
+fn link_on_the_way<'a>(root: &Path, paths: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut seen = HashSet::new();
+    let mut folders =
+        paths.flat_map(|path| path.match_indices('/').map(move |(end, _)| &path[..end]));
+    folders.find(|folder| {
+        let at = root.join(folder);
+        seen.insert(*folder)
+            && fs::symlink_metadata(&at).is_ok_and(|meta| leads_to_a_folder(meta.file_type()))
+            && !is_relative(&at)
+    })
 }
 
 /// Every link below `root` that git may take for a folder. It goes into none of them.

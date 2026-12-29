@@ -67,7 +67,7 @@ pub fn ask_over(
     ];
     let (title, body) = if cut_off {
         choices.remove(0);
-        ("Your last save was cut off", format!("“{name}” has other text on the server now."))
+        ("Your last save was cut off", format!("“{name}” has other text on disk now."))
     } else {
         ("File changed on disk", format!("“{name}” changed on disk since you opened it."))
     };

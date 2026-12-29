@@ -37,6 +37,7 @@ use trunkr_ui::{
 
 use super::{DraggedFiles, SftpWindow};
 use crate::icons::{self, icon};
+use crate::ssh_exec::lease_or_no_questions;
 use crate::workspace::{Message, Workspace, say_in_main};
 
 actions!(
@@ -470,8 +471,9 @@ impl Column {
         // `ssh -V` verdict, the home folder says whether the host runs Windows.
         let mut start = start;
         let opened = cx.background_executor().spawn(async move {
-            // Held until the connection is made or failed, also when the connect was given up.
-            let lease = start.lease();
+            // Held until the connection is made or failed, also when the connect was given up. An ssh
+            // nobody can answer for fails with its reason: its question would come up on no screen.
+            let lease = lease_or_no_questions(&mut start);
             let session = trunkr_sftp::connect::start_until(
                 &start.program,
                 &start.args,

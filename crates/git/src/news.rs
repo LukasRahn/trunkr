@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::remote::why;
+use crate::remote::{OVER_OWN, why};
 use crate::run::{Call, LOCAL, NET, Opts, Watch};
 use crate::service::{Disk, Git, RepoAt, not_run};
 
@@ -84,7 +84,7 @@ const SILENT: Opts = Opts {
 
 /// No tidying up behind it, which could take minutes. Nor a word in `FETCH_HEAD`: an agent may be
 /// about to merge what it fetched itself.
-const FETCH: [&str; 14] = [
+const FETCH: [&str; 15] = [
     "-c",
     "credential.interactive=false",
     "-c",
@@ -95,6 +95,8 @@ const FETCH: [&str; 14] = [
     "maintenance.auto=false",
     "fetch",
     "--prune",
+    // Tags are the user's own too.
+    "--no-prune-tags",
     "--quiet",
     "--no-write-fetch-head",
     "--no-recurse-submodules",
@@ -102,8 +104,9 @@ const FETCH: [&str; 14] = [
 ];
 
 impl Git {
-    /// Asks `remote` what is new, or says why not. Only a trusted repository on this disk, and never
-    /// through an ssh the user set up: nobody knows what that one asks.
+    /// Asks `remote` what is new, or says why not. Only a trusted repository on this disk, never
+    /// through an ssh the user set up, as nobody knows what that one asks, and not where the settings
+    /// have a fetch write more than what is known of the remote ([`Git::reach`]): nobody asked for that.
     pub fn fetch_quietly(&self, at: &RepoAt, remote: &str, watch: &Watch) -> Result<(), String> {
         self.gate(&at.root)?;
         if at.disk != Disk::Here {
@@ -116,6 +119,9 @@ impl Git {
             if !web {
                 return Err("An ssh of the user's own".into());
             }
+        }
+        if self.reach(&at.root)?.outside.contains_key(remote) {
+            return Err(OVER_OWN.into());
         }
         let args = [&FETCH[..], &[remote]].concat();
         let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &SILENT) };

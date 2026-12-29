@@ -7,8 +7,8 @@
 //! user's login (NTLM) to that host: no click, no trust needed. So before git runs, this reads
 //! what git reads to find the repository, and the probe does not run when that
 //! - includes another file at all (`include`, `includeIf`): what that file says is not read here;
-//! - names a network or device path: a `.git` file, `commondir`, a config value (a remote's URL
-//!   aside: only fetch and push go there);
+//! - names a network or device path: a `.git` file, `commondir`, a config value, git's own prefixes
+//!   of a path taken off (a remote's URL aside: only fetch and push go there);
 //! - holds a symbolic link or a junction where git looks, or on the way to a path the folder
 //!   names: its target is the folder's choice too;
 //! - cannot be read, or parsed as git parses it.
@@ -153,7 +153,7 @@ fn check_config(cwd: &Path, git_dir: &Path, file: &Path) -> Result<(), Unsafe> {
         let Some(value) = entry.value.as_deref() else { return Ok(()) };
         let url = ["url", "pushurl", "insteadof", "pushinsteadof"].contains(&entry.key.as_str());
         // A share starts with plain ASCII, which a lossy reading keeps.
-        if is_network_path(&String::from_utf8_lossy(value)) && !url {
+        if !url && leads_to_a_share(&String::from_utf8_lossy(value)) {
             return Err(Unsafe::NetworkPath);
         }
         // A relative `core.worktree` counts from the repository folder, and git goes there. By its
@@ -164,6 +164,18 @@ fn check_config(cwd: &Path, git_dir: &Path, file: &Path) -> Result<(), Unsafe> {
         }
         Ok(())
     })
+}
+
+/// Whether git may go to a share for this value: it leaves a whole path behind `%(prefix)/` as it is.
+/// One behind `:(optional)` it looks for already as it reads the config, so that is refused whatever
+/// follows: too rare in a repository's own config to be read as closely as git does.
+fn leads_to_a_share(value: &str) -> bool {
+    const PREFIX: &str = "%(prefix)/";
+    let mut path = value.to_ascii_lowercase();
+    while let Some(rest) = path.strip_prefix(PREFIX) {
+        path = rest.to_owned();
+    }
+    path.starts_with(":(optional)") || is_network_path(&path)
 }
 
 /// A file or folder, looked at without following a link: a link is refused, and so is anything
@@ -538,6 +550,33 @@ mod tests {
         }
         // In a comment it is no value.
         assert_eq!(check(&repo(tmp.path(), "c", "[x]\n\ty = a ; //host/x\n")), Ok(()));
+    }
+
+    #[test]
+    fn a_path_behind_a_prefix_of_git_s_own_counts_like_the_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checked = |name: &str, value: &str| {
+            let config = format!("[core]\n\tbare = false\n\texcludesFile = \"{value}\"\n");
+            check(&repo(tmp.path(), name, &config))
+        };
+        for (i, value) in [
+            ":(optional)//host/share/x",
+            ":(OPTIONAL)//host/share/x",
+            ":(optional)%(prefix)///host/share/x",
+            "%(prefix)/:(optional)//host/share/x",
+            "%(prefix)///host/share/x",
+            "%(PREFIX)/%(prefix)///host/share/x",
+            ":(optional)ignore",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(checked(&format!("r{i}"), value), Err(Unsafe::NetworkPath), "{value}");
+        }
+        assert_eq!(checked("own", "%(prefix)/etc/ignore"), Ok(()));
+        // An address is no path: only a fetch goes there.
+        let url = "[remote \"o\"]\n\turl = :(optional)//server/git/app.git\n";
+        assert_eq!(check(&repo(tmp.path(), "remote", url)), Ok(()));
     }
 
     #[test]
