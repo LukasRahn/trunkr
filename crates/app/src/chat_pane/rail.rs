@@ -27,6 +27,7 @@ use super::down::Down;
 use super::marks::{Mood, length};
 use super::reel::{self, Mark, Over, Reel, STRIP, thumb_of};
 use super::stage::{self, Beat, MORPH, Paints, SOFT, Sheet, Spring, lerp};
+use super::stills::ABOUT_HIGH;
 use super::{COLUMN, ChatView, OVERDRAW};
 
 /// The lane beside the text: wider where the text leaves room for it.
@@ -41,6 +42,8 @@ const TYPES: Duration = Duration::from_millis(1500);
 const MARKED: Duration = Duration::from_secs(5);
 /// Over a message that was come to.
 const HEAD: f32 = 24.0;
+/// How high a line of an answer is.
+const LINE: f32 = 22.0;
 
 #[derive(Default)]
 pub(super) struct Rail {
@@ -215,6 +218,16 @@ fn marks(stops: &[Stop], now: u64, pinned: impl Fn(&Stop) -> bool) -> Vec<Mark> 
     stops.iter().map(mark).collect()
 }
 
+/// How many letters go into a line of a chat so wide.
+fn letters(wide: f32) -> f32 {
+    (wide / 7.4).max(20.0)
+}
+
+/// How many letters' room `text` takes with its line breaks, `letters` to a line.
+fn takes(text: &str, letters: f32) -> usize {
+    text.len() + text.matches('\n').count() * letters as usize / 2
+}
+
 /// Tells how many lines the plate's words take.
 fn measure(window: &Window) -> impl Fn(&str, bool, f32, usize) -> usize + '_ {
     |words, bold, room, most| {
@@ -239,27 +252,25 @@ impl ChatView {
 
     /// What a row not drawn yet is about as high as.
     fn guess(chat: &Chat, row: &Row, wide: f32) -> f32 {
-        let letters = (wide / 7.4).max(20.0);
+        let letters = letters(wide);
         let words = |id: &u64| match chat.thread.entry(*id).map(|e| &e.kind) {
             Some(Kind::User { text, images, .. }) => {
                 (text.len().min(1800), if images.is_empty() { 0.0 } else { 140.0 })
             }
             Some(Kind::Text { text, .. }) => {
-                let pages = page::count(text);
-                let text = page::without(text);
-                let more = pages as f32 * 420.0;
-                (text.len() + text.matches('\n').count() * letters as usize / 2, more)
+                let more = page::count(text) as f32 * ABOUT_HIGH;
+                (takes(&page::without(text), letters), more)
             }
             _ => (0, 0.0),
         };
         match row {
             Row::User(id) => {
                 let (len, more) = words(id);
-                64.0 + more + (len as f32 / letters).floor() * 22.0
+                64.0 + more + (len as f32 / letters).floor() * LINE
             }
             Row::Text(id) => {
                 let (len, more) = words(id);
-                12.0 + more + (len as f32 / letters).ceil() * 22.0
+                12.0 + more + (len as f32 / letters).ceil() * LINE
             }
             Row::Day(_) => 58.0,
             _ => 34.0,
@@ -600,13 +611,19 @@ impl ChatView {
         cx.notify();
     }
 
-    /// How far down entry `id` the words `find` are, 0 to 1.
-    fn spot(&self, id: u64, find: &str) -> f32 {
+    /// How far down entry `id` the words `find` are, 0 to 1, pages above them and all.
+    pub(super) fn spot(&self, id: u64, find: &str) -> f32 {
         let Some(Kind::Text { text, .. }) = self.chat().thread.entry(id).map(|e| &e.kind) else {
             return 0.0;
         };
-        let low = page::without(text).to_lowercase();
-        low.find(find).map_or(0.0, |at| at as f32 / low.len() as f32)
+        let (text, pages) = page::without_at(text);
+        let low = text.to_lowercase();
+        let Some(at) = low.find(find) else { return 0.0 };
+        let letters = letters(f32::from(self.list.viewport_bounds().size.width).min(COLUMN));
+        let high = |text: &str| takes(text, letters) as f32 / letters * LINE;
+        let page = self.stills.about_high(id);
+        let above = pages.partition_point(|page| *page <= at) as f32 * page;
+        (high(&low[..at]) + above) / (high(&low) + pages.len() as f32 * page)
     }
 
     /// The list stands at entry `to`, and in a long one near the place that far down it.

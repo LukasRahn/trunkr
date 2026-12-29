@@ -99,8 +99,14 @@ pub fn may_have(md: &str) -> bool {
 
 /// `md` with each page as one line that names it: for whoever reads an answer's words.
 pub fn without(md: &str) -> Cow<'_, str> {
+    without_at(md).0
+}
+
+/// [`without`], and where in it the line of each page begins.
+pub fn without_at(md: &str) -> (Cow<'_, str>, Vec<usize>) {
+    let mut at = Vec::new();
     if count(md) == 0 {
-        return Cow::Borrowed(md);
+        return (Cow::Borrowed(md), at);
     }
     let mut out = String::new();
     // The fence that is open, and whether it is a page's.
@@ -121,6 +127,7 @@ pub fn without(md: &str) -> Cow<'_, str> {
                     let title = title_in(info);
                     open = Some((fence, title.is_some()));
                     if let Some(title) = title {
+                        at.push(out.len());
                         let _ =
                             writeln!(out, "[{}]", if title.is_empty() { "Page" } else { title });
                         continue;
@@ -130,7 +137,7 @@ pub fn without(md: &str) -> Cow<'_, str> {
         }
         out.push_str(line);
     }
-    Cow::Owned(out)
+    (Cow::Owned(out), at)
 }
 
 /// The marks a line opens a fenced block with, and what stands behind them.
@@ -308,6 +315,7 @@ mod tests {
         let shown = "````md\n```html page X\nx\n```\n````";
         assert_eq!(without(shown), shown);
         assert_eq!(without("```html page\n<b>not done"), "[Page]\n");
+        assert_eq!(without_at(md).1, ["Here:\n\n".len()]);
         assert!(matches!(without("no page here"), Cow::Borrowed(_)));
         assert!(may_have(md) && may_have("![a](b.HTML)") && count(&format!("{md}\n{md}")) == 2);
         assert!(!may_have("![a](b.png) and a.html".trim_end_matches(" and a.html")));

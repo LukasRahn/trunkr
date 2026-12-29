@@ -992,6 +992,9 @@ impl Render for ChatView {
         self.shelf.places.clear();
         self.stills.begin_frame();
         self.keep_place();
+        if std::mem::take(&mut self.stills.moved) {
+            window.request_animation_frame();
+        }
         // A question comes first: nothing may lie over it.
         let asked = self.chat().asks.iter().map(|ask| ask.number).max();
         if asked > self.asked {
@@ -1031,6 +1034,7 @@ impl Render for ChatView {
                     this.update(cx, |this, cx| {
                         // Also those just above what shows, which only this frame would measure.
                         this.list.remeasure_items(0..this.shown.len());
+                        this.stills.moved = true;
                         cx.notify();
                     });
                 });

@@ -62,6 +62,14 @@ pub(crate) fn on_disk(path: &str, root: &Path, base: &Path) -> Option<PathBuf> {
     there_without_links(&path).then(|| as_the_system_writes(&path))
 }
 
+/// Whether the page in `file` is still what the chat shows: no link took its place meanwhile, which
+/// could lead to a share, nor that of a folder on the way. `own`: the app wrote it, and the user may
+/// have its data folder behind a link. Reads the disk.
+fn still_there(file: &Path, own: bool) -> bool {
+    let plain = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_symlink());
+    if own { file.parent().is_some_and(plain) && plain(file) } else { there_without_links(file) }
+}
+
 impl Workspace {
     /// The file `path` the agent in pane `id` named, the way the user chose.
     pub(super) fn open_file_way(
@@ -121,11 +129,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match way {
-            PageWay::Folder => show_in_folder::show(file, cx).detach(),
-            PageWay::Browser => show_in_folder::browse(file, cx),
-            PageWay::Beside => self.page_beside(id, file, window, cx),
-        }
+        let file = file.to_path_buf();
+        let own = crate::config::data_dir(cx).map(|data| data.join(PAGES));
+        let own = own.is_some_and(|own| file.parent() == Some(&own));
+        cx.spawn_in(window, async move |this, cx| {
+            let look = file.clone();
+            let there = cx.background_spawn(async move { still_there(&look, own) }).await;
+            let _ = this.update_in(cx, |ws, window, cx| match way {
+                _ if !there => ws.hint(id, "It is not there", true, cx),
+                PageWay::Folder => show_in_folder::show(&file, cx).detach(),
+                PageWay::Browser => show_in_folder::browse(&file, cx),
+                PageWay::Beside => ws.page_beside(id, &file, window, cx),
+            });
+        })
+        .detach();
     }
 
     /// The page in `file` beside pane `id`: in the browser pane of its tab that has it or another
@@ -270,6 +287,34 @@ mod tests {
             assert!(!opens(no), "{no}");
         }
         assert!(opens("a.PDF") && opens("src/a.rs"));
+    }
+
+    /// WHEN a page's file, or the folder it is in, became a link or went THEN no click goes there.
+    #[test]
+    fn a_page_is_looked_at_again_at_the_click() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
+        let [real, link] = ["real", "link"].map(|name| root.join(name));
+        std::fs::create_dir_all(real.join("pages")).unwrap();
+        for page in ["a.html", "pages/a.html"] {
+            std::fs::write(real.join(page), "").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let mut cmd = std::process::Command::new("cmd");
+            cmd.args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&real);
+            assert!(cmd.output().unwrap().status.success());
+        }
+        let page = Path::new("pages/a.html");
+        assert!(still_there(&real.join(page), false) && still_there(&real.join(page), true));
+        assert!(!still_there(&link.join(page), false), "a link is on the way");
+        assert!(still_there(&link.join(page), true), "the user's own link, to the data folder");
+        std::fs::rename(real.join("pages"), real.join("away")).unwrap();
+        assert!(!still_there(&real.join(page), true), "it is gone");
+        assert!(!still_there(&link.join("a.html"), true), "its folder is a link");
     }
 
     #[test]

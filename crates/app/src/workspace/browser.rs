@@ -638,6 +638,16 @@ mod tests {
                 assert_eq!(ws.pages_opened_by(1).count(), 0, "the agent has it without asking");
             });
         }
+        // One that went meanwhile is not gone to.
+        std::fs::remove_file(&one).unwrap();
+        view.update_in(cx, |ws, window, cx| ws.open_page_way(1, &one, Beside, window, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let shown = ws.browser_view(2).read(cx).url().to_owned();
+            assert_eq!(Some(shown), trunkr_core::page_files::url_of(&two));
+            assert_eq!(ws.panes_in_tab(0), [1, 2]);
+        });
     }
 
     /// A link to a file opens no page: its tab goes again, and the download goes on where the

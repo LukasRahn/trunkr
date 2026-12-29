@@ -49,6 +49,8 @@ const AGAIN: Duration = Duration::from_secs(20);
 const PLAIN: f32 = 14.0;
 /// How high a page's place is before its picture comes.
 const WAITS: f32 = 160.0;
+/// About how high one is that was not drawn yet: with its picture, or its title alone.
+pub(super) const ABOUT_HIGH: f32 = if shot::TAKES { 420.0 } else { 36.0 };
 
 /// Which page: the `n`th block of an entry.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -152,6 +154,9 @@ pub(super) struct Stills {
     sizes: HashMap<Key, [f32; 2]>,
     /// By how much the pages of an entry above what is read have grown since the last frame.
     grown: Option<(u64, f32)>,
+    /// Rows get another height in the next frame. What is drawn beside them goes by the frame
+    /// before, and takes one more.
+    pub moved: bool,
     /// Where those of the last frame lie.
     pub places: Vec<(Bounds<Pixels>, Key)>,
 }
@@ -172,6 +177,13 @@ impl Stills {
     pub fn came(&self, row: &Row) -> u64 {
         let Row::Text(id) = row else { return 0 };
         self.came.get(id).copied().unwrap_or_default()
+    }
+
+    /// About how high a page of `entry` is, by those that were drawn.
+    pub fn about_high(&self, entry: u64) -> f32 {
+        let of = self.sizes.iter().filter(|(key, _)| key.entry == entry);
+        let (n, sum) = of.fold((0.0, 0.0), |(n, sum), (_, [_, high])| (n + 1.0, sum + high));
+        if n > 0.0 { sum / n } else { ABOUT_HIGH }
     }
 
     /// Takes away what was drawn longest ago while there is too much, but nothing of the last frame
@@ -492,6 +504,7 @@ impl ChatView {
         // Its row may be another height now, and only that is measured again: rows out of sight
         // would be drawn for it, and have their pictures taken again where there are too many.
         *self.stills.came.entry(key.entry).or_default() += 1;
+        self.stills.moved = true;
         self.lay_out();
         cx.notify();
     }
@@ -1381,6 +1394,56 @@ mod tests {
             list.bounds_for_item(row).unwrap().bottom() - list.viewport_bounds().top()
         });
         assert_eq!(ends, px(40.0));
+    }
+
+    /// WHEN a picture comes below the view of who reads just above the end THEN the way back down
+    /// shows by itself, and where the chat stands is what the bar says.
+    #[gpui::test]
+    fn the_bar_knows_of_a_picture_that_came(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let text = format!("{}{PAGE}", "A line.\n\n".repeat(60));
+        let (view, _, cx) = chat(&text, false, 900.0, data.as_path(), cx);
+        let turn = cx.update(|_, cx| crate::browser_pane::shot::tests::hold(cx));
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.stills.clear(cx);
+                view.stills.sizes.clear();
+                cx.notify();
+            })
+        });
+        // The frames that are asked for, and no more.
+        let frames = |cx: &mut VisualTestContext| {
+            let next = |window: &mut Window, cx: &mut App| window.simulate_next_frame(cx);
+            assert!((0..20).any(|_| cx.update(next) == 0), "it never rests");
+        };
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        frames(cx);
+        let shows = cx.update(|_, cx| view.read(cx).list.viewport_bounds().size.height);
+        scroll(&view, |high| high - shows + px(20.0), cx);
+        frames(cx);
+        let below = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).rail.below);
+        let before = below(cx);
+        assert!(before > 0.0 && cx.debug_bounds("chat-down").is_none(), "{before}");
+        drop(turn);
+        settle(cx);
+        frames(cx);
+        assert_eq!(below(cx), before + 900.0 - WAITS);
+        assert!(cx.debug_bounds("chat-down").is_some());
+    }
+
+    /// WHEN words are looked for that stand under a page THEN the way there counts the page.
+    #[gpui::test]
+    fn a_search_finds_words_under_a_page(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let text = format!("Before.\n\n{PAGE}\nBehind it.\n");
+        let (view, _, cx) = chat(&text, false, 1500.0, data.as_path(), cx);
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            let Row::Text(id) = text_row(view) else { unreachable!() };
+            assert!(view.spot(id, "before") < 0.01);
+            let behind = view.spot(id, "behind");
+            assert!(behind > 0.9 && behind < 1.0, "{behind}");
+        });
     }
 
     /// WHEN a page's picture was put away THEN its place stays as high as it was until it is there
