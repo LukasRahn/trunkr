@@ -29,7 +29,8 @@ use trunkr_ui::{
 use zeroize::Zeroizing;
 
 use crate::account;
-use crate::account_dialogs::{Once, body_text, copy_for_a_minute, field, masked};
+use crate::account_dialogs::{Once, body_text, field, masked};
+use crate::secret_clipboard;
 use crate::sync::{self, SettingsSync};
 
 /// The lock of a flow whose dialog can be tried again: dropped with its end, whichever comes.
@@ -201,9 +202,7 @@ impl Render for RecoveryKey {
             .child(div().mb(px(12.0)).child(
                 Button::new("recovery-copy", "Copy").size(Size::Compact).on_press(cx.listener(
                     |this, _, window, cx| {
-                        copy_for_a_minute(this.key.to_string(), cx);
-                        flash(window, cx, "Copied");
-                        this.copied = true;
+                        this.copied = secret_clipboard::copy(&this.key, window, cx);
                         cx.notify();
                     },
                 )),
@@ -214,7 +213,7 @@ impl Render for RecoveryKey {
                         .mb(px(12.0))
                         .text_size(px(tokens::UI_FONT_SM))
                         .text_color(hsla(t.text_dim))
-                        .child("Copied. The clipboard clears automatically in 60 seconds."),
+                        .child(secret_clipboard::COPIED),
                 )
             })
             .child(
@@ -914,6 +913,12 @@ mod tests {
         assert_eq!(dialogs(cx), 1);
         cx.simulate_keystrokes("escape");
         assert_eq!(dialogs(cx), 1);
+        // Its Copy marks it as a secret for the system's clipboard history.
+        cx.simulate_keystrokes("tab enter");
+        let copied = secret_clipboard::tests::marked(cx);
+        assert_eq!(copied.len(), 1);
+        let there = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(there.as_ref(), copied.first());
     }
 
     /// The account has sync from another device: a setup goes on as an unlock, whose dialog says

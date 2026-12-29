@@ -37,6 +37,7 @@ mod pulse;
 mod rename;
 mod resume;
 mod script;
+mod secret_clipboard;
 mod servers;
 mod sftp;
 mod shared_skills;

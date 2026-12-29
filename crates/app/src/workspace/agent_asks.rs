@@ -1986,6 +1986,16 @@ impl Workspace {
             && self.maximized_in_tab().is_none_or(|max| max == id)
     }
 
+    /// Whether a question's card is drawn: one of a tab's pane that is not on screen has a line among
+    /// the messages instead ([`Self::place_asks`]).
+    pub(super) fn asks_on_screen(&self) -> bool {
+        self.asks.iter().any(|ask| !self.ask_away(ask.pane))
+    }
+
+    fn ask_away(&self, pane: PaneId) -> bool {
+        self.tabs.tab_of(pane).is_some() && !self.in_sight(pane)
+    }
+
     /// Whether pane `id` can show its card itself (#557): it is on screen and was drawn with room
     /// for a card, as high as this one `needs` where a frame found that out, and the side panel does
     /// not lie over that.
@@ -2019,9 +2029,7 @@ impl Workspace {
                 ask.needs = Some(height + cut);
             }
         }
-        let away =
-            |ask: &AgentAsk| self.tabs.tab_of(ask.pane).is_some() && !self.in_sight(ask.pane);
-        let away: Vec<bool> = self.asks.iter().map(away).collect();
+        let away: Vec<bool> = self.asks.iter().map(|ask| self.ask_away(ask.pane)).collect();
         let mut at_pane: Vec<bool> =
             self.asks.iter().map(|a| self.ask_fits(a.pane, a.needs)).collect();
         // The stack lies at the panes' right edge, beside the side panel or the window's: while it

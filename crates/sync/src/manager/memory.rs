@@ -10,6 +10,7 @@
 //! sealed payload, the sealed base and the folders.
 
 use super::{Config, MAX_SYNC_ATTEMPTS, SyncGet, SyncManager, parse_envelope, same_salts};
+use crate::lineage::new_id;
 use crate::memory::{
     Base, Entry, Join, Merged, Mine, Note, Payload, PayloadError, Row, merge_bucket, note_key,
     read_row, respelt,
@@ -17,8 +18,6 @@ use crate::memory::{
 use crate::memory_store::{BucketBase, MemoryBase, MemoryStore};
 use crate::store::account_key;
 use crate::vault::{self, MemoryError, Vmk};
-use aes_gcm::aead::OsRng;
-use aes_gcm::aead::rand_core::RngCore;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -145,6 +144,7 @@ pub enum MemoryProblem {
     Offline,
     Unauthorized,
     EmailUnconfirmed,
+    PremiumRequired,
     /// Over the server's cap: the settings synced, the notes did not.
     TooLarge,
     /// Another device kept pushing at the same time.
@@ -292,6 +292,7 @@ fn problem_of(e: SyncError) -> MemoryProblem {
         SyncError::Unauthorized => MemoryProblem::Unauthorized,
         SyncError::TooLarge => MemoryProblem::TooLarge,
         SyncError::EmailUnconfirmed => MemoryProblem::EmailUnconfirmed,
+        SyncError::PremiumRequired => MemoryProblem::PremiumRequired,
         SyncError::NoRoute => MemoryProblem::NoRoute,
     }
 }
@@ -302,7 +303,7 @@ fn empty_payload() -> Payload {
 
 /// The new vault's empty notes, sealed for the reset's memory row: a making of their own.
 pub(super) fn empty_notes(envelope: &Value, vmk: &Vmk, now: u64) -> Option<String> {
-    let empty = Payload { lineage: Some(new_lineage()), ..empty_payload() };
+    let empty = Payload { lineage: Some(new_id()), ..empty_payload() };
     let plain = to_compact(&empty.to_json(i64::try_from(now).unwrap_or(i64::MAX), 0));
     vault::seal_memory(envelope, vmk, plain.as_bytes()).ok().map(|m| to_compact(&m))
 }
@@ -316,13 +317,6 @@ fn open_notes(text: &str, own: &Value, vmk: &Vmk) -> Result<Payload, MemoryError
         PayloadError::Schema(_) => MemoryError::Newer,
         PayloadError::Malformed => MemoryError::Malformed,
     })
-}
-
-/// A new making of the notes ([`Payload::lineage`]): 128 random bits.
-fn new_lineage() -> String {
-    let mut bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut bytes);
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A memory folder as one key, whatever its spelling. Windows opens `C:\a` and `c:/A` as one: its
@@ -606,7 +600,7 @@ impl SyncManager {
             ..MemoryStore::default()
         });
         if store.device.is_empty() {
-            store.device = new_lineage();
+            store.device = new_id();
         }
         // What this device saw of this vault's notes: per making, the highest stamp.
         let seen = store.seen.as_ref().filter(|(v, _)| *v == vault_name).map(|(_, at)| at.clone());
@@ -688,7 +682,7 @@ impl SyncManager {
         let anew = unnamed || replaced || use_mine || theirs.lineage.is_none();
         let lineage = match (&theirs.lineage, anew) {
             (Some(l), false) => l.clone(),
-            _ => new_lineage(),
+            _ => new_id(),
         };
         let carries = |known: &BTreeMap<String, i64>| {
             known.iter().all(|(d, at)| theirs.devices.get(d).is_some_and(|x| x >= at))

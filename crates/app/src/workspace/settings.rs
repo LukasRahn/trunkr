@@ -191,7 +191,7 @@ impl Cat {
             Cat::Servers => "Computers you reach over SSH, groups of them, and port forwards.",
             Cat::Account => "Your Trunkr account, Sync and Discord.",
             Cat::Help => "Version, updates and help.",
-            Cat::Admin => "Accounts and invite codes.",
+            Cat::Admin => "Disable an account or sign it out.",
         }
     }
 
@@ -284,7 +284,7 @@ pub(super) struct SettingsPanel {
     _discord_status: Option<Task<()>>,
     /// The Agents page, only while it shows: it looks at the accounts' logins then.
     agents: Option<Entity<agents::AgentsPage>>,
-    /// The Admin page, made when it first shows; its fresh invite codes go with the panel.
+    /// The Admin page, made when it first shows.
     admin: Option<Entity<super::settings_admin::AdminPage>>,
     /// Appearance's gallery of themes (#942, flag `GALLERY`), made when that page first shows.
     gallery: Option<Entity<gallery_themes::GalleryThemes>>,
@@ -393,6 +393,7 @@ impl SettingsPanel {
             }),
             // Every save shows at once: this panel's, a sync's, the zoom's.
             cx.observe_global::<AppConfig>(|this, cx| {
+                this.follow_start_command(cx);
                 if this.theme_from != theme_rows(cx) {
                     this.themes_changed(cx);
                 }

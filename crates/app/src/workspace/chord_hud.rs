@@ -25,8 +25,9 @@ const POP_MS: u64 = 280;
 const ROOM: f32 = 20.0;
 
 /// The key contexts that have the keys while no chord would fire: a text field, a dialog, a list
-/// box, the picker, the wizard. Settings is checked by the workspace itself.
-const BLOCKING: [&str; 5] = ["UiTextField", "UiDialog", "UiSelect", "Picker", "Wizard"];
+/// box, the picker, the wizard, the tour (but for its card's own shortcut, which ends it). Settings is
+/// checked by the workspace itself.
+const BLOCKING: [&str; 6] = ["UiTextField", "UiDialog", "UiSelect", "Picker", "Wizard", "Tour"];
 
 /// gpui's names of the modifier keys, which a key press alone never spells a chord with.
 const MODIFIER_KEYS: [&str; 5] = ["shift", "control", "alt", "platform", "function"];
@@ -67,6 +68,12 @@ impl Workspace {
         }
         let line = self.hud.hud.line(mono_ms())?;
         Some(render(line, chrome(cx), cx))
+    }
+
+    /// What the HUD says the last chord did, while it says so.
+    #[cfg(test)]
+    pub(super) fn hud_result(&self) -> Option<&'static str> {
+        self.hud.hud.line(mono_ms())?.result
     }
 
     /// The window lost the focus: nothing is held any more.

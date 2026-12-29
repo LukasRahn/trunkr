@@ -1463,6 +1463,10 @@ impl Workspace {
         if let Some(drafts) = self.unsaved_drafts(cx) {
             drafts.save();
         }
+        // Nor does a quit ask about what was typed in Run on open: closing Settings saves it.
+        if let Some((settings, _)) = &self.open.settings {
+            settings.update(cx, |settings, cx| settings.commit_start_command(cx));
+        }
         if self.font_save.is_some() {
             self.save_font_size(cx);
         }
