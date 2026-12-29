@@ -3,7 +3,9 @@
 //! version on disk), so a wording or behaviour fix lands in all.
 
 use gpui::{App, Entity, Window};
-use trunkr_core::workspace_files::Unreadable;
+use trunkr_core::file_stamp::FileStamp;
+use trunkr_core::text_eol::Eol;
+use trunkr_core::workspace_files::{FileText, Unreadable};
 use trunkr_ui::{Choice, ChoiceKind, DialogOptions, TextInput, Within, open_dialog};
 
 /// Why a file did not open (`readErrorMessage`).
@@ -17,6 +19,15 @@ pub fn unreadable(why: Unreadable) -> &'static str {
         Unreadable::Missing => "File not found",
         Unreadable::Error => "Could not open the file",
     }
+}
+
+/// Under the head of a text from the last run (`workspace::unsaved`) whose file is another one now.
+pub const CHANGED_SINCE: &str = "The file changed since. Save asks first";
+pub const GONE_SINCE: &str = "The file is gone. Save makes it again";
+
+/// The file of such a text where there is none any more: empty, with its line breaks.
+pub fn gone(eol: Eol) -> FileText {
+    FileText { content: String::new(), eol, mixed_eol: false, stamp: FileStamp::Absent }
 }
 
 /// What the conflict dialog offers (`conflictChoices`).

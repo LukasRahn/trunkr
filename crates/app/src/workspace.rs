@@ -62,6 +62,7 @@ mod tearoff;
 mod titlebar;
 mod titles;
 pub(crate) mod tour;
+pub(crate) mod unsaved;
 
 pub(crate) use git::{
     GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, SwitchBranch, WriteCommit,
@@ -500,6 +501,8 @@ pub struct Workspace {
     /// Where this window stands, for the next start (`ui.window`).
     window_place: Option<Value>,
     quit: Quit,
+    /// Unsaved text the last run left, as the system ended it.
+    left: unsaved::Left,
     /// Whether the account was signed in at the last state seen; `None` before the first, which
     /// never says "signed out".
     signed_in: Option<bool>,
@@ -941,6 +944,7 @@ impl Workspace {
             autosave: Autosave { saver, ..Default::default() },
             window_place: Self::kept_window_place(cx),
             quit: Quit::default(),
+            left: unsaved::Left::default(),
             signed_in: None,
             saved: saved::Saved::default(),
             empty_focus: cx.focus_handle(),
@@ -1040,6 +1044,7 @@ impl Workspace {
             this.tell_kept_running(window, cx);
             // The switches the last run announced: once the window is up.
             cx.defer_in(window, Self::resume_switches);
+            this.offer_unsaved(cx);
         }
         let ws = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -1419,6 +1424,7 @@ impl Workspace {
         })
         .detach();
         let quit = cx.on_app_quit(|this, cx| {
+            this.keep_unsaved(cx);
             this.flush(cx);
             async {}
         });

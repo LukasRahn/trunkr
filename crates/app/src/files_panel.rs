@@ -28,7 +28,11 @@ use trunkr_core::file_stamp::FileStamp;
 use trunkr_core::home::inside;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::{posix_join, visible_name};
-use trunkr_core::workspace_files::{FileError, FileList, FileText, files_root, safe_resolve};
+use trunkr_core::unsaved::{At, Unsaved};
+use trunkr_core::workspace_files::{
+    FileError, FileList, FileText, Unreadable, files_root, safe_resolve,
+};
+use trunkr_sftp::text::NotOpened;
 use trunkr_sftp::{Files, Fs};
 use trunkr_ui::{
     Button, IconButton, IconKind, MenuFamily, MenuItem, Place, Pressed, Problem, PromptOptions,
@@ -37,13 +41,14 @@ use trunkr_ui::{
 };
 
 use crate::config::AppConfig;
-use crate::editor_dialogs::{Leave, ask_save, unreadable};
+use crate::editor_dialogs::{Leave, ask_save, gone, unreadable};
 use crate::git_panel::{Help, Off, PATIENCE, middle, off_line, running};
 use crate::icons;
 use crate::list_keys::ListKeys;
 use crate::servers::{self, Link, Reached, Servers};
 use crate::workspace::Message;
 use crate::workspace::side_panel::{DocEvent, DrawnAt, SideContext, SideTabView, is_asked};
+use crate::workspace::unsaved::{Done, NotBack};
 use doc::{DocOut, FileDoc};
 
 /// Folders picked with "Change folder", per workspace, for this session: the Files tab browses
@@ -437,6 +442,8 @@ pub struct FilesPanel {
     /// Where the user went while they stayed here for unsaved changes: not asked again until the
     /// window moves on to another, and gone to once the file is out of the way ([`Self::move_on`]).
     declined: Option<Declined>,
+    /// The file of a text from the last run is read ([`Self::put_back`]): the panel stays for it.
+    putting_back: bool,
     /// What the last action here failed at, under the header until the next one.
     problem: Problem,
     scroll: ScrollHandle,
@@ -518,6 +525,7 @@ impl FilesPanel {
             switch_gen: 0,
             shown: false,
             declined: None,
+            putting_back: false,
             problem: Problem::default(),
             scroll: ScrollHandle::new(),
             keys,
@@ -720,6 +728,10 @@ impl FilesPanel {
     ) {
         self.switch_gen += 1;
         let generation = self.switch_gen;
+        if self.putting_back {
+            self.declined = Some(Declined { workspace, name });
+            return;
+        }
         let Some(dirty) = self.unsaved(cx) else {
             return self.commit(workspace, name, root, home, cx);
         };
@@ -774,6 +786,7 @@ impl FilesPanel {
         if doc.is_dirty()
             || (doc.is_open() && writes)
             || self.loading.is_some()
+            || self.putting_back
             || is_asked(window, cx)
         {
             return;
@@ -1126,6 +1139,125 @@ impl FilesPanel {
             });
         })
         .detach();
+    }
+
+    /// The open file's text while it is unsaved, for the next start.
+    pub(crate) fn unsaved_text(&self, cx: &App) -> Option<Unsaved> {
+        let folder = match self.root.as_ref()? {
+            Root::Here(folder) => pane_folder_key(folder)?,
+            Root::There(at) => at.text(),
+        };
+        let name = self.name.clone();
+        self.doc.read(cx).unsaved_text(|path| At::File { folder, name, path }, cx)
+    }
+
+    /// Opens the file `was` was typed into, that text over it as unsaved. It may lie elsewhere than
+    /// in the folder of `context`, where the user is: the panel then goes there once the text is
+    /// saved or dropped, as if they had stayed for it.
+    pub(crate) fn put_back(
+        &mut self,
+        was: Unsaved,
+        context: &SideContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: Done,
+    ) {
+        if let Some(open) = self.unsaved(cx) {
+            return done(Err(NotBack::after(&file_name(&open))), cx);
+        }
+        let At::File { folder, name, path } = was.at.clone() else { return };
+        let there = ServerPlace::of_text(&folder);
+        let off = there.as_ref().and_then(|at| off_line(&at.profile, cx));
+        if let Some(off) = off {
+            let no = match off {
+                Off::NoServer => NotBack::for_good(off.line()),
+                _ => NotBack::for_now(off.line()),
+            };
+            return done(Err(no), cx);
+        }
+        let profile = there.as_ref().map(|at| at.profile.clone());
+        let root = there.map(Root::There).or_else(|| pane_folder(&folder).map(Root::Here));
+        let Some(root) = root else {
+            return done(Err(NotBack::for_good("its folder is not known here")), cx);
+        };
+        self.set_context(context, window, cx);
+        if self.root.as_ref() != Some(&root) {
+            let here = Declined { workspace: self.workspace.clone(), name: self.name.clone() };
+            self.commit(Some(folder), name, Some(root.clone()), Some(root), cx);
+            self.declined = Some(here);
+        }
+        self.reveal(&path, cx);
+        self.keys.mark(path.clone());
+        self.putting_back = true;
+        self.load_seq += 1;
+        let seq = self.load_seq;
+        // Nothing may have needed the server's files yet.
+        let answer = profile.map(|id| servers::files(&id, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let reached = match answer {
+                Some(answer) => Some(answer.recv().await.unwrap_or(Err("no answer".into()))),
+                None => None,
+            };
+            let failed = reached.as_ref().and_then(|reached| reached.as_ref().err().cloned());
+            let files = this.update(cx, |this, cx| {
+                if let Some(reached) = reached.filter(|_| this.files().is_none()) {
+                    this.reached(reached, cx);
+                }
+                this.files()
+            });
+            let Ok(files) = files else { return };
+            let read = files.map(|files| {
+                let path = path.clone();
+                cx.background_executor().spawn(async move { (files.read(&path), files) })
+            });
+            let read = match read {
+                Some(read) => Some(read.await),
+                None => None,
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.putting_back = false;
+                let back = match read {
+                    Some((read, files)) => this.lay_back(seq, files, path, read, &was, cx),
+                    None => Err(NotBack::for_now(failed.unwrap_or("not connected".into()))),
+                };
+                if back.is_err() {
+                    this.move_on_later(window, cx);
+                }
+                done(back, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The file of `was` is read: open, with that text over it. Nothing of what the user opened or
+    /// typed meanwhile gives way.
+    fn lay_back(
+        &mut self,
+        seq: u64,
+        files: Files,
+        path: String,
+        read: Result<FileText, NotOpened>,
+        was: &Unsaved,
+        cx: &mut Context<Self>,
+    ) -> Result<(), NotBack> {
+        if let Some(open) = self.unsaved(cx) {
+            return Err(NotBack::after(&file_name(&open)));
+        }
+        if self.load_seq != seq {
+            return Err(NotBack::for_now("another file was opened"));
+        }
+        let file = match read {
+            Err(no) if no.why == Unreadable::Missing => gone(was.eol),
+            read => read.map_err(NotBack::unread)?,
+        };
+        self.doc.update(cx, |doc, cx| {
+            doc.show(files, path, file, cx);
+            doc.put_back(was, cx);
+        });
+        self.report(true, cx);
+        self.watch(cx);
+        cx.notify();
+        Ok(())
     }
 
     /// The open file's path while it has unsaved changes: what quitting would lose.
@@ -2123,6 +2255,48 @@ mod tests {
             settle(cx);
             assert_eq!(stands(&host, cx), (some("Beta"), None, 0), "saved: {saves}");
         }
+    }
+
+    /// A text of the last run lies in Alpha while the user is in Beta: it opens over the panel's
+    /// folder without a question about going back, and once saved the panel is in Beta again.
+    #[gpui::test]
+    fn a_text_from_the_last_run_opens_from_another_workspace(cx: &mut gpui::TestAppContext) {
+        let (host, cx, dirs) = hosted(cx);
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        cx.update(|_, cx| {
+            panel.update(cx, |p, cx| p.doc.update(cx, |d, cx| d.type_text("mine ", cx)))
+        });
+        let was = cx.update(|_, cx| {
+            panel.update(cx, |p, cx| {
+                let was = p.unsaved_text(cx).expect("nothing is unsaved");
+                p.close_now(cx);
+                was
+            })
+        });
+        let beta = at("wb", "Beta");
+        goes(&host, &beta, cx);
+        keys_to(&host, false, cx);
+        assert_eq!(stands(&host, cx), (some("Beta"), None, 0));
+        let back = std::rc::Rc::new(std::cell::Cell::new(None));
+        let heard = back.clone();
+        cx.update(|window, cx| {
+            let done: Done = Box::new(move |back, _| heard.set(Some(back.is_ok())));
+            panel.update(cx, |p, cx| p.put_back(was, &beta, window, cx, done));
+        });
+        // Said again, as with every frame in which something of it changed.
+        goes(&host, &beta, cx);
+        assert_eq!(back.get(), Some(true));
+        assert_eq!(stands(&host, cx), (some("Alpha"), some("a.txt"), 0));
+        cx.update(|_, cx| {
+            let doc = panel.read(cx).doc.read(cx);
+            assert_eq!((&*doc.text(cx), doc.is_dirty()), ("mine one\n", true));
+        });
+        let doc = cx.update(|_, cx| panel.read(cx).doc.clone());
+        doc.update_in(cx, |doc, window, cx| doc.save_then(window, cx, |_, _| {}));
+        settle(cx);
+        let saved = std::fs::read_to_string(dirs[0].path().join("a.txt")).unwrap();
+        assert_eq!(saved, "mine one\n");
+        assert_eq!(stands(&host, cx), (some("Beta"), None, 0));
     }
 
     #[gpui::test]

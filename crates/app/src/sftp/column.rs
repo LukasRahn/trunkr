@@ -158,15 +158,18 @@ pub struct Place {
     pub label: String,
     /// The connection, for a host.
     pub session: Option<Session>,
+    /// The host; `None`: this device.
+    pub host: Option<SshRef>,
 }
 
 impl Place {
-    fn local() -> Place {
+    pub(super) fn local() -> Place {
         Place {
             fs: Arc::new(LocalFs::default()),
             id: "local".into(),
             label: "Local".into(),
             session: None,
+            host: None,
         }
     }
 }
@@ -372,6 +375,7 @@ impl Column {
                     id: "ssh:test".into(),
                     label,
                     session: Some(session),
+                    host: Some(SshRef::ConfigHost { host: String::new() }),
                 });
                 self.view = View::List;
                 self.navigate(path.unwrap_or(home), false, cx);
@@ -416,6 +420,16 @@ impl Column {
     pub(crate) fn connect_to(&mut self, host: super::Host, cx: &mut Context<Self>) {
         self.connect(host.to, host.label, cx);
         self.first = host.folder;
+    }
+
+    /// Whether `host` is open here; an error says why it will not be. `None`: it is on its way.
+    pub(super) fn is_on(&self, host: &SshRef) -> Option<Result<Place, String>> {
+        match (&self.view, &self.place) {
+            (View::Connecting { .. }, _) => None,
+            (View::Failed { message, .. }, _) => Some(Err(message.clone())),
+            (_, Some(place)) if place.host.as_ref() == Some(host) => Some(Ok(place.clone())),
+            _ => Some(Err("not connected".into())),
+        }
     }
 
     /// Opens `reference` here: ssh asks its questions through the window's dialogs.
@@ -493,6 +507,7 @@ impl Column {
                             id: format!("ssh:{reference:?}"),
                             label: label.clone(),
                             session: Some(session),
+                            host: Some(reference.clone()),
                         });
                         this.view = View::List;
                         this.back.clear();

@@ -129,6 +129,7 @@ pub mod timers;
 pub mod token_format;
 pub mod tree;
 pub mod typeahead;
+pub mod unsaved;
 pub mod web_history;
 pub mod window_layout;
 pub mod window_place;

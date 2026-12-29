@@ -20,12 +20,15 @@ use gpui::{
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::{epoch_ms, epoch_now_ms};
+use trunkr_core::file_stamp::FileStamp;
 use trunkr_core::home::age;
 use trunkr_core::layout::PaneId;
 use trunkr_core::markdown::{self, Block, Link, Rich};
 use trunkr_core::projects::project_name;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
+use trunkr_core::text_eol::Eol;
+use trunkr_core::unsaved::{At, Unsaved};
 use trunkr_git::agent_folder::checkout_of;
 use trunkr_pulse::memory::sync::signature;
 use trunkr_pulse::memory::{
@@ -48,6 +51,7 @@ use super::Workspace;
 use super::about::note_card;
 use super::send::AgentPane;
 use super::side_panel::{DocEvent, DrawnAt, SideContext, SideTabView, is_asked};
+use super::unsaved::NotBack;
 use crate::config::AppConfig;
 use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use crate::editor_dialogs::{Conflict, Leave, ask_conflict, ask_save, unmark};
@@ -254,6 +258,59 @@ impl MemoryPanel {
     /// The open note's name while its edit is unsaved: what quitting would lose.
     pub(super) fn unsaved(&self, cx: &App) -> Option<String> {
         self.open.as_ref().filter(|_| self.dirty(cx)).map(|o| o.slug.clone())
+    }
+
+    /// The open note's text while its edit is unsaved, for the next start.
+    pub(super) fn unsaved_text(&self, cx: &App) -> Option<Unsaved> {
+        let open = self.open.as_ref().filter(|_| self.dirty(cx))?;
+        let BucketRef { profile, project } = open.at.clone();
+        Some(Unsaved {
+            at: At::Note { profile, project, slug: open.slug.clone() },
+            text: self.editor.read(cx).content().to_owned(),
+            seen: open.stamp.map_or(FileStamp::Absent, |stamp| stamp.kept()),
+            eol: Eol::Lf,
+            bom: false,
+        })
+    }
+
+    /// Opens the note `was` was typed into, that text in its editor as unsaved. The panel stays on
+    /// that note's bucket, as if the user had stayed for it, and then goes where they are, which
+    /// `context` says.
+    pub(super) fn put_back(
+        &mut self,
+        was: &Unsaved,
+        context: &SideContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), NotBack> {
+        if self.dirty(cx) {
+            let slug = self.open.as_ref().map(|open| open.slug.clone()).unwrap_or_default();
+            return Err(NotBack::after(&self.title_of(&slug)));
+        }
+        let At::Note { profile, project, slug } = was.at.clone() else { return Ok(()) };
+        self.set_context(context, window, cx);
+        let at = BucketRef { profile, project };
+        let read = self.dir_of(&at).and_then(|dir| read_note_from_dir(&dir, &slug));
+        let Some((raw, stamp)) = read else {
+            return Err(NotBack::for_good("the note is gone"));
+        };
+        self.show_bucket(Some(at.clone()), cx);
+        self.declined = Some(self.pane_bucket.clone());
+        let mut problem = Problem::default();
+        let mut stamp = Some(stamp);
+        if stamp.map(|stamp| stamp.kept()) != Some(was.seen) {
+            // A save asks: it is another note by now.
+            stamp = Some(Stamp::of_none());
+            problem.set("The note changed since. Save asks first");
+        }
+        self.keys.mark(slug.clone());
+        self.open = Some(OpenNote { slug, at, raw, stamp, editing: false, problem });
+        self.rewatch(cx);
+        self.report(true, cx);
+        self.edit(window, cx);
+        self.editor.update(cx, |e, cx| e.replace_text(&was.text, cx));
+        self.changed(cx);
+        Ok(())
     }
 
     fn dir_of(&self, r: &BucketRef) -> Option<PathBuf> {
@@ -2411,6 +2468,59 @@ Body
         cx.run_until_parked();
         assert_eq!(here(cx, &panel).project, mangle_project_dir("C:/work/b"));
         cx.update(|_, cx| assert!(panel.read(cx).open.is_none()));
+    }
+
+    /// An edit of the last run is in the note's editor again, unsaved, while the user is elsewhere.
+    /// Where the note changed since, a save asks first; where it is gone, the text cannot go back.
+    #[gpui::test]
+    fn an_edit_of_the_last_run_comes_back(cx: &mut TestAppContext) {
+        let (panel, cx, context, root) = setup(cx, &[("kept.md", "Body\n")]);
+        edited(&panel, cx);
+        let note = here(cx, &panel);
+        let was = cx.update(|_, cx| {
+            panel.update(cx, |p, cx| {
+                let was = p.unsaved_text(cx).expect("nothing is unsaved");
+                p.close_now(cx);
+                assert_eq!(p.unsaved_text(cx), None);
+                was
+            })
+        });
+        let project = root.path().join("projects").join(&note.project);
+        let file = project.join("memory").join("kept.md");
+        let b = SideContext { folder: Some("C:/work/b".into()), ..context };
+        let put_back = |cx: &mut VisualTestContext| {
+            let back = cx.update(|window, cx| {
+                panel.update(cx, |p, cx| p.put_back(&was, &b, window, cx).is_ok())
+            });
+            cx.run_until_parked();
+            back
+        };
+        for changed in [false, true] {
+            if changed {
+                fs::write(&file, "An agent's, and longer\n").unwrap();
+            }
+            assert!(put_back(cx));
+            assert_eq!(here(cx, &panel), note);
+            let asked = cx.update(|window, cx| {
+                let p = panel.read(cx);
+                assert_eq!(p.editor.read(cx).content(), was.text);
+                assert_eq!(p.unsaved(cx).as_deref(), Some("kept"));
+                window.blur(cx);
+                panel.update(cx, |p, cx| p.save(None, window, cx));
+                trunkr_ui::OverlayHost::for_window(window, cx).unwrap().read(cx).dialog_count()
+            });
+            assert_eq!(asked, usize::from(changed), "changed: {changed}");
+            let on_disk = fs::read_to_string(&file).unwrap();
+            let want = if changed { "An agent's, and longer\n" } else { was.text.as_str() };
+            assert_eq!(on_disk, want);
+            if changed {
+                cx.simulate_keystrokes("escape");
+                cx.update(|_, cx| panel.update(cx, |p, cx| p.close_now(cx)));
+            }
+            cx.run_until_parked();
+        }
+        fs::remove_file(&file).unwrap();
+        assert!(!put_back(cx), "there is no such note");
     }
 
     /// WHEN "Save" before a switch meets a note that changed on disk THEN Overwrite saves the edit
