@@ -626,7 +626,8 @@ mod tests {
         for end in ["saved", "another file"] {
             let (_root, data, shop, key) = shop("one\n");
             let (kept, folder) = (data.path().join(FILE), Path::new(&shop));
-            std::fs::write(folder.join("b.txt"), "two\n").unwrap();
+            // Of another length: written in the same tick of the clock, the two are told by that alone.
+            std::fs::write(folder.join("b.txt"), "another\n").unwrap();
             let (view, cx) = opened_after(data.path(), &shop, &key, |_| {}, cx);
             let doc = doc(&view, cx);
             doc.update(cx, |doc, cx| doc.type_text("more of ", cx));
