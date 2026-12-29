@@ -868,6 +868,7 @@ mod tests {
         let [own, fix] = &folders(&root, ["shop", "fix"]);
         repository(&[own.clone(), fix.clone()], true, cx);
         let (view, cx) = window(shop(own), vec![tab(1, "1", own, None)], cx);
+        wait_until_ended(&view, cx);
         says(&view, (Status::Idle, Key::Ready), own, false, cx);
         says(&view, (Status::Working, Key::Thinking), fix, true, cx);
         let ended = |refusal: Option<&str>, cx: &mut VisualTestContext| {
@@ -891,6 +892,7 @@ mod tests {
         let [own, fix] = &folders(&root, ["shop", "fix"]);
         repository(&[own.clone(), fix.clone()], true, cx);
         let (view, cx) = window(shop(own), vec![tab(1, "1", fix, None)], cx);
+        wait_until_ended(&view, cx);
         for (command, starts) in [(Some("echo hi"), fix), (None, own)] {
             change(&view, cx, |ws, _, cx| {
                 let place = Place { from: Some(own.clone()), ..Place::here(own, fix) };
