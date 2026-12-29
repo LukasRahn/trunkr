@@ -2258,8 +2258,12 @@ impl Workspace {
             self.leave_switch(id, cx);
         }
         // An agent that goes on by itself still has its helpers, and is still the one's that
-        // started it.
-        if on.as_ref().is_some_and(|on| on.by_itself) {
+        // started it. So is a pane that has yet to run the command it was started for.
+        let to_run = self.panes.get(&id).is_some_and(|pane| {
+            let once = &pane.agent.place.runs_once;
+            pane.refusal.is_some() && once.is_some() && *once == launch.start_command
+        });
+        if to_run || on.as_ref().is_some_and(|on| on.by_itself) {
             self.forget_session(id);
         } else {
             self.forget_started(id);

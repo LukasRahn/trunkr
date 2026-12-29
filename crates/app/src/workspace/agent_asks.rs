@@ -6113,6 +6113,33 @@ pub(super) mod tests {
                 assert_eq!(read.matches(&why).count(), panes, "{shown} {read}");
             });
         }
+        // Its folder is back: Try again runs what the user agreed to, there, and the agent reads it.
+        std::fs::create_dir(root.path().join("gone")).unwrap();
+        let (start, starts) = std::sync::mpsc::channel();
+        change(&view, cx, |ws, window, cx| {
+            ws.starts.on_thread = Some(std::sync::Arc::new(
+                move |launched: Result<crate::launch::Launch, String>, _, _| {
+                    let _ = start.send(launched.map(|l| (l.spec.cwd, l.lines)));
+                    Ok(Shell::silent("").0)
+                },
+            ));
+            let mut panes: Vec<_> = ws.panes.keys().copied().filter(|&id| id != 1).collect();
+            panes.sort();
+            for id in panes {
+                ws.shell_exited(id, cx);
+                ws.restart_ended(id, false, window, cx);
+                assert_eq!(
+                    ws.panes[&id].launch.start_command, None,
+                    "a later start is a plain one"
+                );
+            }
+            assert_eq!(ws.started_by(1).len(), 2);
+        });
+        let next = || starts.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        let mut started = [next(), next()];
+        started.sort();
+        let there = |command: &str| (gone.clone(), vec![command.to_owned()]);
+        assert_eq!(started, [there("claude"), there("echo hi")]);
     }
 
     /// Two panes ask: each card answers for its own pane, and a closed pane takes its card along.
