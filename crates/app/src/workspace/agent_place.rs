@@ -429,9 +429,21 @@ impl Workspace {
         self.follow_topics(cx);
     }
 
-    /// Pane `pane` starts in `folder` when it starts again, and what is opened from it does. `away`:
-    /// its agent took it there.
+    /// Whether pane `pane` has yet to run the command it was started for: that was agreed to for its
+    /// own folder, so the pane starts in no other.
+    fn has_to_run(&self, pane: PaneId) -> bool {
+        self.panes.get(&pane).is_some_and(|p| {
+            let starts = self.starts.under_way.contains_key(&pane) || p.refusal.is_some();
+            starts && p.agent.place.runs_once.is_some()
+        })
+    }
+
+    /// Pane `pane` starts in `folder` when it starts again, and what is opened from it does, unless
+    /// it [has yet to run](Self::has_to_run) a command. `away`: its agent took it there.
     fn starts_in(&mut self, pane: PaneId, folder: PathBuf, away: bool) {
+        if self.has_to_run(pane) {
+            return;
+        }
         self.edit_leaf(pane, |tabs| tabs.set_folder(pane, &folder.to_string_lossy()));
         let Some(p) = self.panes.get_mut(&pane) else { return };
         let was = p.launch.cwd.replace(folder);
@@ -537,12 +549,9 @@ impl Workspace {
         if let Some(Place { project, folder, from: Some(from) }) = place {
             let mut was_there = self.panes_in_tab(index);
             was_there.retain(|id| {
-                let Some(p) = self.panes.get(id) else { return false };
-                // The command that one is still to run was agreed to for its own folder.
-                let starts = self.starts.under_way.contains_key(id) || p.refusal.is_some();
-                let to_run = starts && p.agent.place.runs_once.is_some();
-                let cwd = p.launch.cwd.as_ref();
-                !to_run && cwd.is_some_and(|cwd| is_under(&cwd.to_string_lossy(), &folder))
+                let cwd = self.panes.get(id).and_then(|p| p.launch.cwd.as_ref());
+                let there = cwd.is_some_and(|cwd| is_under(&cwd.to_string_lossy(), &folder));
+                there && !self.has_to_run(*id)
             });
             // Moved into another tab meanwhile, the pane says nothing of that one's worktree.
             if was_there.contains(&pane) {
@@ -869,6 +878,29 @@ mod tests {
         let away = (Some(1), Some(own.clone()), fix.clone());
         assert_eq!(ended(Some(crate::launch::NOT_HERE), cx), away);
         assert_eq!(ended(None, cx), (Some(1), None, fix.clone()), "a shell that was there");
+    }
+
+    /// The tab's worktree is gone, so the tab goes back. Its pane starts there too, but not one that
+    /// has yet to run a command: the user agreed to that for the worktree.
+    #[gpui::test]
+    fn a_command_runs_in_no_other_folder_when_its_worktree_is_gone(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [own, fix] = &folders(&root, ["shop", "fix"]);
+        repository(&[own.clone(), fix.clone()], true, cx);
+        let (view, cx) = window(shop(own), vec![tab(1, "1", fix, None)], cx);
+        for (command, starts) in [(Some("echo hi"), fix), (None, own)] {
+            change(&view, cx, |ws, _, cx| {
+                let place = Place { from: Some(own.clone()), ..Place::here(own, fix) };
+                ws.tabs.set_place(0, Some(place));
+                let pane = ws.panes.get_mut(&1).unwrap();
+                pane.refusal = Some(crate::launch::NOT_HERE.into());
+                pane.agent.place.runs_once = command.map(str::to_owned);
+                ws.projects.built[0].checkouts[1].gone = true;
+                ws.leave_gone(cx);
+                assert_eq!(ws.panes[&1].launch.cwd.as_deref(), Some(Path::new(starts)));
+            });
+            assert_eq!(stands(&view, cx), (Some(0), None, starts.clone()));
+        }
     }
 
     /// A tab with somebody else in it, and a saved one, stay where the user has them.
