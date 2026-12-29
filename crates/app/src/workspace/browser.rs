@@ -615,7 +615,10 @@ mod tests {
         cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx);
-        let folder = data.path().join(crate::chat_pane::stills::FOLDER);
+        // macOS has a link on the way to it, and Windows' `\\?\` is the spelling of a device.
+        let real = data.path().canonicalize().unwrap();
+        let real = std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
+        let folder = real.join(crate::chat_pane::stills::FOLDER);
         std::fs::create_dir_all(&folder).unwrap();
         let [one, two] = ["one.html", "two.html"].map(|name| folder.join(name));
         for page in [&one, &two] {

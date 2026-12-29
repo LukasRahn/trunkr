@@ -55,7 +55,7 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use super::cdp;
 use super::data::delete_store;
-use super::guard::{Chords, Done, Guard, Known, Loads, PageEvent, PageState, Redirect};
+use super::guard::{Chords, Done, Guard, Known, Loads, NO_PEERS, PageEvent, PageState, Redirect};
 use super::trust;
 
 mod ask;
@@ -202,9 +202,9 @@ const OWN_NETWORK_RULE: &str = "--enable-features=msWebViewAllowLocalNetworkAcce
     LocalNetworkAccessForSubframeNavigations";
 
 /// Beyond that for a page nobody clicked for ([`Store::Shut`]): no name and no address leads
-/// anywhere but to this computer, where its own server is, no proxy takes what it asks, and WebRTC
-/// sends nothing by itself. So what no rule of a page's holds, a connection made ahead, does not
-/// leave this computer.
+/// anywhere but to this computer, where its own server is, no proxy takes what it asks, and WebRTC,
+/// which such a page has not ([`without_peers`]), would send nothing by itself. So what no rule of a
+/// page's holds, a connection made ahead, does not leave this computer.
 const NO_NETWORK: &str = "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\" \
     --no-proxy-server --webrtc-ip-handling-policy=disable_non_proxied_udp \
     --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
@@ -649,6 +649,8 @@ impl Making {
             if self.kit.store.is_kept() {
                 ask::forget_saved(&webview)?;
                 self.guard.send(PageEvent::Ready);
+            } else if self.kit.store == Store::Shut {
+                without_peers(&webview, &self.guard)?;
             } else {
                 clear_then_ready(&webview, &self.guard)?;
             }
@@ -667,6 +669,19 @@ impl Making {
             }
         }
     }
+}
+
+/// Takes WebRTC from the page ([`NO_PEERS`]), and only then goes on to make it ready.
+fn without_peers(webview: &ICoreWebView2, guard: &Rc<Guard>) -> windows::core::Result<()> {
+    let (view, guard) = (webview.clone(), guard.clone());
+    let set =
+        AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, _| {
+            if let Err(e) = result.and_then(|()| clear_then_ready(&view, &guard)) {
+                guard.send(PageEvent::Failed(e.message()));
+            }
+            Ok(())
+        }));
+    unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(NO_PEERS), &set) }
 }
 
 /// The slot's profile may still hold a closed page's cookies and storage (its `Close()` does not

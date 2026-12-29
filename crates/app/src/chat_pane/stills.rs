@@ -384,11 +384,13 @@ impl ChatView {
         (kept.file.clone(), kept.shown.clone())
     }
 
-    /// Whether the row of entry `id` shows.
+    /// Whether the row of `key` shows. One just out of sight is drawn once, to be measured, but its
+    /// pages would take each other's place then where they are too many.
     fn in_sight(&self, key: &Key) -> bool {
         let is = |(row, _): &(Row, u64)| matches!(row, Row::Text(id) if *id == key.entry);
         let row = self.shown.iter().position(is).filter(|_| self.place == key.place);
-        row.is_some_and(|row| self.list.bounds_for_item(row).is_some())
+        let lies = row.and_then(|row| self.list.bounds_for_item(row));
+        lies.is_some_and(|at| at.intersects(&self.list.viewport_bounds()))
     }
 
     /// What became of a page: its file, and its picture where a new one was to be taken.
@@ -491,7 +493,11 @@ async fn make(
         }
     }
     let data = cx.update(|_, cx| crate::config::data_dir(cx)).ok()?.map(|d| d.join(FOLDER));
-    let (css, folder) = this.read_with(cx, |v, _| (v.stills.css.clone(), v.folder.clone())).ok()?;
+    let had = this.read_with(cx, |v, _| {
+        let look = v.stills.all.get(key)?.want.look;
+        Some((v.stills.css.clone(), look, v.folder.clone()))
+    });
+    let (css, look, folder) = had.ok()??;
     let (html, name, own) = (what.clone(), title.to_owned(), data.clone());
     let found = cx
         .background_spawn(async move {
@@ -543,8 +549,11 @@ async fn make(
         Some(kept.want)
     });
     let want = want.ok()??;
-    let shot = shot::take(&turn, file, want.wide, want.zoom, cx).await;
-    drop(turn);
+    if want.look != look {
+        // The theme is another one since: the file has the look of the one before.
+        return Some(true);
+    }
+    let shot = shot::take(turn, file, want.wide, want.zoom, cx).await;
     let picture = match shot {
         Some(shot) => {
             let (high, cut) = (shot.high, shot.cut);
@@ -654,9 +663,15 @@ pub(super) fn sheet(n: usize, title: &str, still: &Still, room: f32, p: &Paper<'
         }
         Shown::Bare | Shown::Gone | Shown::Held => None,
     };
-    let way = |id: &'static str, label: &'static str, way: PageWay| {
+    let way = |id: &'static str, label: &'static str, way: PageWay| -> AnyElement {
         let go = go(way);
-        Button::new((id, n), label).variant(ButtonVariant::Text).on_press(move |_, _, cx| go(cx))
+        let button = Button::new((id, n), label).variant(ButtonVariant::Text);
+        let button = button.on_press(move |_, _, cx| go(cx));
+        // The title is the agent's word; what opens is this.
+        match from {
+            Some(from) => Tip::new((label, n), format!("Open {from}"), button).into_any_element(),
+            None => button.into_any_element(),
+        }
     };
     let word = match shown {
         Shown::Gone => Some("Not there"),
@@ -699,7 +714,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Entity, FollowMode, ListOffset, Modifiers, TestAppContext, VisualTestContext};
     use trunkr_chat::engine::{Engine, Starting};
     use trunkr_chat::model::{Ask, AskKind, Outcome};
 
@@ -719,6 +734,15 @@ mod tests {
     }
 
     type Asked = Rc<RefCell<Vec<(PathBuf, PageWay)>>>;
+
+    /// A folder that goes with the test, and the way to it without a link: macOS has one there.
+    fn temp() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        // Windows' `\\?\` is the spelling of a device.
+        let real = PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
+        (dir, real)
+    }
 
     /// A chat in which `text` was said, with a data folder of its own and pages `high`.
     fn chat<'a>(
@@ -781,8 +805,8 @@ mod tests {
     /// opens the page beside the chat, and the words under it the user's browser.
     #[gpui::test]
     fn a_page_shows_and_opens_both_ways(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
-        let (view, asked, cx) = chat(PAGE, false, 300.0, data.path(), cx);
+        let (_dir, data) = temp();
+        let (view, asked, cx) = chat(PAGE, false, 300.0, data.as_path(), cx);
         let picture = cx.debug_bounds("chat-page-picture").expect("no picture");
         assert_eq!(picture.size.height, px(300.0));
         assert_eq!(cx.debug_bounds("chat-page-image"), Some(picture), "it keeps to its place");
@@ -798,7 +822,7 @@ mod tests {
         for has in [page::RULES, "<b>1</b>", "Sales", "<style>\n:root{"] {
             assert!(text.contains(has), "{has}");
         }
-        assert!(file.starts_with(data.path().join(FOLDER)));
+        assert!(file.starts_with(data.join(FOLDER)));
         for (button, way, there) in [
             ("button:page-beside-1", PageWay::Beside, beside),
             ("button:page-browser-1", PageWay::Browser, true),
@@ -830,8 +854,8 @@ mod tests {
     /// not while nothing changes.
     #[gpui::test]
     fn a_picture_is_taken_anew_only_for_another_width(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
-        let (view, _, cx) = chat(PAGE, false, 300.0, data.path(), cx);
+        let (_dir, data) = temp();
+        let (view, _, cx) = chat(PAGE, false, 300.0, data.as_path(), cx);
         let asked = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 cx.global::<Fake>().asked.iter().map(|a| (a.1, a.2)).collect::<Vec<_>>()
@@ -865,9 +889,9 @@ mod tests {
     /// WHEN the agent is still writing a page THEN no picture is taken of what is there of it.
     #[gpui::test]
     fn a_page_being_written_waits(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
+        let (_dir, data) = temp();
         let half = PAGE.trim_end().trim_end_matches("```");
-        let (view, _, cx) = chat(half, true, 300.0, data.path(), cx);
+        let (view, _, cx) = chat(half, true, 300.0, data.as_path(), cx);
         assert!(cx.debug_bounds("chat-page").is_some());
         assert!(cx.debug_bounds("chat-page-picture").is_none());
         cx.update(|_, cx| assert!(cx.global::<Fake>().asked.is_empty()));
@@ -885,9 +909,9 @@ mod tests {
     /// WHEN no picture can be taken THEN the page still opens; a file that is not there does not.
     #[gpui::test]
     fn without_a_picture_the_ways_stay(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
+        let (_dir, data) = temp();
         let text = format!("{PAGE}\n![Gone](no/such.html)");
-        let (view, _, cx) = chat(&text, false, 0.0, data.path(), cx);
+        let (view, _, cx) = chat(&text, false, 0.0, data.as_path(), cx);
         cx.update(|_, cx| {
             let all = &view.read(cx).stills.all;
             let of = |bare: bool| {
@@ -918,10 +942,10 @@ mod tests {
     /// at says so.
     #[gpui::test]
     fn a_page_without_a_file_says_what_it_is(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
-        std::fs::write(data.path().join(FOLDER), "in the way").unwrap();
+        let (_dir, data) = temp();
+        std::fs::write(data.join(FOLDER), "in the way").unwrap();
         let text = format!("{PAGE}\n![Far](//nowhere.invalid/a/b.html)");
-        let (view, _, cx) = chat(&text, false, 300.0, data.path(), cx);
+        let (view, _, cx) = chat(&text, false, 300.0, data.as_path(), cx);
         cx.update(|window, _| window.record_painted_text(true));
         cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
         settle(cx);
@@ -937,13 +961,13 @@ mod tests {
     /// a block that becomes another file's shows that one.
     #[gpui::test]
     fn a_files_picture_is_of_what_the_file_is_now(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
-        let work = data.path().join("work");
+        let (_dir, data) = temp();
+        let work = data.join("work");
         std::fs::create_dir_all(&work).unwrap();
         let [a, b] = ["a.html", "b.html"].map(|name| work.join(name));
         std::fs::write(&a, "<p>1").unwrap();
         std::fs::write(&b, "<p>1").unwrap();
-        let (view, _, cx) = chat("![A](a.html) ![B](b.html)", true, 300.0, data.path(), cx);
+        let (view, _, cx) = chat("![A](a.html) ![B](b.html)", true, 300.0, data.as_path(), cx);
         let again = |cx: &mut VisualTestContext| {
             cx.executor().advance_clock(LOOKS * 2);
             cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
@@ -1049,8 +1073,8 @@ mod tests {
     /// again: else those out of sight would take each other's place for ever.
     #[gpui::test]
     fn a_picture_that_comes_does_not_go_at_once(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
-        let (view, _, cx) = chat(PAGE, false, 300.0, data.path(), cx);
+        let (_dir, data) = temp();
+        let (view, _, cx) = chat(PAGE, false, 300.0, data.as_path(), cx);
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 let key = view.stills.all.keys().next().unwrap().clone();
@@ -1086,12 +1110,68 @@ mod tests {
         });
     }
 
+    /// WHEN another theme is picked while a page waits for its turn THEN its file and its picture
+    /// have the one that is there now.
+    #[gpui::test]
+    fn a_page_that_waits_gets_the_theme_of_now(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let (view, _, cx) = chat(PAGE, false, 300.0, data.as_path(), cx);
+        let turn = cx.update(|_, cx| crate::browser_pane::shot::tests::hold(cx));
+        let themes = [ChromeTheme::LIGHT, ChromeTheme::OCEAN];
+        for theme in themes {
+            cx.update(|_, cx| {
+                trunkr_ui::set_chrome(theme, cx);
+                view.update(cx, |_, cx| cx.notify());
+            });
+            settle(cx);
+        }
+        let of =
+            |theme: &ChromeTheme| page::look(theme, trunkr_ui::ui_font(), trunkr_ui::mono_font());
+        let text = |cx: &mut VisualTestContext| {
+            let file = cx.update(|_, cx| {
+                let stills = &view.read(cx).stills;
+                stills.all.values().next().unwrap().file.clone().unwrap()
+            });
+            std::fs::read_to_string(file).unwrap()
+        };
+        assert!(text(cx).contains(&of(&themes[0])), "it was written for the first");
+        cx.update(|_, cx| assert_eq!(cx.global::<Fake>().asked.len(), 1));
+        drop(turn);
+        settle(cx);
+        assert!(text(cx).contains(&of(&themes[1])));
+        cx.update(|_, cx| assert_eq!(cx.global::<Fake>().asked.len(), 2, "and none for the first"));
+    }
+
+    /// WHEN a page's row is out of sight THEN no picture of it is taken.
+    #[gpui::test]
+    fn a_page_out_of_sight_waits(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let long = "A line.\n\n".repeat(200);
+        let (view, _, cx) = chat(&long, false, 300.0, data.as_path(), cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let mut agent = said(&long, false);
+                let thread = &mut agent.chat_mut().thread;
+                thread.push(Some(3000), "", Kind::Text { text: PAGE.into(), open: false });
+                view.talk = trunkr_chat::talk::Talk::new(agent);
+                view.changed(cx);
+                view.list.set_follow_mode(FollowMode::Normal);
+                view.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.0) });
+            })
+        });
+        settle(cx);
+        cx.update(|_, cx| assert!(cx.global::<Fake>().asked.is_empty()));
+        cx.update(|_, cx| view.update(cx, |view, cx| view.go_to_end(cx)));
+        settle(cx);
+        cx.update(|_, cx| assert_eq!(cx.global::<Fake>().asked.len(), 1));
+    }
+
     /// WHEN a plan has a page in it THEN its card shows all of it as it is written: a yes is one to
     /// that.
     #[gpui::test]
     fn a_plan_shows_what_a_page_in_it_is_made_of(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
-        let (view, _, cx) = chat("I have a plan.", true, 300.0, data.path(), cx);
+        let (_dir, data) = temp();
+        let (view, _, cx) = chat("I have a plan.", true, 300.0, data.as_path(), cx);
         cx.update(|window, cx| {
             window.record_painted_text(true);
             view.update(cx, |view, cx| {
@@ -1117,8 +1197,8 @@ mod tests {
 
     #[test]
     fn a_page_is_written_once_and_old_ones_go() {
-        let data = tempfile::tempdir().unwrap();
-        let folder = data.path().join("pages");
+        let (_dir, data) = temp();
+        let folder = data.join("pages");
         let first = written(&folder, "a{}\n", "One", "<p>1").unwrap();
         assert_eq!(written(&folder, "b{}\n", "One", "<p>1").unwrap(), first);
         let text = std::fs::read_to_string(&first).unwrap();

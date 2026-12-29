@@ -15,7 +15,7 @@ pub async fn turn(_: &mut gpui::AsyncWindowContext) -> Option<Turn> {
 }
 
 pub async fn take(
-    _: &Turn,
+    _: Turn,
     _: PathBuf,
     _: f32,
     _: f32,

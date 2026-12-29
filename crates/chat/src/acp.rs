@@ -421,7 +421,7 @@ impl Acp {
         let key = str_of(u, "messageId").to_owned();
         let text = u.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
         let picture = u.get("content").and_then(picture::of_block);
-        let text = &*page::without_aside(text);
+        let text = page::without_aside(text);
         if text.is_empty() && picture.is_none() {
             return;
         }

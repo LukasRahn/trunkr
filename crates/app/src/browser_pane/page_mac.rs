@@ -75,7 +75,8 @@ use trunkr_core::page_downloads::State;
 use trunkr_core::page_keys::spelled;
 
 use super::guard::{
-    Chords, Done, Guard, Known, Loads, NO_RULES, PageAct, PageEvent, PageState, Redirect, Run, Wish,
+    Chords, Done, Guard, Known, Loads, NO_PEERS, NO_RULES, PageAct, PageEvent, PageState, Redirect,
+    Run, Wish,
 };
 use super::trust;
 use super::webkit::{self as shared, Row};
@@ -85,10 +86,6 @@ const OBSERVED: [&str; 4] = ["URL", "title", "canGoBack", "canGoForward"];
 
 /// The id file of the data store claude.ai had for itself in older versions (#691).
 const CLAUDE_STORE_ID: &str = "claude-store-id";
-
-/// Takes WebRTC from a page nobody clicked for ([`Store::Shut`]): the rule list does not see what
-/// that sends.
-const NO_PEERS: &str = "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;";
 
 /// WebKit's number for the middle button.
 const MIDDLE: isize = 4;

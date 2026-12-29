@@ -588,7 +588,9 @@ mod tests {
              print(); alert('a'); window.open('http://{by}/o'); location.href = 'http://{by}/l';\
              const frame = document.createElement('iframe'); document.head.append(frame);\
              for (const from of [window, frame.contentWindow]) try {{\
-                const peer = new from.RTCPeerConnection({{iceServers: [{{urls: 'stun:{stun}'}}]}});\
+                const relay = to => ({{urls: `turn:${{to}}?transport=tcp`, username: 'a', credential: 'b'}});\
+                const peer = new from.RTCPeerConnection({{iceServers: [{{urls: 'stun:{stun}'}},\
+                    relay('{to}'), relay('{by}')]}});\
                 peer.createDataChannel('a'); peer.createOffer().then(o => peer.setLocalDescription(o));\
              }} catch {{}}</script>"
         );

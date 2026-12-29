@@ -235,9 +235,9 @@ pub fn look(t: &ChromeTheme, ui_font: &str, mono_font: &str) -> String {
     for (i, colour) in SERIES[usize::from(t.is_light())].iter().enumerate() {
         let _ = write!(out, "--c{}:#{colour:06x};", i + 1);
     }
-    let _ = write!(
+    let _ = writeln!(
         out,
-        "--font:\"{}\",system-ui,sans-serif;--mono:\"{}\",ui-monospace,monospace}}\n",
+        "--font:\"{}\",system-ui,sans-serif;--mono:\"{}\",ui-monospace,monospace}}",
         font(ui_font),
         font(mono_font)
     );

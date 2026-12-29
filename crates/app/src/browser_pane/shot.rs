@@ -107,10 +107,10 @@ pub async fn turn(cx: &mut gpui::AsyncWindowContext) -> Option<Turn> {
     Some(Turn(over))
 }
 
-/// Takes the picture of `file`'s page, `wide` as it is drawn in the window and at `zoom`. `None`:
-/// it has none, or this window cannot hold a page.
+/// Takes the picture of `file`'s page, `wide` as it is drawn in the window and at `zoom`; the turn
+/// is over then. `None`: it has none, or this window cannot hold a page.
 pub async fn take(
-    _: &Turn,
+    _turn: Turn,
     file: PathBuf,
     wide: f32,
     zoom: f32,
@@ -220,6 +220,13 @@ pub(crate) mod tests {
             let high = fake.high;
             (high > 0.0).then(|| Shot { png: png.into_inner(), high, cut: high >= HIGHEST })
         }
+    }
+
+    /// Takes the turn as a picture that takes its time does.
+    pub(crate) fn hold(cx: &mut App) -> Turn {
+        let turns = cx.global::<Turns>();
+        turns.1.try_recv().expect("somebody has it");
+        Turn(turns.0.clone())
     }
 
     /// WHEN a page says something else than how high it is THEN there is no picture of it.
