@@ -70,6 +70,14 @@ fn pull(here: &Checkout) -> Result<Pulled, String> {
     here.git.pull(&here.at, at.branch.as_ref().unwrap(), &at.pull_from().unwrap().full)
 }
 
+/// A junction `name` in `dir` that leads to the folder `to`.
+#[cfg(windows)]
+fn junction(dir: &Path, name: &str, to: &Path) {
+    let mut make = std::process::Command::new("cmd");
+    let made = make.args(["/C", "mklink", "/J", name, path(to)]).current_dir(dir).output();
+    assert!(made.unwrap().status.success());
+}
+
 fn head(here: &Checkout) -> String {
     plain(&here.dir, &["rev-parse", "HEAD"])
 }
@@ -179,13 +187,23 @@ fn a_fetch_writes_only_what_is_known_of_the_remote() {
         id
     };
     let at = |name: &str| plain(&here.dir, &["rev-parse", name]);
-    let theirs = news("one\n");
-    assert!(here.git.fetch_quietly(&here.at, "origin", &Watch::default()).is_err());
-    fetch(here);
-    assert_eq!((at("refs/heads/dev"), at("refs/remotes/origin/dev")), (mine.clone(), theirs));
-    let theirs = news("two\n");
-    here.git.fetch(&here.at, None, &Watch::default()).unwrap();
-    assert_eq!((at("refs/heads/dev"), at("refs/remotes/origin/dev")), (mine.clone(), theirs));
+    let quietly = || here.git.fetch_quietly(&here.at, "origin", &Watch::default()).unwrap();
+    let all = || here.git.fetch(&here.at, None, &Watch::default()).unwrap();
+    let ways: [(&str, &dyn Fn()); 3] =
+        [("quietly", &quietly), ("one", &|| fetch(here)), ("all", &all)];
+    for (way, fetched) in ways {
+        plain(&other.dir, &["push", "-q", "origin", "main:refs/heads/gone"]);
+        let theirs = news(way);
+        fetched();
+        let now = (at("refs/heads/dev"), at("refs/remotes/origin/dev"));
+        assert_eq!(now, (mine.clone(), theirs), "{way}");
+        // What is gone there goes from what is known of it.
+        plain(&here.dir, &["rev-parse", "--verify", "-q", "refs/remotes/origin/gone"]);
+        plain(&other.dir, &["push", "-q", "origin", ":refs/heads/gone"]);
+        fetched();
+        let known = refs(&here.dir, "refs/remotes");
+        assert!(!known.contains(&"origin/gone".to_owned()), "{way}: {known:?}");
+    }
     // A worktree that starts from the remote's branch has that one fetched first.
     let theirs = news("three\n");
     let branches = here.git.branches(&here.at.root).unwrap().all;
@@ -624,20 +642,13 @@ fn a_step_to_another_commit_goes_through_no_link() {
     // The same files as git has them: to git nothing changed.
     let outside = pair.tmp.path().join("outside");
     fs::rename(here.dir.join("lib"), &outside).unwrap();
-    let link = |name: &str| {
-        let out = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J", name, path(&outside)])
-            .current_dir(&here.dir)
-            .output();
-        assert!(out.unwrap().status.success());
-    };
-    link("lib");
+    junction(&here.dir, "lib", &outside);
     assert_eq!(here.states(), Vec::<String>::new());
     let find = |full: &str| {
         let all = here.git.branches(&here.at.root).unwrap().all;
         all.into_iter().find(|branch| branch.full == full).unwrap()
     };
-    let no = "lib leads to another folder. Remove that link first".to_owned();
+    let no = "lib leads to another folder, where files would change. Use a terminal".to_owned();
     let (at, git, feat) = (&here.at, &here.git, "refs/remotes/origin/feat");
     assert_eq!(git.switch(at, &find("refs/heads/feat")), Err(no.clone()));
     assert_eq!(git.pull(at, "main", feat), Err(no.clone()));
@@ -647,6 +658,16 @@ fn a_step_to_another_commit_goes_through_no_link() {
     // A step that changes nothing below the link goes on.
     git.switch(at, &find("refs/heads/elsewhere")).unwrap();
     git.switch(at, &find("refs/heads/main")).unwrap();
+    // Nor does a merge that brings what is here already: both sides have the same new file there.
+    for branch in ["ours", "theirs"] {
+        plain(&here.dir, &["checkout", "-q", "-b", branch, "main"]);
+        here.write("lib/deep/both.txt", "both\n");
+        here.write(&format!("other/{branch}.txt"), "one side\n");
+        here.commit(branch);
+    }
+    assert_eq!(git.merge(at, "theirs", "refs/heads/ours"), Ok(Ended::Done));
+    assert!(here.has("other/ours.txt") && here.states().is_empty());
+    plain(&here.dir, &["checkout", "-q", "main"]);
     fs::remove_dir(here.dir.join("lib")).unwrap();
     git.switch(at, &find("refs/heads/feat")).unwrap();
     assert_eq!(here.read("other/y.txt"), "changed\n");
@@ -728,6 +749,33 @@ fn a_stash_whose_new_files_have_no_room_changes_nothing_until_they_do() {
     fs::rename(here.dir.join("new.txt"), tmp.path().join("another.txt")).unwrap();
     assert_eq!(here.git.unstash(&here.at, &stash), Ok(Back::Done));
     assert_eq!((here.states(), here.read("new.txt").as_str()), (put_aside, "n\n"));
+    assert_eq!(here.git.stashes(&here.at), Ok(Vec::new()));
+}
+
+/// What was put aside from behind a junction, which git takes for the folder it stands in place of,
+/// goes back there.
+#[cfg(windows)]
+#[test]
+fn a_stash_goes_back_through_a_junction() {
+    let tmp = tempfile::tempdir().unwrap();
+    let here = &Checkout::new(tmp.path());
+    here.write("lib/a.txt", "a\n");
+    here.commit("lib");
+    let outside = tmp.path().join("outside");
+    fs::rename(here.dir.join("lib"), &outside).unwrap();
+    junction(&here.dir, "lib", &outside);
+    here.write("lib/a.txt", "changed\n");
+    here.write("lib/new.txt", "new\n");
+    let put = here.git.stash(&here.at, &here.changes()).unwrap().unwrap();
+    assert!(!outside.join("new.txt").exists());
+    // Another one there is in the way as anywhere else.
+    fs::write(outside.join("new.txt"), "theirs\n").unwrap();
+    let no = Err("lib/new.txt is in the way. Your changes are still put aside".to_owned());
+    assert_eq!(here.git.unstash(&here.at, &put), no);
+    fs::remove_file(outside.join("new.txt")).unwrap();
+    assert_eq!(here.git.unstash(&here.at, &put), Ok(Back::Done));
+    let text = |name: &str| fs::read_to_string(outside.join(name)).unwrap();
+    assert_eq!((text("a.txt"), text("new.txt")), ("changed\n".into(), "new\n".into()));
     assert_eq!(here.git.stashes(&here.at), Ok(Vec::new()));
 }
 

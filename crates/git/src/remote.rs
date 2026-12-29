@@ -519,18 +519,12 @@ impl Git {
         reach: &Reach,
         watch: &Watch,
     ) -> Result<(), String> {
-        let mut args = vec!["fetch"];
+        let mut args = vec!["fetch", "--prune"];
         // Only where it says something: an older git on a server does not know the word.
         args.extend(reach.prunes_tags.then_some("--no-prune-tags"));
-        match reach.outside.get(remote) {
-            Some(inside) if inside.is_empty() => return Err(OVER_OWN.into()),
-            // Named, they are all that git goes by.
-            Some(inside) => {
-                args.extend(["--no-prune", "--refmap=", "--", remote]);
-                args.extend(inside.iter().map(String::as_str));
-            }
-            None if remote == "--all" => args.extend(["--prune", remote]),
-            None => args.extend(["--prune", "--", remote]),
+        match remote {
+            "--all" => args.push(remote),
+            _ => args.extend(reach.only_known(remote)?),
         }
         let opts = self.net(&at.root);
         let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &opts) };
@@ -570,7 +564,7 @@ impl Git {
         match (apart.ahead, apart.behind) {
             (_, 0) => Ok(Pulled::UpToDate),
             (0, new) => {
-                self.past_no_link(at, &format!("HEAD..{from}"))?;
+                self.past_no_link(at, &[&format!("HEAD..{from}")])?;
                 let args = ["merge", "--ff-only", from];
                 let call = Call::new(&args, &at.root, &HOOKS);
                 let ran = self.write_while(&call, || self.still_on(at, branch))?;
@@ -583,7 +577,8 @@ impl Git {
     /// Merges `from` into `branch`, the one checked out.
     pub fn merge(&self, at: &RepoAt, branch: &str, from: &str) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        self.past_no_link(at, &format!("HEAD...{from}"))?;
+        // What is new there, but for what is here already.
+        self.past_no_link(at, &[&format!("HEAD...{from}"), &format!("HEAD..{from}")])?;
         let short = self.short_name(at, from);
         self.join(at, branch, &["merge", "--no-edit", short.unwrap_or(from)])
     }
@@ -601,7 +596,7 @@ impl Git {
     /// Puts the commits of `branch`, the one checked out, on top of `onto`.
     pub fn rebase(&self, at: &RepoAt, branch: &str, onto: &str) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        self.past_no_link(at, &format!("HEAD..{onto}"))?;
+        self.past_no_link(at, &[&format!("HEAD..{onto}")])?;
         self.join(at, branch, &["rebase", onto])
     }
 
@@ -783,6 +778,19 @@ impl Reach {
             }
         }
         reach
+    }
+
+    /// How a fetch of `remote` ends that writes and tidies up only what is known of it. Refspecs that
+    /// are named are all git goes by.
+    pub(crate) fn only_known<'a>(&'a self, remote: &'a str) -> Result<Vec<&'a str>, String> {
+        match self.outside.get(remote) {
+            None => Ok(vec!["--", remote]),
+            Some(inside) if inside.is_empty() => Err(OVER_OWN.into()),
+            Some(inside) => {
+                let named = inside.iter().map(String::as_str);
+                Ok(["--refmap=", "--", remote].into_iter().chain(named).collect())
+            }
+        }
     }
 }
 

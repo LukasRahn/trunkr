@@ -12,6 +12,7 @@ use trunkr_core::sftp::visible_name;
 
 use crate::changes::Changes;
 use crate::discard::is_plain_path;
+use crate::folder_links::is_junction;
 use crate::remote::why;
 use crate::run::{Call, HOOKS, LOCAL, Output, SCAN, WRITE, one_line};
 use crate::service::{Git, RepoAt, failure, not_run};
@@ -199,12 +200,13 @@ fn parse(stdout: &str) -> Vec<Stash> {
 }
 
 /// The file or link at `path` below `root`, or the folder, or whichever of them is in place of a folder
-/// on the way there. `None`: a file has room.
+/// on the way there. `None`: a file has room. A junction on the way is a folder, as it is to git.
 fn stands_at(root: &Path, path: &str) -> Option<String> {
     let ends = path.match_indices('/').map(|(end, _)| end).chain([path.len()]);
     for end in ends.filter(|_| is_plain_path(path)) {
-        match fs::symlink_metadata(root.join(&path[..end])) {
-            Ok(meta) if meta.is_dir() && end < path.len() => {}
+        let at = root.join(&path[..end]);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if end < path.len() && (meta.is_dir() || is_junction(&at)) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => return None,
             _ => return Some(path[..end].to_owned()),
         }
