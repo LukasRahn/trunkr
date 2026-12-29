@@ -2055,8 +2055,8 @@ impl TerminalView {
                 cx.emit(PaneEvent::Prompted);
             }
             cx.stop_propagation();
-            // Esc ends a turn without any hook to report it (#1355). Of a question Claude Code may
-            // say itself whether it did.
+            // Esc, and Claude Code's Ctrl+C, end a turn without any hook to report it (#1355). Of
+            // a question Claude Code may say itself whether it did.
             let after = status_after_key(&bytes, self.pulse.as_ref());
             if let Some(after) = after.filter(|_| !self.asking.tells_the_end()) {
                 self.asking.forget();
@@ -4100,10 +4100,13 @@ mod window_tests {
             key: Some(Key::Tool),
             ..PulseInfo::default()
         };
-        cx.update(|_, cx| pane.update(cx, |p, cx| p.set_status(working, cx)));
-        assert_eq!(press("escape", cx), sent("\x1b[27u"));
-        let status = cx.update(|_, cx| pane.read(cx).pulse.as_ref().map(|p| p.status));
-        assert_ne!(status, Some(Status::Working), "Esc ended the turn");
+        for (key, bytes) in [("escape", "\x1b[27u"), ("ctrl-c", "\x1b[99;5u")] {
+            let works = working.clone();
+            cx.update(|_, cx| pane.update(cx, |p, cx| p.set_status(works, cx)));
+            assert_eq!(press(key, cx), sent(bytes));
+            let status = cx.update(|_, cx| pane.read(cx).pulse.as_ref().map(|p| p.status));
+            assert_ne!(status, Some(Status::Working), "{key} ended the turn");
+        }
         set(0, cx);
         assert_eq!(press("shift-enter", cx), sent("\n"), "turned off again");
     }

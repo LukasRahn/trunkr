@@ -345,19 +345,20 @@ impl SessionFolder {
 /// The status a keystroke leaves behind that no hook reports (#1355), or `None` for no change.
 /// Claude Code runs no Stop hook when the user interrupts, so a bare Esc (the one byte; Alt+key
 /// and arrows send longer sequences) into a working or waiting pane puts it back at its prompt:
-/// an interrupt, or a dismissed question or permission prompt. The session's facts stay (mode,
+/// an interrupt, or a dismissed question or permission prompt. So does its Ctrl+C, which at rest
+/// only clears the prompt; Codex says itself what one did. The session's facts stay (mode,
 /// usage, model, sid); the turn's go. A program that reports its own status says when it goes on
-/// (#860): its Esc may only leave an input mode.
+/// (#860): its Esc may only leave an input mode. So does OpenCode's plugin, and there a first Esc
+/// only asks for a second one.
 pub fn status_after_key(data: &[u8], info: Option<&PulseInfo>) -> Option<PulseInfo> {
     let info = info?;
-    match info.agent {
-        Agent::Claude | Agent::Codex | Agent::OpenCode => {}
-        Agent::Program => return None,
-    }
-    if data != b"\x1b" || !matches!(info.status, Status::Working | Status::Waiting) {
-        return None;
-    }
-    Some(at_rest(info))
+    let interrupts = match info.agent {
+        Agent::Claude => matches!(data, b"\x1b" | b"\x03"),
+        Agent::Codex => data == b"\x1b",
+        Agent::OpenCode | Agent::Program => false,
+    };
+    let in_turn = matches!(info.status, Status::Working | Status::Waiting);
+    (interrupts && in_turn).then(|| at_rest(info))
 }
 
 /// The agent of `info` is back at its prompt, with nothing that hooks have said of it since.
@@ -972,5 +973,37 @@ mod tests {
     fn esc_keeps_the_agent() {
         let codex = PulseInfo { agent: Agent::Codex, ..working() };
         assert_eq!(status_after_key(b"\x1b", Some(&codex)).unwrap().agent, Agent::Codex);
+    }
+
+    /// Claude Code says nothing of an interrupt, whichever key it was; its own "idle" does not end
+    /// what a hook said.
+    #[test]
+    fn a_turn_ended_by_ctrl_c_is_over() {
+        let ready = |info: &PulseInfo| {
+            let after = status_after_key(b"\x03", Some(info))?;
+            Some((after.status, after.key, after.sid))
+        };
+        for status in [Status::Working, Status::Waiting] {
+            let info = PulseInfo { status, ..working() };
+            assert_eq!(ready(&info), Some((Status::Idle, Some(Key::Ready), info.sid.clone())));
+        }
+        // At rest it only clears the prompt.
+        for status in [Status::Idle, Status::Done] {
+            assert_eq!(ready(&PulseInfo { status, ..working() }), None, "{status:?}");
+        }
+    }
+
+    /// OpenCode, Codex and a program say themselves what a Ctrl+C did, and OpenCode's first Esc
+    /// only asks for a second one.
+    #[test]
+    fn a_key_ends_no_turn_that_its_agent_says_the_end_of() {
+        for agent in [Agent::Codex, Agent::OpenCode, Agent::Program] {
+            let info = PulseInfo { agent, ..working() };
+            assert_eq!(status_after_key(b"\x03", Some(&info)), None, "{agent:?}");
+        }
+        for status in [Status::Working, Status::Waiting] {
+            let info = PulseInfo { agent: Agent::OpenCode, status, ..working() };
+            assert_eq!(status_after_key(b"\x1b", Some(&info)), None, "{status:?}");
+        }
     }
 }
