@@ -19,7 +19,9 @@ use trunkr_config::paths::home_dir;
 use trunkr_core::home::short_path;
 use trunkr_core::library_scope::Scope;
 use trunkr_core::mcp_library::Server;
-use trunkr_core::mcp_targets::{ALLOWED_KEY, AgentFile, FILES, file_of, named, written};
+use trunkr_core::mcp_targets::{
+    ALLOWED_KEY, AgentFile, FILES, file_of, named, without_ours, written,
+};
 
 use crate::helpers::Program;
 
@@ -48,6 +50,10 @@ fn places(_cx: &App) -> Option<Places> {
     if let Some(places) = _cx.try_global::<Places>() {
         return Some(places.clone());
     }
+    users_places()
+}
+
+fn users_places() -> Option<Places> {
     let (home, homes) = (home_dir()?, crate::agents::system_homes());
     Some(Places { home, codex: homes.codex, gemini: homes.gemini, helper: app_helper() })
 }
@@ -237,6 +243,31 @@ fn put(cx: &App, file: &AgentFile, ids: &[String]) -> Result<(), String> {
     rewrite(&places.of(file), &file.called(), change).map(|_| ())
 }
 
+/// The app leaves this computer: its entries go out of the user's files, those of its tools too,
+/// where they start this app's helper or a program that is not there any more. A file that is not
+/// what it should be stays as it is, and nothing that goes wrong here holds the uninstall up.
+pub fn leave() {
+    if let Some(places) = users_places() {
+        leave_in(&places);
+    }
+}
+
+fn leave_in(places: &Places) {
+    let own = places.helper.as_ref().and_then(|helper| fs::canonicalize(helper).ok());
+    let goes = |program: &str| {
+        let program = Path::new(program);
+        let there = program.try_exists().unwrap_or(true);
+        let is_own = || own.is_some() && fs::canonicalize(program).ok() == own;
+        program.is_absolute() && (!there || is_own())
+    };
+    for file in &FILES {
+        let change = |now: &str| Ok(without_ours(file, now, goes));
+        if let Err(why) = rewrite(&places.of(file), &file.called(), change) {
+            eprintln!("{why}");
+        }
+    }
+}
+
 /// What the file at `path` holds; nothing where there is none.
 fn text_at(path: &Path) -> Result<String, String> {
     if fs::symlink_metadata(path).is_ok() && !path.exists() {
@@ -322,6 +353,42 @@ mod tests {
         assert!(!fs::read_to_string(&file).unwrap().contains("ours"));
         let left: Vec<_> = fs::read_dir(file.parent().unwrap()).unwrap().flatten().collect();
         assert_eq!(left.len(), 1, "a file was left beside it");
+    }
+
+    /// The app leaves: the files are the user's own again, but for what another Trunkr that is
+    /// still there has in them, and one that does not read stays as it is.
+    #[test]
+    fn an_app_that_leaves_takes_its_entries_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let (helper, other) = (at("trunkr-askpass"), at("other-askpass"));
+        fs::write(&helper, "").unwrap();
+        fs::write(&other, "").unwrap();
+        let (home, codex, gemini) = (at("home"), at("codex"), at("gemini"));
+        let places = Places { home, codex, gemini, helper: Some(helper.clone()) };
+        let mine = "model = \"m\"\n\n[mcp_servers.mine]\ncommand = \"x\"\n\n# the end\n";
+        let with = |text: &str, helper: &Path, id: &str| {
+            let helper = helper.to_str().unwrap();
+            written(&FILES[0], text, helper, &[id.to_owned()]).unwrap().text.unwrap()
+        };
+        let entry = |program: &Path, id: &str| {
+            let program = program.to_str().unwrap().replace('\\', "\\\\");
+            let args = format!("args = [\"--mcp-run\", \"{id}\"]");
+            format!("[mcp_servers.{id}]\ncommand = \"{program}\"\n{args}\n")
+        };
+        leave_in(&places);
+        assert!(!places.codex.exists(), "nothing is made");
+        fs::create_dir_all(&places.codex).unwrap();
+        let file = places.of(&FILES[0]);
+        let gone = entry(&at("gone-askpass"), "gone");
+        fs::write(&file, with(mine, &helper, "git") + &gone).unwrap();
+        leave_in(&places);
+        assert_eq!(fs::read_to_string(&file).unwrap(), mine);
+        for stays in [format!("{mine}{}", entry(&other, "git")), "[mcp_servers".to_owned()] {
+            fs::write(&file, &stays).unwrap();
+            leave_in(&places);
+            assert_eq!(fs::read_to_string(&file).unwrap(), stays);
+        }
     }
 
     /// A link stays one: its target is written; one that leads nowhere is not touched.

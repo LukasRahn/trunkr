@@ -7,6 +7,10 @@
 //! Every place goes under the app's former name too: an older install's folders that a start could
 //! not move yet, or that an older version made again, are this app's as well.
 //!
+//! What Trunkr put among other agents' files (its servers in Codex's and Gemini CLI's, a skill's
+//! copy in `~/.agents/skills`) the app takes out itself (`agent_files::leave`,
+//! `shared_skills::leave`).
+//!
 //! What stays: the data folder of the app's predecessor (`predecessor_dir`, never written, not even
 //! here), the OS keystore entry on Linux and macOS, and what the account and Sync keep on the
 //! server.
@@ -56,7 +60,8 @@ pub struct Targets {
     /// deleted.
     pub predecessor_dir: Option<PathBuf>,
     /// Runs with each data folder once the app was found not running, before anything is deleted:
-    /// ends what runs on from it (kept terminals' holders, #806).
+    /// ends what runs on from it (kept terminals' holders, #806), and takes away what only it knows
+    /// of.
     pub before: Option<fn(&Path)>,
 }
 

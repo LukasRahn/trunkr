@@ -328,8 +328,8 @@
 ; templates/nsis/uninstaller.nsh). Instead the app itself deletes, as
 ; `Trunkr.exe --delete-user-data` (trunkr_pulse::uninstall, where `cargo test` reaches it): the
 ; data folder, the updater's folder, the app's folder in the home folder and the Pulse hook, under
-; the app's former name too, the hook's registration first. customUnInstall runs before the
-; template removes the files, so the exe is still there.
+; the app's former name too, the hook's registration first, and what Trunkr put among other agents'
+; files. customUnInstall runs before the template removes the files, so the exe is still there.
 ;
 ; Deleted only when the user asked:
 ;  - never at an update: every update runs the OLD uninstaller with `--updated /S /KEEP_APP_DATA`
@@ -341,7 +341,8 @@
 ;
 ; Terminals kept running run from the data folder, so removing the app does not end them, and
 ; nothing would show them any more, nor the agents in them. The delete ends them first; every other
-; uninstall that is no update does it with `Trunkr.exe --end-kept-terminals`.
+; uninstall that is no update does it with `Trunkr.exe --end-kept-terminals`, which also takes
+; Trunkr's servers out of Codex's and Gemini CLI's files: their program is gone then.
 !define DELETE_DATA_PROMPT "Also delete your Trunkr data on this PC, including Claude logins and transcripts?"
 !define DELETE_DATA_FAILED "Some Trunkr data could not be deleted."
 
