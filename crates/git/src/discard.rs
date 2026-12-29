@@ -10,7 +10,7 @@
 //! git writes with `checkout-index` and without its `-f`: `git restore` deletes what stands in a
 //! file's way, a whole new folder too, and this never does, however late somebody puts it there.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::home::same_path;
+use trunkr_core::workspace_files::same_file;
 
 use crate::changes::{
     BAD_NAME, CONFLICT, Entry, EntryKind, Left, OWN_REPOSITORY, and_index, nul_ended, say_left,
@@ -238,7 +239,16 @@ impl Git {
         let then = then.map_err(|why| and_index(why, &self.put_back(at, &before.tree, &staged)))?;
         let row_of = |path: &str| then.entries.iter().find(|row| row.path == path).cloned();
         let (mut rows, mut alone) = (Vec::new(), Vec::new());
+        let respelled = respelled(Path::new(&at.root), &staged);
         for row in &staged {
+            if let Some((from, _)) = respelled.iter().find(|(_, to)| *to == row.path) {
+                // The old name first: an undo makes room there before the new one comes back.
+                alone.extend([Item::new(from, What::Deleted), Item::new(&row.path, What::New)]);
+                continue;
+            }
+            if respelled.iter().any(|(from, _)| *from == row.path) {
+                continue;
+            }
             let came = matches!(row.index, 'A' | 'C' | 'R');
             let file = look(Path::new(&at.root), &row.path);
             match row_of(&row.path) {
@@ -497,6 +507,27 @@ impl Git {
         clean(&at.common_dir.join(STORE), epoch_now_ms());
         done
     }
+}
+
+/// The files among `staged` with a new name that differs from the old one only in case, on a disk that
+/// takes the two for one: the old name of each and the new one. git finds the file under either, so it
+/// says of neither that anything is left to do.
+fn respelled<'a>(root: &Path, staged: &'a [Entry]) -> Vec<(&'a str, &'a str)> {
+    // One that was rewritten as well is no rename to git.
+    let gone = staged.iter().filter(|row| row.index == 'D');
+    let gone: HashMap<String, &str> =
+        gone.map(|row| (row.path.to_lowercase(), row.path.as_str())).collect();
+    let of = |row: &'a Entry| {
+        let from = match row.index {
+            'R' => row.from.as_deref(),
+            'A' => gone.get(&row.path.to_lowercase()).copied(),
+            _ => None,
+        }?;
+        let same = from.to_lowercase() == row.path.to_lowercase()
+            && same_file(&root.join(from), &root.join(&row.path));
+        same.then_some((from, row.path.as_str()))
+    };
+    staged.iter().filter_map(of).collect()
 }
 
 /// The store moves files on this disk: on a server there is none, so nothing that needs a copy is

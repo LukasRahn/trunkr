@@ -543,9 +543,9 @@ pub fn rename(root: &Path, from_rel: &str, to_rel: &str) -> Result<(), FileError
     Ok(())
 }
 
-/// Whether two paths are one entry, for a case-only rename. A link and what it points at are two:
+/// Whether two paths are one entry, as for a case-only rename. A link and what it points at are two:
 /// renamed onto its target, the link would replace it. A failed stat says no.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub fn same_file(a: &Path, b: &Path) -> bool {
     let link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
     !link(a) && !link(b) && same_target(a, b)
 }
