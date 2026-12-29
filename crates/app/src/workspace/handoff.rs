@@ -236,9 +236,7 @@ impl Workspace {
         self.confirm_commands([AGENT_COMMAND], cx);
         self.start_pane(id, start, window, cx);
         // The agent was this start's: a later switch of account or shell restarts a plain shell.
-        if let Some(new) = self.panes.get_mut(&id) {
-            new.launch.start_command = None;
-        }
+        self.ran_once(id);
         self.arm_brief(id, name, line, Some(done), cx);
         cx.notify();
         Ok((id, opened))
