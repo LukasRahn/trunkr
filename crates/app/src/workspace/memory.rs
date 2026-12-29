@@ -295,7 +295,9 @@ impl MemoryPanel {
             return Err(NotBack::for_good("the note is gone"));
         };
         self.show_bucket(Some(at.clone()), cx);
-        self.declined = Some(self.pane_bucket.clone());
+        if self.bucket != self.pane_bucket {
+            self.declined = Some(self.pane_bucket.clone());
+        }
         let mut problem = Problem::default();
         let mut stamp = Some(stamp);
         if stamp.map(|stamp| stamp.kept()) != Some(was.seen) {
@@ -2521,6 +2523,36 @@ Body
         }
         fs::remove_file(&file).unwrap();
         assert!(!put_back(cx), "there is no such note");
+    }
+
+    /// An edit of the last run in the notes of where the user is: nobody waits elsewhere, so the note
+    /// stays open once it is saved.
+    #[gpui::test]
+    fn an_edit_that_came_back_where_the_user_is_stays_open(cx: &mut TestAppContext) {
+        let (panel, cx, context, _root) = setup(cx, &[("kept.md", "Body\n")]);
+        edited(&panel, cx);
+        let was = cx.update(|_, cx| {
+            panel.update(cx, |p, cx| {
+                let was = p.unsaved_text(cx).expect("nothing is unsaved");
+                p.close_now(cx);
+                was
+            })
+        });
+        cx.update(|window, cx| {
+            panel.update(cx, |p, cx| assert!(p.put_back(&was, &context, window, cx).is_ok()));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            panel.update(cx, |p, cx| assert!(p.save(None, window, cx)));
+            window.blur(cx);
+            panel.update(cx, |p, cx| p.doc.update(cx, |_, cx| cx.notify()));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let p = panel.read(cx);
+            assert!(!p.dirty(cx));
+            assert_eq!(p.open.as_ref().map(|open| open.slug.as_str()), Some("kept"), "it closed");
+        });
     }
 
     /// WHEN "Save" before a switch meets a note that changed on disk THEN Overwrite saves the edit
