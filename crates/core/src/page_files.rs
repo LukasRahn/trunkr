@@ -109,10 +109,10 @@ fn plain(path: &Path) -> PathBuf {
 /// What a page may load that no click of the user's leads to ([`FileServer::start_shut`]): what
 /// lies beside it and what it has in itself, nothing else, and it opens nothing: no window, no
 /// dialog, a printer's neither. Every answer says so, one without a file too: in a frame it would
-/// be a page of the same origin without rules. A service worker could answer for this server
-/// without them, so there is none ([`route`]).
+/// be a page of the same origin without rules. No worker of any kind: a service worker could answer
+/// for this server without them ([`route`]), and a shared one has them in some engines only.
 const SHUT: &str = "Content-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval' \
-    data: blob:; worker-src data: blob:; form-action 'none'; object-src 'none'; \
+    data: blob:; worker-src 'none'; form-action 'none'; object-src 'none'; \
     sandbox allow-scripts allow-same-origin\r\n";
 
 /// Serves one folder until dropped.
@@ -619,6 +619,7 @@ mod tests {
             assert!(got.starts_with(&format!("HTTP/1.1 {status}")) && got.contains(rule), "{got}");
         }
         assert!(!SHUT.contains("http") && !SHUT.contains('*'));
+        assert!(SHUT.contains("; worker-src 'none'; "));
         assert!(["modals", "popups", "forms", "downloads"].iter().all(|no| !SHUT.contains(no)));
         assert!(!get(&open, "index.html").contains(rule));
     }

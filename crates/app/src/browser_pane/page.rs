@@ -39,7 +39,8 @@ use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone};
 use trunkr_core::page_asks::{Answer, AskId};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    ClearBrowsingDataCompletedHandler, ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, ClearBrowsingDataCompletedHandler,
+    ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DocumentTitleChangedEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
     LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
@@ -55,7 +56,7 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use super::cdp;
 use super::data::delete_store;
-use super::guard::{Chords, Done, Guard, Known, Loads, NO_PEERS, PageEvent, PageState, Redirect};
+use super::guard::{Chords, Done, Guard, Known, Loads, PageEvent, PageState, Redirect};
 use super::trust;
 
 mod ask;
@@ -69,6 +70,10 @@ mod popup;
 use find::Finder;
 use host::Host;
 use popup::Opening;
+
+/// Takes WebRTC from every document of a page nobody clicked for ([`Guard::shut`]), before anything
+/// of the page's own runs: no rule and no hook sees what that sends.
+const NO_PEERS: &str = "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;";
 
 struct Live {
     controller: ICoreWebView2Controller,

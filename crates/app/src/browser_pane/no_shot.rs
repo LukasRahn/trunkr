@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+pub const TAKES: bool = false;
+
 pub struct Turn;
 
 pub struct Shot {

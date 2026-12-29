@@ -211,6 +211,8 @@ impl BrowserPane {
             | PageEvent::Found { .. }
             | PageEvent::Finds
             | PageEvent::Popup(..) => {}
+            #[cfg(target_os = "linux")]
+            PageEvent::Said(_) => {}
             // What it is told of as a page in front.
             PageEvent::Blocked(..)
             | PageEvent::NewTab { .. }

@@ -75,8 +75,7 @@ use trunkr_core::page_downloads::State;
 use trunkr_core::page_keys::spelled;
 
 use super::guard::{
-    Chords, Done, Guard, Known, Loads, NO_PEERS, NO_RULES, PageAct, PageEvent, PageState, Redirect,
-    Run, Wish,
+    Chords, Done, Guard, Known, Loads, NO_RULES, PageAct, PageEvent, PageState, Redirect, Run, Wish,
 };
 use super::trust;
 use super::webkit::{self as shared, Row};
@@ -209,6 +208,9 @@ impl Page {
         chords: Chords,
         events: Sender<PageEvent>,
     ) -> Result<Page, String> {
+        if store == Store::Shut {
+            return Err("macOS takes no picture of a page yet".into());
+        }
         let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
         let data = data_store(folder, &store, mtm)?;
         let config = unsafe { WKWebViewConfiguration::new(mtm) };
@@ -231,15 +233,6 @@ impl Page {
             if prefs.respondsToSelector(sel!(_setDeveloperExtrasEnabled:)) {
                 let _: () = msg_send![&*prefs, _setDeveloperExtrasEnabled: true];
             }
-            if store == Store::Shut {
-                let none = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
-                    WKUserScript::alloc(mtm),
-                    &NSString::from_str(NO_PEERS),
-                    WKUserScriptInjectionTime::AtDocumentStart,
-                    false,
-                );
-                config.userContentController().addUserScript(&none);
-            }
             if picks() {
                 let hears =
                     WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
@@ -253,9 +246,6 @@ impl Page {
             }
         }
         let guard = Guard::new(known, loads, events);
-        if store == Store::Shut {
-            guard.shut();
-        }
         let page = Page::make(Kit { host, store, chords }, &config, guard.clone(), None)?;
         // Nothing is loaded before: a rule must not be missing.
         rule_then_ready(folder, unsafe { config.userContentController() }, guard, mtm)?;

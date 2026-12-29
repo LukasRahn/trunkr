@@ -30,18 +30,15 @@ pub const PICTURE_MAX: f64 = 1600.0;
 #[cfg_attr(windows, allow(dead_code))]
 pub const NO_RULES: &str = "WebKit took no rules that keep pages off this computer.";
 
-/// Takes WebRTC from every document of a page nobody clicked for ([`Guard::shut`]), before anything
-/// of the page's own runs: no rule and no hook sees what that sends. WebKitGTK has a switch.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
-pub const NO_PEERS: &str =
-    "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;";
-
 /// What the page tells its pane.
 pub enum PageEvent {
     /// The page exists: what was asked of it before can happen now.
     Ready,
     /// It could not be made, and why.
     Failed(String),
+    /// What the app's own script in a page nobody clicked for says ([`Guard::shut`]).
+    #[cfg(target_os = "linux")]
+    Said(String),
     /// Its address, title or history changed: read them again.
     Changed,
     /// A top-frame load of this address started, or was redirected to it.
@@ -396,6 +393,7 @@ impl Guard {
 
     /// Nobody clicked for its page: neither that nor a frame of it goes anywhere or asks for
     /// anything but below its folder's address, and all it wants of the user is a no at once.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn shut(&self) {
         self.shut.set(true);
     }

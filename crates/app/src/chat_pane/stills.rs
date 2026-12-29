@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext as _, Bounds, Context, InteractiveElement, IntoElement, ListOffset,
     MouseButton, ObjectFit, ParentElement, Pixels, RenderImage, StatefulInteractiveElement, Styled,
     StyledImage, Task, Window, div, img, linear_color_stop, linear_gradient, px,
 };
@@ -74,7 +74,8 @@ pub(super) enum Still {
 
 #[derive(Clone)]
 pub(super) enum Shown {
-    Waits,
+    /// Its picture is on its way; the width and the height of the one it had.
+    Waits(Option<[f32; 2]>),
     Here(Picture),
     /// No picture, but the page is there.
     Bare,
@@ -100,6 +101,8 @@ pub(super) struct Picture {
 struct Want {
     wide: f32,
     zoom: f32,
+    /// How many of the screen's own pixels one of the window's is.
+    scale: f32,
     look: usize,
 }
 
@@ -144,12 +147,15 @@ pub(super) struct Stills {
     css: Arc<str>,
     /// How often something else came to show in the pages of an entry: its row is measured again.
     came: HashMap<u64, u64>,
+    /// The width and the height of each picture there was: a page keeps its place without it, or
+    /// what the user reads would move.
+    sizes: HashMap<Key, [f32; 2]>,
     /// Where those of the last frame lie.
     pub places: Vec<(Bounds<Pixels>, Key)>,
 }
 
 impl Stills {
-    /// Nothing of it is needed any more.
+    /// Nothing of it is needed any more. How high the pages were stays a good guess.
     pub fn clear(&mut self, cx: &mut App) {
         free(self.all.drain().filter_map(|(_, kept)| kept.shown.image()).collect(), cx);
     }
@@ -199,9 +205,27 @@ impl Stills {
         }
         self.looks
     }
+
+    /// What shows of a page whose picture is still to come.
+    fn waits(&self, key: &Key) -> Shown {
+        if shot::TAKES { Shown::Waits(self.sizes.get(key).copied()) } else { Shown::Bare }
+    }
 }
 
 impl Shown {
+    /// How high the place of its picture is, `wide`.
+    fn high(&self, wide: f32) -> f32 {
+        let [was, high] = match self {
+            Shown::Here(picture) => [picture.wide, picture.high],
+            Shown::Waits(Some(size)) => *size,
+            Shown::Waits(None) => return WAITS,
+            Shown::Bare | Shown::Gone | Shown::Held => return 0.0,
+        };
+        // One for another width stands in until its own is there.
+        let by = if (was - wide).abs() < 1.5 { 1.0 } else { wide / was };
+        (high * by).round().max(1.0)
+    }
+
     /// What its picture takes.
     fn bytes(&self) -> usize {
         let Shown::Here(picture) = self else { return 0 };
@@ -312,7 +336,8 @@ impl ChatView {
             let wide = (room - super::rich::inset(*depth) - 2.0).floor().max(100.0);
             if f32::from(self.body.get().size.width) <= 0.0 {
                 // How wide the chat is comes with its first frame.
-                all.insert(n, Still::There { key, file: None, shown: Shown::Waits, from: None });
+                let shown = self.stills.waits(&key);
+                all.insert(n, Still::There { key, file: None, shown, from: None });
                 continue;
             }
             let (file, shown) = self.still(&key, title, what, wide, window, cx);
@@ -339,14 +364,18 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> (Option<PathBuf>, Shown) {
         let look = self.stills.dress(trunkr_ui::chrome(cx));
-        let want = Want { wide, zoom: self.size / PLAIN, look };
+        let want = Want { wide, zoom: self.size / PLAIN, scale: window.scale_factor(), look };
         let clock = cx.background_executor().now();
-        if self.stills.all.get(key).is_none_or(|kept| kept.what != *what) {
+        let old = self.stills.all.get(key).map(|kept| kept.what == *what);
+        if old != Some(true) {
+            if old.is_some() {
+                self.stills.sizes.remove(key);
+            }
             self.stills.sweep(cx);
             let new = Kept {
                 what: what.clone(),
                 file: None,
-                shown: Shown::Waits,
+                shown: self.stills.waits(key),
                 want,
                 // The first one waits for nothing.
                 since: clock.checked_sub(STEADY).unwrap_or(clock),
@@ -384,13 +413,14 @@ impl ChatView {
         (kept.file.clone(), kept.shown.clone())
     }
 
-    /// Whether the row of `key` shows. One just out of sight is drawn once, to be measured, but its
-    /// pages would take each other's place then where they are too many.
+    /// Whether the row of `key` is drawn in every frame, as the list does it: from the first row that
+    /// shows to the lower edge. One just below is drawn once, to be measured, but its pages would
+    /// take each other's place then where they are too many.
     fn in_sight(&self, key: &Key) -> bool {
         let is = |(row, _): &(Row, u64)| matches!(row, Row::Text(id) if *id == key.entry);
         let row = self.shown.iter().position(is).filter(|_| self.place == key.place);
         let lies = row.and_then(|row| self.list.bounds_for_item(row));
-        lies.is_some_and(|at| at.intersects(&self.list.viewport_bounds()))
+        lies.is_some_and(|at| at.top() < self.list.viewport_bounds().bottom())
     }
 
     /// What became of a page: its file, and its picture where a new one was to be taken.
@@ -403,7 +433,9 @@ impl ChatView {
     ) {
         self.stills.clock += 1;
         let clock = self.stills.clock;
+        let waits = self.stills.waits(key);
         let Some(kept) = self.stills.all.get_mut(key) else { return };
+        let before = kept.file.take();
         // What just came is not the first to go.
         kept.at = clock;
         let lost;
@@ -416,10 +448,15 @@ impl ChatView {
                 // Its picture is another file's, or of what that was before: still to be taken, also
                 // where the row goes out of sight first.
                 (kept.had, kept.failed.0) = (None, 0);
-                if matches!(kept.shown, Shown::Gone | Shown::Held) {
-                    kept.shown = Shown::Waits;
+                let back = matches!(kept.shown, Shown::Gone | Shown::Held);
+                if back {
+                    kept.shown = waits;
                 }
-                return cx.notify();
+                // Only for what is another now: the next frame asks for the picture again.
+                if back || kept.file != before {
+                    cx.notify();
+                }
+                return;
             }
             (Some((want, _)), Some(lost)) => {
                 kept.had = Some(want);
@@ -439,14 +476,35 @@ impl ChatView {
                 Shown::Bare
             }
         };
+        let wide = kept.want.wide;
+        let more = now.high(wide) - kept.shown.high(wide);
         let old = std::mem::replace(&mut kept.shown, now);
+        if let Shown::Here(picture) = &kept.shown {
+            self.stills.sizes.insert(key.clone(), [picture.wide, picture.high]);
+        }
         free(old.image().into_iter().collect(), cx);
         self.stills.sweep(cx);
+        let read = self.reads_below(key);
         // Its row may be another height now, and only that is measured again: rows out of sight
         // would be drawn for it, and have their pictures taken again where there are too many.
         *self.stills.came.entry(key.entry).or_default() += 1;
         self.lay_out();
+        if let Some(mut top) = read {
+            top.offset_in_item = (top.offset_in_item + px(more)).max(px(0.0));
+            self.list.scroll_to(top);
+        }
         cx.notify();
+    }
+
+    /// Where the chat stands, if the page of `key` begins above what shows of its row: what the user
+    /// reads is below it, and stays where it is as the page gets another height.
+    fn reads_below(&self, key: &Key) -> Option<ListOffset> {
+        let (lies, _) = self.stills.places.iter().find(|(_, its)| its == key)?;
+        let above = lies.top() < self.list.viewport_bounds().top();
+        let top = self.list.logical_scroll_top();
+        let its = |(row, _): &(Row, u64)| matches!(row, Row::Text(id) if *id == key.entry);
+        let first = self.shown.get(top.item_ix).is_some_and(its) && self.place == key.place;
+        (above && first && !self.list.is_following_tail()).then_some(top)
     }
 
     /// Whether there is anything to do with the page of `key`.
@@ -542,6 +600,15 @@ async fn make(
     if known.ok()?? {
         return Some(false);
     }
+    if !shot::TAKES {
+        // Its file is all there is to it here.
+        let done = this.update(cx, |v, _| {
+            let kept = v.stills.all.get_mut(key)?;
+            kept.had = Some(kept.want);
+            Some(false)
+        });
+        return done.ok()?;
+    }
     let turn = shot::turn(cx).await?;
     // It may have been scrolled away while others had their turn: then it waits until it shows.
     let want = this.read_with(cx, |v, _| {
@@ -621,12 +688,10 @@ pub(super) fn sheet(n: usize, title: &str, still: &Still, room: f32, p: &Paper<'
     )
     .absolute()
     .inset_0();
+    let wide = (room - 2.0).max(1.0);
+    let high = shown.high(wide);
     let picture = match shown {
         Shown::Here(picture) => {
-            // One for another width stands in until its own is there.
-            let wide = (room - 2.0).max(1.0);
-            let by = if (picture.wide - wide).abs() < 1.5 { 1.0 } else { wide / picture.wide };
-            let high = (picture.high * by).round().max(1.0);
             let open = go(if beside { PageWay::Beside } else { PageWay::Browser });
             let clear = hsla(t.bg.with_alpha(0.0));
             let over = div()
@@ -658,8 +723,8 @@ pub(super) fn sheet(n: usize, title: &str, still: &Still, room: f32, p: &Paper<'
             let opens = from.as_deref().unwrap_or("the page");
             Some(Tip::new(("page-tip", n), format!("Open {opens}"), over).into_any_element())
         }
-        Shown::Waits => {
-            Some(quiet("Drawing the page\u{2026}".into()).h(px(WAITS)).into_any_element())
+        Shown::Waits(_) => {
+            Some(quiet("Drawing the page\u{2026}".into()).h(px(high)).into_any_element())
         }
         Shown::Bare | Shown::Gone | Shown::Held => None,
     };
@@ -676,7 +741,7 @@ pub(super) fn sheet(n: usize, title: &str, still: &Still, room: f32, p: &Paper<'
     let word = match shown {
         Shown::Gone => Some("Not there"),
         Shown::Held => Some("Cannot be shown"),
-        Shown::Bare => Some("No picture"),
+        Shown::Bare if shot::TAKES => Some("No picture"),
         _ => None,
     };
     let narrow = room < 380.0;
@@ -714,7 +779,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Entity, FollowMode, ListOffset, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Entity, FollowMode, Modifiers, TestAppContext, VisualTestContext};
     use trunkr_chat::engine::{Engine, Starting};
     use trunkr_chat::model::{Ask, AskKind, Outcome};
 
@@ -1041,8 +1106,8 @@ mod tests {
                 let new = Kept {
                     what: Source::File(String::new()),
                     file: None,
-                    shown: Shown::Waits,
-                    want: Want { wide: 1.0, zoom: 1.0, look: 1 },
+                    shown: Shown::Waits(None),
+                    want: Want { wide: 1.0, zoom: 1.0, scale: 1.0, look: 1 },
                     since: Instant::now(),
                     had: None,
                     failed: (0, Instant::now()),
@@ -1084,7 +1149,7 @@ mod tests {
                     let new = Kept {
                         what: Source::File(String::new()),
                         file: None,
-                        shown: Shown::Waits,
+                        shown: Shown::Waits(None),
                         want,
                         since: Instant::now(),
                         had: None,
@@ -1098,7 +1163,7 @@ mod tests {
                 }
                 // It was drawn once, long ago, out of sight.
                 let its = view.stills.all.get_mut(&key).unwrap();
-                (its.at, its.shown) = (0, Shown::Waits);
+                (its.at, its.shown) = (0, Shown::Waits(None));
                 view.stills.clock += 1;
                 view.stills.frames = [view.stills.clock; 2];
                 let came = view.stills.came(&text_row(view));
@@ -1142,28 +1207,148 @@ mod tests {
         cx.update(|_, cx| assert_eq!(cx.global::<Fake>().asked.len(), 2, "and none for the first"));
     }
 
-    /// WHEN a page's row is out of sight THEN no picture of it is taken.
+    /// Two answers in a chat, each in a row of its own.
+    fn two<'a>(
+        texts: [&str; 2],
+        high: f32,
+        data: &Path,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
+        let (view, _, cx) = chat("Hello.", false, high, data, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let mut agent = said(texts[0], false);
+                let text = texts[1].into();
+                let thread = &mut agent.chat_mut().thread;
+                thread.push(Some(3000), "", Kind::Text { text, open: false });
+                view.talk = trunkr_chat::talk::Talk::new(agent);
+                view.changed(cx);
+            })
+        });
+        settle(cx);
+        (view, cx)
+    }
+
+    /// Scrolls to `offset` in the row of the first answer, which gets that row's height.
+    fn scroll(
+        view: &Entity<ChatView>,
+        offset: impl Fn(Pixels) -> Pixels,
+        cx: &mut VisualTestContext,
+    ) {
+        for at_all in [false, true] {
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    let is = |(row, _): &(Row, u64)| matches!(row, Row::Text(_));
+                    let item_ix = view.shown.iter().position(is).unwrap();
+                    let high = view.list.bounds_for_item(item_ix).map(|at| at.size.height);
+                    let there = if at_all { offset(high.expect("it shows")) } else { px(0.0) };
+                    view.list.set_follow_mode(FollowMode::Normal);
+                    view.list.scroll_to(ListOffset { item_ix, offset_in_item: there });
+                    cx.notify();
+                })
+            });
+            settle(cx);
+        }
+    }
+
+    fn asked(cx: &mut VisualTestContext) -> usize {
+        cx.update(|_, cx| cx.global::<Fake>().asked.len())
+    }
+
+    /// WHEN a page's row is out of sight THEN no picture of it is taken, also where the row is drawn
+    /// once to be measured.
     #[gpui::test]
     fn a_page_out_of_sight_waits(cx: &mut TestAppContext) {
         let (_dir, data) = temp();
         let long = "A line.\n\n".repeat(200);
-        let (view, _, cx) = chat(&long, false, 300.0, data.as_path(), cx);
+        let (view, cx) = two([&long, "Bye."], 300.0, data.as_path(), cx);
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 let mut agent = said(&long, false);
                 let thread = &mut agent.chat_mut().thread;
                 thread.push(Some(3000), "", Kind::Text { text: PAGE.into(), open: false });
-                view.talk = trunkr_chat::talk::Talk::new(agent);
-                view.changed(cx);
                 view.list.set_follow_mode(FollowMode::Normal);
                 view.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.0) });
+                view.talk = trunkr_chat::talk::Talk::new(agent);
+                view.changed(cx);
+            })
+        });
+        let view_high = cx.update(|_, cx| view.read(cx).list.viewport_bounds().size.height);
+        scroll(&view, |high| high - view_high - px(50.0), cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).stills.all.len(), 1, "it was measured"));
+        assert_eq!(asked(cx), 0);
+        scroll(&view, |high| high - px(100.0), cx);
+        assert_eq!(asked(cx), 1);
+    }
+
+    /// WHEN the chat gets narrower so that the row at its top ends above it THEN the page in that
+    /// has its picture taken for the new width, and the chat comes to rest.
+    #[gpui::test]
+    fn a_page_that_slips_off_the_top_comes_to_rest(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let long = "A line.\n\n".repeat(200);
+        let (view, cx) = two([PAGE, &long], 1340.0, data.as_path(), cx);
+        cx.simulate_resize(gpui::size(px(900.0), px(700.0)));
+        settle(cx);
+        scroll(&view, |high| high - px(100.0), cx);
+        let before = asked(cx);
+        assert!(before > 0);
+        cx.simulate_resize(gpui::size(px(460.0), px(700.0)));
+        // The frame after it, which knows how wide the chat is now.
+        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+        settle(cx);
+        assert_eq!(asked(cx), before + 1);
+        let clock = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).stills.clock);
+        let rests = clock(cx);
+        settle(cx);
+        assert_eq!(clock(cx), rests, "it is drawn again and again");
+    }
+
+    /// WHEN a page's picture was put away THEN its place stays as high as it was until it is there
+    /// again.
+    #[gpui::test]
+    fn a_page_keeps_its_place_without_its_picture(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let (view, _, cx) = chat(PAGE, false, 700.0, data.as_path(), cx);
+        let had = cx.debug_bounds("chat-page").unwrap();
+        let turn = cx.update(|_, cx| crate::browser_pane::shot::tests::hold(cx));
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.stills.clear(cx);
+                cx.notify();
             })
         });
         settle(cx);
-        cx.update(|_, cx| assert!(cx.global::<Fake>().asked.is_empty()));
-        cx.update(|_, cx| view.update(cx, |view, cx| view.go_to_end(cx)));
+        assert_eq!(cx.debug_bounds("chat-page-picture"), None);
+        assert_eq!(cx.debug_bounds("chat-page"), Some(had));
+        drop(turn);
         settle(cx);
-        cx.update(|_, cx| assert_eq!(cx.global::<Fake>().asked.len(), 1));
+        assert!(cx.debug_bounds("chat-page-picture").is_some());
+        assert_eq!((cx.debug_bounds("chat-page"), asked(cx)), (Some(had), 2));
+    }
+
+    /// WHEN the picture of a page comes that begins above what shows THEN what the user reads under
+    /// it stays where it is.
+    #[gpui::test]
+    fn what_is_read_stays_where_it_is(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let text = format!("{PAGE}\n{}", "A line.\n\n".repeat(200));
+        let (view, _, cx) = chat(&text, false, 700.0, data.as_path(), cx);
+        let turn = cx.update(|_, cx| crate::browser_pane::shot::tests::hold(cx));
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.stills.clear(cx);
+                view.stills.sizes.clear();
+                cx.notify();
+            })
+        });
+        scroll(&view, |_| px(1000.0), cx);
+        let before = asked(cx);
+        drop(turn);
+        settle(cx);
+        assert_eq!(asked(cx), before + 1);
+        let top = cx.update(|_, cx| view.read(cx).list.logical_scroll_top());
+        assert_eq!(top.offset_in_item, px(1000.0 + 700.0 - WAITS));
     }
 
     /// WHEN a plan has a page in it THEN its card shows all of it as it is written: a yes is one to

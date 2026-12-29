@@ -773,6 +773,8 @@ impl BrowserPane {
             PageEvent::PopupBlocked(url) => self.popup_blocked(&url),
             // The pane is the user's to close.
             PageEvent::Closed => {}
+            #[cfg(target_os = "linux")]
+            PageEvent::Said(_) => {}
             // Behind a pop-up it is not there to be answered.
             PageEvent::Ask(id, ..) if self.popup.is_some() => {
                 self.tell(vec![id], trunkr_core::page_asks::Answer::No);
