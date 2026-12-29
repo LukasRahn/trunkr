@@ -191,6 +191,8 @@ impl SettingsPanel {
             index::ROWS.iter().any(|r| r.id == id && r.section == index::SYNC_AREAS_IN)
         });
         self.sync_open |= area;
+        // The theme that was looked for can be one of many.
+        self.all_themes |= hit.row == Some("set-theme");
         self.show_at(cat, hit.row, cx);
     }
 

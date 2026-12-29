@@ -56,10 +56,10 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 mod theme_history;
+mod theme_tiles;
 mod tools;
 
 pub(super) use agents::{FAILOVER, Freedom, choose_mode, freedoms, install_link};
-use appearance::ThemeRows;
 pub(super) use appearance::{ThemePick, cat_row, colours, group_of, short, theme_rows, use_theme};
 pub(super) use needs_you::alert_rows;
 use rows::Spots;
@@ -69,6 +69,7 @@ pub(super) use rows::{
 };
 pub(crate) use search::found_settings;
 pub(super) use terminal::{font_row, keep_row, keeps_terminals};
+pub(super) use theme_tiles::theme_tile;
 #[cfg(test)]
 pub(super) use tools::seal_allow;
 pub(super) use tools::{allow_sealed, servers_trusted, trust_servers};
@@ -255,9 +256,11 @@ pub(super) struct SettingsPanel {
     problem: Problem,
     scroll: ScrollHandle,
     shell: Entity<Select>,
-    theme: Entity<Select>,
-    /// What the Theme select was built from ([`theme_rows`]).
-    theme_from: ThemeRows,
+    /// The themes' tiles, one Tab stop, and the one the arrows went to.
+    themes: FocusHandle,
+    theme_key: Option<ThemePick>,
+    /// All of the user's theme files show, however many.
+    all_themes: bool,
     start_command: Entity<TextArea>,
     /// What `start_command` showed when the panel opened ([`crate::config::confirm_typed`]).
     shown_start: String,
@@ -304,7 +307,6 @@ pub(super) struct SettingsPanel {
     workspace: WeakEntity<Workspace>,
     /// The remote tmux sessions listed under a keep-alive profile.
     ssh_sessions: Option<ssh_sessions::SshSessions>,
-    _theme_changed: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -346,7 +348,6 @@ impl SettingsPanel {
         let (shells, labels): (Vec<_>, Vec<_>) =
             shells.into_iter().map(|(kind, label)| (kind, SharedString::from(label))).unzip();
         let shell = cx.new(|cx| Select::new(Size::Compact, labels, at, cx));
-        let (theme, theme_changed) = Self::theme_select(cx);
         let start = setting_value(cx, "startCommand").and_then(Value::as_str).unwrap_or_default();
         let start = start.to_owned();
         let start_command = cx.new(|cx| {
@@ -392,20 +393,9 @@ impl SettingsPanel {
                 }
             }),
             // Every save shows at once: this panel's, a sync's, the zoom's.
-            cx.observe_global::<AppConfig>(|this, cx| {
-                if this.theme_from != theme_rows(cx) {
-                    this.themes_changed(cx);
-                }
-                cx.notify();
-            }),
+            cx.observe_global::<AppConfig>(|_, cx| cx.notify()),
             // A theme file written, fixed or deleted while the panel is open (#815).
-            cx.observe_global::<crate::theme_files::ThemeFiles>(|this, cx| {
-                if this.theme_from != theme_rows(cx) {
-                    this.themes_changed(cx);
-                }
-                // A file with a mistake is in no list: its folder's row says so.
-                cx.notify();
-            }),
+            cx.observe_global::<crate::theme_files::ThemeFiles>(|_, cx| cx.notify()),
             // A recording row never outlives the window's focus: the next chord would bind unasked.
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
@@ -433,8 +423,9 @@ impl SettingsPanel {
             problem: Problem::default(),
             scroll: ScrollHandle::new(),
             shell,
-            theme,
-            theme_from: theme_rows(cx),
+            themes: cx.focus_handle().tab_stop(true),
+            theme_key: None,
+            all_themes: false,
             start_command,
             shown_start,
             recording: None,
@@ -460,7 +451,6 @@ impl SettingsPanel {
             sync_open: false,
             workspace,
             ssh_sessions: None,
-            _theme_changed: theme_changed,
             _subscriptions: subscriptions,
         }
     }
@@ -844,13 +834,20 @@ impl SettingsPanel {
 
     /// The picked page in its scroll area. While the search finds nothing it is empty: beside "No
     /// results" the page that was open would look like one.
-    fn render_content(&self, narrow: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+    fn render_content(
+        &self,
+        width: f32,
+        window: &Window,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let narrow = width < NARROW;
         if self.finds_nothing(cx) {
             return div().flex_1();
         }
         let body = match self.cat {
             Cat::Terminal => self.render_terminal(t, cx),
-            Cat::Appearance => self.render_appearance(t, cx),
+            Cat::Appearance => self.render_appearance(page_width(width), window, t, cx),
             Cat::Keys => self.render_keys(t, cx),
             Cat::Agents => self.render_agents(t, cx),
             Cat::Tools => self.render_tools(t, cx),
@@ -950,7 +947,7 @@ impl Render for SettingsPanel {
         let narrow = width < NARROW;
         let nav = self.render_nav(narrow, window, &t, cx);
         let header = self.render_header(narrow, &t, cx);
-        let content = self.render_content(narrow, &t, cx);
+        let content = self.render_content(width, window, &t, cx);
         let height = CARD_H.min(f32::from(view.height) - 88.0).max(0.0);
         let card = div()
             .id("settings")
@@ -1030,6 +1027,14 @@ fn place_of(name: &str) -> Option<(Cat, Option<&'static str>)> {
 /// The room beside the page.
 fn page_edge(narrow: bool) -> f32 {
     if narrow { tokens::SPACE_LG } else { 32.0 }
+}
+
+/// The page's width in a card of `width`.
+fn page_width(width: f32) -> f32 {
+    let narrow = width < NARROW;
+    let nav = if narrow { NAV_W_NARROW } else { NAV_W };
+    // The card's own border is in its width.
+    (width - 2.0 - nav - 2.0 * page_edge(narrow)).min(PAGE_W)
 }
 
 /// What failed on the page or the section called `name` (as [`Target::Page`] has it), later than
