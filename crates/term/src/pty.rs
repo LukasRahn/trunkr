@@ -28,7 +28,7 @@ use trunkr_core::palette::Theme;
 use trunkr_core::shell::find_in_path;
 use trunkr_pulse::asking;
 use trunkr_pulse::program::{self, Report, program_status};
-use trunkr_pulse::scan::{CAN, Osc, OscScanner};
+use trunkr_pulse::scan::{CAN, Cut, Osc, OscScanner};
 use trunkr_pulse::state::{AgentState, shown_state};
 use trunkr_pulse::title::spinner_title;
 use trunkr_pulse::{Key, PulseInfo, Status, parse_pulse_osc, status_after_key};
@@ -510,17 +510,26 @@ fn retheme(term: &mut Term<Listener>, shared: &Shared, theme: Theme) {
     }
 }
 
-/// `chunk` as the parser is to get it, into `bytes` (emptied first): a CAN at each of the
-/// scanner's `aborted` offsets (alacritty's parser keeps every byte of an OSC, so one that never
-/// ends would grow it until the app dies), and without the zero-width characters past `marks`'s
-/// cap, which would grow a cell the same way. Done before the terminal is locked.
-fn parser_bytes(marks: &mut MarkCap, chunk: &[u8], aborted: &[usize], bytes: &mut Vec<u8>) {
+/// `chunk` as the parser is to get it, into `bytes` (emptied first): with the scanner's `cuts`, a
+/// CAN where an OSC ran past its cap (alacritty's parser keeps every byte of one, so one that
+/// never ends would grow it until the app dies) and no links (every cell would keep its own), and
+/// without the zero-width characters past `marks`'s cap, which would grow a cell the same way.
+/// Done before the terminal is locked.
+fn parser_bytes(marks: &mut MarkCap, chunk: &[u8], cuts: &[Cut], bytes: &mut Vec<u8>) {
     bytes.clear();
     let mut from = 0;
-    for &at in aborted {
-        marks.feed(&chunk[from..at], bytes);
-        marks.feed(&[CAN], bytes);
-        from = at;
+    for cut in cuts {
+        match cut {
+            &Cut::Abort(at) => {
+                marks.feed(&chunk[from..at], bytes);
+                marks.feed(&[CAN], bytes);
+                from = at;
+            }
+            Cut::Link(link) => {
+                marks.feed(&chunk[from..link.start], bytes);
+                from = link.end;
+            }
+        }
     }
     marks.feed(&chunk[from..], bytes);
 }
@@ -784,7 +793,7 @@ impl Terminal {
                             }
                             reporter.watch_answer(&chunk);
                         }
-                        parser_bytes(&mut marks, &buf[..n], oscs.aborted(), &mut bytes);
+                        parser_bytes(&mut marks, &buf[..n], oscs.cuts(), &mut bytes);
                         let keys_of = marks.take_asked().then(|| pid.and_then(own_keys));
                         let mut term = parsed.lock();
                         let config = || term_config(reporter.scrollback.load(Ordering::Relaxed));
@@ -1669,11 +1678,11 @@ fn tail_text<T: EventListener>(term: &Term<T>, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentState, Arc, Before, Config, Listener, MAX_PULSE_LINES, MAX_QUEUED_REPLIES, MarkCap,
-        NamedColor, NeverRan, Osc, OscScanner, Processor, Remote, Replay, Shared, Term, Terminal,
-        WindowSize, advance, clamp_scroll, focus_report, in_cmd, mouse_bytes, mpsc, parser_bytes,
-        paste_bytes, resize_term, retheme, scroll_page, tail_text, term_config, term_size,
-        wheel_key,
+        AgentState, Arc, Before, Config, Cut, Listener, MAX_PULSE_LINES, MAX_QUEUED_REPLIES,
+        MarkCap, NamedColor, NeverRan, Osc, OscScanner, Processor, Remote, Replay, Shared, Term,
+        Terminal, WindowSize, advance, clamp_scroll, focus_report, in_cmd, mouse_bytes, mpsc,
+        parser_bytes, paste_bytes, resize_term, retheme, scroll_page, tail_text, term_config,
+        term_size, wheel_key,
     };
     use crate::frame::frame;
     use crate::marks::{MAX_MARKS, MAX_PUSHES};
@@ -2015,7 +2024,7 @@ mod tests {
         let (mut oscs, mut marks) = (OscScanner::default(), MarkCap::default());
         let mut read = |term: &mut Term<Listener>, chunk: &[u8]| {
             oscs.feed(chunk);
-            read_chunk(&mut parser, term, &mut marks, chunk, oscs.aborted());
+            read_chunk(&mut parser, term, &mut marks, chunk, oscs.cuts());
         };
         // A link that never ends, as the reader gets it: 64 KiB at a time.
         read(&mut term, b"\x1b]8;;");
@@ -2029,6 +2038,58 @@ mod tests {
         assert_eq!(term.grid().cursor.point.column.0, 0, "the link is not output");
         read(&mut term, b"hello");
         assert_eq!(term.grid().cursor.point.column.0, 5, "output again past the cap");
+    }
+
+    /// `out` as the reader gets it, `size` bytes at a time, with the scanner's cuts.
+    fn scanned_in(term: &mut Term<Listener>, out: &[u8], size: usize) {
+        let mut parser: Processor = Processor::new();
+        let (mut oscs, mut marks) = (OscScanner::default(), MarkCap::default());
+        for chunk in out.chunks(size) {
+            oscs.feed(chunk);
+            read_chunk(&mut parser, term, &mut marks, chunk, oscs.cuts());
+        }
+    }
+
+    /// The links' addresses the cells of the first row and the pen keep.
+    fn links_kept(term: &Term<Listener>) -> Vec<String> {
+        let grid = term.grid();
+        let row = &grid[Line(0)];
+        let cells = (0..term.columns()).map(|col| &row[Column(col)]).chain([&grid.cursor.template]);
+        cells.filter_map(|cell| Some(cell.hyperlink()?.uri().to_owned())).collect()
+    }
+
+    /// The app opens no link a program names (OSC 8), and each cell would keep its whole address.
+    #[test]
+    fn a_links_address_does_not_grow_the_cells() {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        let mut link = b"\x1b]8;;https://x/".to_vec();
+        link.resize(1024 * 1024, b'x');
+        link.extend_from_slice(b"\x07a");
+        scanned_in(&mut term, &link.repeat(5), 64 * 1024);
+        assert_eq!(links_kept(&term), Vec::<String>::new());
+        assert_eq!(term.grid().cursor.point.column.0, 5, "its text shows");
+    }
+
+    /// Its text is there, however the link comes in, and none of its address.
+    #[test]
+    fn a_link_shows_its_text_alone() {
+        let whole = "see \x1b]8;id=a;https://x.test/\u{e9}\x1b\\here\x1b]8;;\x1b\\ end";
+        let left_open = "see \x1b]8;;https://x.test\x07here end";
+        for out in [whole, left_open] {
+            for size in 1..=out.len() {
+                let (mut term, _, _) = term(ThemeId::Graphite);
+                scanned_in(&mut term, out.as_bytes(), size);
+                let row = &term.grid()[Line(0)];
+                let text: String = (0..term.columns()).map(|col| row[Column(col)].c).collect();
+                assert_eq!(text.trim_end(), "see here end", "{out:?} in reads of {size}");
+                assert_eq!(links_kept(&term), Vec::<String>::new());
+            }
+        }
+        // One without its end says nothing until the next sequence ends it.
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        scanned_in(&mut term, b"see \x1b]8;;https://x.test\x1b[1mhere", 7);
+        assert_eq!(term.grid().cursor.point.column.0, 8);
+        assert_eq!(links_kept(&term), Vec::<String>::new());
     }
 
     #[test]
@@ -2051,7 +2112,7 @@ mod tests {
         let (mut oscs, mut marks) = (OscScanner::default(), MarkCap::default());
         let mut read = |term: &mut Term<Listener>, chunk: &[u8]| {
             oscs.feed(chunk);
-            read_chunk(&mut parser, term, &mut marks, chunk, oscs.aborted());
+            read_chunk(&mut parser, term, &mut marks, chunk, oscs.cuts());
         };
         let title = |shared: &Shared| shared.title.lock().unwrap().clone().unwrap_or_default();
         // The most bytes, as the scanner counts them: alacritty takes it whole.
@@ -2110,16 +2171,16 @@ mod tests {
         assert_eq!(paste_bytes("a\n", true), "\x1b[200~a\r\x1b[201~");
     }
 
-    /// What the reader does with one read, `aborted` the scanner's cuts in it.
+    /// What the reader does with one read, `cuts` the scanner's in it.
     fn read_chunk(
         parser: &mut Processor,
         term: &mut Term<Listener>,
         marks: &mut MarkCap,
         chunk: &[u8],
-        aborted: &[usize],
+        cuts: &[Cut],
     ) {
         let mut bytes = Vec::new();
-        parser_bytes(marks, chunk, aborted, &mut bytes);
+        parser_bytes(marks, chunk, cuts, &mut bytes);
         advance(parser, term, &bytes);
     }
 
