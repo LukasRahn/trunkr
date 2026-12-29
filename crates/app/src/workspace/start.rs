@@ -311,8 +311,12 @@ impl Workspace {
         if pane.refusal.is_some() || pane.account_error.is_some() {
             pane.agent.not_started();
         }
+        let goes_back = shell.goes_back;
         pane.view.update(cx, |terminal, cx| terminal.started(shell, window, cx));
         cx.notify();
+        if goes_back {
+            self.start_back(id, window, cx);
+        }
     }
 
     /// The app ends: every start under way ends first, unused, before the quit keeps or ends
@@ -343,6 +347,7 @@ mod tests {
     use serde_json::{Value, json};
     use trunkr_core::layout::{self, PaneId, Tabs};
     use trunkr_core::palette::ThemeId;
+    use trunkr_core::projects::Place;
     use trunkr_core::shell::PaneLaunch;
     use trunkr_core::theme_file::Palette;
 
@@ -691,7 +696,7 @@ mod tests {
                 ws.starts.on_thread =
                     Some(Arc::new(|launched: Result<Launch, String>, _, palette| {
                         assert!(
-                            launched.as_ref().is_ok_and(|launch| launch.far),
+                            launched.as_ref().is_ok_and(|launch| launch.far.is_some()),
                             "looked for before"
                         );
                         Shell::start_pane(launched, None, palette)
@@ -715,6 +720,65 @@ mod tests {
             assert_eq!(ws.panes[&pane].cwd, gone, "not the home folder");
             assert_eq!(ws.panes[&pane].agent.remembered, None, "it is in none now");
             assert!(ws.session_state().0.to_string().contains(id), "forgotten");
+        });
+    }
+
+    /// WHEN the worktree a tab went into with its agent is gone on a server THEN the tab goes back
+    /// with all its panes, and the conversation goes on there, as with one on this computer.
+    #[gpui::test]
+    fn a_tab_leaves_a_worktree_that_is_gone_on_a_server(cx: &mut TestAppContext) {
+        let (view, cx, dir, held) = setup(cx, Some(2));
+        let panes = open(&view, cx);
+        for (pane, n) in panes.iter().zip(1..) {
+            let runs = format!("runs in {n}");
+            until(cx, "it runs", |cx| screen(&view, *pane, cx).contains(&runs));
+        }
+        let id = "019b5a00-0001-7222-8333-444455556666";
+        let thread = trunkr_pulse::agent_session::Thread::new(trunkr_pulse::Agent::OpenCode, id);
+        // A name of this computer's folder that reads as a server's.
+        let mark = if cfg!(windows) { r"\\?\" } else { "/" };
+        let gone = format!("{mark}{}", dir.path().join("gone").display());
+        let within = Path::new(&gone).join("src").to_string_lossy().into_owned();
+        let from = dir.path().join("3").to_string_lossy().into_owned();
+        // The real start of a pane as far as its folder: no program runs.
+        let starter = held.starter();
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.starts.on_thread =
+                    Some(Arc::new(move |launched: Result<Launch, String>, label, palette| {
+                        match launched {
+                            Ok(launch) if launch.far.is_some() => {
+                                Shell::start_pane(Ok(launch), label, palette)
+                            }
+                            here => starter(here, label, palette),
+                        }
+                    }));
+                let index = ws.tab_index_of_pane(panes[0]).unwrap();
+                let place = Place { from: Some(from.clone()), ..Place::here(&from, &gone) };
+                ws.tabs.set_place(index, Some(place));
+                ws.panes.get_mut(&panes[0]).unwrap().agent.waits = thread;
+                for (pane, cwd) in panes.iter().zip([gone.clone(), within.clone()]) {
+                    ws.edit_leaf(*pane, |tabs| tabs.set_folder(*pane, &cwd));
+                    let launch = PaneLaunch { cwd: Some(cwd.into()), ..PaneLaunch::default() };
+                    ws.start_pane(*pane, launch, window, cx);
+                }
+            })
+        });
+        for pane in &panes {
+            until(cx, "it is back", |cx| screen(&view, *pane, cx).contains("runs in 3"));
+        }
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let index = ws.tab_index_of_pane(panes[0]).unwrap();
+            let place = ws.tabs.place(index).unwrap();
+            assert_eq!((&place.folder, &place.from), (&from, &None));
+            for pane in &panes {
+                assert_eq!(ws.leaf(*pane).unwrap()["cwd"], json!(from));
+                assert_eq!(ws.panes[pane].launch.cwd.as_deref(), Some(Path::new(&from)));
+                assert_eq!(ws.panes[pane].refusal, None);
+            }
+            let goes_on = ws.panes[&panes[0]].agent.remembered.as_ref().map(|t| t.id.as_str());
+            assert_eq!(goes_on, Some(id), "its conversation goes on");
         });
     }
 

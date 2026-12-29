@@ -1096,6 +1096,9 @@ fn start_shells(
             true => Err(holders::MAY_RUN.to_owned()),
             false => launcher.launch_pane(id, &launch, &workspace, profiles),
         };
+        if let Ok(started) = &mut launched {
+            started.comes_from(tabs.tab_of(id).and_then(|index| tabs.place(index)));
+        }
         let resumed = match (&mut launched, resumes) {
             (Ok(started), Some(resumes)) => resumes.apply(id, &launch, started),
             // It waits in the pane until that starts.

@@ -2266,13 +2266,21 @@ impl Workspace {
         workspace.note = launch.ssh_folder.as_ref().and_then(|_| self.note_of_pane(id, cx));
         let profiles = crate::config::ssh_profiles(cx);
         let mut launched = self.launcher.launch_pane(id, &launch, &workspace, &profiles);
+        if let Ok(started) = &mut launched {
+            let index = self.tab_index_of_pane(id);
+            started.comes_from(index.and_then(|index| self.tabs.place(index)));
+        }
+        let left = self.panes.get(&id).and_then(|pane| pane.agent.place.left.clone());
         let goes = on.zip(launched.as_mut().ok()).and_then(|(on, launch)| on.apply(launch));
         let (agent, mut thread) =
             goes.map_or((None, None), |(agent, thread)| (Some(agent), thread));
         if let Some(waited) = waited.filter(|_| agent.is_none()) {
             let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
             thread = match config.filter(|_| again) {
-                Some(config) => crate::resume::again(config, id, waited, &launch, &mut launched),
+                Some(config) => {
+                    let left = left.clone();
+                    crate::resume::again(config, id, waited, left, &launch, &mut launched)
+                }
                 None if launched.as_ref().is_ok_and(|l| l.account_error.is_none()) => None,
                 None => Some(waited),
             };
@@ -2295,6 +2303,9 @@ impl Workspace {
         let pending =
             Shell::pending(&launched, label.clone(), theme).named(&launch).resumed(thread);
         self.new_pane(id, pending, launch, window, cx);
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.agent.place.left = left;
+        }
         // Typed by hand the first time, so the pane's picks do not name it.
         if agent.is_some() {
             self.started_with(id, agent, cx);
