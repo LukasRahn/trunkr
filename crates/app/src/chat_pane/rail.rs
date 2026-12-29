@@ -1,5 +1,5 @@
 //! The way through a conversation beside its scroll bar: a stroke for each of the user's own
-//! messages, which under the pointer opens into what they asked and what came of it. Typing finds
+//! prompts, which under the pointer opens into what they asked and what came of it. Typing finds
 //! words in all of it, the user's own first. How it moves and looks is [`super::reel`]'s.
 
 use std::cell::{Cell, RefCell};
@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, AppContext as _, Bounds, ClickEvent, Context, DispatchPhase, Entity, Focusable,
-    HitboxBehavior, InteractiveElement, IntoElement, ListOffset, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, ScrollWheelEvent,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, point, px,
-    relative, size,
+    FollowMode, HitboxBehavior, InteractiveElement, IntoElement, ListOffset, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    ScrollWheelEvent, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
+    point, px, relative, size,
 };
 use trunkr_chat::model::{Chat, Kind};
 use trunkr_chat::rows::{Row, took_words};
@@ -22,10 +22,11 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_ui::{FieldLook, TextField, TextFieldEvent, TextFieldOptions, Tip, hsla, motion};
 
+use super::down::Down;
 use super::marks::{Mood, length};
 use super::reel::{self, Mark, Over, Reel, STRIP, thumb_of};
 use super::stage::{self, Beat, MORPH, Paints, SOFT, Sheet, Spring, lerp};
-use super::{COLUMN, ChatView};
+use super::{COLUMN, ChatView, OVERDRAW};
 
 /// The lane beside the text: wider where the text leaves room for it.
 const LANE: f32 = 16.0;
@@ -73,6 +74,9 @@ pub(super) struct Rail {
     /// Words that were found and gone to.
     marked: Option<(String, Task<()>)>,
     glide: Option<Glide>,
+    /// How far the end is below what is in view.
+    pub below: f32,
+    pub down: Down,
     /// How clear the conversation is: a long way goes through the dark.
     dip: Option<Spring>,
     beat: Beat,
@@ -123,13 +127,19 @@ struct Held {
     strip: bool,
 }
 
-/// The list on its way to an entry, which is as far down it as this part says.
+/// The list on its way.
 struct Glide {
-    to: (u64, f32),
+    /// An entry, and which part of a long one; `None`: the end.
+    to: Option<(u64, f32)>,
     /// How far it still has to scroll.
     left: Spring,
     /// Frames until it begins: the rows there have to be measured first.
     waits: u8,
+}
+
+/// What a long way shows of itself: no more than the list knows the rows of.
+fn last_bit(room: f32) -> f32 {
+    (0.7 * room).min(OVERDRAW)
 }
 
 /// How far down each row begins, the whole height at the end.
@@ -212,7 +222,7 @@ fn measure(window: &Window) -> impl Fn(&str, bool, f32, usize) -> usize + '_ {
 }
 
 impl ChatView {
-    /// The user's messages with what came of them.
+    /// The user's prompts with what came of them.
     fn stops(&mut self) -> Rc<Vec<Stop>> {
         let now = self.chat().revision;
         if self.rail.of != Some(now) {
@@ -332,7 +342,9 @@ impl ChatView {
             _ => None,
         });
         let id = mine.last()?;
-        self.rail.stops.binary_search_by_key(&id, |stop| stop.id).ok()
+        // At a command the reader is still at the prompt above it.
+        let stops = &self.rail.stops;
+        (!stops.is_empty()).then(|| stops.partition_point(|s| s.id <= id).saturating_sub(1))
     }
 
     /// What the reel shows is what the conversation is now.
@@ -622,7 +634,7 @@ impl ChatView {
             return short;
         }
         let known = (rows == self.shown.len()).then(|| self.measured(was, now)).flatten();
-        let mut glide = Glide { to, left: Spring::new(0.0, MORPH), waits: 0 };
+        let mut glide = Glide { to: Some(to), left: Spring::new(0.0, MORPH), waits: 0 };
         match known.filter(|far| far.abs() <= 1.15 * room) {
             Some(far) => {
                 glide.left.now = far - short;
@@ -630,14 +642,50 @@ impl ChatView {
             }
             None => {
                 self.come_to(to);
-                (glide.left.now, glide.waits) = (by.signum() * 0.7 * room, 2);
+                (glide.left.now, glide.waits) = (by.signum() * last_bit(room), 2);
                 let mut dip = Spring::new(0.1, SOFT);
                 dip.to = 1.0;
                 self.rail.dip = Some(dip);
             }
         }
-        self.rail.glide = Some(glide);
+        (self.rail.glide, self.rail.beat) = (Some(glide), Beat::default());
         short
+    }
+
+    /// Down to the newest: all of a short way, of a long one its last bit.
+    pub(super) fn glide_to_end(&mut self, cx: &mut Context<Self>) {
+        let room = f32::from(self.list.viewport_bounds().size.height);
+        self.scrolled_by_hand();
+        if !motion::moving(cx) || room < 1.0 || self.rail.below < 1.0 {
+            return self.go_to_end(cx);
+        }
+        let end = ListOffset { item_ix: self.shown.len(), offset_in_item: px(0.0) };
+        let far = self.measured(self.list.logical_scroll_top(), end).map(|far| far - room);
+        // The last row is not measured while it grows.
+        let far = far.unwrap_or(self.rail.below).max(0.0);
+        let mut glide = Glide { to: None, left: Spring::new(0.0, MORPH), waits: 0 };
+        match far <= 1.15 * room {
+            true => glide.left.now = far,
+            false => {
+                self.list.scroll_to_end();
+                (glide.left.now, glide.waits) = (last_bit(room), 2);
+                let mut dip = Spring::new(0.1, SOFT);
+                dip.to = 1.0;
+                self.rail.dip = Some(dip);
+            }
+        }
+        (self.rail.glide, self.rail.beat) = (Some(glide), Beat::default());
+        cx.notify();
+    }
+
+    /// Whether the list is on its way anywhere.
+    #[cfg(test)]
+    pub(super) fn moves(&self) -> bool {
+        self.rail.glide.is_some() || self.rail.dip.is_some()
+    }
+
+    pub(super) fn glides_to_end(&self) -> bool {
+        self.rail.glide.as_ref().is_some_and(|glide| glide.to.is_none())
     }
 
     /// How far it is from `a` to `b`, where the list knows every row between. It stands at `a`
@@ -680,8 +728,16 @@ impl ChatView {
         glide.left.run(secs);
         if glide.left.now.abs() < 0.5 && glide.left.speed.abs() < 40.0 {
             self.rail.left.set(0.0);
-            self.come_to(glide.to);
-            self.rail.stays = Some((self.list.logical_scroll_top(), 3));
+            match glide.to {
+                Some(to) => {
+                    self.come_to(to);
+                    self.rail.stays = Some((self.list.logical_scroll_top(), 3));
+                }
+                None => {
+                    self.list.set_follow_mode(FollowMode::Tail);
+                    self.list.scroll_to_end();
+                }
+            }
         } else {
             self.list.scroll_by(px(was - glide.left.now));
             self.rail.left.set(glide.left.now);
@@ -920,6 +976,8 @@ impl ChatView {
         let mut moves = self.glides();
         let tops = self.row_tops();
         let thumb = self.thumb(&tops);
+        let high = f32::from(self.list.viewport_bounds().size.height);
+        self.rail.below = tops.last().map_or(0.0, |all| all - high - self.scrolled(&tops));
         let colour = hsla(if self.rail.held.is_some() { t.scroll_hover } else { t.scroll });
         let bar = thumb.map(|(top, long, _)| (top, long, colour));
         self.rail.bar = bar.is_some();
@@ -1132,7 +1190,6 @@ mod tests {
         let now = epoch_now_ms();
         let stop = |id: u64, at: u64| Stop {
             id,
-            last: id,
             turn: id,
             at: Some(at),
             text: String::new(),

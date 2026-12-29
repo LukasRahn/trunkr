@@ -1,5 +1,5 @@
-//! The way through a conversation by the user's own messages: one stop for each, with what came of
-//! it, for the marks beside the scroll bar and the search among them.
+//! The way through a conversation by the user's own prompts: one stop for each, with what came of
+//! it, for the marks beside the scroll bar and the search among them. A command is no prompt.
 
 use trunkr_core::diff_lines::DiffKind;
 
@@ -11,12 +11,11 @@ const WORDS: usize = 240;
 /// Characters around a hit.
 const AROUND: usize = 60;
 
-/// One message of the user's and what followed until the next.
+/// One prompt of the user's and what followed until their next message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stop {
-    /// The message's entry, and the last one before the next message.
+    /// The prompt's entry.
     pub id: u64,
-    pub last: u64,
     pub turn: u64,
     pub at: Option<u64>,
     /// Its words in one line.
@@ -34,20 +33,44 @@ pub struct Stop {
     pub changed: Vec<Changed>,
 }
 
+/// Whether an entry is a command of the user's to the agent's program, as `/model opus` or
+/// `!git status`, and not words to the agent.
+pub fn is_command(kind: &Kind) -> bool {
+    matches!(kind, Kind::User { text, images, .. } if images.is_empty() && commands(text))
+}
+
+/// A path at the front is no command.
+fn commands(text: &str) -> bool {
+    let word = text.split_whitespace().next().unwrap_or_default();
+    if let Some(line) = word.strip_prefix('!') {
+        return line.starts_with(|c: char| c.is_ascii_alphanumeric() || "./~".contains(c));
+    }
+    let name = |c: char| c.is_alphanumeric() || "-_:".contains(c);
+    word.strip_prefix('/')
+        .is_some_and(|word| word.starts_with(char::is_alphanumeric) && word.chars().all(name))
+}
+
 /// The stops of the main conversation, in order.
 pub fn stops(chat: &Chat) -> Vec<Stop> {
     let mut out: Vec<Stop> = Vec::new();
+    // The turn of the message before, and the one a command began: what comes of that is no answer
+    // to the prompt before it.
+    let (mut before, mut commanded) = (None, None);
     for e in chat.thread.entries() {
         if let Kind::User { text, images, sent } = &e.kind {
             if *sent == Sent::Unread {
                 continue;
             }
+            let begins = before.replace(e.turn) != Some(e.turn);
+            if is_command(&e.kind) {
+                commanded = commanded.or(begins.then_some(e.turn));
+                continue;
+            }
+            commanded = None;
             let turn = chat.thread.turn(e.turn);
-            let begins = out.last().is_none_or(|s| s.turn != e.turn);
             let took = turn.and_then(|t| t.ended?.checked_sub(t.started?));
             out.push(Stop {
                 id: e.id,
-                last: e.id,
                 turn: e.turn,
                 at: e.at,
                 text: one_line(text),
@@ -61,9 +84,9 @@ pub fn stops(chat: &Chat) -> Vec<Stop> {
             });
             continue;
         }
-        let Some(stop) = out.last_mut() else { continue };
-        stop.last = e.id;
-        follow(chat, e, stop);
+        if let Some(stop) = out.last_mut().filter(|_| commanded != Some(e.turn)) {
+            follow(chat, e, stop);
+        }
     }
     out
 }
@@ -155,16 +178,17 @@ pub struct Hit {
     pub at: std::ops::Range<usize>,
 }
 
-/// Where `find` stands: in the user's messages first, then in the agent's words, then in what it
+/// Where `find` stands: in the user's prompts first, then in the agent's words, then in what it
 /// did; the newest first.
 pub fn search(chat: &Chat, stops: &[Stop], find: &str) -> Vec<Hit> {
     let find = find.trim().to_lowercase();
-    if find.is_empty() {
+    if find.is_empty() || stops.is_empty() {
         return Vec::new();
     }
     let mut all = Vec::new();
     for e in chat.thread.entries().iter().rev() {
         let (texts, part): (Vec<&str>, Part) = match &e.kind {
+            kind if is_command(kind) => continue,
             Kind::User { text, .. } => (vec![text], Part::Prompt),
             Kind::Text { text, .. } => (vec![text], Part::Answer),
             Kind::Tool(t) => {
@@ -175,7 +199,8 @@ pub fn search(chat: &Chat, stops: &[Stop], find: &str) -> Vec<Hit> {
             }
             _ => continue,
         };
-        let Some(stop) = stops.partition_point(|s| s.id <= e.id).checked_sub(1) else { continue };
+        // What came of a command is found at the prompt before it, or else at the first.
+        let stop = stops.partition_point(|s| s.id <= e.id).saturating_sub(1);
         if let Some((words, at)) = texts.into_iter().find_map(|text| around(text, &find)) {
             all.push(Hit { stop, entry: e.id, part, words, at });
         }
@@ -262,6 +287,56 @@ mod tests {
         assert_eq!((first.changed[0].added, first.changed.len()), (3, 1));
         assert_eq!((stops[1].ms, stops[1].answer.as_str()), (None, "Done The cart is right."));
         assert_eq!((stops[2].ms, stops[2].outcome), (None, None));
+    }
+
+    /// WHEN the user gave commands between their prompts THEN only the prompts are stops, none of
+    /// them has what came of a command, and a search finds no command.
+    #[test]
+    fn a_command_is_no_stop() {
+        let mut chat = Chat::default();
+        for (at, text, answer) in [
+            (1, "/model opus", "Now on the cart model"),
+            (2, "Fix the cart", "Fixed."),
+            (3, "/review the cart", "The cart looks right."),
+            (4, "!git status", ""),
+            (5, "/home/me/cart.txt is wrong", "It was."),
+        ] {
+            chat.thread.begin(Some(at));
+            says(&mut chat, at, text);
+            answers(&mut chat, answer);
+            chat.thread.end(Some(at), Outcome::Done);
+        }
+        let stops = stops(&chat);
+        let told: Vec<_> = stops.iter().map(|s| (s.text.as_str(), s.answer.as_str())).collect();
+        assert_eq!(told, [("Fix the cart", "Fixed."), ("/home/me/cart.txt is wrong", "It was.")]);
+        let hits = search(&chat, &stops, "cart");
+        let found: Vec<_> = hits.iter().map(|hit| (hit.stop, hit.part)).collect();
+        let answer = Part::Answer;
+        assert_eq!(found, [(1, Part::Prompt), (0, Part::Prompt), (0, answer), (0, answer)]);
+        for no in ["", "/", "/ model", "a /model", "!", "!!! broken", "/a/b", "/a.md is old"] {
+            assert!(!commands(no), "{no}");
+        }
+        assert!(commands("/superpowers:plan it") && commands(" /clear\n"));
+    }
+
+    /// WHEN a command is given while the agent works THEN what it goes on to do is the prompt's.
+    #[test]
+    fn a_command_in_between_takes_no_answer_away() {
+        let mut chat = two_turns();
+        says(&mut chat, 9100, "!git status");
+        answers(&mut chat, "The mails are right.");
+        chat.thread.end(Some(9900), Outcome::Done);
+        chat.thread.begin(Some(10_000));
+        says(&mut chat, 10_000, "/compact");
+        says(&mut chat, 10_100, "/model opus");
+        answers(&mut chat, "Compacted.");
+        assert_eq!(stops(&chat).last().unwrap().answer, "The mails are right.");
+        says(&mut chat, 10_200, "And the tax");
+        answers(&mut chat, "Right too.");
+        let stops = stops(&chat);
+        let last = stops.last().unwrap();
+        assert_eq!((last.answer.as_str(), last.ms), ("Right too.", None));
+        assert_eq!(stops[stops.len() - 2].answer, "The mails are right.");
     }
 
     /// WHEN words stand in a prompt and in an answer THEN the prompt comes first.
