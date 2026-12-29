@@ -786,7 +786,8 @@ pub fn merge_round(base: Option<&Value>, mine: &Value, theirs: &Value, now: u64)
 /// What `base` still is an ancestor of, where the vault `theirs` does not go back to it
 /// ([`crate::lineage`]): what that vault lacks was not deleted there for all this device knows, so
 /// it stays, and the push brings it back. The price: one that was deleted elsewhere since comes
-/// back too, and an entry both changed is a clash. A setting that vault has is followed as ever.
+/// back too, and an entry that differs is a clash even where one side alone changed it: which one did
+/// is not known. A setting that vault has is followed as ever.
 pub fn shared_base(base: &Value, theirs: &Value) -> Value {
     let shared = |base: &Value, theirs: &Value, field: &str| -> Value {
         let there = |b: &&Value| list(theirs, field).iter().any(|t| same(t, b));

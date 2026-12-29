@@ -2332,6 +2332,33 @@ fn a_reset_config_brings_back_what_only_this_devices_copy_still_has() {
     assert!(b.ssh_ids().is_empty(), "from here a deletion is one again");
 }
 
+/// The same where the other device's clock is far ahead: what it changed since is the newer one still.
+#[test]
+fn a_reset_config_takes_the_newer_edit_of_a_device_whose_clock_is_ahead() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let ahead = Arc::new(AtomicU64::new(1_000_000_000));
+    let a = device(&s, &c, "ocean");
+    let key = setup(&a, PASS);
+    a.add_ssh("e");
+    a.mgr.sync_now();
+    let b = device(&s, &ahead, "ocean");
+    assert!(b.mgr.unlock(&key, Secret::Recovery));
+    b.set_font(20);
+    b.mgr.sync_now();
+    a.mgr.sync_now();
+    s.lose();
+    ahead.fetch_add(1_000, Ordering::SeqCst);
+    b.edit(|c| c["sshProfiles"][0]["host"] = json!("new.example"));
+    b.mgr.sync_now();
+    *a.cfg.lock().unwrap() = base_config("graphite").as_object().unwrap().clone();
+    a.reset.pending.lock().unwrap().push(ACCOUNT.into());
+    a.mgr.sync_now();
+    b.mgr.sync_now();
+    for d in [&a, &b] {
+        assert_eq!(d.cfg.lock().unwrap()["sshProfiles"][0]["host"], "new.example");
+    }
+}
+
 /// The server went back to a backup from before `a`'s last push. `a` alone stops there; a push of
 /// a device behind it onto that copy lifts the stop.
 #[test]
