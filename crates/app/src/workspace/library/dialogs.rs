@@ -28,8 +28,9 @@ use crate::agent_files::{self, Seen};
 use crate::mcp_library::{self as app, McpCatalog};
 
 /// What a variable changes for a command of the user's own ([`library::spawn_reply`]).
-const APART_TIP: &str = "With a variable, npx and uvx start the server in a folder of its own, so \
-                         that nothing in an agent's folder gets to read it";
+const APART_TIP: &str = "With a variable, npx and uvx start the server in a folder of its own. So \
+                         nothing in an agent's folder gets to read it, and a package that is \
+                         only there is not found.";
 
 pub(super) fn ask_remove(server: Server, window: &mut Window, cx: &mut App) {
     let title = format!("Remove {}?", server.name);
