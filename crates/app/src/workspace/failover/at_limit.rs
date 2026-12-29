@@ -252,7 +252,12 @@ impl Workspace {
     }
 
     /// Pane `pane` waits at its limit: a message says what stands under its terminal from now on.
-    fn tell_waits(&mut self, pane: PaneId, window: &Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn tell_waits(
+        &mut self,
+        pane: PaneId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(line) = self.waits_line(pane, cx) else { return };
         let title = self.pane_label(pane, cx).to_string();
         self.tell_limit(pane, Message::waits(pane, title, line), window, cx);

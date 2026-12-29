@@ -349,6 +349,7 @@ fn opencodes_retries_are_one_limit(cx: &mut TestAppContext) {
         provider: Some("opencode-go".into()),
         ..PulseInfo::default()
     };
+    cx.update(|_, cx| view.update(cx, |ws, cx| ws.started_with(2, find("opencode"), cx)));
     set_info(&view, 2, tries(until), cx);
     let said = format!("Limit reached. {resets}");
     assert_eq!(lines(&view, cx), std::slice::from_ref(&said));

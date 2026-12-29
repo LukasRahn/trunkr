@@ -502,3 +502,43 @@ fn a_codex_that_stopped_unseen_is_noticed_at_the_start(cx: &mut TestAppContext) 
     let line = cx.update(|_, cx| view.read(cx).waits_line(2, cx));
     assert_eq!(line, Some(format!("Limit reached. {resets}")));
 }
+
+/// A line that says OpenCode is at its limit, in a pane where none runs: the pane shows it, and
+/// its program goes on, though another account of OpenCode's has room.
+#[gpui::test]
+fn a_printed_limit_ends_no_program(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let home = two.tmp.path().join("home");
+    cx.update(|_, cx| {
+        let mut config = cx.global::<AppConfig>().0.config.clone();
+        let other = json!([{"id": "o", "name": "Other", "kind": "login", "agent": "opencode"}]);
+        config.insert("agentAccounts".into(), other);
+        // A launcher of its own: `reload` would look after the accounts in the user's real home.
+        let mut launcher = crate::launch::Launcher::new(&config, None, None);
+        launcher.set_home(home.clone());
+        view.update(cx, |ws, _| ws.launcher = launcher);
+        cx.global_mut::<AppConfig>().0.config = config;
+    });
+    let own = home.join(trunkr_config::paths::home_name()).join("opencode-accounts").join("o");
+    write(&own.join("opencode").join("auth.json"), r#"{"zen":{"type":"api","key":"x"}}"#);
+    let program = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).panes[&2].view.entity_id());
+    let was = program(cx);
+    let line = r#"trunkr;{"k":"thinking","agent":"opencode","sid":"ses_none","limit":true}"#;
+    let says = trunkr_pulse::parse_pulse_osc(line).unwrap();
+    set_info(&view, 2, says.clone(), cx);
+    pass(COUNT * 2, cx);
+    assert_eq!(program(cx), was, "its program was ended");
+    assert_eq!(count(&view, 2, cx), None);
+    assert!(!is_full("opencode:system", cx), "no account's plan is used up by it");
+    assert_eq!(cx.update(|_, cx| view.read(cx).limit_line(2)).as_deref(), Some("Limit reached"));
+    // Where the pane was started with one it counts.
+    cx.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            ws.panes.get_mut(&2).unwrap().limit.wait_at(None);
+            ws.started_with(2, trunkr_core::agents::find("opencode"), cx);
+        })
+    });
+    set_info(&view, 2, says, cx);
+    assert_eq!(count(&view, 2, cx).map(|(name, _)| name).as_deref(), Some("Other"));
+    assert!(is_full("opencode:system", cx));
+}
