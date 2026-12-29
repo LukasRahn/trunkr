@@ -705,17 +705,48 @@ fn a_stash_that_does_not_fit_is_kept() {
     // No operation is open: the sides are told by the choice all the same.
     assert_eq!((resolve(here, "a.txt", Choice::Theirs), open(here)), (Ok(Resolved::Done), None));
     assert_eq!(here.read("a.txt"), "staged\n");
-    // Its new files, where others stand by now.
+}
+
+#[test]
+fn a_stash_whose_new_files_have_no_room_changes_nothing_until_they_do() {
     let tmp = tempfile::tempdir().unwrap();
     let here = &Checkout::new(tmp.path());
+    here.write("a.txt", "changed\n");
     here.write("new.txt", "n\n");
+    here.write("docs/one.txt", "1\n");
+    let put_aside = here.states();
     here.git.stash(&here.at, &here.changes()).unwrap();
-    here.write("new.txt", "another\n");
     let stash = here.git.stashes(&here.at).unwrap().remove(0);
-    let refused = here.git.unstash(&here.at, &stash).unwrap_err();
-    assert_eq!(refused, "New files stand in the way. It is still put aside");
-    assert_eq!(here.read("new.txt"), "another\n");
-    assert_eq!(here.git.stashes(&here.at).unwrap().len(), 1);
+    here.write("new.txt", "another\n");
+    here.write("docs", "a file\n");
+    let refused = || here.git.unstash(&here.at, &stash).unwrap_err();
+    assert_eq!(refused(), "docs and 1 more are in the way. Your changes are still put aside");
+    fs::remove_file(here.dir.join("docs")).unwrap();
+    assert_eq!(refused(), "new.txt is in the way. Your changes are still put aside");
+    assert_eq!((here.read("a.txt"), here.read("new.txt")), ("a\n".into(), "another\n".into()));
+    assert_eq!(here.git.stashes(&here.at).unwrap(), std::slice::from_ref(&stash));
+    fs::rename(here.dir.join("new.txt"), tmp.path().join("another.txt")).unwrap();
+    assert_eq!(here.git.unstash(&here.at, &stash), Ok(Back::Done));
+    assert_eq!((here.states(), here.read("new.txt").as_str()), (put_aside, "n\n"));
+    assert_eq!(here.git.stashes(&here.at), Ok(Vec::new()));
+}
+
+/// What a stash takes away itself stands in nobody's way: a file or a folder that became the other.
+#[test]
+fn a_stash_makes_room_for_its_own_new_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let here = &Checkout::new(tmp.path());
+    here.write("dir/x.txt", "x\n");
+    here.commit("files");
+    plain(&here.dir, &["rm", "-q", "a.txt", "dir/x.txt"]);
+    here.write("a.txt/in.txt", "in\n");
+    here.write("dir", "now a file\n");
+    let put_aside = here.states();
+    here.git.stash(&here.at, &here.changes()).unwrap();
+    assert_eq!((here.read("a.txt").as_str(), here.read("dir/x.txt").as_str()), ("a\n", "x\n"));
+    let stash = here.git.stashes(&here.at).unwrap().remove(0);
+    assert_eq!(here.git.unstash(&here.at, &stash), Ok(Back::Done));
+    assert_eq!((here.states(), here.read("dir").as_str()), (put_aside, "now a file\n"));
 }
 
 #[test]
