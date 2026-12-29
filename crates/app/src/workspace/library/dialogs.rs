@@ -27,6 +27,10 @@ use super::{
 use crate::agent_files::{self, Seen};
 use crate::mcp_library::{self as app, McpCatalog};
 
+/// What a variable changes for a command of the user's own ([`library::spawn_reply`]).
+const APART_TIP: &str = "With a variable, npx and uvx start the server in a folder of its own, so \
+                         that nothing in an agent's folder gets to read it";
+
 pub(super) fn ask_remove(server: Server, window: &mut Window, cx: &mut App) {
     let title = format!("Remove {}?", server.name);
     let gone = if server.signed_in { "Its sign-in" } else { "A key stored for it" };
@@ -626,7 +630,14 @@ impl Render for CustomForm {
                 div()
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.text_faint))
-                    .child(kept)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_XS))
+                            .child(kept)
+                            .children((!self.online).then(|| info_tip("mcp-apart", APART_TIP))),
+                    )
                     .child(div().child(now)),
             )
             .children(error_line(self.error.clone(), &t))

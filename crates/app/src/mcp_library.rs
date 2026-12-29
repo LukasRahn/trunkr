@@ -406,8 +406,8 @@ pub fn locked(cx: &App) -> Task<HashSet<String>> {
     })
 }
 
-/// The folders a list's server `server` gets in the data folder `data` ([`library::spawn_reply`]),
-/// made ready for this start. `Err`: why it must not start.
+/// The folders `server` gets in the data folder `data` where it starts apart from its agent's
+/// ([`library::spawn_reply`]), made ready for this start. `Err`: why it must not start.
 pub fn folders(data: &Path, server: &Server) -> Result<Folders, String> {
     let folders = Folders { empty: data.join("npx-empty"), own: own_folder(data, &server.id) };
     let ready = empty_folder(&folders.empty).and_then(|()| fs::create_dir_all(&folders.own));
