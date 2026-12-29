@@ -503,8 +503,9 @@ fn a_codex_that_stopped_unseen_is_noticed_at_the_start(cx: &mut TestAppContext) 
     assert_eq!(line, Some(format!("Limit reached. {resets}")));
 }
 
-/// A line that says OpenCode is at its limit, in a pane where none runs: the pane shows it, and
-/// its program goes on, though another account of OpenCode's has room.
+/// A line that says OpenCode is at its limit, in a pane where none runs, though it may have been
+/// started with one: the pane shows it, and its program goes on, though another account of
+/// OpenCode's has room.
 #[gpui::test]
 fn a_printed_limit_ends_no_program(cx: &mut TestAppContext) {
     let (view, cx, two) = window(cx);
@@ -525,17 +526,27 @@ fn a_printed_limit_ends_no_program(cx: &mut TestAppContext) {
     let was = program(cx);
     let line = r#"trunkr;{"k":"thinking","agent":"opencode","sid":"ses_none","limit":true}"#;
     let says = trunkr_pulse::parse_pulse_osc(line).unwrap();
-    set_info(&view, 2, says.clone(), cx);
-    pass(COUNT * 2, cx);
-    assert_eq!(program(cx), was, "its program was ended");
-    assert_eq!(count(&view, 2, cx), None);
-    assert!(!is_full("opencode:system", cx), "no account's plan is used up by it");
-    assert_eq!(cx.update(|_, cx| view.read(cx).limit_line(2)).as_deref(), Some("Limit reached"));
-    // Where the pane was started with one it counts.
+    for by_line in [None, trunkr_core::agents::find("opencode")] {
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.panes.get_mut(&2).unwrap().limit.wait_at(None);
+                ws.started_with(2, by_line, cx);
+            })
+        });
+        set_info(&view, 2, says.clone(), cx);
+        assert_eq!(count(&view, 2, cx), None);
+        pass(COUNT * 2, cx);
+        assert_eq!(program(cx), was, "its program was ended");
+        assert!(!is_full("opencode:system", cx), "no account's plan is used up by it");
+        let line = cx.update(|_, cx| view.read(cx).limit_line(2));
+        assert_eq!(line.as_deref(), Some("Limit reached"));
+    }
+    // Where one runs it counts.
     cx.update(|_, cx| {
         view.update(cx, |ws, cx| {
-            ws.panes.get_mut(&2).unwrap().limit.wait_at(None);
-            ws.started_with(2, trunkr_core::agents::find("opencode"), cx);
+            let p = ws.panes.get_mut(&2).unwrap();
+            p.limit.wait_at(None);
+            p.view.update(cx, |view, _| view.pretend_opencode());
         })
     });
     set_info(&view, 2, says, cx);
