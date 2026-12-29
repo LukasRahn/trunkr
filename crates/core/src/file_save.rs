@@ -1,5 +1,5 @@
 //! A file saved so that its old text is not gone before the new one is whole: the bytes go to a
-//! part file beside it, reach the disk and take its place in one step, with the permissions, the
+//! part file beside it, reach the disk and only then take its place, with the permissions, the
 //! attributes and the creation time the file had. Where a new file would not be the same one to the
 //! user ([`can_be_replaced`]), or the system refuses one there ([`is_refusal`]), the file itself is
 //! written; only such a save can break off halfway, and it says so ([`Unsaved::Cut`]).
@@ -64,24 +64,24 @@ fn beside(
     };
     let done = if old.is_some_and(|old| !same_owner(&file, old)) {
         None
-    } else if let Err(e) = fill(&mut file).and_then(|()| finish(&file, old)) {
-        // A disk without room for it says so here, before the old text goes.
-        Some(Err(Unsaved::Untouched(e)))
-    } else if !still() {
-        Some(Err(Unsaved::Changed))
     } else {
-        match swap(&part, path, old.is_some()) {
-            // From the open file: a look at the path could take another writer's version for ours.
-            Ok(()) => return Some(file.metadata().map_err(Unsaved::Cut)),
-            Err(_) if old.is_some() && is_gone(path) && !is_gone(&part) => {
-                let name = part.file_name().unwrap_or_default().to_string_lossy();
-                let why = format!("The old file is gone, the new text is in {name}");
-                return Some(Err(Unsaved::Cut(io::Error::other(why))));
-            }
-            Err(e) => failed(e),
+        match fill(&mut file).and_then(|()| finish(file, &part, old)) {
+            // A disk without room for it says so here, before the old text goes.
+            Err(e) => Some(Err(Unsaved::Untouched(e))),
+            Ok(_) if !still() => Some(Err(Unsaved::Changed)),
+            Ok(file) => match swap(&part, path, old.is_some()) {
+                // From the file itself, and only now: the swap may give it another time, and a look
+                // at the path could take another writer's version for ours.
+                Ok(()) => return Some(file.metadata().map_err(Unsaved::Cut)),
+                Err(_) if old.is_some() && is_gone(path) && !is_gone(&part) => {
+                    let name = part.file_name().unwrap_or_default().to_string_lossy();
+                    let why = format!("The old file is gone, the new text is in {name}");
+                    return Some(Err(Unsaved::Cut(io::Error::other(why))));
+                }
+                Err(e) => failed(e),
+            },
         }
     };
-    drop(file);
     let _ = fs::remove_file(&part);
     done
 }
@@ -104,9 +104,10 @@ fn new_part(path: &Path, old: Option<&Metadata>) -> io::Result<(PathBuf, File)> 
     Ok((part, file))
 }
 
-/// Gives `file` what `old` has and a new file does not, then waits for its bytes to reach the disk:
-/// a power loss may otherwise keep the rename and lose them (#861).
-fn finish(file: &File, old: Option<&Metadata>) -> io::Result<()> {
+/// Gives `file`, which is `part`, what `old` has and a new file does not, then waits for its bytes to
+/// reach the disk: a power loss may otherwise keep the rename and lose them (#861). What comes back
+/// knows the file whatever it is called.
+fn finish(file: File, part: &Path, old: Option<&Metadata>) -> io::Result<File> {
     #[cfg(unix)]
     if let Some(old) = old {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -124,11 +125,26 @@ fn finish(file: &File, old: Option<&Metadata>) -> io::Result<()> {
     let _ = old;
     match file.sync_all() {
         // A disk that knows no such wait.
-        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => {
-            Ok(())
-        }
-        done => done,
+        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => {}
+        done => done?,
     }
+    let_go(file, part)
+}
+
+#[cfg(not(windows))]
+fn let_go(file: File, _part: &Path) -> io::Result<File> {
+    Ok(file)
+}
+
+/// Windows swaps in no file that somebody still has open to write, this save included. A look at its
+/// attributes is in nobody's way.
+#[cfg(windows)]
+fn let_go(file: File, part: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+    let look = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(part)?;
+    drop(file);
+    Ok(look)
 }
 
 /// `part` in `path`'s place, in one step.
@@ -145,7 +161,9 @@ fn swap(part: &Path, path: &Path, _over: bool) -> io::Result<()> {
 }
 
 /// `part` in `path`'s place. `ReplaceFileW` keeps what a rename would drop there: the file's own
-/// rights, its attributes, its creation time and its further streams.
+/// rights, its attributes, its creation time and its further streams (not its owner: that is who saves
+/// it). It takes more than one step: another program may find no file there for a moment, but never
+/// half a text, and both are whole on the disk until the new one is in place.
 #[cfg(windows)]
 fn swap(part: &Path, path: &Path, over: bool) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
@@ -196,15 +214,23 @@ fn is_refusal(e: &io::Error) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{
-            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
-            ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_REMOVE_REPLACED,
+            ERROR_CALL_NOT_IMPLEMENTED, ERROR_EAS_NOT_SUPPORTED, ERROR_INVALID_FUNCTION,
+            ERROR_INVALID_LEVEL, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+            ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_MOVE_REPLACEMENT,
+            ERROR_UNABLE_TO_REMOVE_REPLACED,
         };
         let refused = [
-            ERROR_INVALID_FUNCTION,
-            ERROR_INVALID_PARAMETER,
-            ERROR_NOT_SUPPORTED,
             ERROR_SHARING_VIOLATION,
             ERROR_UNABLE_TO_REMOVE_REPLACED,
+            ERROR_UNABLE_TO_MOVE_REPLACEMENT,
+            // What disks and servers say that know no such call, or not all that it carries over.
+            ERROR_CALL_NOT_IMPLEMENTED,
+            ERROR_EAS_NOT_SUPPORTED,
+            ERROR_INVALID_FUNCTION,
+            ERROR_INVALID_LEVEL,
+            ERROR_INVALID_NAME,
+            ERROR_INVALID_PARAMETER,
+            ERROR_NOT_SUPPORTED,
         ];
         if e.raw_os_error().is_some_and(|code| refused.contains(&(code as u32))) {
             return true;
@@ -332,6 +358,30 @@ mod tests {
         assert_eq!(names(&dir), ["new.txt", "notes.txt"]);
     }
 
+    /// The old file is not written: it goes as a whole once the new one is whole. Whoever has it
+    /// open reads on in the old text.
+    #[test]
+    fn a_save_writes_the_new_text_beside_the_old_one_only() {
+        let (dir, path) = notes();
+        let mut old = File::open(&path).unwrap();
+        let written = std::cell::Cell::new(0);
+        let fill = |file: &mut File| {
+            written.set(written.get() + 1);
+            file.write_all(b"new")
+        };
+        save_by(&path, &fill, &|| true).unwrap();
+        assert_eq!((written.get(), text(&path)), (1, "new".into()));
+        assert_eq!(io::read_to_string(&mut old).unwrap(), "old text");
+        assert_eq!(names(&dir), ["notes.txt"]);
+    }
+
+    #[test]
+    fn a_swap_that_fails_leaves_the_old_text_whole() {
+        let (dir, path) = notes();
+        assert!(swap(&dir.path().join("nothing"), &path, true).is_err());
+        assert_eq!((text(&path), names(&dir)), ("old text".into(), vec!["notes.txt".to_owned()]));
+    }
+
     #[test]
     fn a_file_that_changed_meanwhile_stays_as_it_is() {
         let (dir, path) = notes();
@@ -374,10 +424,12 @@ mod tests {
         assert!(everyone.unwrap().status.success());
         run("attrib", &["+h", "+s"]);
         let (was, had) = (fs::metadata(&path).unwrap(), rights());
+        let mut old = File::open(&path).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
         let meta = save(&path, b"new", || true).unwrap();
         let now = fs::metadata(&path).unwrap();
         assert_eq!(text(&path), "new");
+        assert_eq!(io::read_to_string(&mut old).unwrap(), "old text", "another file now");
         assert_eq!(rights(), had);
         assert_eq!(now.file_attributes(), was.file_attributes());
         assert_eq!(now.creation_time(), was.creation_time());
