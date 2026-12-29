@@ -2612,6 +2612,59 @@ fn a_reset_whose_store_write_failed_is_written_before_it_counts_as_reconciled() 
     assert!(s.payload(PASS).to_string().contains("Alpha"), "deleted fleet-wide");
 }
 
+/// A server that takes no push (Premium ended) must not keep the reset open: once this device has
+/// the joined config, a deletion is one, whether the server still has the vault or not.
+#[test]
+fn a_reset_is_over_with_its_joined_config_even_where_no_push_lands() {
+    for lost in [false, true] {
+        let (s, c) = (Arc::new(Server::default()), clock());
+        let a = device(&s, &c, "ocean");
+        a.add_ssh("w");
+        a.add_ssh("x");
+        setup(&a, PASS);
+        a.mgr.trust_device().unwrap();
+        if lost {
+            s.lose();
+        }
+        s.answer_put(|| SyncPut::PremiumRequired);
+        *a.cfg.lock().unwrap() = base_config("graphite").as_object().unwrap().clone();
+        a.reset.pending.lock().unwrap().push(ACCOUNT.into());
+        a.add_ssh("mine");
+        a.mgr.sync_now();
+        assert_eq!(a.note(), Some(Note::PremiumRequired));
+        assert_eq!(sorted(a.ssh_ids()), ["mine", "w", "x"], "joined, lost: {lost}");
+        a.edit(|c| c["sshProfiles"].as_array_mut().unwrap().retain(|p| p["id"] != "w"));
+        a.mgr.sync_now();
+        a.reboot(ACCOUNT).sync_now();
+        assert_eq!(sorted(a.ssh_ids()), ["mine", "x"], "deleted, lost: {lost}");
+        *s.put_override.lock().unwrap() = None;
+        a.mgr.sync_now();
+        assert_eq!(sorted(ids(&s.payload(PASS), "sshProfiles")), ["mine", "x"], "lost: {lost}");
+    }
+}
+
+/// The same, the app ending before it saved the joined config: the next start joins again.
+#[test]
+fn a_reset_whose_push_was_refused_joins_again_where_its_config_was_never_saved() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let a = device(&s, &c, "ocean");
+    a.add_ssh("w");
+    setup(&a, PASS);
+    a.mgr.trust_device().unwrap();
+    s.answer_put(|| SyncPut::PremiumRequired);
+    let defaults = base_config("graphite").as_object().unwrap().clone();
+    *a.cfg.lock().unwrap() = defaults.clone();
+    a.reset.pending.lock().unwrap().push(ACCOUNT.into());
+    a.acks.store(false, Ordering::SeqCst);
+    a.mgr.sync_now();
+    assert_eq!(a.ssh_ids(), ["w"]);
+    *a.cfg.lock().unwrap() = defaults;
+    a.acks.store(true, Ordering::SeqCst);
+    *s.put_override.lock().unwrap() = None;
+    a.reboot(ACCOUNT).sync_now();
+    assert_eq!((a.ssh_ids(), a.theme()), (vec!["w".to_owned()], "ocean".to_owned()));
+}
+
 // --- The real file store ---
 
 #[test]

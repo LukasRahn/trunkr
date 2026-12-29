@@ -1991,9 +1991,15 @@ impl SyncManager {
             self.persist(&mut inner).map_err(|_| Internal)?;
             return Ok(Step::Retry);
         }
-        // No push landed: the base `round` moved goes to disk now.
+        // No push landed: the base `round` moved goes to disk now. With it a config reset is over:
+        // joined again at each round while the server takes no push, the config would get back
+        // what the user deletes. While that config is not saved the store holds no base, so the
+        // next start joins all the same.
         if !matches!(put, SyncPut::Stored { .. }) {
             self.persist(&mut inner).map_err(|_| Internal)?;
+            if round.union {
+                self.reset_over(&inner);
+            }
         }
         let state = match put {
             SyncPut::Stored { rev } => {
@@ -2018,12 +2024,17 @@ impl SyncManager {
         Ok(Step::Done)
     }
 
-    /// The state of a completed round, which is also where a config reset counts as reconciled:
-    /// only here is the round's result on the server and our base.
-    fn emit_synced(&self, inner: &mut Inner, round: Round, no_keystore: bool) {
+    /// A round joined the config with the vault and stored its base: a config that fell back to
+    /// defaults counts as reconciled.
+    fn reset_over(&self, inner: &Inner) {
         if let Some(r) = &self.deps.config_reset {
             r.reconciled(inner.bound.as_deref().unwrap_or_default());
         }
+    }
+
+    /// The state of a completed round.
+    fn emit_synced(&self, inner: &mut Inner, round: Round, no_keystore: bool) {
+        self.reset_over(inner);
         let status = if round.conflicts.is_empty() { Status::Synced } else { Status::Conflict };
         let state = SyncState {
             last_synced_at: Some(self.now()),
