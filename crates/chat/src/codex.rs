@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::claude::{choice, set_sent, visible};
 use crate::engine::{Engine, Message};
 use crate::model::*;
+use crate::page;
 use crate::picture::{self, Picture};
 use crate::tool;
 
@@ -35,6 +36,8 @@ const MODES: [(&str, &str, &str, bool); 5] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Call {
     Initialize,
+    /// The user's settings, before the conversation begins.
+    Config,
     Account,
     Limits,
     Models,
@@ -883,6 +886,8 @@ impl Codex {
             let why = error_words(str_of(error, "message"));
             match call {
                 Call::Initialize | Call::Thread => self.chat.over(at, &why),
+                // An older one: what the user's settings tell the agent stays all it is told.
+                Call::Config => self.begin(None),
                 Call::Turn(entry) => {
                     self.sent.retain(|_, e| *e != entry);
                     self.chat.thread.edit(entry, |e| set_sent(e, Sent::Unread));
@@ -909,6 +914,12 @@ impl Codex {
         let v = m.get("result").unwrap_or(&Value::Null);
         match call {
             Call::Initialize => self.initialized(),
+            Call::Config => {
+                let own = v.pointer("/config/developer_instructions").and_then(Value::as_str);
+                let own = own.map(str::trim).filter(|own| !own.is_empty());
+                let note = page::NOTE;
+                self.begin(Some(own.map_or_else(|| note.into(), |own| format!("{own}\n\n{note}"))));
+            }
             Call::Account => {
                 self.chat.signed_out = v.get("account").is_some_and(Value::is_null)
                     && v.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true);
@@ -950,7 +961,17 @@ impl Codex {
         self.request(Call::Account, "account/read", json!({"refreshToken": false}));
         self.request(Call::Limits, "account/rateLimits/read", Value::Null);
         self.request(Call::Models, "model/list", json!({}));
+        let p = json!({"cwd": self.folder, "includeLayers": false});
+        self.request(Call::Config, "config/read", p);
+    }
+
+    /// Begins the conversation, or goes on with it. `told` takes the place of what the user's
+    /// settings tell the agent, so it has that in it.
+    fn begin(&mut self, told: Option<String>) {
         let mut p = json!({"cwd": self.folder});
+        if let Some(told) = told {
+            p["developerInstructions"] = json!(told);
+        }
         if let (Some(model), _) = &self.asked {
             p["model"] = json!(model);
         }

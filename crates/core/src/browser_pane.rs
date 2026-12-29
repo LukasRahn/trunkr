@@ -140,6 +140,9 @@ pub enum Store {
     Project(String),
     /// A file page's, by the pane's slot: empty at every start, and nothing of it is kept.
     Private(usize),
+    /// That of a page the app takes a picture of, which nobody clicked for: nothing of it is kept,
+    /// and it has no network.
+    Shut,
 }
 
 impl Store {
@@ -160,7 +163,7 @@ impl Store {
 
     /// Whether what a page leaves in it stays for the next start.
     pub fn is_kept(&self) -> bool {
-        !matches!(self, Store::Private(_))
+        !matches!(self, Store::Private(_) | Store::Shut)
     }
 
     /// The name of its WebView2 profile.
@@ -170,6 +173,7 @@ impl Store {
             Store::Shared => "browser-feeds".into(),
             Store::Project(folder) => project_name(folder),
             Store::Private(slot) => format!("browser-pane-{slot}"),
+            Store::Shut => "pictures".into(),
         }
     }
 
@@ -178,7 +182,7 @@ impl Store {
         match self {
             Store::Shared => Some("feed-store-id".into()),
             Store::Project(folder) => Some(format!("{}-id", project_name(folder))),
-            Store::Private(_) => None,
+            Store::Private(_) | Store::Shut => None,
         }
     }
 
@@ -187,7 +191,7 @@ impl Store {
         match self {
             Store::Shared => Some("feeds".into()),
             Store::Project(folder) => Some(project_name(folder)),
-            Store::Private(_) => None,
+            Store::Private(_) | Store::Shut => None,
         }
     }
 }
@@ -1848,6 +1852,8 @@ mod tests {
         assert_eq!(spelled("C:\\Work\\Shop"), spelled("c:/work/shop/"), "one folder, one store");
         assert_ne!(Store::project("/work/Shop", false), Store::project("/work/shop", false));
         assert!(shared.is_kept() && project.is_kept() && !private.is_kept());
+        assert!(!Store::Shut.is_kept() && Store::Shut.windows_profile() != name);
+        assert_eq!((Store::Shut.mac_id_file(), Store::Shut.linux_folder()), (None, None));
     }
 
     #[test]

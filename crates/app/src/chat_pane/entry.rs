@@ -11,6 +11,7 @@ use trunkr_chat::model::{
     Chat, FileChange, Kind, Level, Live, Outcome, Sent, TaskStatus, Thread, Tool, ToolKind,
     ToolStatus,
 };
+use trunkr_chat::page;
 use trunkr_chat::rows::{self, Folds, Row, time_words};
 use trunkr_chat::tool::verb;
 use trunkr_chat::when;
@@ -56,8 +57,9 @@ pub(super) fn weight(chat: &Chat, thread: &Thread, folds: &Folds, row: &Row, cam
                     | (if images.is_empty() { 0 } else { came + 1 }) << 40
             }
             Some((Kind::Text { text, .. } | Kind::Notice { text, .. }, _)) => {
-                // Its pictures come one by one.
-                let pictures = if text.contains("![") { came << 32 } else { 0 };
+                // Its pictures come one by one, and those of its pages.
+                let pictures = text.contains("![") || page::may_have(text);
+                let pictures = if pictures { came << 32 } else { 0 };
                 text.len() as u64 | pictures
             }
             Some((Kind::Thought { text, .. }, open)) => {

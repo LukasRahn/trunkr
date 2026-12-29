@@ -35,11 +35,12 @@ use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use serde_json::{Map, Value};
-use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, request_allowed};
+use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone};
 use trunkr_core::page_asks::{Answer, AskId};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    ClearBrowsingDataCompletedHandler, ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, ClearBrowsingDataCompletedHandler,
+    ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DocumentTitleChangedEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
     LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
@@ -69,6 +70,10 @@ mod popup;
 use find::Finder;
 use host::Host;
 use popup::Opening;
+
+/// Takes WebRTC from every document of a page nobody clicked for ([`Guard::shut`]), before anything
+/// of the page's own runs: no rule and no hook sees what that sends.
+const NO_PEERS: &str = "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;";
 
 struct Live {
     controller: ICoreWebView2Controller,
@@ -201,6 +206,14 @@ const OWN_NETWORK_RULE: &str = "--enable-features=msWebViewAllowLocalNetworkAcce
     LocalNetworkAccessChecksWebTransport,LocalNetworkAccessForWorkers,\
     LocalNetworkAccessForSubframeNavigations";
 
+/// Beyond that for a page nobody clicked for ([`Store::Shut`]): no name and no address leads
+/// anywhere but to this computer, where its own server is, no proxy takes what it asks, and WebRTC,
+/// which such a page has not ([`without_peers`]), would send nothing by itself. So what no rule of a
+/// page's holds, a connection made ahead, does not leave this computer.
+const NO_NETWORK: &str = "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\" \
+    --no-proxy-server --webrtc-ip-handling-policy=disable_non_proxied_udp \
+    --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
+
 /// Makes the profile of `store` load nothing ahead: what a page has the engine fetch or connect to
 /// before the user goes there comes by no hook, and neither rule holds it. The runtime offers no
 /// call for it, only this setting of its own, which it reads as it opens the profile.
@@ -236,6 +249,9 @@ impl Page {
         events: Sender<PageEvent>,
     ) -> Result<Page, String> {
         let judge = Guard::new(known, loads, events);
+        if store == Store::Shut {
+            judge.shut();
+        }
         let kit = Kit { store: store.clone(), chords, app: parent };
         let (page, making) = Page::begin(&kit, judge.clone(), None).map_err(|e| e.message())?;
         let mut making = Some(making);
@@ -252,13 +268,17 @@ impl Page {
                 }
                 Ok(())
             }));
-        if store.is_kept()
+        if (store.is_kept() || store == Store::Shut)
             && let Err(e) = load_nothing_ahead(folder, &store)
         {
             log::warn!("browser pane: its profile may load ahead: {e}");
         }
         let options = CoreWebView2EnvironmentOptions::default();
-        unsafe { options.set_additional_browser_arguments(OWN_NETWORK_RULE.into()) };
+        let rules = match store {
+            Store::Shut => format!("{OWN_NETWORK_RULE} {NO_NETWORK}"),
+            _ => OWN_NETWORK_RULE.to_owned(),
+        };
+        unsafe { options.set_additional_browser_arguments(rules) };
         let options: ICoreWebView2EnvironmentOptions = options.into();
         let folder = HSTRING::from(folder.as_os_str());
         let made = unsafe {
@@ -447,9 +467,10 @@ impl Page {
     }
 
     /// A picture of what the page shows, as PNG: `at` of it (left, top, width, height in the
-    /// viewport, CSS pixels) with a little around it, or all.
-    pub fn picture(&self, at: Option<[f64; 4]>, done: Done<Option<Vec<u8>>>) {
-        self.with_view(|view| cdp::picture(view, at, done));
+    /// viewport, CSS pixels) with a little around it, or all; no side longer than `most` of its own
+    /// pixels.
+    pub fn picture(&self, at: Option<[f64; 4]>, most: f64, done: Done<Option<Vec<u8>>>) {
+        self.with_view(|view| cdp::picture(view, at, most, done));
     }
 
     /// The errors and warnings in the page's console since it loaded, the oldest first.
@@ -633,6 +654,8 @@ impl Making {
             if self.kit.store.is_kept() {
                 ask::forget_saved(&webview)?;
                 self.guard.send(PageEvent::Ready);
+            } else if self.kit.store == Store::Shut {
+                without_peers(&webview, &self.guard)?;
             } else {
                 clear_then_ready(&webview, &self.guard)?;
             }
@@ -651,6 +674,19 @@ impl Making {
             }
         }
     }
+}
+
+/// Takes WebRTC from the page ([`NO_PEERS`]), and only then goes on to make it ready.
+fn without_peers(webview: &ICoreWebView2, guard: &Rc<Guard>) -> windows::core::Result<()> {
+    let (view, guard) = (webview.clone(), guard.clone());
+    let set =
+        AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, _| {
+            if let Err(e) = result.and_then(|()| clear_then_ready(&view, &guard)) {
+                guard.send(PageEvent::Failed(e.message()));
+            }
+            Ok(())
+        }));
+    unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(NO_PEERS), &set) }
 }
 
 /// The slot's profile may still hold a closed page's cookies and storage (its `Close()` does not
@@ -840,9 +876,7 @@ fn request_may(
         args.cast::<ICoreWebView2WebResourceRequestedEventArgs2>()?
             .RequestedSourceKind(&mut kind)?;
         if kind != COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT {
-            // A worker belongs to no page of this pane for sure: as a public one when it says
-            // nothing of itself.
-            return Ok(request_allowed(owner.as_deref().unwrap_or_default(), &to));
+            return Ok(guard.worker(owner.as_deref(), &to));
         }
         Ok(guard.request(owner.as_deref(), &to))
     }

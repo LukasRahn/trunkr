@@ -223,7 +223,7 @@ impl BrowserPane {
             done(self.seen.fake.1.clone());
             return png;
         }
-        self.with_page(|page| page.picture(None, done));
+        self.with_page(|page| page.picture(None, guard::PICTURE_MAX, done));
         png
     }
 

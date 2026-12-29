@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use trunkr_chat::codex::Codex;
 use trunkr_chat::engine::{Engine, Message};
 use trunkr_chat::model::{Answer, AskKind, Phase, Sent, ToolStatus};
+use trunkr_chat::page::NOTE;
 
 mod outline;
 use outline::{outline, short};
@@ -25,10 +26,19 @@ fn reply(c: &mut Codex, out: &[String], method: &str, result: Value) {
     c.receive(&json!({"id": asked["id"], "result": result}).to_string());
 }
 
+/// `c` past its greeting, with settings of the user's that say `own`; what it asks for then.
+fn greet(c: &mut Codex, own: Value) -> Vec<String> {
+    let out = c.take_out();
+    reply(c, &out, "initialize", json!({}));
+    let out = c.take_out();
+    assert!(out[0].contains("\"initialized\""), "first the greeting: {out:?}");
+    reply(c, &out, "config/read", json!({"config": {"developer_instructions": own}}));
+    c.take_out()
+}
+
 fn play(file: &str) -> String {
     let mut c = Codex::new("C:/demo/work", None, None, None);
-    let out = c.take_out();
-    reply(&mut c, &out, "initialize", json!({}));
+    greet(&mut c, Value::Null);
     let (mut now, mut seen, mut asked) = (1_000, 0, String::new());
     for line in lines(file) {
         now += 100;
@@ -63,10 +73,7 @@ plays! {
 
 fn ready() -> Codex {
     let mut c = Codex::new("C:/demo/work", None, None, None);
-    let out = c.take_out();
-    reply(&mut c, &out, "initialize", json!({}));
-    let out = c.take_out();
-    assert!(out[0].contains("\"initialized\""), "first the greeting: {out:?}");
+    let out = greet(&mut c, Value::Null);
     let v = json!({"thread": {"id": "main"}, "model": "gpt-x", "reasoningEffort": "medium",
         "approvalPolicy": "on-request", "sandbox": {"type": "workspaceWrite", "writableRoots":
         ["C:/more"], "networkAccess": false}});
@@ -97,9 +104,7 @@ fn pick(id: &str, words: &str) -> Answer {
 #[test]
 fn a_conversation_from_before_shows_again() {
     let mut c = Codex::new("C:/demo/work", Some("t"), None, None);
-    let out = c.take_out();
-    reply(&mut c, &out, "initialize", json!({}));
-    let out = c.take_out();
+    let out = greet(&mut c, Value::Null);
     let mut answers =
         lines("resume").into_iter().map(|l| serde_json::from_str::<Value>(&l).unwrap());
     let past = answers.rfind(|m| m.pointer("/result/sandbox").is_some()).unwrap();
@@ -110,6 +115,29 @@ fn a_conversation_from_before_shows_again() {
     assert!(chat.thread.entries().len() > 5, "{}", outline(chat));
     assert!(chat.thread.open_turn().is_none());
     assert_eq!(chat.running(), (0, 0), "nothing of it runs any more");
+}
+
+/// WHEN a conversation begins THEN the agent hears of pages, and what the user's own settings tell
+/// it stays; one that cannot say what they are is told nothing.
+#[test]
+fn the_users_own_instructions_stay() {
+    let told = |out: &[String]| -> Value {
+        let begin = out.iter().find(|l| l.contains("thread/start")).unwrap();
+        serde_json::from_str::<Value>(begin).unwrap()["params"]["developerInstructions"].clone()
+    };
+    let new = || Codex::new("C:/demo/work", None, None, None);
+    assert_eq!(told(&greet(&mut new(), Value::Null)), NOTE);
+    let out = greet(&mut new(), json!("Be brief."));
+    assert_eq!(told(&out), format!("Be brief.\n\n{NOTE}"));
+
+    let mut old = new();
+    let out = old.take_out();
+    reply(&mut old, &out, "initialize", json!({}));
+    let out = old.take_out();
+    let asked: Vec<Value> = out.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let id = &asked.iter().find(|m| m["method"] == "config/read").unwrap()["id"];
+    old.receive(&json!({"id": id, "error": {"code": -32601, "message": "no"}}).to_string());
+    assert_eq!(told(&old.take_out()), Value::Null);
 }
 
 #[test]

@@ -14,7 +14,7 @@ use gpui::{
     TextRun, WeakEntity, Window, canvas, div, px, relative,
 };
 use trunkr_chat::model::FileChange;
-use trunkr_chat::text::{Align, Block, Mark};
+use trunkr_chat::text::{Align, Block, Mark, Source};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::diff_lines::DiffKind;
 use trunkr_core::markdown::{Link, Rich};
@@ -136,10 +136,17 @@ pub(super) struct Paper<'a> {
     pub whole: bool,
     /// The pictures its text names, by how it names them.
     pub pictures: HashMap<String, Tile>,
+    /// Its pages, by where they stand among its blocks.
+    pub stills: HashMap<usize, super::stills::Still>,
     /// How wide it is.
     pub room: f32,
     /// What an open menu speaks of.
     pub about: Option<super::menus::About>,
+}
+
+/// How far what stands `depth` deep in a list is moved in.
+pub(super) fn inset(depth: u8) -> f32 {
+    f32::from(depth) * 20.0
 }
 
 /// Where a click on a stretch of text leads.
@@ -313,7 +320,7 @@ impl Paper<'_> {
     /// `blocks` one under the other.
     pub(super) fn blocks(&self, blocks: &[Block], cx: &App) -> Div {
         let t = self.t;
-        let inset = |depth: u8| px(f32::from(depth) * 20.0);
+        let inset = |depth: u8| px(inset(depth));
         div().w_full().flex().flex_col().children(blocks.iter().enumerate().map(|(i, b)| {
             let tight =
                 i > 0 && matches!((&blocks[i - 1], b), (Block::Item { .. }, Block::Item { .. }));
@@ -365,6 +372,23 @@ impl Paper<'_> {
                     let tiles = all.iter().filter_map(|p| self.pictures.get(&p.target).cloned());
                     let tiles = tiles.collect::<Vec<_>>();
                     div().pl(inset(*depth)).child(gallery(("named", i), tiles, 130.0, self, false))
+                }
+                Block::Page { depth, title, what, .. } => {
+                    let room = self.room - f32::from(inset(*depth));
+                    let quiet = |words: String| div().text_color(hsla(t.text_dim)).child(words);
+                    let page = match (self.stills.get(&i), what) {
+                        (Some(still), _) => super::stills::sheet(i, title, still, room, self),
+                        // Where it is not drawn it is what it is made of: a yes to a plan is one to
+                        // all that stands there.
+                        (None, Source::Html(html)) => div()
+                            .child(quiet(title.clone()).mb(px(tokens::SPACE_XS)))
+                            .child(self.code_block("html", html, cx))
+                            .into_any_element(),
+                        (None, Source::File(file)) => {
+                            quiet(format!("{title}: {file}")).into_any_element()
+                        }
+                    };
+                    div().pl(inset(*depth)).child(page)
                 }
                 Block::Table { align, head, rows } => self.table(align, head, rows),
             };

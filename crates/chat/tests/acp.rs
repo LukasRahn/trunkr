@@ -7,7 +7,8 @@ use std::fmt::Write;
 use serde_json::{Value, json};
 use trunkr_chat::acp::Acp;
 use trunkr_chat::engine::{Engine, Message};
-use trunkr_chat::model::{Answer, AskKind, Phase};
+use trunkr_chat::model::{Answer, AskKind, Kind, Phase};
+use trunkr_chat::page::NOTE;
 
 mod outline;
 use outline::{outline, short};
@@ -88,6 +89,47 @@ fn ready() -> Acp {
         [{"id": "default", "name": "Default"}, {"id": "yolo", "name": "YOLO"}]});
     reply(&mut c, &new, json!({"sessionId": "s", "modes": modes}));
     c
+}
+
+/// WHEN the first message goes out THEN the agent hears of pages beside it, once, and the user's
+/// message shows as it was typed, also when the conversation comes back.
+#[test]
+fn the_first_message_brings_the_apps_note() {
+    let mut c = ready();
+    let said = |c: &mut Acp, text: &str| -> Vec<Value> {
+        c.send(Message { text: text.into(), images: Vec::new() });
+        let asked = asks(c)["session/prompt"].clone();
+        reply(c, &asked, json!({"stopReason": "end_turn"}));
+        asked["params"]["prompt"].as_array().unwrap().clone()
+    };
+    assert_eq!(said(&mut c, "/init").len(), 1, "a command stands alone");
+    let first = said(&mut c, "Hello");
+    assert_eq!((first.len(), &first[0]["text"]), (2, &json!("Hello")));
+    assert!(first[1]["text"].as_str().unwrap().contains(NOTE));
+    assert_eq!(said(&mut c, "And now?").len(), 1);
+
+    let mut c = Acp::new("C:/demo/work", Some("s"));
+    let init = asks(&mut c)["initialize"].clone();
+    reply(&mut c, &init, json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}));
+    let load = asks(&mut c)["session/load"].clone();
+    for block in &first {
+        let u = json!({"sessionUpdate": "user_message_chunk", "content": block});
+        let p = json!({"sessionId": "s", "update": u});
+        c.receive(&json!({"method": "session/update", "params": p}).to_string());
+    }
+    reply(&mut c, &load, json!({}));
+    let users: Vec<&str> = c
+        .chat()
+        .thread
+        .entries()
+        .iter()
+        .filter_map(|e| match &e.kind {
+            Kind::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users, ["Hello"]);
+    assert_eq!(said(&mut c, "On").len(), 1, "it heard it before");
 }
 
 fn permission(c: &mut Acp) -> u64 {

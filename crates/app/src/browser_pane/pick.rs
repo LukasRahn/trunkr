@@ -198,7 +198,7 @@ impl BrowserPane {
             let mut picture = None;
             for _ in 0..2 {
                 let (done, png) = answer();
-                page.picture(Some(at), done);
+                page.picture(Some(at), guard::PICTURE_MAX, done);
                 let Some(png) = png.await.flatten() else { break };
                 let (done, now) = answer();
                 page.run(&script("box"), done);

@@ -208,6 +208,9 @@ impl Page {
         chords: Chords,
         events: Sender<PageEvent>,
     ) -> Result<Page, String> {
+        if store == Store::Shut {
+            return Err("macOS takes no picture of a page yet".into());
+        }
         let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
         let data = data_store(folder, &store, mtm)?;
         let config = unsafe { WKWebViewConfiguration::new(mtm) };
@@ -446,7 +449,7 @@ impl Page {
 
     /// A picture of what the page shows, as PNG: `at` of it (left, top, width, height in the
     /// viewport, CSS pixels) with a little around it, or all.
-    pub fn picture(&self, at: Option<[f64; 4]>, done: Done<Option<Vec<u8>>>) {
+    pub fn picture(&self, at: Option<[f64; 4]>, most: f64, done: Done<Option<Vec<u8>>>) {
         let zoom = self.placed.get().map_or(1.0, |(_, zoom, _)| zoom);
         let size = self.view.bounds().size;
         let view = [size.width / zoom, size.height / zoom];
@@ -464,8 +467,8 @@ impl Page {
             how.setRect(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)));
             // Nothing is waited for: a page out of sight would not come to it.
             how.setAfterScreenUpdates(false);
-            if longest > shared::PICTURE_MAX {
-                let width = NSNumber::new_f64(w * shared::PICTURE_MAX / longest);
+            if longest > most {
+                let width = NSNumber::new_f64(w * most / longest);
                 how.setSnapshotWidth(Some(&width));
             }
             self.view.takeSnapshotWithConfiguration_completionHandler(Some(&how), &taken);

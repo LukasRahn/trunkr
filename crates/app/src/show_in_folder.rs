@@ -41,19 +41,41 @@ pub(crate) fn show(path: &Path, cx: &App) -> Task<bool> {
     }
 }
 
+/// Opens the page in `file` in the user's browser: by the user's own click only. Windows has a
+/// program for the files and one for the web, and only that is a browser for sure: without one the
+/// file shows in its folder, or it might open where the user writes such files.
+pub(crate) fn browse(file: &Path, cx: &mut App) {
+    let Some(url) = trunkr_core::page_files::url_of(file) else { return };
+    // A check run must not open one (`crate::pane::open_link`).
+    if cfg!(debug_assertions) && std::env::var_os("TRUNKR_LINK_LOG").is_some() {
+        return log::warn!("open page {url}");
+    }
+    #[cfg(windows)]
+    match shell::browser().map(|browser| std::process::Command::new(browser).arg(url).spawn()) {
+        Some(Ok(_)) => {}
+        none => {
+            log::warn!("the user's browser did not start: {:?}", none.map(|e| e.err()));
+            show(file, cx).detach();
+        }
+    }
+    #[cfg(not(windows))]
+    cx.open_url(&url);
+}
+
 #[cfg(windows)]
 mod shell {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
-        ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteW,
+        ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW, ILFree,
+        SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteW,
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{Error, HSTRING, Result, w};
+    use windows::core::{Error, HSTRING, PWSTR, Result, w};
 
     /// The shell's name for something on the disk.
     pub(super) struct Item(*mut ITEMIDLIST);
@@ -89,6 +111,20 @@ mod shell {
             unsafe { CoUninitialize() };
         }
         shown
+    }
+
+    /// The program the user has for web pages.
+    pub(super) fn browser() -> Option<PathBuf> {
+        let mut path = [0u16; 1024];
+        let mut length = path.len() as u32;
+        let (flags, what) = (ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE);
+        let into = Some(PWSTR(path.as_mut_ptr()));
+        // SAFETY: the buffer is as long as `length` says, and lives until after the call.
+        let found =
+            unsafe { AssocQueryStringW(flags, what, w!("https"), w!("open"), into, &mut length) };
+        found.ok().ok()?;
+        let end = path.iter().position(|c| *c == 0)?;
+        Some(PathBuf::from(String::from_utf16(&path[..end]).ok()?)).filter(|path| path.is_file())
     }
 
     fn mark(path: &Path) -> Result<()> {
@@ -127,6 +163,13 @@ mod tests {
             let path = as_the_system_writes(&path);
             assert!(shell::Item::of(&path).is_ok(), "{path:?}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_browser_is_a_program() {
+        // None on a computer without one.
+        assert!(shell::browser().is_none_or(|browser| browser.extension().is_some()));
     }
 
     #[test]

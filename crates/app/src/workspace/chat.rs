@@ -6,11 +6,12 @@ use std::path::PathBuf;
 
 use gpui::{App, AppContext as _, Context, Entity, EntityId, Window};
 use trunkr_chat::acp::Acp;
-use trunkr_chat::claude::Claude;
+use trunkr_chat::claude::{Claude, has_own_rules};
 use trunkr_chat::codex::Codex;
 use trunkr_chat::command::{self, Protocol, Start};
 use trunkr_chat::engine::Engine;
 use trunkr_chat::history::Past;
+use trunkr_chat::page;
 use trunkr_core::agents::{AgentDef, of_line};
 use trunkr_core::layout::{self, PaneId};
 use trunkr_core::shell::{PaneLaunch, ShellKind};
@@ -104,7 +105,9 @@ impl Go {
         let (folder, resumed) = (cwd.to_string_lossy(), start.resume.as_deref());
         let engine: Box<dyn Engine> = match start.protocol {
             Protocol::Claude => {
-                let mut claude = Claude::new(start.mode.as_deref(), resumed.is_some());
+                // The user's own rules on the line are worth more than the note.
+                let note = (!has_own_rules(&start.args)).then_some(page::NOTE);
+                let mut claude = Claude::told(start.mode.as_deref(), resumed.is_some(), note);
                 let roots: Vec<PathBuf> = self.side.into_iter().map(|side| side.folder).collect();
                 // It does not say again what was said before: that is in its own file.
                 if let Some(file) = resumed.and_then(|sid| context::find_transcript(&roots, sid)) {
@@ -286,6 +289,7 @@ impl Workspace {
             ChatAsks::Open { path, line } => self.open_from_chat(id, path.clone(), *line, cx),
             ChatAsks::File(path, way) => self.open_file_way(id, path.clone(), *way, cx),
             ChatAsks::Web(url, way) => self.open_web_way(id, url, *way, window, cx),
+            ChatAsks::Page(file, way) => self.open_page_way(id, file, *way, window, cx),
             ChatAsks::Terminal(text) => self.terminal_beside(id, text.clone(), window, cx),
             ChatAsks::Git => self.open_git_panel(id, window, cx),
             ChatAsks::Split(dir) => {
