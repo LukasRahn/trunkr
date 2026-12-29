@@ -2307,6 +2307,31 @@ fn a_reset_config_on_an_empty_server_deletes_nothing_on_the_others() {
     assert_eq!((a.theme(), a.ssh_ids()), ("amber".into(), vec!["w".to_owned()]));
 }
 
+/// The same with another device's vault there instead, made anew without what only this one had
+/// synced: its settings file has lost that as well, its own copy of the vault has not.
+#[test]
+fn a_reset_config_brings_back_what_only_this_devices_copy_still_has() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let (a, b) = two_in_step(&s, &c);
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    s.lose();
+    b.add_ssh("v");
+    b.mgr.sync_now();
+    *a.cfg.lock().unwrap() = base_config("graphite").as_object().unwrap().clone();
+    a.reset.pending.lock().unwrap().push(ACCOUNT.into());
+    a.mgr.sync_now();
+    assert_eq!((a.status(), a.theme()), (Status::Synced, "ocean".to_owned()));
+    b.mgr.sync_now();
+    for d in [&a, &b] {
+        assert_eq!(sorted(d.ssh_ids()), ["v", "w"]);
+    }
+    a.edit(|c| c["sshProfiles"] = json!([]));
+    a.mgr.sync_now();
+    b.mgr.sync_now();
+    assert!(b.ssh_ids().is_empty(), "from here a deletion is one again");
+}
+
 /// The server went back to a backup from before `a`'s last push. `a` alone stops there; a push of
 /// a device behind it onto that copy lifts the stop.
 #[test]
@@ -2437,6 +2462,103 @@ fn a_vault_that_gets_its_lineage_is_the_same_vault() {
     assert!(a.ssh_ids().is_empty(), "read as a vault made anew");
 }
 
+/// Without a keystore a device keeps no id over a restart, so to the vault it is another one at
+/// each run. Its runs push each other out of the lineage, and that is no push the vault lost.
+#[test]
+fn what_a_device_without_a_keystore_changes_counts_after_any_number_of_runs() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let a = device(&s, &c, "ocean");
+    setup(&a, PASS);
+    a.add_ssh("v");
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    let k = device(&s, &c, "ocean");
+    k.secrets.available.store(false, Ordering::SeqCst);
+    let run = || {
+        let mgr = k.reboot(ACCOUNT);
+        assert!(mgr.unlock(PASS, Secret::Passphrase));
+        mgr
+    };
+    for size in 20..90 {
+        let mgr = run();
+        k.set_font(size);
+        mgr.sync_now();
+    }
+    a.mgr.sync_now();
+    assert_eq!((a.config()["settings"]["fontSize"].as_u64(), a.ssh_ids().len()), (Some(89), 2));
+    let mgr = run();
+    k.edit(|c| c["sshProfiles"] = json!([{"id": "w", "name": "renamed", "host": "h"}]));
+    mgr.sync_now();
+    a.mgr.sync_now();
+    assert_eq!(a.ssh_ids(), ["w"], "the deletion counts");
+    assert_eq!(a.config()["sshProfiles"][0]["name"], "renamed");
+    assert_eq!((a.status(), a.mgr.state().conflicts), (Status::Synced, vec![]));
+}
+
+/// A port forward is an entry like any other there: one changed or deleted here and not synced
+/// yet stays so, and one changed on both sides is a clash.
+#[test]
+fn a_forward_changed_here_stands_against_a_vault_made_anew() {
+    let forward = |id: &str, port: u64| json!({"id": id, "name": id, "localPort": port});
+    let set = |d: &Device, of: &[(&str, u64)]| {
+        let of: Value = of.iter().map(|(id, port)| forward(id, *port)).collect();
+        d.edit(|c| c["settings"]["portForwards"] = of);
+    };
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let a = device(&s, &c, "ocean");
+    set(&a, &[("changed", 1), ("deleted", 1), ("both", 1), ("kept", 1)]);
+    let key = setup(&a, PASS);
+    let b = device(&s, &c, "ocean");
+    assert!(b.mgr.unlock(&key, Secret::Recovery));
+    b.mgr.sync_now();
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    s.lose();
+    set(&b, &[("changed", 1), ("deleted", 1), ("both", 3), ("kept", 1), ("new", 1)]);
+    b.mgr.sync_now();
+    set(&a, &[("changed", 2), ("both", 2), ("kept", 1)]);
+    a.mgr.sync_now();
+    let expected =
+        json!([forward("changed", 2), forward("both", 2), forward("kept", 1), forward("new", 1)]);
+    assert_eq!(a.config()["settings"]["portForwards"], expected);
+    let clash = Conflict {
+        field: "portForwards".into(),
+        id: Some("both".into()),
+        kept_from: payload::Side::Mine,
+    };
+    assert_eq!((a.status(), a.mgr.state().conflicts), (Status::Conflict, vec![clash]));
+    b.mgr.sync_now();
+    assert_eq!(b.config()["settings"]["portForwards"], expected);
+}
+
+/// The server loses the vault while the app has not said that a config is saved, the push that
+/// would bring this device's entries back fails, and the app ends: what it stored must not read
+/// the new vault's gaps as deletions either.
+#[test]
+fn a_base_kept_for_an_unsaved_config_deletes_nothing_a_new_vault_lacks() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let (a, b) = two_in_step(&s, &c);
+    a.mgr.trust_device().unwrap();
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    // `b` stays off from here. A write of `a`'s gets no answer.
+    *a.held.lock().unwrap() = Some(Vec::new());
+    a.set_font(20);
+    a.mgr.sync_now();
+    s.lose();
+    b.mgr.sync_now();
+    s.answer_put(|| SyncPut::Network);
+    a.mgr.sync_now();
+    assert_eq!((a.status(), a.ssh_ids()), (Status::Offline, vec!["w".to_owned()]));
+    *s.put_override.lock().unwrap() = None;
+    *a.held.lock().unwrap() = None;
+    let restarted = a.reboot(ACCOUNT);
+    restarted.sync_now();
+    assert_eq!(a.ssh_ids(), ["w"]);
+    b.mgr.sync_now();
+    assert_eq!(b.ssh_ids(), ["w"]);
+}
+
 // --- A config that fell back to defaults (#1334) ---
 
 #[test]
@@ -2513,6 +2635,59 @@ fn a_reset_whose_store_write_failed_is_written_before_it_counts_as_reconciled() 
     a.acks.store(true, Ordering::SeqCst);
     a.reboot(ACCOUNT).sync_now();
     assert!(s.payload(PASS).to_string().contains("Alpha"), "deleted fleet-wide");
+}
+
+/// A server that takes no push (Premium ended) must not keep the reset open: once this device has
+/// the joined config, a deletion is one, whether the server still has the vault or not.
+#[test]
+fn a_reset_is_over_with_its_joined_config_even_where_no_push_lands() {
+    for lost in [false, true] {
+        let (s, c) = (Arc::new(Server::default()), clock());
+        let a = device(&s, &c, "ocean");
+        a.add_ssh("w");
+        a.add_ssh("x");
+        setup(&a, PASS);
+        a.mgr.trust_device().unwrap();
+        if lost {
+            s.lose();
+        }
+        s.answer_put(|| SyncPut::PremiumRequired);
+        *a.cfg.lock().unwrap() = base_config("graphite").as_object().unwrap().clone();
+        a.reset.pending.lock().unwrap().push(ACCOUNT.into());
+        a.add_ssh("mine");
+        a.mgr.sync_now();
+        assert_eq!(a.note(), Some(Note::PremiumRequired));
+        assert_eq!(sorted(a.ssh_ids()), ["mine", "w", "x"], "joined, lost: {lost}");
+        a.edit(|c| c["sshProfiles"].as_array_mut().unwrap().retain(|p| p["id"] != "w"));
+        a.mgr.sync_now();
+        a.reboot(ACCOUNT).sync_now();
+        assert_eq!(sorted(a.ssh_ids()), ["mine", "x"], "deleted, lost: {lost}");
+        *s.put_override.lock().unwrap() = None;
+        a.mgr.sync_now();
+        assert_eq!(sorted(ids(&s.payload(PASS), "sshProfiles")), ["mine", "x"], "lost: {lost}");
+    }
+}
+
+/// The same, the app ending before it saved the joined config: the next start joins again.
+#[test]
+fn a_reset_whose_push_was_refused_joins_again_where_its_config_was_never_saved() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let a = device(&s, &c, "ocean");
+    a.add_ssh("w");
+    setup(&a, PASS);
+    a.mgr.trust_device().unwrap();
+    s.answer_put(|| SyncPut::PremiumRequired);
+    let defaults = base_config("graphite").as_object().unwrap().clone();
+    *a.cfg.lock().unwrap() = defaults.clone();
+    a.reset.pending.lock().unwrap().push(ACCOUNT.into());
+    a.acks.store(false, Ordering::SeqCst);
+    a.mgr.sync_now();
+    assert_eq!(a.ssh_ids(), ["w"]);
+    *a.cfg.lock().unwrap() = defaults;
+    a.acks.store(true, Ordering::SeqCst);
+    *s.put_override.lock().unwrap() = None;
+    a.reboot(ACCOUNT).sync_now();
+    assert_eq!((a.ssh_ids(), a.theme()), (vec!["w".to_owned()], "ocean".to_owned()));
 }
 
 // --- The real file store ---
