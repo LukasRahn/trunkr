@@ -521,8 +521,16 @@ pub fn trust_for_claude(config: &Path, folder: &str) -> io::Result<()> {
     note_trust(&file, &[&folder])
 }
 
-/// Notes `folders` as trusted in `file`, under Claude Code's own lock.
+/// Notes `folders` as trusted in `file`.
 fn note_trust(file: &Path, folders: &[&String]) -> io::Result<()> {
+    change_config(file, |config| _ = with_trust(config, folders))
+}
+
+/// Changes `file`, a `.claude.json`, under Claude Code's own lock.
+pub(crate) fn change_config(
+    file: &Path,
+    change: impl FnOnce(&mut Map<String, Value>),
+) -> io::Result<()> {
     let lock = with_end(file, ".lock");
     let since = Instant::now();
     while let Err(e) = fs::create_dir(&lock) {
@@ -532,7 +540,7 @@ fn note_trust(file: &Path, folders: &[&String]) -> io::Result<()> {
         std::thread::sleep(POLL);
     }
     let written = read_object(file).and_then(|mut config| {
-        with_trust(&mut config, folders);
+        change(&mut config);
         write_atomic(file, to_pretty(&config).as_bytes())
     });
     let _ = fs::remove_dir(&lock);
