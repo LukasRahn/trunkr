@@ -578,6 +578,9 @@ fn command_of(pid: u32, _: Option<std::time::SystemTime>, _: Instant) -> Option<
 /// The process id of a shell that a test takes for one that runs nothing. No process has it.
 #[cfg(test)]
 const EMPTY_SHELL: u32 = i32::MAX as u32;
+/// The same of a shell that a test takes for one with an OpenCode running in it.
+#[cfg(test)]
+const OPENCODE_SHELL: u32 = EMPTY_SHELL - 1;
 
 /// Whether an agent runs in the shell with process id `pid` at `since` or later: a program it
 /// started, or, where a shell can become one (`exec claude`), itself. Asks the system: off the UI
@@ -590,9 +593,13 @@ pub fn runs_one(pid: u32, since: Instant) -> bool {
     trunkr_askpass::peer::has_children(pid, since) || trunkr_term::foreground::became_agent(pid)
 }
 
-/// Whether the agent with id `id` runs in the shell with process id `pid`, which started it. Asks the
-/// system: off the UI thread.
+/// Whether the agent with id `id` runs in the shell with process id `pid`, which started or became it.
+/// Asks the system: off the UI thread.
 pub fn runs_agent(pid: u32, id: &str) -> bool {
+    #[cfg(test)]
+    if pid == OPENCODE_SHELL {
+        return id == "opencode";
+    }
     let is = |args: &[String]| {
         let name = command_name::command_name(args);
         name.and_then(|name| of_line(&name)).is_some_and(|def| def.id == id)
@@ -603,7 +610,7 @@ pub fn runs_agent(pid: u32, id: &str) -> bool {
         children.iter().any(|child| is(&command_name::split_line(&child.line)))
     }
     #[cfg(not(windows))]
-    trunkr_term::foreground::foreground_args(pid).is_some_and(|args| is(&args))
+    trunkr_term::foreground::front_args(pid).is_some_and(|args| is(&args))
 }
 
 /// The answers about printed paths, for one [`PathContext`]: whether each is a file of it, and
@@ -1315,6 +1322,12 @@ impl TerminalView {
     #[cfg(test)]
     pub(crate) fn pretend_empty(&mut self) {
         self.pretended_pid = Some(EMPTY_SHELL);
+    }
+
+    /// As if its program were a shell with an OpenCode running in it.
+    #[cfg(test)]
+    pub(crate) fn pretend_opencode(&mut self) {
+        self.pretended_pid = Some(OPENCODE_SHELL);
     }
 
     /// As if its shell were there and nobody had said anything yet: one that never started says that

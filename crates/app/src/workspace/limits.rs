@@ -144,7 +144,7 @@ impl Workspace {
             Agent::Claude if info.limit => self.look_at_claude(pane, info, began, cx),
             Agent::OpenCode if info.limit => {
                 if let Some(hit) = opencode_hit(info, now) {
-                    self.opencode_waits(pane, hit, window, cx);
+                    self.opencode_waits(pane, hit, cx);
                 }
             }
             Agent::Claude | Agent::OpenCode if info.status == Status::Done && !info.failed => {
@@ -185,20 +185,11 @@ impl Workspace {
 
     /// A line in pane `pane` says that OpenCode waits at `hit`. What a pane shows can say that of an
     /// OpenCode that is not there, and at a limit a pane's program is ended to go on elsewhere: so it
-    /// counts only where the pane was started with OpenCode or its shell runs one, looked for off the
-    /// UI thread. Anywhere else the pane only shows it.
-    fn opencode_waits(
-        &mut self,
-        pane: PaneId,
-        hit: Hit,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// counts only while the pane's shell runs one, looked for off the UI thread, whatever the pane
+    /// was started with. Anywhere else the pane only shows it.
+    fn opencode_waits(&mut self, pane: PaneId, hit: Hit, cx: &mut Context<Self>) {
         let id = Agent::OpenCode.name();
         let Some(p) = self.panes.get_mut(&pane) else { return };
-        if p.by_line.is_some_and(|def| def.id == id) {
-            return self.limit_met(pane, &hit, window, cx);
-        }
         let (started, number) = (p.started, p.limit.look());
         let (pid, main) = (p.view.read(cx).pid(), self.main_window);
         let runs = cx.background_executor();

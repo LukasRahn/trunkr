@@ -1642,22 +1642,18 @@ pub struct Folders {
 /// The programs that fetch a package and run it, whatever the folder they start in says about how.
 const PACKAGE_RUNNERS: [&str; 4] = ["npx", "uvx", "pnpx", "bunx"];
 
-/// The package runner that `command` with `args` starts, and which of `args` is the first of its
-/// own: by its file name (`npx`, `C:\\tools\\npx.cmd`), or behind cmd's `/c`, as other apps write it.
-fn package_runner(command: &str, args: &[String]) -> Option<(&'static str, usize)> {
-    let runner = |word: &str| {
+/// Whether `command` with `args` starts a [package runner](PACKAGE_RUNNERS): by its file name (`npx`,
+/// `C:\\tools\\npx.cmd`), or behind cmd's `/c`, as other apps write it, in words or as one line.
+fn runs_a_package(command: &str, args: &[String]) -> bool {
+    let program = |word: &str| {
         let file = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
         let ends = [".exe", ".cmd", ".bat", ".ps1"];
-        let name = ends.iter().find_map(|end| file.strip_suffix(end)).unwrap_or(&file);
-        PACKAGE_RUNNERS.into_iter().find(|known| *known == name)
+        ends.iter().find_map(|end| file.strip_suffix(end)).unwrap_or(&file).to_owned()
     };
-    if let Some(runs) = runner(command) {
-        return Some((runs, 0));
-    }
-    let shell = command.rsplit(['/', '\\']).next().unwrap_or(command).to_ascii_lowercase();
-    let line = args.iter().position(|arg| arg.eq_ignore_ascii_case("/c"))? + 1;
-    let runs = runner(args.get(line)?).filter(|_| matches!(&*shell, "cmd" | "cmd.exe"))?;
-    Some((runs, line + 1))
+    let runner = |word: &str| PACKAGE_RUNNERS.contains(&&*program(word));
+    let mut behind = args.iter().skip_while(|arg| !arg.eq_ignore_ascii_case("/c")).skip(1);
+    let line = behind.next().filter(|_| program(command) == "cmd").map_or("", String::as_str);
+    [command, line, line.split_whitespace().next().unwrap_or(line)].into_iter().any(runner)
 }
 
 /// What a helper asking for a server is told ([`SPAWN`]), as JSON ([`parse_spawn`]): the command,
@@ -1672,8 +1668,11 @@ fn package_runner(command: &str, args: &[String]) -> Option<(&'static str, usize
 /// many a server reads its `.env`, which may name another place to send the key to. So a list's
 /// server that has a key of the user's starts in a folder of its own, whatever runs it, and so does
 /// one of the user's own (entered, edited or imported) that a [package runner](PACKAGE_RUNNERS)
-/// starts. A list's server without a key still works in the agent's folder. The npx of all of them
-/// takes the empty folder for the project's. Any other command of the user's own stays as it is.
+/// starts. A list's server without a key still works in the agent's folder.
+///
+/// The npx of a list's server takes the empty folder for the project's too. The user's own does not:
+/// with that option npx no longer finds what is installed globally or linked, and asks the registry
+/// for that name instead. Any other command of the user's own stays as it is.
 pub fn spawn_reply(
     servers: &[Server],
     project: &[String],
@@ -1701,15 +1700,14 @@ pub fn spawn_reply(
             let listed = server.catalog.is_some();
             let mut args = args.clone();
             let (mut folder, mut aside) = (None, None);
-            let runner = package_runner(command, &args);
-            if listed || (runner.is_some() && !keys.is_empty()) {
+            if listed || (!keys.is_empty() && runs_a_package(command, &args)) {
                 let of = match folders(server) {
                     Ok(folders) => folders,
                     Err(why) => return Outcome::error(why),
                 };
                 let text = |path: PathBuf| path.to_string_lossy().into_owned();
-                if let Some(("npx", at)) = runner {
-                    args.splice(at..at, [NPX_FOLDER.into(), text(of.empty)]);
+                if listed && command == "npx" {
+                    args.splice(0..0, [NPX_FOLDER.into(), text(of.empty)]);
                 }
                 let own = if keys.is_empty() { &mut aside } else { &mut folder };
                 *own = Some(text(of.own));
@@ -2510,8 +2508,9 @@ mod tests {
     }
 
     /// A server with a key starts in a folder of its own where a repository would get the key
-    /// otherwise: a list's, and the user's own that a package runner starts. npx takes one with
-    /// nothing in it for the project's; any other command of the user's own stays as it is.
+    /// otherwise: a list's, and the user's own that a package runner starts. The npx of a list's
+    /// takes one with nothing in it for the project's; that of the user's own goes on finding what
+    /// they installed, and any other command of theirs stays as it is.
     #[test]
     fn a_server_with_a_key_reads_nothing_of_the_project() {
         let open = |_: &str| Some(format!("{SEAL_TAG}k"));
@@ -2540,16 +2539,18 @@ mod tests {
         assert_eq!(told("npx -y x", list, true), is("--prefix /data/npx -y x", true));
         assert_eq!(told("uvx x", list, true), is("x", true));
         assert_eq!(told("docker run x", list, true), is("run x", true));
-        assert_eq!(told("npx -y x", None, true), is("--prefix /data/npx -y x", true));
-        assert_eq!(told("uvx x", None, true), is("x", true));
-        let path = r"C:\tools\NPX.cmd -y x";
-        assert_eq!(told(path, None, true), is("--prefix /data/npx -y x", true));
-        let behind = "cmd /c npx -y x";
-        assert_eq!(told(behind, None, true), is("/c npx --prefix /data/npx -y x", true));
+        for runner in ["npx", "uvx", "pnpx", "bunx", r"C:\tools\NPX.cmd", "/usr/bin/npx"] {
+            assert_eq!(told(&format!("{runner} -y x"), None, true), is("-y x", true), "{runner}");
+        }
+        assert_eq!(told("cmd /c npx -y x", None, true), is("/c npx -y x", true));
+        assert_eq!(told("CMD.exe /d /C bunx x", None, true), is("/d /C bunx x", true));
         // The user's own works where its agent does: without a key, and what is no such runner.
         assert_eq!(told("npx -y x", None, false), is("-y x", false));
         assert_eq!(told("node server.js", None, true), is("server.js", false));
         assert_eq!(told("cmd /c start.cmd npx", None, true), is("/c start.cmd npx", false));
+        assert!(runs_a_package("cmd", &["/c", "npx -y x"].map(str::to_owned)), "one line");
+        assert!(!runs_a_package("cmd", &["/c".to_owned()]));
+        assert_eq!(told("sh /c npx x", None, true), is("/c npx x", false));
         // Without a key it works in the agent's folder, unless that one brings a node along.
         let mut keyless = program("notes");
         let Run::Program { secrets, .. } = &mut keyless.run else { panic!() };
