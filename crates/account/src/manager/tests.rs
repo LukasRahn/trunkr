@@ -2,7 +2,6 @@
 //! something else runs on a thread and waits at a [`Gate`].
 
 use super::*;
-use crate::contract::ADMIN_INVITE_CREATE_MAX;
 use crate::state::ONLINE_FRESH_MS;
 use crate::ticket::testing::TestSigner;
 use crate::transport::testing::{Call, Fake};
@@ -1761,11 +1760,11 @@ fn admin_calls(h: &H) -> Vec<String> {
 fn admin_calls_refuse_signed_out_without_a_request() {
     let h = harness(|_| panic!("no request"));
     assert_eq!(h.m.admin_user_list(), Err(Code::Unauthorized));
-    assert_eq!(h.m.admin_invite_list(), Err(Code::Unauthorized));
+    assert_eq!(h.m.admin_user_set_disabled(7, true), Err(Code::Unauthorized));
     assert_eq!(h.m.admin_revoke_sessions(7), Err(Code::Unauthorized));
     // Bad arguments are refused first, still without a request.
     assert_eq!(h.m.admin_revoke_sessions(0), Err(Code::InvalidRequest));
-    assert_eq!(h.m.admin_invite_create(0), Err(Code::InvalidRequest));
+    assert_eq!(h.m.admin_user_set_disabled(0, true), Err(Code::InvalidRequest));
 }
 
 fn user_json() -> Value {
@@ -1816,38 +1815,6 @@ fn last_seen_at_may_be_a_number_null_or_absent() {
 }
 
 #[test]
-fn invite_expires_at_may_be_a_number_or_absent_only() {
-    let body = Arc::new(Mutex::new(Value::Null));
-    let b = body.clone();
-    let h = admin_routed(move |_| resp(200, json!({ "invites": [lock(&b).clone()] })));
-    let base = json!({ "id": 1, "prefix": "abcdef12", "createdAt": 1, "usedAt": null, "usedByEmail": null });
-    let with = |v: Option<Value>| {
-        let mut i = base.clone();
-        if let Some(v) = v {
-            i["expiresAt"] = v;
-        }
-        *lock(&body) = i;
-        h.m.admin_invite_list()
-    };
-    let invite = |expires_at| AdminInvite {
-        id: 1,
-        prefix: "abcdef12".into(),
-        created_at: 1,
-        used_at: None,
-        used_by_email: None,
-        expires_at,
-    };
-    assert_eq!(with(Some(json!(1_700_000_000_000_i64))), Ok(vec![invite(Some(1_700_000_000_000))]));
-    assert_eq!(with(None), Ok(vec![invite(None)]));
-    for bad in [json!("soon"), Value::Null, json!({})] {
-        assert_eq!(with(Some(bad.clone())), Err(Code::InvalidRequest), "{bad}");
-    }
-    // usedAt and usedByEmail must be there (null or a value).
-    *lock(&body) = json!({ "id": 1, "prefix": "abcdef12", "createdAt": 1 });
-    assert_eq!(h.m.admin_invite_list(), Err(Code::InvalidRequest));
-}
-
-#[test]
 fn an_admin_403_keeps_the_session_and_a_401_wipes_it() {
     let status = Arc::new(AtomicUsize::new(403));
     let s = status.clone();
@@ -1855,25 +1822,13 @@ fn an_admin_403_keeps_the_session_and_a_401_wipes_it() {
         let st = s.load(Ordering::SeqCst) as u16;
         err(st, if st == 403 { "forbidden" } else { "unauthorized" })
     });
-    assert_eq!(h.m.admin_invite_list(), Err(Code::Forbidden));
+    assert_eq!(h.m.admin_user_list(), Err(Code::Forbidden));
     assert_eq!(h.status(), AuthStatus::LoggedIn);
     status.store(401, Ordering::SeqCst);
-    assert_eq!(h.m.admin_invite_list(), Err(Code::Unauthorized));
+    assert_eq!(h.m.admin_user_list(), Err(Code::Unauthorized));
     assert_eq!(h.status(), AuthStatus::LoggedOut);
-    assert_eq!(h.m.admin_invite_list(), Err(Code::Unauthorized));
+    assert_eq!(h.m.admin_user_list(), Err(Code::Unauthorized));
     assert_eq!(admin_calls(&h).len(), 2, "the call after the wipe sent nothing");
-}
-
-#[test]
-fn invite_create_posts_the_count_with_the_token() {
-    let h = admin_routed(|_| resp(200, json!({ "codes": ["MANI-AAAAA-BBBBB-CCCCC"] })));
-    assert_eq!(h.m.admin_invite_create(5), Ok(vec!["MANI-AAAAA-BBBBB-CCCCC".to_string()]));
-    let c = h.calls().pop().unwrap();
-    assert_eq!(
-        (c.method, c.path.as_str(), c.token.as_deref()),
-        (Method::Post, "/v1/admin/invites", Some("tok"))
-    );
-    assert_eq!(c.body, Some(json!({ "count": 5 })));
 }
 
 #[test]
@@ -1894,21 +1849,16 @@ fn user_actions_hit_their_urls() {
 
 #[test]
 fn admin_arguments_out_of_range_are_refused_without_a_request() {
-    let h = admin_routed(|_| resp(200, json!({ "ok": true, "codes": [] })));
+    let h = admin_routed(|_| resp(200, json!({ "ok": true })));
     for id in [0, -1, MAX_SAFE_INTEGER + 1, i64::MAX, i64::MIN] {
         assert_eq!(h.m.admin_user_set_disabled(id, true), Err(Code::InvalidRequest), "{id}");
         assert_eq!(h.m.admin_revoke_sessions(id), Err(Code::InvalidRequest), "{id}");
     }
-    for count in [0, ADMIN_INVITE_CREATE_MAX + 1, u32::MAX] {
-        assert_eq!(h.m.admin_invite_create(count), Err(Code::InvalidRequest), "{count}");
-    }
     assert!(admin_calls(&h).is_empty());
-    // Control, at the ends of each range.
+    // Control, at the ends of the range.
     assert_eq!(h.m.admin_user_set_disabled(MAX_SAFE_INTEGER, true), Ok(()));
     assert_eq!(h.m.admin_revoke_sessions(1), Ok(()));
-    assert!(h.m.admin_invite_create(1).is_ok());
-    assert!(h.m.admin_invite_create(ADMIN_INVITE_CREATE_MAX).is_ok());
-    assert_eq!(admin_calls(&h).len(), 4);
+    assert_eq!(admin_calls(&h).len(), 2);
 }
 
 // --- the leaderboard profile ---

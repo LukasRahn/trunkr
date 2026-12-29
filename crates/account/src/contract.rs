@@ -20,9 +20,6 @@ pub const TOTP_PENDING_TTL_MS: i64 = 5 * 60_000;
 /// Code attempts per proof of password, shared with the server for the same reason.
 pub const TOTP_PENDING_MAX_ATTEMPTS: u32 = 5;
 
-/// The most invite codes one admin call may create.
-pub const ADMIN_INVITE_CREATE_MAX: u32 = 20;
-
 /// Characters that change what a terminal renders. No address holds one, and each would be a
 /// distinct address to the server.
 fn is_invisible(c: char) -> bool {
@@ -93,7 +90,7 @@ pub fn is_valid_reset_code(code: &str) -> bool {
     is_valid_totp_code(code)
 }
 
-/// Crockford base32 without I, L, O, U, as invite and backup codes use it.
+/// Crockford base32 without I, L, O, U, as Premium and backup codes use it.
 fn is_crockford(b: u8) -> bool {
     matches!(b, b'0'..=b'9' | b'A'..=b'H' | b'J' | b'K' | b'M' | b'N' | b'P'..=b'T' | b'V'..=b'Z')
 }
@@ -115,7 +112,8 @@ pub fn format_backup_code(code: &str) -> String {
     }
 }
 
-/// An invite or mailed sign-up code as typed, in its compared form.
+/// A Premium code as typed, in its compared form. (The server keeps one form for the codes it gives
+/// out; the invites had it first.)
 pub fn normalize_invite_code(raw: &str) -> String {
     raw.trim_matches(is_js_whitespace).to_uppercase()
 }
@@ -256,25 +254,6 @@ impl Code {
     }
 }
 
-/// An admin invite's state for the list: used wins; an unused one is expired from `expires_at` on.
-/// No `expires_at` (a server before it) never expires.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum InviteState {
-    Used,
-    Open,
-    Expired,
-}
-
-pub fn admin_invite_state(used_at: Option<i64>, expires_at: Option<i64>, now: i64) -> InviteState {
-    if used_at.is_some_and(|t| t != 0) {
-        InviteState::Used
-    } else if expires_at.is_some_and(|e| e <= now) {
-        InviteState::Expired
-    } else {
-        InviteState::Open
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,13 +371,5 @@ mod tests {
         assert_eq!(Code::from_wire("brand-new"), Code::Other("brand-new".into()));
         assert_eq!(Code::from_wire("brand-new").as_str(), "brand-new");
         assert_eq!(Code::Network.as_str(), "network");
-    }
-
-    #[test]
-    fn invite_state() {
-        assert_eq!(admin_invite_state(Some(5), Some(1), 10), InviteState::Used);
-        assert_eq!(admin_invite_state(None, Some(11), 10), InviteState::Open);
-        assert_eq!(admin_invite_state(None, Some(10), 10), InviteState::Expired);
-        assert_eq!(admin_invite_state(None, None, i64::MAX), InviteState::Open);
     }
 }
