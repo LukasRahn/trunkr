@@ -5,12 +5,13 @@
 //!
 //! Two guards stand before every file system call: [`safe_resolve`] (lexical: `..` cannot climb
 //! out) and [`safe_resolve_real`] (a symlink inside the root cannot point out). Containment is
-//! always [`within_root`].
+//! always [`within_root`]. A link to a share is not even looked through ([`leads_to_a_share`]).
 
 use crate::file_save::{self, Unsaved};
 use crate::file_stamp::{FileStamp, SaveExpect};
 use crate::path_links::{effective_path, ws_link_key};
 use crate::sftp::collate;
+use crate::share_links::leads_to_a_share;
 use crate::text_eol::{Eol, apply_eol, detect_eol};
 use crate::workspaces::find;
 use serde_json::{Map, Value};
@@ -36,7 +37,7 @@ const MAX_TERMINAL_PATH_LEN: usize = 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileEntry {
     pub name: String,
-    /// A folder, or a symlink to one.
+    /// A folder, or a symlink to one on this device.
     pub dir: bool,
 }
 
@@ -249,6 +250,9 @@ pub fn safe_resolve_real(root: &Path, rel: &str) -> Option<PathBuf> {
 fn real_target(root: &Path, rel: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
     let abs = safe_resolve(root, rel)?;
     let real_root = real_root(root)?;
+    if leads_to_a_share(&real_root, abs.strip_prefix(resolve(root)).ok()?) {
+        return None;
+    }
     let mut cur = abs.as_path();
     let mut tail = Vec::new();
     loop {
@@ -369,7 +373,13 @@ pub fn terminal_path_resolver<'a>(
 /// One folder level; `None` when the target is missing, not a folder, outside the root or
 /// unreadable. A name that is not UTF-8 is left out: the tree could not name it back.
 pub fn list_dir(root: &Path, rel: &str) -> Option<FileList> {
-    let dir = on_disk(&safe_resolve_real(root, rel)?);
+    list_but(root, rel, &leads_to_a_share)
+}
+
+/// [`list_dir`], with `away` answering whether a link in a folder leads to a share.
+fn list_but(root: &Path, rel: &str, away: &dyn Fn(&Path, &Path) -> bool) -> Option<FileList> {
+    let (abs, real, _) = real_target(root, rel)?;
+    let dir = on_disk(&abs);
     let mut entries = Vec::new();
     let mut truncated = false;
     for entry in fs::read_dir(&dir).ok()? {
@@ -383,9 +393,10 @@ pub fn list_dir(root: &Path, rel: &str) -> Option<FileList> {
         // the whole folder.
         let Ok(name) = entry.file_name().into_string() else { continue };
         let Ok(kind) = entry.file_type() else { continue };
-        // A link counts as a folder only if it reaches one; a broken one is a file.
+        // A link counts as a folder only if it reaches one; a broken one is a file, and so is one
+        // that leads to a share.
         let dir = if kind.is_symlink() {
-            fs::metadata(entry.path()).is_ok_and(|m| m.is_dir())
+            !away(&real, Path::new(&name)) && fs::metadata(entry.path()).is_ok_and(|m| m.is_dir())
         } else {
             kind.is_dir()
         };
@@ -1334,6 +1345,23 @@ mod tests {
             assert_eq!(res, Err(FileError::InvalidPath));
             assert_eq!(delete(&root, "linkdir/secret.txt"), Err(FileError::InvalidPath));
             assert_eq!(text(parent.path(), "outside/secret.txt"), "TOP SECRET");
+        }
+
+        #[test]
+        fn a_link_to_a_share_is_listed_as_a_file_and_not_looked_through() {
+            // A real link to a share needs a privilege, so the look at the link's text is told.
+            let (_parent, root) = setup();
+            fs::create_dir(root.join("real")).unwrap();
+            junction(&root.join("alias"), &root.join("real"));
+            junction(&root.join("share"), &root.join("real"));
+            let real = fs::canonicalize(&root).unwrap();
+            let away = |folder: &Path, link: &Path| {
+                assert_eq!(folder, real, "the folder as it really is");
+                link == Path::new("share")
+            };
+            let list = list_but(&root, "", &away).unwrap();
+            let dir = |name: &str| list.entries.iter().find(|e| e.name == name).unwrap().dir;
+            assert_eq!((dir("real"), dir("alias"), dir("share")), (true, true, false));
         }
 
         #[test]

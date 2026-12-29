@@ -29,8 +29,8 @@ mod server;
 
 pub use add::{
     A_FOLDER, Candidate, CloneAddress, NO_FILES, OFFERED, clone_address, folder_candidates,
-    folder_name_problem, free_folder, has_no_files, is_path_text, matching, parent_of_newest,
-    save_entry, usual_folder,
+    folder_name_problem, free_folder, has_no_files, is_path_text, matching, own_git,
+    parent_of_newest, save_entry, usual_folder,
 };
 pub(crate) use called::PROJECT_NAME;
 pub use called::{

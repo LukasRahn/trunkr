@@ -13,9 +13,10 @@
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use trunkr_core::file_save::{self, Unsaved};
+use trunkr_core::share_links::leads_to_a_share;
 
 use trunkr_core::sftp::{
     Entry, Kind, LinkTo, PathStyle, base_name, join_path, parent_path, path_style, posix_normalize,
@@ -573,6 +574,8 @@ impl Fs for LocalFs {
         let path = self.normalize(dir);
         let read = fs::read_dir(&path).map_err(|e| local_error(e, &path))?;
         let (mut entries, mut invalid, mut truncated) = (Vec::new(), 0, false);
+        // Where the folder really is, asked once and only for a link in it.
+        let mut real = None;
         for (seen, item) in read.enumerate() {
             if seen >= MAX_FOLDER_ENTRIES {
                 let message = format!("The folder has too many entries: {path}");
@@ -600,13 +603,23 @@ impl Fs for LocalFs {
                 mode: st.mode,
             };
             if st.kind == Kind::Link {
-                entry.link_to = Some(match fs::metadata(item.path()) {
-                    Ok(t) if t.is_dir() => LinkTo::Dir,
-                    Ok(t) => {
-                        entry.size = t.len();
-                        LinkTo::File
+                let real = real.get_or_insert_with(|| {
+                    fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path))
+                });
+                // A share is not looked at before the user goes there: the link itself says whether
+                // it is one to a folder.
+                let away = leads_to_a_share(real, Path::new(&entry.name));
+                entry.link_to = Some(if away {
+                    if is_folder_link(&meta) { LinkTo::Dir } else { LinkTo::File }
+                } else {
+                    match fs::metadata(item.path()) {
+                        Ok(t) if t.is_dir() => LinkTo::Dir,
+                        Ok(t) => {
+                            entry.size = t.len();
+                            LinkTo::File
+                        }
+                        Err(_) => LinkTo::Broken,
                     }
-                    Err(_) => LinkTo::Broken,
                 });
             }
             entries.push(entry);

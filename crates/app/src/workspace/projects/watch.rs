@@ -15,7 +15,7 @@ use gpui::{AppContext as _, Context};
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::is_network_path;
-use trunkr_core::projects::{Checkout, GitState, Listing, Project, listing_key};
+use trunkr_core::projects::{Checkout, GitState, Listing, Project, listing_key, own_git};
 use trunkr_core::server_place::ServerPlace;
 use trunkr_git::preflight;
 use trunkr_git::service::{Disk, Git, NoRoot};
@@ -101,13 +101,22 @@ struct Last {
 impl Last {
     fn is_stale(&self, git: &Git) -> bool {
         self.at.elapsed() >= self.keep
-            || self.there.iter().any(|(path, there)| path.exists() != *there)
+            || self.there.iter().any(|(path, there)| is_there(path) != *there)
             || self.root.as_ref().and_then(|root| git.worktrees_stamp(root)) != self.stamp
     }
 
     /// Whether the project's own folder was there.
     fn folder_there(&self) -> bool {
         self.there.first().is_some_and(|(_, there)| *there)
+    }
+}
+
+/// Whether `path` is there: a project's folder, one of its worktrees, or its `.git`. That one is
+/// never looked at through a link: it may lead to a share.
+fn is_there(path: &Path) -> bool {
+    match (path.file_name(), path.parent()) {
+        (Some(name), Some(folder)) if name == ".git" => own_git(folder).is_some(),
+        _ => path.exists(),
     }
 }
 
@@ -138,7 +147,7 @@ fn look(git: &Git, ask: &Ask) -> Option<(Listing, Last)> {
     let rows = listing.rows.iter().filter(|row| !is_network_path(&row.folder));
     let mut there = vec![folder.to_path_buf(), folder.join(".git")];
     there.extend(rows.map(|row| PathBuf::from(&row.folder)));
-    let there = there.into_iter().map(|path| (path.exists(), path));
+    let there = there.into_iter().map(|path| (is_there(&path), path));
     let there = there.map(|(there, path)| (path, there)).collect();
     let answered = listing.state != GitState::Unknown && listing.error.is_none();
     let keep = if answered { LIST_EVERY } else { ASK_AGAIN };
@@ -528,5 +537,30 @@ impl Workspace {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_there;
+
+    /// Whether its folder answers or not, a `.git` that is a link is there: nobody looks where it
+    /// leads.
+    #[test]
+    fn a_git_folder_behind_a_link_is_not_looked_through() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (gone, git) = (tmp.path().join("gone"), tmp.path().join(".git"));
+        assert!(!is_there(&git));
+        std::fs::create_dir(&gone).unwrap();
+        #[cfg(windows)]
+        {
+            let mut cmd = std::process::Command::new("cmd");
+            let made = cmd.args(["/C", "mklink", "/J"]).arg(&git).arg(&gone).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&gone, &git).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        assert!(is_there(&git) && !is_there(&gone) && is_there(tmp.path()));
     }
 }

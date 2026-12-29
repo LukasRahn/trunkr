@@ -107,6 +107,7 @@ pub mod server_place;
 pub mod session;
 pub mod settings_index;
 pub mod sftp;
+pub mod share_links;
 pub mod shell;
 pub mod sidebar;
 pub mod sound;
