@@ -479,7 +479,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A child window is closing: put its pane back into the same still-open tab.
+    /// A child window is closing: put its pane back into the same still-open tab. It takes the
+    /// keyboard where that tab is what the user looks at, and brings nothing forward otherwise: a
+    /// page with something typed in it stays.
     pub(super) fn redock_detached(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         let Some(detached) = self.detached.panes.remove(&pane) else { return };
         self.detached.order.retain(|&candidate| candidate != pane);
@@ -493,14 +495,21 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.active = pane;
+        let front = self.tabs.index_of_key(detached.tab) == Some(self.tabs.active_index())
+            && self.panes_in_front();
+        match front {
+            true => self.active = pane,
+            false => self.mend_active(),
+        }
         let workspace = cx.weak_entity();
         let main = self.main_window;
         let _ = main.update(cx, move |_, window, cx| {
             window.defer(cx, move |window, cx| {
                 let _ = workspace.update(cx, |workspace, cx| {
                     workspace.bind_pane_events(pane, window, cx);
-                    workspace.activate(pane, window, cx);
+                    if front {
+                        workspace.activate(pane, window, cx);
+                    }
                 });
             });
         });
@@ -1845,5 +1854,23 @@ pub(super) mod tests {
         // took the pane back under its last frame.
         let crashed = format!("{claude}\r\nuser@box:~$ ");
         assert_eq!(send(&crashed, cx), refused, "typed into the shell after a crash");
+    }
+
+    /// The page of a new saved tab, and what is typed in it, stays while a torn-off pane's window
+    /// closes: the pane is back in its tab under the page.
+    #[gpui::test]
+    fn a_pane_that_comes_back_leaves_an_open_page_alone(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        tear_off(&view, 2, cx);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.new_saved_tab(None, window, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).page.is_some(), "the page did not open"));
+        view.update(cx, |ws, cx| ws.redock_detached(2, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.page.is_some(), "the page and what was typed in it are gone");
+            assert_eq!(ws.panes_in_tab(0), [1, 2]);
+        });
     }
 }
