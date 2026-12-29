@@ -169,7 +169,9 @@ fn check_config(cwd: &Path, git_dir: &Path, file: &Path) -> Result<(), Unsafe> {
 
 /// Whether git may go to a share for this value: it leaves a whole path behind `%(prefix)/` as it is.
 /// One behind `:(optional)` it looks for already as it reads the config, from the folder it stands in or
-/// the checkout's, so no link on the way there may lead to a share either: `away` answers that.
+/// the checkout's, so no link on the way there may lead to a share either: `away` answers that. Windows
+/// takes a `..` and the step before it away by the text alone, whatever that step is a link to, and
+/// counts `C:x` from a folder of that drive nobody here knows: such a way is not to be told.
 fn names_a_share(cwd: &Path, value: &[u8], away: &dyn Fn(&Path, &Path) -> bool) -> bool {
     const OPTIONAL: &str = ":(optional)";
     // A share starts with plain ASCII, which a lossy reading keeps.
@@ -185,9 +187,17 @@ fn names_a_share(cwd: &Path, value: &[u8], away: &dyn Fn(&Path, &Path) -> bool) 
         let whole = dir.join(path);
         whole.ancestors().last().is_some_and(|top| away(top, &whole))
     };
+    let untold = |path: &Path| {
+        let on_a_drive = matches!(path.components().next(), Some(Component::Prefix(_)));
+        on_a_drive && !path.has_root()
+            || cfg!(windows) && path.components().any(|step| step == Component::ParentDir)
+    };
     is_network_path(path)
         // Not text: git would look at another path than this.
-        || optional && (std::str::from_utf8(value).is_err() || cwd.ancestors().any(through_a_link))
+        || optional
+            && (std::str::from_utf8(value).is_err()
+                || untold(Path::new(path))
+                || cwd.ancestors().any(through_a_link))
 }
 
 /// A file or folder, looked at without following a link: a link is refused, and so is anything
@@ -608,6 +618,12 @@ mod tests {
         assert!(names(":(optional)docs/ignore"), "from the checkout's folder");
         assert!(names(&format!(":(optional){}", link.join("x").display())), "by its whole path");
         assert!(!names(":(optional)ignore") && !names(":(optional)src/docs/ignore"));
+        // Elsewhere no path leads to a share, and `C:` is a name as any other.
+        for way in ["a/../docs/x", r"a\..\docs\x", "../x", "C:docs/x", "C:"] {
+            assert_eq!(names(&format!(":(optional){way}")), cfg!(windows), "{way}");
+            assert!(!names(way), "nobody looks for {way} yet");
+        }
+        assert!(!names(":(optional)C:/x") && !names(":(optional)a..b/x"));
         assert!(!names("docs/ignore"), "nobody looks for that one yet");
         assert!(names_a_share(&cwd, b":(optional)\xff", &away), "not text");
     }
