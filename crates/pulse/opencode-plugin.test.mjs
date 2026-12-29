@@ -35,6 +35,19 @@ function plugin(env = PANE, out = tty(), p = proc(), formerBeside = false) {
 const status = (sessionID, type) =>
   ({ event: { type: 'session.status', properties: { sessionID, status: { type } } } })
 const idle = (sessionID) => ({ event: { type: 'session.idle', properties: { sessionID } } })
+const asked = (what, sessionID, id) =>
+  ({ event: { type: `${what}.asked`, properties: { id, sessionID } } })
+const replied = (what, sessionID, requestID, how = 'replied') =>
+  ({ event: { type: `${what}.${how}`, properties: { sessionID, requestID } } })
+const subagent = (id, parentID) =>
+  ({ event: { type: 'session.created', properties: { info: { id, parentID } } } })
+const read = (sessionID) => [{ tool: 'read', sessionID }, { args: { filePath: 'b.rs' } }]
+
+// The time a permission stands before it is said, passed by the test itself.
+function clock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  return () => t.mock.timers.tick(500)
+}
 
 test('OpenCode loads one plugin from the file: nothing else is exported', () => {
   assert.deepEqual(Object.keys(mod), ['TrunkrPulse'])
@@ -66,13 +79,15 @@ test('a pane from under the former name gets its line, unless the former plugin 
   assert.deepEqual(lines(ours.out).map((l) => l.k), ['ready', 'thinking'])
 })
 
-test('a turn: ready, working with the tool, approval, done', async () => {
+test('a turn: ready, working with the tool, approval, done', async (t) => {
+  const stands = clock(t)
   const { hooks, out } = plugin()
   await hooks.event(status('s', 'busy'))
   await hooks['tool.execute.before']({ tool: 'bash', sessionID: 's' }, { args: { command: 'npm  test' } })
   await hooks['tool.execute.before']({ tool: 'edit', sessionID: 's' }, { args: { filePath: '/w/src/a.ts' } })
-  await hooks.event({ event: { type: 'permission.asked', properties: { sessionID: 's' } } })
-  await hooks.event({ event: { type: 'permission.replied', properties: { sessionID: 's' } } })
+  await hooks.event(asked('permission', 's', 'per_1'))
+  stands()
+  await hooks.event(replied('permission', 's', 'per_1'))
   await hooks.event(status('s', 'idle'))
   await hooks.event(idle('s'))
   const got = lines(out).map((l) => [l.k, l.detail ?? null, l.needsApproval ?? false])
@@ -88,13 +103,15 @@ test('a turn: ready, working with the tool, approval, done', async () => {
   for (const l of lines(out)) assert.equal(l.agent, 'opencode')
 })
 
-test("the lines name the pane's conversation, a subagent's work too", async () => {
+test("the lines name the pane's conversation, a subagent's work too", async (t) => {
+  const stands = clock(t)
   const { hooks, out } = plugin()
   await hooks.event(status('ses_main', 'busy'))
   const child = { id: 'ses_kid', parentID: 'ses_main' }
   await hooks.event({ event: { type: 'session.created', properties: { info: child } } })
   await hooks['tool.execute.before']({ tool: 'read', sessionID: 'ses_kid' }, { args: { filePath: 'b.rs' } })
-  await hooks.event({ event: { type: 'permission.asked', properties: { sessionID: 'ses_kid' } } })
+  await hooks.event(asked('permission', 'ses_kid', 'per_1'))
+  stands()
   await hooks.event(status('ses_main', 'idle'))
   // The user goes on in another one, while the first works on.
   await hooks.event(status('ses_main', 'busy'))
@@ -199,18 +216,97 @@ test("a subagent's idle is not the end of the pane's turn", async () => {
   assert.equal(lines(out).at(-1).k, 'done')
 })
 
-test("a subagent's permission request is the pane's: needs approval, then working", async () => {
+test("a subagent's permission request is the pane's: needs approval, then working", async (t) => {
+  const stands = clock(t)
   const { hooks, out } = plugin()
   await hooks.event(status('main', 'busy'))
   const child = { id: 'kid', parentID: 'main' }
   await hooks.event({ event: { type: 'session.created', properties: { info: child } } })
-  await hooks.event({ event: { type: 'permission.asked', properties: { sessionID: 'kid' } } })
-  await hooks.event({ event: { type: 'permission.replied', properties: { sessionID: 'kid' } } })
+  await hooks.event(asked('permission', 'kid', 'per_1'))
+  stands()
+  await hooks.event(replied('permission', 'kid', 'per_1'))
   await hooks.event(status('kid', 'idle'))
   const got = lines(out).map((l) => [l.k, l.needsApproval ?? false])
   assert.deepEqual(got, [['ready', false], ['thinking', false], ['input', true], ['thinking', false]])
   await hooks.event(status('main', 'idle'))
   assert.equal(lines(out).at(-1).k, 'done')
+})
+
+test("OpenCode's question waits for the user until it is answered or dismissed", async () => {
+  for (const how of ['replied', 'rejected']) {
+    const { hooks, out } = plugin()
+    await hooks.event(status('s', 'busy'))
+    await hooks.event(asked('question', 's', 'que_1'))
+    const { k, needsApproval } = lines(out).at(-1)
+    assert.deepEqual([k, needsApproval], ['input', undefined])
+    await hooks.event(replied('question', 's', 'que_1', how))
+    assert.equal(lines(out).at(-1).k, 'thinking', how)
+  }
+})
+
+test('a turn that waits for the user does so until its last question is settled', async (t) => {
+  const stands = clock(t)
+  const { hooks, out } = plugin()
+  const last = () => { const l = lines(out).at(-1); return [l.k, l.needsApproval ?? false] }
+  await hooks.event(status('main', 'busy'))
+  await hooks.event(subagent('one', 'main'))
+  await hooks.event(subagent('two', 'one'))
+  await hooks.event(asked('permission', 'one', 'per_1'))
+  stands()
+  assert.deepEqual(last(), ['input', true])
+  // Another subagent works on beside it, and asks too.
+  await hooks['tool.execute.before'](...read('two'))
+  await hooks.event(status('main', 'busy'))
+  assert.deepEqual(last(), ['input', true], 'a tool beside it')
+  await hooks.event(asked('permission', 'two', 'per_2'))
+  await hooks.event(asked('question', 'main', 'que_1'))
+  stands()
+  await hooks.event(replied('permission', 'one', 'per_1'))
+  assert.deepEqual(last(), ['input', true], 'the other permission')
+  // It ended with its permission open.
+  await hooks.event(status('two', 'idle'))
+  assert.deepEqual(last(), ['input', false], 'the question')
+  await hooks.event(replied('question', 'main', 'que_1'))
+  assert.deepEqual(last(), ['thinking', false])
+  await hooks['tool.execute.before'](...read('main'))
+  assert.deepEqual(last(), ['reading', false])
+})
+
+test('a permission that OpenCode answers itself is no question to the user', async (t) => {
+  const stands = clock(t)
+  const { hooks, out } = plugin()
+  await hooks.event(status('s', 'busy'))
+  await hooks['tool.execute.before'](...read('s'))
+  await hooks.event(asked('permission', 's', 'per_1'))
+  await hooks.event(replied('permission', 's', 'per_1'))
+  stands()
+  assert.deepEqual(lines(out).map((l) => l.k), ['ready', 'thinking', 'reading'])
+})
+
+test("a question ends with its turn, not with another conversation's", async (t) => {
+  const stands = clock(t)
+  const { hooks, out } = plugin()
+  const last = () => lines(out).at(-1).k
+  await hooks.event(status('s', 'busy'))
+  await hooks.event(subagent('kid', 's'))
+  await hooks.event(asked('question', 'kid', 'que_1'))
+  await hooks.event(status('t', 'busy'))
+  await hooks.event(status('t', 'idle'))
+  assert.equal(last(), 'input')
+  // The user stops the turn; one still held says nothing after it.
+  await hooks.event(asked('permission', 's', 'per_1'))
+  const error = { name: 'MessageAbortedError' }
+  await hooks.event({ event: { type: 'session.error', properties: { sessionID: 's', error } } })
+  await hooks.event(status('s', 'idle'))
+  assert.equal(last(), 'ready')
+  stands()
+  assert.equal(last(), 'ready')
+  await hooks.event(status('s', 'busy'))
+  assert.equal(last(), 'thinking', 'the next turn')
+  // OpenCode quits with one open.
+  await hooks.event(asked('question', 's', 'que_2'))
+  await hooks.dispose()
+  assert.equal(last(), 'idle')
 })
 
 test("OpenCode's exit frees the pane: idle", async () => {
