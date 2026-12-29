@@ -1743,7 +1743,7 @@ impl SyncManager {
         // for that, at revision 0: a config that fell back to defaults, or never got all of the
         // last round, takes nothing away then either.
         let (remote, envelope, rev) = match pulled {
-            None => (copy, own, 0),
+            None => (copy.clone(), own, 0),
             Some((text, rev)) => {
                 let env = parse_envelope(&text).ok_or(Internal)?;
                 // Other salts = another vault: sync was reset on another device. Checked before
@@ -1772,6 +1772,10 @@ impl SyncManager {
         // device long offline an authentic vault newer than that but older than its latest (#511):
         // what others added since comes back only with their next round, which finds their pushes
         // gone (the lineage below).
+        // A stop even where this device's own copy came of that vault (a restored backup): another
+        // device may be ahead of that copy, and an app that knows no lineage would take what a push
+        // of it lacks for deleted. Once none of those syncs any more, such a vault can pass for an
+        // empty server, which this device answers from its copy.
         if let (Some(r), Some(b)) = (&remote, &base)
             && updated_at(r) < updated_at(b)
         {
@@ -1784,8 +1788,9 @@ impl SyncManager {
         // vault anew: against the whole base, what is missing there would go here too, for good.
         let vault = remote.as_ref().filter(|_| !empty).map(|r| Revision::of(r, rev));
         let follows = |v: &Revision| had.as_ref().is_some_and(|had| v.follows(had));
+        let lost_some = vault.as_ref().is_some_and(|v| !follows(v));
         let base = match (&remote, base) {
-            (Some(r), Some(b)) if vault.as_ref().is_some_and(|v| !follows(v)) => {
+            (Some(r), Some(b)) if lost_some => {
                 let shared = payload::shared_base(&b, r);
                 let Some(mut inner) = self.lock_if(vmk_gen_at) else { return Ok(Step::Done) };
                 inner.base = Some(shared.clone());
@@ -1841,14 +1846,23 @@ impl SyncManager {
         let lineage = vault.map_or_else(|| Lineage::anew(had.as_ref()), |vault| vault.next());
         // The pick's own stamp: a later reading would put `mine` behind a remote in the future.
         let stamp = updated_at(&held) as u64;
+        // What such a vault lost is still in this device's copy alone, where the config is no
+        // opinion of the user's.
+        let kept = copy.filter(|_| union && lost_some);
+        let kept = kept.map(|copy| payload::hold_off(&copy, &remote, &held_off));
+        let kept = match &kept {
+            Some(copy) => Some(payload::merge_union(copy, &remote, stamp).ok_or(Internal)?),
+            None => None,
+        };
         let merged = if union {
-            payload::merge_union(&held, &remote, stamp)
+            let theirs = kept.as_ref().map_or(&remote, |k| &k.payload);
+            payload::merge_union(&held, theirs, stamp)
         } else {
             payload::merge_round(base.as_ref(), &held, &remote, stamp)
         }
         .ok_or(Internal)?;
         let mut conflicts = merged.conflicts;
-        for clash in unseen {
+        for clash in kept.into_iter().flat_map(|k| k.conflicts).chain(unseen) {
             if !conflicts.contains(&clash) {
                 conflicts.push(clash);
             }

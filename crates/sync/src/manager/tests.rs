@@ -2307,6 +2307,31 @@ fn a_reset_config_on_an_empty_server_deletes_nothing_on_the_others() {
     assert_eq!((a.theme(), a.ssh_ids()), ("amber".into(), vec!["w".to_owned()]));
 }
 
+/// The same with another device's vault there instead, made anew without what only this one had
+/// synced: its settings file has lost that as well, its own copy of the vault has not.
+#[test]
+fn a_reset_config_brings_back_what_only_this_devices_copy_still_has() {
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let (a, b) = two_in_step(&s, &c);
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    s.lose();
+    b.add_ssh("v");
+    b.mgr.sync_now();
+    *a.cfg.lock().unwrap() = base_config("graphite").as_object().unwrap().clone();
+    a.reset.pending.lock().unwrap().push(ACCOUNT.into());
+    a.mgr.sync_now();
+    assert_eq!((a.status(), a.theme()), (Status::Synced, "ocean".to_owned()));
+    b.mgr.sync_now();
+    for d in [&a, &b] {
+        assert_eq!(sorted(d.ssh_ids()), ["v", "w"]);
+    }
+    a.edit(|c| c["sshProfiles"] = json!([]));
+    a.mgr.sync_now();
+    b.mgr.sync_now();
+    assert!(b.ssh_ids().is_empty(), "from here a deletion is one again");
+}
+
 /// The server went back to a backup from before `a`'s last push. `a` alone stops there; a push of
 /// a device behind it onto that copy lifts the stop.
 #[test]
