@@ -93,7 +93,8 @@ windows-sys = { version = "0.59", features = [
 webview2-com = "0.39"
 # Also Bring to front's system-wide shortcut (`global_key`, #618): `RegisterHotKey` and its thread's
 # message loop. And the agents' sounds (`sound`, #758): `PlaySoundW`. A picture of the app's window
-# for an agent and a scripted run (`window_picture`): `PrintWindow`, GDI and `DwmFlush`.
+# for an agent and a scripted run (`window_picture`): `PrintWindow`, GDI and `DwmFlush`. A one-time
+# secret on the clipboard (`secret_clipboard`), with what keeps it out of Windows' history.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -101,6 +102,8 @@ windows = { version = "0.62", features = [
     "Win32_Media_Audio",
     "Win32_Storage_Xps",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
