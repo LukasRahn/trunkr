@@ -41,6 +41,7 @@ mod secret_clipboard;
 mod servers;
 mod sftp;
 mod shared_skills;
+mod show_in_folder;
 mod sound;
 mod source_text;
 mod ssh_ask;

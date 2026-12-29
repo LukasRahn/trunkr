@@ -103,8 +103,6 @@ pub struct Select {
     ends: Vec<Option<SharedString>>,
     /// What stands under each entry, for those that have a line.
     lines: Vec<OptionLine>,
-    /// What stands over an entry that begins a group, by its place.
-    headings: Vec<(usize, SharedString)>,
     search: Option<Search>,
     selected: usize,
     /// While open: the entry under the keyboard or pointer.
@@ -138,7 +136,6 @@ impl Select {
             leads: Vec::new(),
             ends: Vec::new(),
             lines: Vec::new(),
-            headings: Vec::new(),
             search: None,
             selected,
             highlighted: selected,
@@ -169,12 +166,6 @@ impl Select {
     /// With a line under every entry of the open list.
     pub fn with_lines(mut self, lines: Vec<OptionLine>) -> Self {
         self.lines = lines;
-        self
-    }
-
-    /// With a heading over each entry named, which begins a group.
-    pub fn with_headings(mut self, headings: Vec<(usize, SharedString)>) -> Self {
-        self.headings = headings;
         self
     }
 
@@ -420,17 +411,6 @@ impl Select {
                         .text_color(hsla(colour))
                         .child(line.text)
                 });
-                // One child with its entry, so the list scrolls by entries.
-                let heading = self.headings.iter().find(|(at, _)| *at == i).map(|(_, heading)| {
-                    div()
-                        .when(i > 0, |d| d.mt(px(tokens::SPACE_SM)))
-                        .py(px(tokens::MENU_ITEM_PAD_Y))
-                        .px(px(tokens::MENU_ITEM_PAD_X))
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(hsla(t.text_dim))
-                        .child(heading.clone())
-                });
                 let row = div()
                     .id(("option", i))
                     .min_h(px(tokens::MENU_ROW_H))
@@ -472,7 +452,7 @@ impl Select {
                             .text_color(hsla(t.text))
                             .when(!current, |d| d.invisible()),
                     );
-                div().flex_none().children(heading).child(row)
+                div().flex_none().child(row)
             })
             .collect();
         let note = note.map(|note| {

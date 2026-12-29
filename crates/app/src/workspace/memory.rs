@@ -1176,7 +1176,7 @@ impl MemoryPanel {
         };
         let Some(dir) = r.and_then(|r| self.dir_of(r)) else { return };
         let note = slug.and_then(|s| note_path_in(&dir, s));
-        cx.reveal_path(&note.unwrap_or(dir));
+        crate::show_in_folder::show(&note.unwrap_or(dir), cx).detach();
     }
 
     // ---- menus ----

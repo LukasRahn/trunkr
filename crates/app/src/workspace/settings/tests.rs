@@ -277,7 +277,7 @@ fn a_deleted_theme_shows_under_deleted_and_comes_back(cx: &mut gpui::TestAppCont
     assert_eq!(std::fs::read_to_string(themes.join("forest.json")).unwrap(), HISTORY_V2);
 }
 
-/// The Theme select's labels, and the row it shows.
+/// The themes' names, and which one is in use.
 fn theme_labels(cx: &mut gpui::VisualTestContext) -> (Vec<String>, usize) {
     cx.update(|_, cx| {
         let (rows, at) = theme_rows(cx);
@@ -285,7 +285,7 @@ fn theme_labels(cx: &mut gpui::VisualTestContext) -> (Vec<String>, usize) {
     })
 }
 
-/// The row the Theme select shows.
+/// The theme that is marked.
 fn shown_theme(cx: &mut gpui::VisualTestContext) -> String {
     let (labels, at) = theme_labels(cx);
     labels[at].clone()
@@ -295,12 +295,197 @@ fn pick(panel: &gpui::Entity<SettingsPanel>, choice: ThemePick, cx: &mut gpui::V
     cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_theme(choice, cx)));
 }
 
+/// Theme tile `i`, by the name a test finds it with.
+fn tile(i: usize) -> &'static str {
+    format!("set-theme-{i}").leak()
+}
+
+/// The tile with the check mark.
+fn marked_tile(cx: &mut gpui::VisualTestContext) -> Option<usize> {
+    let on = |i: &usize| cx.debug_bounds(format!("set-theme-{i}-on").leak()).is_some();
+    let marked: Vec<usize> = (0..99).filter(on).collect();
+    assert!(marked.len() < 2, "{marked:?} are all marked");
+    marked.first().copied()
+}
+
+fn press_at(name: &'static str, cx: &mut gpui::VisualTestContext) {
+    let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is not drawn")).center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    draw_now(cx);
+}
+
+/// WHEN a theme's tile is clicked THEN the window wears it at once, it is saved, and only it is
+/// marked.
+#[gpui::test]
+fn a_click_on_a_tile_takes_that_theme(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    appearance(&view, cx);
+    let (rows, _) = cx.update(|_, cx| theme_rows(cx));
+    let ThemePick::Builtin(second) = rows[1].1 else { panic!("no built-in theme") };
+    press_at(tile(1), cx);
+    assert_eq!(marked_tile(cx), Some(1));
+    cx.update(|_, cx| {
+        assert_eq!(setting_value(cx, "theme"), Some(&json!(second.id())));
+        assert_eq!(*chrome(cx), *second.chrome());
+    });
+}
+
+/// WHEN the tiles have the keyboard THEN the arrows go from one to the next without taking it, and
+/// Enter takes the one they are at.
+#[gpui::test]
+fn the_arrows_and_enter_take_a_theme(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    let panel = appearance(&view, cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&panel.read(cx).themes.clone(), cx);
+    });
+    draw_now(cx);
+    cx.simulate_keystrokes("right right left");
+    draw_now(cx);
+    assert_eq!(marked_tile(cx), Some(0), "an arrow alone changed the theme");
+    cx.simulate_keystrokes("enter");
+    draw_now(cx);
+    assert_eq!(marked_tile(cx), Some(1));
+    cx.simulate_keystrokes("home space");
+    draw_now(cx);
+    assert_eq!(marked_tile(cx), Some(0));
+    // Down goes to the tile below.
+    let (from, below) = (cx.debug_bounds(tile(0)).unwrap(), cx.debug_bounds(tile(5)).unwrap());
+    cx.simulate_keystrokes("down enter");
+    draw_now(cx);
+    let marked = marked_tile(cx).unwrap();
+    let to = cx.debug_bounds(tile(marked)).unwrap();
+    assert_eq!(to.left(), from.left());
+    assert!(to.top() > from.top() && to.top() <= below.top().max(from.bottom() + px(60.0)));
+}
+
+/// WHEN there are many theme files THEN only the first show, until all are asked for, one further
+/// down is in use, or the search leads there.
+#[gpui::test]
+fn many_theme_files_do_not_make_the_page_endless(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join(crate::theme_files::FOLDER);
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..30 {
+        let text = format!(r##"{{"name":"Mine {i:02}","base":"nord"}}"##);
+        std::fs::write(dir.join(format!("mine{i:02}.json")), text).unwrap();
+    }
+    cx.update(|_, cx| cx.set_global(crate::theme_files::open(Some(dir.clone()))));
+    let panel = appearance(&view, cx);
+    let all = theme_labels(cx).0.len();
+    let few = all - 30 + super::theme_tiles::OWN_SHOWN;
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        draw_now(cx);
+        (0..all + 1).filter(|i| cx.debug_bounds(tile(*i)).is_some()).count()
+    };
+    assert_eq!(shown(cx), few);
+    // One further down in use, as an agent switches to it: it is there, and so are the others once
+    // another is picked.
+    cx.update(|_, cx| use_theme(ThemePick::File("mine25".into()), &view.downgrade(), cx));
+    assert_eq!(shown(cx), all);
+    assert_eq!(marked_tile(cx), Some(all - 5));
+    pick(&panel, ThemePick::Builtin(ThemeId::Graphite), cx);
+    assert_eq!(shown(cx), all, "the tiles went away under the pointer");
+    // Anew: the button shows them all, and the search.
+    let list = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| panel.read(cx).scroll.bounds());
+    let keys =
+        |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| panel.read(cx).theme_key.clone());
+    for by_search in [false, true] {
+        cx.update(|_, cx| panel.update(cx, |p, _| p.all_themes = false));
+        assert_eq!(shown(cx), few);
+        match by_search {
+            true => {
+                let hit = cx.update(|_, cx| hits("mine 25", cx)).remove(0);
+                cx.update(|_, cx| panel.update(cx, |p, cx| p.go(hit, cx)));
+                (0..3).for_each(|_| draw_now(cx));
+                let (tile, list) = (cx.debug_bounds(tile(all - 5)).unwrap(), list(cx));
+                assert!(tile.top() >= list.top() && tile.bottom() <= list.bottom(), "out of view");
+            }
+            false => cx.update(|window, cx| {
+                panel.update(cx, |p, cx| p.show_all_themes(window, cx));
+                assert!(panel.read(cx).themes.is_focused(window));
+            }),
+        }
+        assert_eq!(shown(cx), all);
+        let at = if by_search { "mine25" } else { "mine10" };
+        assert_eq!(keys(cx), Some(ThemePick::File(at.into())));
+    }
+    // The keys at a tile that goes, as the way back folds the list: they go on from the one in use.
+    cx.update(|window, cx| {
+        window.activate_window();
+        panel.update(cx, |p, _| p.all_themes = false);
+        window.focus(&panel.read(cx).themes.clone(), cx);
+    });
+    assert_eq!(shown(cx), few);
+    cx.simulate_keystrokes("right enter");
+    draw_now(cx);
+    assert_eq!(marked_tile(cx), Some(1));
+    // End goes to the last, in view; a letter to the next theme called so.
+    cx.simulate_keystrokes("end");
+    (0..3).for_each(|_| draw_now(cx));
+    let (last, list) = (cx.debug_bounds(tile(few - 1)).unwrap(), list(cx));
+    assert!(last.top() >= list.top() && last.bottom() <= list.bottom(), "{last:?} in {list:?}");
+    cx.simulate_keystrokes("n enter");
+    assert_eq!(shown_theme(cx), ThemeId::Nord.label());
+}
+
+/// WHEN the window is narrow THEN the tiles stay on the page, fewer beside each other.
+#[gpui::test]
+fn the_tiles_fit_a_narrow_window(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    let row = |width: f32, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_resize(gpui::size(px(width), px(700.0)));
+        appearance(&view, cx);
+        draw_now(cx);
+        let page = cx.debug_bounds("row-set-theme").unwrap();
+        let all: Vec<_> = (0..10).map(|i| cx.debug_bounds(tile(i)).unwrap()).collect();
+        assert!(all.iter().all(|t| t.left() >= page.left() && t.right() <= page.right()));
+        assert!(all.iter().all(|t| t.size.width >= px(100.0)), "{all:?}");
+        all.iter().filter(|t| t.top() == all[0].top()).count()
+    };
+    let (wide, narrow) = (row(1300.0, cx), row(640.0, cx));
+    assert!(narrow > 1 && narrow < wide, "{narrow} in a narrow window, {wide} in a wide one");
+}
+
+/// WHEN the theme file in use is broken THEN its last good version stays marked; WHEN it is gone
+/// THEN the built-in theme is.
+#[gpui::test]
+fn a_theme_file_that_breaks_or_goes_leaves_a_theme_marked(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    theme_folder(tmp.path(), cx);
+    let panel = appearance(&view, cx);
+    pick(&panel, ThemePick::File("forest".into()), cx);
+    draw_now(cx);
+    let forest = marked_tile(cx).expect("Forest is marked");
+    let file = tmp.path().join(crate::theme_files::FOLDER).join("forest.json");
+    let look = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            crate::theme_files::refresh(cx);
+            view.update(cx, |ws, cx| ws.follow_theme_files(cx));
+        });
+        draw_now(cx);
+        marked_tile(cx)
+    };
+    std::fs::write(&file, "{ broken").unwrap();
+    assert_eq!(look(cx), Some(forest));
+    assert!(cx.debug_bounds("wrong-forest.json").is_some());
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(look(cx), Some(0));
+}
+
 #[gpui::test]
 fn settings_lists_theme_files_after_the_built_in_ones(cx: &mut gpui::TestAppContext) {
     let (view, cx) = crate::workspace::onboarding::bare_window(cx);
     let tmp = tempfile::tempdir().unwrap();
     theme_folder(tmp.path(), cx);
-    let panel = appearance(&view, cx);
+    appearance(&view, cx);
     let drawn =
         cx.update(|_, cx| cx.global::<Spots>().at.borrow().contains_key("set-theme-folder"));
     assert!(drawn, "Open folder is not drawn");
@@ -316,7 +501,10 @@ fn settings_lists_theme_files_after_the_built_in_ones(cx: &mut gpui::TestAppCont
     assert!(cx.debug_bounds("wrong-broken.json").is_some(), "nothing says that a file is broken");
     assert!(cx.debug_bounds("button:set-theme-broken-0").is_some(), "no way to the file");
     assert_eq!(at, 0, "the config's Graphite");
-    cx.update(|_, cx| assert_eq!(panel.read(cx).theme.read(cx).selected(), 0));
+    assert_eq!(marked_tile(cx), Some(0));
+    // Each has its tile, the broken one none.
+    assert!(cx.debug_bounds(tile(labels.len() - 1)).is_some());
+    assert!(cx.debug_bounds(tile(labels.len())).is_none());
 }
 
 #[gpui::test]
@@ -377,15 +565,18 @@ fn picking_a_built_in_theme_ends_the_theme_file(cx: &mut gpui::TestAppContext) {
     assert_eq!(shown_theme(cx), ThemeId::Light.label());
 }
 
-/// #815: after the way back the select shows Graphite, as the window does, though the
+/// #815: after the way back Graphite is marked, as the window does, though the
 /// config's theme is another, so picking that theme shows it again.
 #[gpui::test]
-fn after_the_way_back_the_theme_select_shows_graphite(cx: &mut gpui::TestAppContext) {
+fn after_the_way_back_graphite_is_marked(cx: &mut gpui::TestAppContext) {
     let (view, cx) = crate::workspace::onboarding::bare_window(cx);
     cx.update(|_, cx| set_setting(cx, "theme", json!("nord")));
     assert_eq!(shown_theme(cx), ThemeId::Nord.label());
+    appearance(&view, cx);
     cx.update(|_, cx| view.update(cx, |ws, cx| ws.way_back(cx)));
     assert_eq!(shown_theme(cx), ThemeId::Graphite.label());
+    draw_now(cx);
+    assert_eq!(marked_tile(cx), Some(0));
     cx.update(|_, cx| assert_eq!(setting_value(cx, "theme"), Some(&json!("nord"))));
 }
 
@@ -1677,8 +1868,8 @@ fn the_search_leads_to_the_library(cx: &mut gpui::TestAppContext) {
     });
 }
 
-/// #1177: the Theme select picked (it has the keys, as a click gives them), then another
-/// page: the select is gone with its page, and Esc still closes Settings.
+/// #1177: a theme picked (the tiles have the keys, as a click gives them), then another
+/// page: the tiles are gone with their page, and Esc still closes Settings.
 #[gpui::test]
 fn esc_closes_settings_after_a_control_and_a_page_switch(cx: &mut gpui::TestAppContext) {
     let (view, cx) = crate::workspace::onboarding::bare_window(cx);
@@ -1686,8 +1877,8 @@ fn esc_closes_settings_after_a_control_and_a_page_switch(cx: &mut gpui::TestAppC
     let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
     cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Appearance, cx)));
     draw_now(cx);
-    let theme = cx.update(|_, cx| panel.read(cx).theme.clone());
-    cx.update(|window, cx| window.focus(&theme.focus_handle(cx), cx));
+    press_at(tile(0), cx);
+    cx.update(|window, cx| assert!(panel.read(cx).themes.is_focused(window)));
     draw_now(cx);
     cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Keys, cx)));
     draw_now(cx);

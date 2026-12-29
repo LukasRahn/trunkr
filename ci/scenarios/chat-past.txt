@@ -19,42 +19,78 @@ hover "All 212 pass."
 pause 500ms
 picture turn
 
-# The way through it: the user's own words, and typing finds.
-keys ctrl-f
-wait "Type to find" 5s
-picture rail
+# The way through it: the strokes beside the scroll bar open under the pointer.
+picture rail-rest
+hover 1258,400
+wait "All 212 pass." 5s
+pause 800ms
+picture rail-pointer
 keys up, up, up
-pause 300ms
+pause 800ms
 picture rail-up
+# Typing finds: the user's own words first, then the answers.
 type "coupon"
 wait "In answers" 5s
+pause 800ms
 picture rail-find
-keys down, enter
-pause 500ms
+# Back to the roll, round what was found, and there.
+keys escape
 gone "In answers" 5s
+pause 800ms
+picture rail-back
+keys enter
+pause 120ms
+picture rail-flies
+pause 2s
 picture rail-went
-# The pointer in the lane opens it too, and leaving it closes it.
-hover 1268,400
-wait "Type to find" 5s
-picture rail-pointer
-hover 600,400
-gone "Type to find" 5s
+# Ctrl+F begins with the field, and a click beside it closes it.
+keys ctrl-f
+wait "Find in this chat" 5s
+pause 800ms
+picture rail-field
+click 600,400
+gone "Find in this chat" 5s
 
 # Another model, how hard it thinks, and the freest mode only with a second click.
 click "Ask first"
-wait "Permission" 5s
+wait "Many agents at once" 5s
+pause 120ms
+picture picker-opens
+pause 800ms
 picture picker
-click "Older"
-pause 300ms
-picture picker-older
-click "Older"
+# Another family opens its drawer, with all of its versions.
+click "Sonnet 5.6"
+wait "Sonnet 5.5" 5s
+pause 800ms
+click "Sonnet 5.5"
+pause 800ms
+picture picker-version
 click "Sonnet 5.6"
 pause 300ms
+# How hard it thinks, and many agents at once: its wave, and what is left of it.
+click "Medium"
+pause 800ms
+click "Ultracode"
+pause 200ms
+picture picker-wave
+wait "On, many agents" 5s
+pause 1500ms
+picture picker-ultracode
+click "Ultracode"
+wait "Many agents at once" 5s
 click "Extra high"
 click "Accept edits"
+# Typing finds.
+type "haiku"
+wait "2 of 14" 5s
 pause 500ms
+picture picker-find
+keys escape
+gone "2 of 14" 5s
+pause 800ms
 picture picker-other
 keys escape
+gone "Many agents at once" 5s
 wait "Sonnet 5.6" 5s
 pause 300ms
 

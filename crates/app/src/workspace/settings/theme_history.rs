@@ -15,7 +15,7 @@ use super::{Cat, page_failed};
 use crate::theme_files::{self, ThemeFiles};
 use crate::theme_history::{self as history, Gone};
 
-/// The History button beside the Theme select, its menu hanging off it; only while there is
+/// The History button in the row of the theme files, its menu hanging off it; only while there is
 /// something to go back to.
 pub(super) fn history_button(cx: &App) -> Option<AnyElement> {
     if history_items(cx).is_empty() {

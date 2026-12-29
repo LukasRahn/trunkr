@@ -197,16 +197,22 @@ fn around(text: &str, find: &str) -> Option<(String, std::ops::Range<usize>)> {
     if !text.is_char_boundary(to) || text[from..to].to_lowercase() != find {
         return Some((one_line(text), 0..0));
     }
-    let flat = |c: char| if c.is_whitespace() { ' ' } else { c };
-    let mut before: Vec<char> = text[..from].chars().rev().take(AROUND).map(flat).collect();
-    let cut = text[..from].chars().nth(before.len()).is_some();
-    before.reverse();
-    let mut words: String = if cut { "\u{2026}".into() } else { String::new() };
-    words.extend(before);
-    let start = words.len();
-    words.extend(text[from..to].chars().map(flat));
-    let end = words.len();
-    words.extend(text[to..].chars().take(WORDS).map(flat));
+    let before = text[..from].char_indices().rev().take(AROUND).last().map_or(from, |(at, _)| at);
+    let mut words = String::from(if before > 0 { "\u{2026}" } else { "" });
+    // Between two paragraphs stands one blank too.
+    let say = |words: &mut String, chars: &mut dyn Iterator<Item = char>| {
+        for c in chars {
+            match c.is_whitespace() {
+                true if words.ends_with(' ') => {}
+                true => words.push(' '),
+                false => words.push(c),
+            }
+        }
+        words.len()
+    };
+    let start = say(&mut words, &mut text[before..from].chars());
+    let end = say(&mut words, &mut text[from..to].chars());
+    say(&mut words, &mut text[to..].chars().take(WORDS));
     Some((words, start..end))
 }
 
@@ -290,5 +296,7 @@ mod tests {
         assert!(words.starts_with('\u{2026}'));
         assert_eq!((&words[at], words.ends_with(" zählt")), ("Größe", true));
         assert!(around("\u{130}stanbul cart", "cart").is_some());
+        let (words, at) = around("Off.\n\nThe\n\n  cart  is", "cart").unwrap();
+        assert_eq!((words.as_str(), &words[at]), ("Off. The cart is", "cart"));
     }
 }

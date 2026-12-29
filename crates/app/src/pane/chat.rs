@@ -59,8 +59,8 @@ pub enum ChatAsks {
     Git,
     /// Another pane beside it or under it.
     Split(trunkr_core::layout::Dir),
-    /// Another agent takes over in a chat beside it.
-    HandTo(&'static trunkr_core::agents::AgentDef),
+    /// Another agent takes over in a chat beside it, with the model chosen for it.
+    HandTo(&'static trunkr_core::agents::AgentDef, Option<trunkr_chat::offer::Choice>),
     /// What agent `id` of the workflow `flow` has written.
     Step {
         flow: String,

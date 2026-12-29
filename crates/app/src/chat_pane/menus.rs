@@ -496,9 +496,21 @@ impl ChatView {
                 self.does(cx, |this, window, cx| this.open_picker(None, window, cx)),
             ));
         }
-        (!marks.is_empty() && self.place.is_none()).then(|| {
-            vec![MenuItem::Separator, MenuItem::marks("Hand to", marks).icon(icons::HAND_OVER)]
-        })
+        let marks =
+            (!marks.is_empty()).then(|| MenuItem::marks("Hand to", marks).icon(icons::HAND_OVER));
+        let rows: Vec<MenuItem> = marks.into_iter().chain(self.hand_to_account()).collect();
+        (!rows.is_empty() && self.place.is_none())
+            .then(|| std::iter::once(MenuItem::Separator).chain(rows).collect())
+    }
+
+    /// The agent's other accounts: the whole conversation goes on under the one picked.
+    fn hand_to_account(&self) -> Option<MenuItem> {
+        let accounts = self.accounts.clone()?;
+        let row = MenuItem::submenu_lazy("Hand to account", move |list, window, cx| {
+            let rows = (accounts.list)(cx);
+            list.ready(rows, window, cx);
+        });
+        Some(row.icon(icons::PERSON))
     }
 
     fn pick_menu(&self, text: String, cx: &Context<Self>) -> Vec<MenuItem> {
@@ -708,7 +720,11 @@ impl ChatView {
     }
 
     pub(super) fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.card.take().is_some() {
+        if let Some(card) = self.card.take() {
+            // It is still seen on its way back into the field.
+            if let Card::Picker(picker) = card {
+                self.chip.leaves = Some(picker.closes());
+            }
             window.focus(&self.composer.focus_handle(cx), cx);
             cx.notify();
         }
@@ -720,16 +736,16 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Its letters go on to its finder.
+        if matches!(self.card, Some(Card::Picker(_))) {
+            return self.picker_key(e, window, cx);
+        }
         cx.stop_propagation();
         match &self.card {
-            _ if e.keystroke.key == "escape" => match &self.card {
-                Some(Card::Picker(p)) if p.goes_back() => self.picker_key(e, window, cx),
-                _ => self.close_card(window, cx),
-            },
+            _ if e.keystroke.key == "escape" => self.close_card(window, cx),
             Some(Card::Way(_)) => self.way_key(e, window, cx),
-            Some(Card::Picker(_)) => self.picker_key(e, window, cx),
             Some(Card::Context) => self.context_key(e, window, cx),
-            None => {}
+            Some(Card::Picker(_)) | None => {}
         }
     }
 }

@@ -1530,7 +1530,7 @@ impl FilesPanel {
     /// The entry in the system's own file manager, marked there.
     fn show_in_folder(&mut self, rel: String, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(root @ Root::Here(_)) = &self.root {
-            cx.reveal_path(Path::new(&root.path(&rel)));
+            crate::show_in_folder::show(Path::new(&root.path(&rel)), cx).detach();
         }
     }
 

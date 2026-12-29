@@ -218,6 +218,8 @@ actions!(workspace, [GoToProjects, GoToPanel, OpenMessages, OpenPaneMenu]);
 pub struct ShowSetting {
     pub page: &'static str,
     pub row: Option<&'static str>,
+    /// Where Ctrl+K said it is: of many themes, which.
+    pub place: String,
 }
 
 /// Opens the Ctrl+K picker (#16), its field filled with `query`.

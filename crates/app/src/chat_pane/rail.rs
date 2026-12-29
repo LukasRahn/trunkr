@@ -1,90 +1,115 @@
 //! The way through a conversation beside its scroll bar: a stroke for each of the user's own
-//! messages where it stands, and under the pointer a lens that says what they asked and what came
-//! of it. Typing finds words in all of it, the user's own first.
+//! messages, which under the pointer opens into what they asked and what came of it. Typing finds
+//! words in all of it, the user's own first. How it moves and looks is [`super::reel`]'s.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext as _, Bounds, Context, Entity, Focusable, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, ScrollWheelEvent, StatefulInteractiveElement, Styled, StyledText,
-    Subscription, Task, UnderlineStyle, Window, canvas, div, point, px, size,
+    AnyElement, AppContext as _, Bounds, ClickEvent, Context, DispatchPhase, Entity, Focusable,
+    HitboxBehavior, InteractiveElement, IntoElement, ListOffset, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, ScrollWheelEvent,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, point, px,
+    relative, size,
 };
-use trunkr_chat::model::{Chat, Kind, prefix};
+use trunkr_chat::model::{Chat, Kind};
 use trunkr_chat::rows::{Row, took_words};
-use trunkr_chat::trail::{self, Hit, Part, Stop};
+use trunkr_chat::trail::{self, Part, Stop};
 use trunkr_chat::when;
-use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
-use trunkr_ui::{FieldLook, TextField, TextFieldEvent, TextFieldOptions, hsla};
+use trunkr_ui::{FieldLook, TextField, TextFieldEvent, TextFieldOptions, Tip, hsla, motion};
 
-use super::entry::counts;
 use super::marks::{Mood, length};
+use super::reel::{self, Mark, Over, Reel, STRIP, thumb_of};
+use super::stage::{self, Beat, MORPH, Paints, SOFT, Sheet, Spring, lerp};
 use super::{COLUMN, ChatView};
-use crate::icons;
 
-/// The lane beside the text.
-pub(super) const LANE: f32 = 16.0;
-/// Over and under the first and the last place.
-const AIR: f32 = 8.0;
-/// The part of the open lens whose height chooses.
-const TOUCH: f32 = 46.0;
-/// Where the strokes end, from the right.
-const EDGE: f32 = 14.0;
-/// The head of the lens, with its field.
-const HEAD: f32 = 38.0;
-/// The card of the one pointed at.
-const CARD: f32 = 74.0;
-const ROW: f32 = 50.0;
-const PART: f32 = 30.0;
+/// The lane beside the text: wider where the text leaves room for it.
+const LANE: f32 = 16.0;
+const WIDE_LANE: f32 = 24.0;
 const THUMB: f32 = 32.0;
 const OPENS: Duration = Duration::from_millis(120);
 const CLOSES: Duration = Duration::from_millis(250);
-/// The lens opens by the pointer only so long after a key in the field: no word goes astray.
+/// It opens by the pointer only so long after a key in the field: no word goes astray.
 const TYPES: Duration = Duration::from_millis(1500);
-
-/// The rooms outwards from the one pointed at.
-const ROOMS: [f32; 9] = [56.0, 25.0, 23.0, 22.0, 20.0, 13.0, 9.0, 6.0, 4.0];
-/// How clear the words of a neighbour are, by how far off it is.
-const CLEAR: [f32; 6] = [1.0, 1.0, 0.88, 0.78, 0.7, 0.64];
+/// Words that were found stay marked so long after the way to them.
+const MARKED: Duration = Duration::from_secs(5);
+/// Over a message that was come to.
+const HEAD: f32 = 24.0;
 
 #[derive(Default)]
 pub(super) struct Rail {
     stops: Rc<Vec<Stop>>,
-    /// The state of the conversation they are of.
+    /// The state of the conversation they are of, and how often they changed.
     of: Option<u64>,
+    turned: u64,
+    /// What the reel was told last: the stops, the pins, the hour.
+    told: Option<(u64, u64, u64)>,
     /// How high each row was when it was drawn last.
     heights: HashMap<(u8, u64), f32>,
     /// What the agent's words not drawn yet are about as high as, by their length and the room.
     guesses: HashMap<(u8, u64), (usize, f32, f32)>,
-    lens: Option<Lens>,
+    pub reel: Reel,
+    seek: Option<Seek>,
+    /// Until it opens, or closes.
     wait: Option<Task<()>>,
-    /// The pointer in the lane.
-    pointer: f32,
+    /// The pointer opened it, and closes it.
+    by_pointer: bool,
+    /// The pointer is at the strokes, or on the scroll bar.
+    near: Option<(f32, f32)>,
+    /// There is a scroll bar.
+    bar: bool,
+    /// After a jump it opens again only once the pointer has left the strokes.
+    latch: bool,
+    /// What the wheel has not used yet.
+    wheel: f32,
     lane: Rc<Cell<Bounds<Pixels>>>,
     held: Option<Held>,
     /// The last key in the message field.
     pub typed: Option<Instant>,
+    /// Words that were found and gone to.
+    marked: Option<(String, Task<()>)>,
+    glide: Option<Glide>,
+    /// How clear the conversation is: a long way goes through the dark.
+    dip: Option<Spring>,
+    beat: Beat,
+    /// How far the glide still has to go, and where the messages drawn stood then.
+    pub left: Rc<Cell<f32>>,
+    pub bubbles: Rc<RefCell<Bubbles>>,
+    /// Where the list was left by a jump: the message that was gone to stays the one read.
+    stays: Option<(ListOffset, u8)>,
 }
 
-struct Lens {
+/// The field words are looked for in.
+struct Seek {
     field: Entity<TextField>,
-    /// Which stop is chosen.
-    at: usize,
-    hits: Vec<Hit>,
-    hit: usize,
-    /// Where the stops stand, 0 to 1; kept while it is open, so nothing moves under the pointer.
-    places: Vec<f32>,
-    here: usize,
-    /// What the wheel has not used yet.
-    wheel: f32,
-    /// The pointer opened it, and closes it.
-    by_pointer: bool,
     _sub: Subscription,
+}
+
+/// Where the user's messages stand, for the plate that flies to one.
+#[derive(Default)]
+pub(super) struct Bubbles {
+    /// The conversation's width they were drawn in.
+    wide: f32,
+    /// Left, width and height of each that is only words.
+    known: HashMap<u64, (f32, f32, f32)>,
+    /// The one flown to, and how far the list had still to go then.
+    goal: Option<(Bounds<Pixels>, f32)>,
+}
+
+impl Bubbles {
+    pub(super) fn stands(&mut self, id: u64, at: Bounds<Pixels>, bare: bool, goal: Option<f32>) {
+        if bare {
+            let of = |v: Pixels| f32::from(v);
+            self.known.insert(id, (of(at.left()), of(at.size.width), of(at.size.height)));
+        }
+        if let Some(left) = goal {
+            self.goal = Some((at, left));
+        }
+    }
 }
 
 /// The lane under a pressed button.
@@ -94,6 +119,17 @@ struct Held {
     /// From the thumb's top to the pointer.
     grab: f32,
     moves: bool,
+    /// It was the strokes that were pressed, not the bar.
+    strip: bool,
+}
+
+/// The list on its way to an entry, which is as far down it as this part says.
+struct Glide {
+    to: (u64, f32),
+    /// How far it still has to scroll.
+    left: Spring,
+    /// Frames until it begins: the rows there have to be measured first.
+    waits: u8,
 }
 
 /// How far down each row begins, the whole height at the end.
@@ -107,92 +143,72 @@ fn tops(heights: impl Iterator<Item = f32>) -> Vec<f32> {
     all
 }
 
-/// A stop's place in a lane of `high`.
-fn at_place(place: f32, high: f32) -> f32 {
-    AIR + place * (high - 2.0 * AIR)
-}
-
-/// Where the strokes stand while the lens is on `at`: room for words around it, each neighbour at
-/// its true place where that is farther off, and the rest in what is left. Whether all have words.
-fn spread(places: &[f32], at: usize, high: f32) -> (Vec<f32>, bool) {
-    let base: Vec<f32> = places.iter().map(|p| at_place(*p, high)).collect();
-    let (n, mut ys) = (base.len(), base.clone());
-    if n == 0 {
-        return (ys, true);
-    }
-    let few = (n - 1) as f32 * 23.0 + 128.0 <= high;
-    if few {
-        let room = |i: usize| if i == at || i + 1 == at { 56.0 } else { 23.0 };
-        let mut low = vec![if at == 0 { HEAD + 48.0 } else { HEAD + 16.0 }; n];
-        (1..n).for_each(|i| low[i] = low[i - 1] + room(i - 1));
-        let mut most = vec![if at == n - 1 { high - 46.0 } else { high - 16.0 }; n];
-        (0..n - 1).rev().for_each(|i| most[i] = most[i + 1] - room(i));
-        ys[at] = base[at].min(most[at]).max(low[at]);
-        for i in (0..at).rev() {
-            ys[i] = base[i].min(ys[i + 1] - room(i)).max(low[i]);
-        }
-        for i in at + 1..n {
-            ys[i] = base[i].max(ys[i - 1] + room(i - 1)).min(most[i]);
-        }
-        return (ys, true);
-    }
-    let (up, down) = (at.min(9), (n - 1 - at).min(9));
-    let need = |k: usize| ROOMS[..k].iter().sum::<f32>();
-    let top = HEAD + 20.0 + need(up).max(if at == 0 { 28.0 } else { 0.0 });
-    let end = high - need(down) - if down == 0 { 48.0 } else { 14.0 };
-    let centre = base[at].min(end).max(top);
-    ys[at] = centre;
-    // At its true place, but never so near the lane's end that the next ones have no room there.
-    for k in 1..=up {
-        ys[at - k] = base[at - k].min(ys[at - k + 1] - ROOMS[k - 1]).max(top - need(k));
-    }
-    for k in 1..=down {
-        let least = ys[at + k - 1] + ROOMS[k - 1];
-        ys[at + k] = base[at + k].min(end + need(k)).max(least);
-    }
-    let (first, last) = (at - up, at + down);
-    let part = |of: f32, all: f32| if all > 0.0 { of / all } else { 0.0 };
-    for i in 0..first {
-        ys[i] = AIR + (ys[first] - AIR) * part(base[i] - AIR, base[first] - AIR);
-    }
-    let foot = high - AIR;
-    for i in last + 1..n {
-        ys[i] = foot - (foot - ys[last]) * part(foot - base[i], foot - base[last]);
-    }
-    // In a pane too low for all the words the outer ones lie on its edge.
-    ys.iter_mut().for_each(|y| *y = y.min(foot).max(AIR));
-    (ys, false)
-}
-
-/// The room to the nearer neighbour.
-fn alone(ys: &[f32], i: usize) -> f32 {
-    let before = i.checked_sub(1).map_or(99.0, |b| ys[i] - ys[b]);
-    before.min(ys.get(i + 1).map_or(99.0, |next| next - ys[i]))
-}
-
-/// The words around `at`, short enough to show them whatever is cut at the end.
-fn near(words: &str, at: std::ops::Range<usize>) -> (String, std::ops::Range<usize>) {
-    const BEFORE: usize = 18;
-    let Some(before) = words.get(..at.start) else { return (words.to_owned(), 0..0) };
-    let Some((cut, _)) = before.char_indices().rev().nth(BEFORE) else {
-        return (words.to_owned(), at);
-    };
-    // A whole word begins it where one does.
-    let cut = before[cut..].find(' ').map_or(cut, |i| cut + i + 1);
-    let short = format!("\u{2026}{}", &words[cut..]);
-    let moved = |i: usize| i - cut + '\u{2026}'.len_utf8();
-    (short, moved(at.start)..moved(at.end))
-}
-
-/// Which of `n` rows show where `room` fit and `at` is chosen.
-fn window_of(n: usize, at: usize, room: usize) -> std::ops::Range<usize> {
-    let room = room.max(1);
-    let from = at.saturating_sub(room / 2).min(n.saturating_sub(room));
-    from..(from + room).min(n)
+/// Where the eyes are in a room of `high` that is scrolled `at` of `most`: near its top, and at the
+/// end of the conversation near its foot.
+fn read_at(at: f32, most: f32, high: f32) -> f32 {
+    let part = if most > 0.0 { (at / most).clamp(0.0, 1.0) } else { 1.0 };
+    at + lerp(130.0_f32.min(high / 2.0), high - 40.0, part.powi(8))
 }
 
 fn mood(stop: &Stop) -> Mood {
     Mood::of(stop.outcome, stop.waited, !stop.changed.is_empty())
+}
+
+/// What a prompt is called: its words, or its pictures.
+fn words_of(stop: &Stop) -> String {
+    match (stop.text.is_empty(), stop.pictures) {
+        (true, 1) => "A picture".to_owned(),
+        (true, n) if n > 1 => format!("{n} pictures"),
+        _ => stop.text.clone(),
+    }
+}
+
+/// The stops as they show at `now`; `pinned` tells which are.
+fn marks(stops: &[Stop], now: u64, pinned: impl Fn(&Stop) -> bool) -> Vec<Mark> {
+    let mut days = stops.iter().filter_map(|stop| stop.at);
+    let first = days.next();
+    let several = first.is_some_and(|first| days.any(|at| !when::same_day(first, at)));
+    let mut day = None;
+    let mark = |stop: &Stop| {
+        let begins = stop.at.is_some_and(|at| {
+            day.replace(at).is_none_or(|day| !when::same_day(day, at)) && several
+        });
+        let clock = stop.at.and_then(when::clock).unwrap_or_default();
+        let day_of = stop.at.and_then(|at| when::day_short(at, now));
+        let today = stop.at.is_some_and(|at| when::same_day(at, now));
+        let sum = stop.changed.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+        let files = match stop.changed.len() {
+            0 => None,
+            1 => Some("1 file".to_owned()),
+            n => Some(format!("{n} files")),
+        };
+        Mark {
+            entry: stop.id,
+            words: words_of(stop),
+            answer: match (stop.answer.is_empty(), stop.outcome) {
+                (true, None) => "Works on it".to_owned(),
+                (true, _) => "No answer".to_owned(),
+                _ => stop.answer.clone(),
+            },
+            mood: mood(stop),
+            long: length(stop.ms),
+            pinned: pinned(stop),
+            day: day_of.clone().filter(|_| begins),
+            on: day_of.filter(|_| !today).unwrap_or_else(|| clock.clone()),
+            clock,
+            when: stop.at.and_then(|at| when::short(at, now)).unwrap_or_default(),
+            took: stop.ms.filter(|ms| *ms >= 1000).map(took_words),
+            files: files.map(|files| (files, sum.0, sum.1)),
+        }
+    };
+    stops.iter().map(mark).collect()
+}
+
+/// Tells how many lines the plate's words take.
+fn measure(window: &Window) -> impl Fn(&str, bool, f32, usize) -> usize + '_ {
+    |words, bold, room, most| {
+        stage::lines(words, if bold { 14.0 } else { 13.0 }, bold, room, most, window)
+    }
 }
 
 impl ChatView {
@@ -200,8 +216,11 @@ impl ChatView {
     fn stops(&mut self) -> Rc<Vec<Stop>> {
         let now = self.chat().revision;
         if self.rail.of != Some(now) {
-            // Those whose row is not here have no place.
-            self.rail.stops = Rc::new(trail::stops(self.talk.chat()));
+            let stops = trail::stops(self.talk.chat());
+            if *self.rail.stops != stops {
+                self.rail.stops = Rc::new(stops);
+                self.rail.turned += 1;
+            }
             self.rail.of = Some(now);
         }
         self.rail.stops.clone()
@@ -262,182 +281,10 @@ impl ChatView {
         }))
     }
 
-    /// The stops' places, 0 to 1, and which one the reader is at.
-    fn places(&self, stops: &[Stop], tops: &[f32]) -> (Vec<f32>, usize) {
-        let all = tops.last().copied().unwrap_or_default().max(1.0);
-        let mut row_of: HashMap<u64, f32> = HashMap::new();
-        for (i, (row, _)) in self.shown.iter().enumerate() {
-            if let Row::User(id) = row {
-                row_of.insert(*id, tops[i]);
-            }
-        }
-        let mut last = 0.0;
-        let tops_of: Vec<f32> = stops
-            .iter()
-            .map(|s| {
-                last = row_of.get(&s.id).copied().unwrap_or(last);
-                last
-            })
-            .collect();
-        let middle = self.scrolled(tops) + f32::from(self.list.viewport_bounds().size.height) / 2.0;
-        let here = tops_of.partition_point(|top| *top <= middle).saturating_sub(1);
-        (tops_of.into_iter().map(|top| top / all).collect(), here)
-    }
-
     fn scrolled(&self, tops: &[f32]) -> f32 {
         let top = self.list.logical_scroll_top();
         let row = tops.get(top.item_ix).or(tops.last()).copied().unwrap_or_default();
         row + f32::from(top.offset_in_item)
-    }
-
-    /// Opens the lens ready to type, `find` in it.
-    pub(crate) fn open_rail(
-        &mut self,
-        find: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.place.is_some() || self.card.is_some() || self.viewer.is_some() {
-            return;
-        }
-        self.show_lens(None, window, cx);
-        if let Some((lens, find)) = self.rail.lens.as_ref().zip(find) {
-            lens.field.update(cx, |field, cx| field.set_text(find, cx));
-            self.look_for(cx);
-        }
-    }
-
-    fn show_lens(&mut self, pointer: Option<f32>, window: &mut Window, cx: &mut Context<Self>) {
-        let stops = self.stops();
-        if stops.is_empty() {
-            return;
-        }
-        self.rail.wait = None;
-        // The pointer alone takes the keys from nothing but the message field.
-        let keys = pointer.is_none() || self.composer.focus_handle(cx).contains_focused(window, cx);
-        let tops = self.row_tops();
-        let (places, here) = self.places(&stops, &tops);
-        let high = f32::from(self.list.viewport_bounds().size.height);
-        let at = pointer.map_or(here, |y| nearest(&places, y, high));
-        if let Some(lens) = &mut self.rail.lens {
-            lens.by_pointer &= pointer.is_some();
-            if keys {
-                window.focus(&lens.field.focus_handle(cx), cx);
-            }
-            return;
-        }
-        let field = cx.new(|cx| {
-            let options =
-                TextFieldOptions { placeholder: "Type to find".into(), ..Default::default() };
-            TextField::new(options, cx).look(FieldLook::Find)
-        });
-        let sub =
-            cx.subscribe_in(&field, window, |this, _, e: &TextFieldEvent, window, cx| match e {
-                TextFieldEvent::Changed => this.look_for(cx),
-                TextFieldEvent::Submit => this.take_stop(window, cx),
-            });
-        if keys {
-            window.focus(&field.focus_handle(cx), cx);
-        }
-        self.popup = None;
-        self.rail.lens = Some(Lens {
-            field,
-            at,
-            hits: Vec::new(),
-            hit: 0,
-            places,
-            here,
-            wheel: 0.0,
-            by_pointer: pointer.is_some(),
-            _sub: sub,
-        });
-        cx.notify();
-    }
-
-    pub(super) fn close_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.rail.wait = None;
-        if let Some(lens) = self.rail.lens.take() {
-            // Whoever took the keys meanwhile keeps them.
-            if lens.field.focus_handle(cx).contains_focused(window, cx) {
-                window.focus(&self.composer.focus_handle(cx), cx);
-            }
-            cx.notify();
-        }
-    }
-
-    /// It goes without taking the keys anywhere: another pane is taking them.
-    pub(crate) fn drop_rail(&mut self, cx: &mut Context<Self>) {
-        self.rail.wait = None;
-        if self.rail.lens.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    /// The words looked for, lower case.
-    pub(super) fn looks_for(&self, cx: &gpui::App) -> Option<String> {
-        let lens = self.rail.lens.as_ref()?;
-        let find = lens.field.read(cx).text(cx).trim().to_lowercase();
-        (!find.is_empty()).then_some(find)
-    }
-
-    fn look_for(&mut self, cx: &mut Context<Self>) {
-        let stops = self.stops();
-        let find = self.looks_for(cx).unwrap_or_default();
-        let hits = trail::search(self.chat(), &stops, &find);
-        if let Some(lens) = &mut self.rail.lens {
-            (lens.hits, lens.hit) = (hits, 0);
-        }
-        cx.notify();
-    }
-
-    fn step_stop(&mut self, by: isize, cx: &mut Context<Self>) {
-        let searches = self.looks_for(cx).is_some();
-        let Some(lens) = &mut self.rail.lens else { return };
-        let (at, n) = match searches {
-            true => (&mut lens.hit, lens.hits.len()),
-            false => (&mut lens.at, lens.places.len()),
-        };
-        *at = at.saturating_add_signed(by).min(n.saturating_sub(1));
-        cx.notify();
-    }
-
-    /// Goes to what is chosen, and closes.
-    fn take_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let searches = self.looks_for(cx).is_some();
-        let Some(lens) = &self.rail.lens else { return };
-        let entry = match searches {
-            true => lens.hits.get(lens.hit).map(|hit| hit.entry),
-            false => self.rail.stops.get(lens.at).map(|stop| stop.id),
-        };
-        let Some(entry) = entry else { return };
-        self.close_rail(window, cx);
-        self.reveal(entry);
-        cx.notify();
-    }
-
-    /// The keys while the lens is open. Whether this one was its.
-    pub(super) fn rail_key(
-        &mut self,
-        key: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(lens) = &self.rail.lens else { return false };
-        let field = lens.field.clone();
-        if field.read(cx).is_composing(cx) {
-            return false;
-        }
-        match key {
-            "escape" if self.looks_for(cx).is_some() => {
-                field.update(cx, |field, cx| field.set_text("", cx));
-                self.look_for(cx);
-            }
-            "escape" => self.close_rail(window, cx),
-            "up" => self.step_stop(-1, cx),
-            "down" => self.step_stop(1, cx),
-            _ => return false,
-        }
-        true
     }
 
     /// From pin to pin, by the first row in view.
@@ -454,77 +301,531 @@ impl ChatView {
             false => all.iter().find(|i| **i > top),
         };
         if let Some(index) = to.copied() {
+            self.scrolled_by_hand();
             self.list.pause_following_tail();
-            self.list.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(0.0) });
+            self.list.scroll_to(ListOffset { item_ix: index, offset_in_item: px(0.0) });
             cx.notify();
         }
     }
 
-    // ---- the pointer ---------------------------------------------------------------------------
+    /// Which message the reader is at; `None`: the one that was gone to.
+    fn reads(&mut self, tops: &[f32]) -> Option<usize> {
+        let top = self.list.logical_scroll_top();
+        if self.rail.glide.is_some() {
+            return None;
+        }
+        if let Some((at, fresh)) = &mut self.rail.stays {
+            let same = (at.item_ix, at.offset_in_item) == (top.item_ix, top.offset_in_item);
+            // The list may have to stop before it, at its own end.
+            if same || *fresh > 0 {
+                (*at, *fresh) = (top, fresh.saturating_sub(1));
+                return None;
+            }
+            self.rail.stays = None;
+        }
+        let high = f32::from(self.list.viewport_bounds().size.height);
+        let most = tops.last().copied().unwrap_or_default() - high;
+        let line = read_at(self.scrolled(tops), most, high);
+        let above = self.shown.iter().zip(tops).take_while(|(_, top)| **top <= line);
+        let mine = above.filter_map(|((row, _), _)| match row {
+            Row::User(id) => Some(*id),
+            _ => None,
+        });
+        let id = mine.last()?;
+        self.rail.stops.binary_search_by_key(&id, |stop| stop.id).ok()
+    }
 
-    fn lane_moves(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let y = f32::from(e.position.y - self.rail.lane.get().top());
-        self.rail.pointer = y;
-        if self.rail.held.is_some() || self.rail.lens.is_some() || self.rail.wait.is_some() {
+    /// What the reel shows is what the conversation is now.
+    fn tell_reel(&mut self, window: &Window) {
+        let stops = self.stops();
+        let now = epoch_now_ms();
+        let state = (self.rail.turned, self.pins.turned, now / 3_600_000);
+        if self.rail.told != Some(state) {
+            self.rail.told = Some(state);
+            let chat = self.chat();
+            let marks = marks(&stops, now, |stop| self.pinned(chat, stop));
+            self.rail.reel.follow(marks, &measure(window));
+        }
+        let lane = self.rail.lane.get().size;
+        self.rail.reel.stands_in((f32::from(lane.width), f32::from(lane.height)), COLUMN);
+    }
+
+    /// Whether the message or its answer is pinned.
+    fn pinned(&self, chat: &Chat, stop: &Stop) -> bool {
+        self.pins.has(chat, stop.id) || stop.answered.is_some_and(|id| self.pins.has(chat, id))
+    }
+
+    fn pin_chosen(&mut self, cx: &mut Context<Self>) {
+        let mark = self.rail.reel.chosen().map(|row| row.mark);
+        let Some(stop) = mark.and_then(|i| self.rail.stops.get(i)) else { return };
+        let (id, answered) = (stop.id, stop.answered);
+        let has = |id: &u64| self.pins.has(self.chat(), *id);
+        let mut of: Vec<u64> = [Some(id), answered].into_iter().flatten().filter(has).collect();
+        let on = of.is_empty();
+        if on {
+            of.push(id);
+        }
+        of.into_iter().for_each(|id| self.toggle_pin(id, cx));
+        self.rail.reel.pinned(on);
+    }
+
+    // ---- open and close ------------------------------------------------------------------------
+
+    /// Opens the search in it, for `find` where that is given.
+    pub(crate) fn open_rail(
+        &mut self,
+        find: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.place.is_some() || self.card.is_some() || self.viewer.is_some() {
             return;
         }
-        let typing = self.rail.typed.is_some_and(|at| at.elapsed() < TYPES)
-            || self.composer.read(cx).is_composing(cx);
-        if typing || e.pressed_button.is_some() || self.card.is_some() {
+        self.tell_reel(window);
+        if self.rail.reel.is_empty() {
             return;
         }
-        self.rail.wait = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(OPENS).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.rail.wait = None;
-                if this.rail.held.is_none() {
-                    this.show_lens(Some(this.rail.pointer), window, cx);
-                }
+        let field = self.opens(false, true, window, cx);
+        self.rail.reel.look(&measure(window));
+        field.update(cx, |field, cx| match find {
+            Some(find) => field.set_text(find, cx),
+            None => field.select_all(cx),
+        });
+        cx.notify();
+    }
+
+    /// What comes with it when it opens: the field, which has the keys where `keys` says so.
+    fn opens(
+        &mut self,
+        by_pointer: bool,
+        keys: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextField> {
+        if !self.rail.reel.open {
+            self.rail.seek = None;
+        }
+        let seek =
+            self.rail.seek.get_or_insert_with(|| {
+                let placeholder = "Find in this chat".into();
+                let options = TextFieldOptions { placeholder, ..Default::default() };
+                let field = cx.new(|cx| TextField::new(options, cx).look(FieldLook::Bare));
+                let sub =
+                    cx.subscribe_in(&field, window, |this, _, e: &TextFieldEvent, window, cx| {
+                        match e {
+                            TextFieldEvent::Changed => this.look_for(window, cx),
+                            TextFieldEvent::Submit => this.take(this.rail.reel.at(), window, cx),
+                        }
+                    });
+                Seek { field, _sub: sub }
             });
-        }));
+        let field = seek.field.clone();
+        if keys {
+            window.focus(&field.focus_handle(cx), cx);
+        }
+        (self.rail.wait, self.rail.marked, self.popup) = (None, None, None);
+        self.rail.by_pointer = by_pointer;
+        field
     }
 
-    fn lens_hover(&mut self, over: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Whoever took the keys meanwhile keeps them.
+        if let Some(seek) = &self.rail.seek
+            && self.rail.reel.open
+            && seek.field.focus_handle(cx).contains_focused(window, cx)
+        {
+            window.focus(&self.composer.focus_handle(cx), cx);
+        }
+        self.drop_rail(cx);
+    }
+
+    /// It goes without taking the keys anywhere: another pane is taking them.
+    pub(crate) fn drop_rail(&mut self, cx: &mut Context<Self>) {
         self.rail.wait = None;
-        let by_pointer = self.rail.lens.as_ref().is_some_and(|lens| lens.by_pointer);
-        if over || !by_pointer || self.looks_for(cx).is_some() {
-            return;
+        if self.rail.reel.open {
+            self.rail.reel.close();
+            cx.notify();
         }
-        self.rail.wait = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(CLOSES).await;
-            let _ = this.update_in(cx, |this, window, cx| this.close_rail(window, cx));
-        }));
     }
 
-    fn lens_moves(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let lane = self.rail.lane.get();
-        if e.position.x < lane.right() - px(TOUCH) || self.looks_for(cx).is_some() {
+    /// Something lies over the chat, or another page shows: it is in the way.
+    pub(super) fn rail_in_the_way(&self) -> bool {
+        let over = self.card.is_some() || self.viewer.is_some() || self.place.is_some();
+        self.rail.reel.open && over
+    }
+
+    /// The words looked for, lower case, or those that were just found.
+    pub(super) fn looks_for(&self, cx: &gpui::App) -> Option<String> {
+        if !self.rail.reel.open {
+            return self.rail.marked.as_ref().map(|(words, _)| words.clone());
+        }
+        let field = &self.rail.seek.as_ref()?.field;
+        let find = field.read(cx).text(cx).trim().to_lowercase();
+        (!find.is_empty()).then_some(find)
+    }
+
+    fn look_for(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let find = self.looks_for(cx).unwrap_or_default();
+        if !self.rail.reel.open || find.is_empty() && !self.rail.reel.find {
             return;
         }
-        let y = f32::from(e.position.y - lane.top());
-        let high = f32::from(lane.size.height);
-        if let Some(lens) = &mut self.rail.lens {
-            let at = nearest(&lens.places, y, high);
-            if at != lens.at {
-                lens.at = at;
-                cx.notify();
+        self.tell_reel(window);
+        let hits = trail::search(self.chat(), &self.rail.stops, &find);
+        let mut rows: Vec<reel::Row> = hits
+            .into_iter()
+            .map(|hit| {
+                let mut row = reel::Row::new(hit.part, hit.stop, hit.entry);
+                row.found = Some((hit.words, hit.at));
+                row
+            })
+            .collect();
+        rows.sort_by_key(|row| (row.part, row.entry));
+        self.rail.by_pointer = false;
+        self.rail.wait = None;
+        let lines = measure(window);
+        self.rail.reel.look(&lines);
+        self.rail.reel.sift(&find, rows, &lines);
+        cx.notify();
+    }
+
+    /// From the list back to the roll.
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rail.reel.back(&measure(window));
+        if let Some(seek) = &self.rail.seek {
+            seek.field.update(cx, |field, cx| field.set_text("", cx));
+        }
+        cx.notify();
+    }
+
+    /// The keys while it is open. Whether this one was its.
+    pub(super) fn rail_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.rail.reel.open {
+            return false;
+        }
+        let Some(field) = self.rail.seek.as_ref().map(|seek| seek.field.clone()) else {
+            return false;
+        };
+        if field.read(cx).is_composing(cx) {
+            return false;
+        }
+        let typed = !field.read(cx).text(cx).is_empty();
+        if !field.focus_handle(cx).contains_focused(window, cx) {
+            // The keys are another field's.
+            if key == "escape" {
+                self.close_rail(window, cx);
+            }
+            return key == "escape";
+        }
+        let reel = &mut self.rail.reel;
+        match key {
+            "escape" if typed => self.go_back(window, cx),
+            "escape" => self.close_rail(window, cx),
+            "backspace" if !typed && reel.find => self.go_back(window, cx),
+            "space" if !typed => self.pin_chosen(cx),
+            "up" => reel.go(-1, &measure(window)),
+            "down" => reel.go(1, &measure(window)),
+            "pageup" => reel.go_day(-1, &measure(window)),
+            "pagedown" => reel.go_day(1, &measure(window)),
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// The same for a key that is an action of the field's.
+    pub(super) fn rail_takes(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rail_key(key, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    // ---- the way to a message ------------------------------------------------------------------
+
+    /// Goes to what row `i` of the reel stands for, and closes.
+    fn take(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((entry, part)) = self.rail.reel.row(i).map(|row| (row.entry, row.part)) else {
+            return;
+        };
+        let find = if self.rail.reel.open { self.looks_for(cx) } else { None };
+        let down = find.as_deref().map_or(0.0, |find| self.spot(entry, find));
+        self.rail.bubbles.borrow_mut().goal = None;
+        let short = self.travel((entry, down), cx);
+        let first = matches!(self.shown.first(), Some((Row::User(id), _)) if *id == entry);
+        let top = short + if first { tokens::SPACE_LG } else { HEAD };
+        let left = f32::from(self.rail.lane.get().left());
+        let known = self.rail.bubbles.borrow().known.get(&entry).copied();
+        let at = known.filter(|_| part == Part::Prompt);
+        if let Some(seek) = &self.rail.seek
+            && seek.field.focus_handle(cx).contains_focused(window, cx)
+        {
+            window.focus(&self.composer.focus_handle(cx), cx);
+        }
+        self.rail.reel.fly(i);
+        self.rail.reel.lands_at(at.map(|(x, w, h)| (x - left, top, w, h)), self.rail.left.get());
+        (self.rail.wait, self.rail.latch) = (None, true);
+        self.rail.marked = find.map(|find| {
+            let goes = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(MARKED).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.rail.marked = None;
+                    cx.notify();
+                });
+            });
+            (find, goes)
+        });
+        cx.notify();
+    }
+
+    /// How far down entry `id` the words `find` are, 0 to 1.
+    fn spot(&self, id: u64, find: &str) -> f32 {
+        let Some(Kind::Text { text, .. }) = self.chat().thread.entry(id).map(|e| &e.kind) else {
+            return 0.0;
+        };
+        let low = text.to_lowercase();
+        low.find(find).map_or(0.0, |at| at as f32 / low.len() as f32)
+    }
+
+    /// The list stands at entry `to`, and in a long one near the place that far down it.
+    fn come_to(&mut self, (id, down): (u64, f32)) {
+        let Some(row) = self.reveal(id) else { return };
+        let high = self.list.viewport_bounds().size.height;
+        let long = self.list.bounds_for_item(row).map_or(px(0.0), |b| b.size.height);
+        if long > high * 0.6 {
+            let offset = (long * down - high * 0.3).max(px(0.0));
+            self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: offset });
+        }
+    }
+
+    /// Scrolls to `to`: all of a short way, of a long one its last bit. How much too low it will
+    /// stand, as the conversation ends before.
+    fn travel(&mut self, to: (u64, f32), cx: &Context<Self>) -> f32 {
+        let room = f32::from(self.list.viewport_bounds().size.height);
+        let (was, rows) = (self.list.logical_scroll_top(), self.shown.len());
+        let before = self.row_tops();
+        let from = self.scrolled(&before);
+        self.come_to(to);
+        let now = self.list.logical_scroll_top();
+        let tops = self.row_tops();
+        let whole = self.scrolled(&tops) - from;
+        let most = tops.last().copied().unwrap_or_default() - room - from;
+        let by = whole.min(most);
+        let short = whole - by;
+        self.rail.stays = Some((now, 3));
+        (self.rail.glide, self.rail.dip) = (None, None);
+        self.rail.left.set(0.0);
+        if !motion::moving(cx) || room < 1.0 || by.abs() < 1.0 {
+            return short;
+        }
+        let known = (rows == self.shown.len()).then(|| self.measured(was, now)).flatten();
+        let mut glide = Glide { to, left: Spring::new(0.0, MORPH), waits: 0 };
+        match known.filter(|far| far.abs() <= 1.15 * room) {
+            Some(far) => {
+                glide.left.now = far - short;
+                self.rail.left.set(glide.left.now);
+            }
+            None => {
+                self.come_to(to);
+                (glide.left.now, glide.waits) = (by.signum() * 0.7 * room, 2);
+                let mut dip = Spring::new(0.1, SOFT);
+                dip.to = 1.0;
+                self.rail.dip = Some(dip);
             }
         }
+        self.rail.glide = Some(glide);
+        short
     }
 
-    fn lens_wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// How far it is from `a` to `b`, where the list knows every row between. It stands at `a`
+    /// afterwards.
+    fn measured(&self, a: ListOffset, b: ListOffset) -> Option<f32> {
+        let down = (a.item_ix, a.offset_in_item) <= (b.item_ix, b.offset_in_item);
+        let (first, last) = if down { (a, b) } else { (b, a) };
+        self.list.scroll_to(first);
+        let high = |i: usize| self.list.bounds_for_item(i).map(|b| f32::from(b.size.height));
+        let between: Option<f32> = (first.item_ix..last.item_ix).map(high).sum();
+        self.list.scroll_to(a);
+        let far = between? + f32::from(last.offset_in_item - first.offset_in_item);
+        Some(if down { far } else { -far })
+    }
+
+    /// The list goes on its way. Whether it does so after this frame too.
+    fn glides(&mut self) -> bool {
+        let moving = self.rail.glide.is_some() || self.rail.dip.is_some();
+        let secs = self.rail.beat.passed(moving);
+        let Some(mut glide) = self.rail.glide.take() else {
+            if let Some(dip) = &mut self.rail.dip {
+                dip.run(secs);
+            }
+            self.rail.dip.take_if(|dip| dip.rests());
+            return moving;
+        };
+        if glide.waits > 0 {
+            glide.waits -= 1;
+            if glide.waits == 0 {
+                self.list.scroll_by(px(-glide.left.now));
+                self.rail.left.set(glide.left.now);
+            }
+            self.rail.glide = Some(glide);
+            return true;
+        }
+        if let Some(dip) = &mut self.rail.dip {
+            dip.run(secs);
+        }
+        let was = glide.left.now;
+        glide.left.run(secs);
+        if glide.left.now.abs() < 0.5 && glide.left.speed.abs() < 40.0 {
+            self.rail.left.set(0.0);
+            self.come_to(glide.to);
+            self.rail.stays = Some((self.list.logical_scroll_top(), 3));
+        } else {
+            self.list.scroll_by(px(was - glide.left.now));
+            self.rail.left.set(glide.left.now);
+            self.rail.glide = Some(glide);
+        }
+        true
+    }
+
+    /// How clear the conversation is.
+    pub(super) fn dip(&self) -> f32 {
+        self.rail.dip.map_or(1.0, |dip| dip.now)
+    }
+
+    /// The user scrolls: nothing else does.
+    pub(super) fn scrolled_by_hand(&mut self) {
+        (self.rail.glide, self.rail.dip, self.rail.stays) = (None, None, None);
+        self.rail.left.set(0.0);
+    }
+
+    // ---- the pointer ---------------------------------------------------------------------------
+
+    /// Whether the pointer may not open it now.
+    fn busy(&self, cx: &Context<Self>) -> bool {
+        self.rail.typed.is_some_and(|at| at.elapsed() < TYPES)
+            || self.composer.read(cx).is_composing(cx)
+            || self.card.is_some()
+            || self.viewer.is_some()
+            || self.place.is_some()
+    }
+
+    /// The pointer is at `at` of the lane, or gone; `on`: nothing lies over it there.
+    fn pointer_at(
+        &mut self,
+        at: Option<(f32, f32)>,
+        on: bool,
+        pressed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rail.held.is_some() {
+            return;
+        }
+        let rail = &mut self.rail;
+        let strokes = at.filter(|at| on && rail.reel.opens_at(*at, rail.bar));
+        if rail.latch && strokes.is_some() {
+            return;
+        }
+        rail.latch = false;
+        if rail.reel.open {
+            return self.points_open(at, window, cx);
+        }
+        let near = strokes.filter(|_| !pressed && !self.busy(cx));
+        let rail = &mut self.rail;
+        if near.is_none() && rail.near.is_none() {
+            return;
+        }
+        rail.near = near;
+        let mark = near.map(|(_, y)| rail.reel.nearest(y));
+        rail.reel.rise(mark);
+        if near.is_none() {
+            rail.wait = None;
+        } else if rail.wait.is_none() {
+            rail.wait = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(OPENS).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.rail.wait = None;
+                    this.open_by_pointer(window, cx);
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    fn open_by_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, y)) = self.rail.near.filter(|_| self.rail.held.is_none()) else { return };
+        self.tell_reel(window);
+        // The pointer takes the keys from nothing but the message field.
+        let keys = self.composer.focus_handle(cx).contains_focused(window, cx);
+        self.opens(true, keys, window, cx);
+        let mark = self.rail.reel.nearest(y);
+        self.rail.reel.show(mark, &measure(window));
+        cx.notify();
+    }
+
+    fn points_open(&mut self, at: Option<(f32, f32)>, window: &mut Window, cx: &mut Context<Self>) {
+        let on = match at {
+            Some(at) => self.rail.reel.points(at, &measure(window)),
+            None => {
+                self.rail.reel.left();
+                false
+            }
+        };
+        let composes = self.rail.seek.as_ref().is_some_and(|s| s.field.read(cx).is_composing(cx));
+        let rail = &mut self.rail;
+        let was = rail.near.is_some();
+        rail.near = at.filter(|_| on);
+        if on || rail.reel.find || !rail.by_pointer || composes {
+            rail.wait = None;
+        } else if rail.wait.is_none() {
+            rail.wait = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(CLOSES).await;
+                let _ = this.update_in(cx, |this, window, cx| this.close_rail(window, cx));
+            }));
+        }
+        if on || was {
+            cx.notify();
+        }
+    }
+
+    fn rail_wheel(&mut self, e: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        const STEP: f32 = 40.0;
         cx.stop_propagation();
-        let Some(lens) = &mut self.rail.lens else { return };
-        let by = match e.delta {
-            gpui::ScrollDelta::Lines(lines) => lines.y.signum() * 40.0,
+        let rail = &mut self.rail;
+        rail.wheel -= match e.delta {
+            gpui::ScrollDelta::Lines(lines) => lines.y.signum() * STEP,
             gpui::ScrollDelta::Pixels(p) => f32::from(p.y),
         };
-        lens.wheel -= by;
-        let steps = (lens.wheel / 40.0).trunc();
-        lens.wheel -= steps * 40.0;
-        if steps != 0.0 {
-            self.step_stop(steps as isize, cx);
+        let steps = (rail.wheel / STEP).trunc();
+        rail.wheel -= steps * STEP;
+        for _ in 0..steps.abs().min(20.0) as usize {
+            rail.reel.go(steps.signum() as isize, &measure(window));
         }
+        cx.notify();
+    }
+
+    /// What lies at `at` was clicked.
+    fn press_rail(&mut self, at: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
+        if !self.rail.reel.open {
+            return;
+        }
+        self.rail.reel.points(at, &measure(window));
+        match self.rail.reel.over() {
+            Over::Nothing => {}
+            Over::Strip => self.take(self.rail.reel.at(), window, cx),
+            Over::Row(row) => self.take(row, window, cx),
+            Over::Pin => self.pin_chosen(cx),
+            Over::Find => self.open_rail(None, window, cx),
+            Over::Back => self.go_back(window, cx),
+        }
+    }
+
+    fn in_lane(&self, at: gpui::Point<Pixels>) -> (f32, f32) {
+        let at = at - self.rail.lane.get().origin;
+        (f32::from(at.x), f32::from(at.y))
     }
 
     /// The thumb's top and length, and how high all of it is; `None`: nothing to scroll.
@@ -544,13 +845,36 @@ impl ChatView {
 
     fn lane_down(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        self.rail.wait = None;
-        let from = f32::from(e.position.y - self.rail.lane.get().top());
+        let at = self.in_lane(e.position);
         let tops = self.row_tops();
-        let Some((top, long, _)) = self.thumb(&tops) else { return };
-        let on = (top..=top + long).contains(&from);
-        let grab = if on { from - top } else { long / 2.0 };
-        self.rail.held = Some(Held { from, grab, moves: false });
+        let thumb = self.thumb(&tops);
+        let strip = self.rail.reel.open || self.place.is_none() && self.rail.reel.in_strip(at);
+        let (top, long, _) = thumb.unwrap_or((0.0, 0.0, 0.0));
+        if thumb.is_none() && !strip {
+            return;
+        }
+        let on = (top..=top + long).contains(&at.1);
+        let grab = if on { at.1 - top } else { long / 2.0 };
+        self.rail.wait = None;
+        self.rail.held = Some(Held { from: at.1, grab, moves: false, strip });
+        cx.notify();
+    }
+
+    /// The bar's thumb goes under the pointer.
+    fn thumb_to(&mut self, held: Held, y: f32, cx: &mut Context<Self>) {
+        let tops = self.row_tops();
+        let Some((_, long, all)) = self.thumb(&tops) else { return };
+        let high = f32::from(self.list.viewport_bounds().size.height);
+        let part = ((y - held.grab) / (high - long).max(1.0)).clamp(0.0, 1.0);
+        self.scrolled_by_hand();
+        if part >= 1.0 {
+            return self.go_to_end(cx);
+        }
+        self.list.pause_following_tail();
+        let to = part * (all - high);
+        let row = tops.partition_point(|top| *top <= to).saturating_sub(1);
+        let offset = px(to - tops[row]);
+        self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: offset });
         cx.notify();
     }
 
@@ -563,30 +887,24 @@ impl ChatView {
             held.moves = true;
             self.rail.held = Some(held);
             self.close_rail(window, cx);
-            self.list.pause_following_tail();
+            self.rail.reel.rise(None);
         }
-        let tops = self.row_tops();
-        let Some((_, long, all)) = self.thumb(&tops) else { return };
-        let high = f32::from(self.list.viewport_bounds().size.height);
-        let part = ((y - held.grab) / (high - long).max(1.0)).clamp(0.0, 1.0);
-        if part >= 1.0 {
-            return self.go_to_end(cx);
-        }
-        let to = part * (all - high);
-        let row = tops.partition_point(|top| *top <= to).saturating_sub(1);
-        let offset = px(to - tops[row]);
-        self.list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: offset });
-        cx.notify();
+        self.thumb_to(held, y, cx);
     }
 
-    /// The button comes up: a press that did not move goes to the prompt there.
-    fn lane_up(&mut self, y: f32, window: &mut Window, cx: &mut Context<Self>) {
+    /// The button comes up: a press that did not move goes to the message there, or on the bar to
+    /// that place.
+    fn lane_up(&mut self, at: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
         let Some(held) = self.rail.held.take() else { return };
-        if !held.moves {
-            if self.rail.lens.is_none() {
-                self.show_lens(Some(y), window, cx);
-            }
-            self.take_stop(window, cx);
+        self.rail.latch = true;
+        if held.moves {
+        } else if held.strip && self.rail.reel.open {
+            self.press_rail(at, window, cx);
+        } else if held.strip {
+            self.tell_reel(window);
+            self.take(self.rail.reel.nearest(at.1), window, cx);
+        } else {
+            self.thumb_to(held, at.1, cx);
         }
         cx.notify();
     }
@@ -596,699 +914,245 @@ impl ChatView {
     pub(super) fn render_rail(
         &mut self,
         t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let stops = self.stops();
-        let tops = self.row_tops();
-        let thumb = self.thumb(&tops);
-        if thumb.is_none() && self.rail.lens.is_none() {
-            return None;
-        }
-        let (places, here) = self.places(&stops, &tops);
-        let high = f32::from(self.list.viewport_bounds().size.height);
-        let open = self.rail.lens.is_some();
-        let ticks = if open { Vec::new() } else { self.ticks(&stops, &places, here, high, t) };
-        let thumb = thumb.filter(|_| !open);
-        let held = self.rail.held.is_some();
-        let cell = self.rail.lane.clone();
-        let this = cx.weak_entity();
-        let (scroll, strong) = (t.scroll, t.scroll_hover);
-        // Moves are the window's while the lane is held: the pointer may leave the narrow lane.
-        let lane = canvas(
-            move |b, _, _| cell.set(b),
-            move |b, _, window, _| {
-                for (x, y, w, h, colour) in &ticks {
-                    quad(b, (*x, *y, *w, *h), 0.0, *colour, window);
-                }
-                if let Some((top, long, _)) = thumb {
-                    let colour = if held { strong } else { scroll };
-                    let wide = f32::from(b.size.width);
-                    quad(b, (wide - 6.0, top + 2.0, 4.0, long - 4.0), 2.0, colour, window);
-                }
-                if held {
-                    let (moves, ends) = (this.clone(), this);
-                    window.on_mouse_event(move |e: &MouseMoveEvent, _, window, cx| {
-                        let y = f32::from(e.position.y - b.top());
-                        let _ = moves.update(cx, |this, cx| match e.pressed_button {
-                            Some(MouseButton::Left) => this.lane_drag(y, window, cx),
-                            _ => this.rail.held = None,
-                        });
-                    });
-                    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
-                        if phase.capture() {
-                            let y = f32::from(e.position.y - b.top());
-                            let _ = ends.update(cx, |this, cx| this.lane_up(y, window, cx));
-                        }
-                    });
-                }
-            },
-        );
-        let lane = div()
-            .id("chat-rail")
-            .debug_selector(|| "chat-rail".into())
-            .absolute()
-            .top_0()
-            .right_0()
-            .h_full()
-            .w(px(LANE))
-            .cursor_default()
-            .child(lane.size_full())
-            .on_mouse_move(cx.listener(Self::lane_moves))
-            .on_hover(cx.listener(|this, over: &bool, _, _| {
-                if !over && this.rail.lens.is_none() {
-                    this.rail.wait = None;
-                }
-            }))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::lane_down));
-        let lens = self.render_lens(&stops, high, t, cx);
-        Some(div().absolute().inset_0().child(lane).children(lens).into_any_element())
-    }
-
-    /// The strokes beside the text at rest: those too near to each other are one.
-    fn ticks(
-        &self,
-        stops: &[Stop],
-        places: &[f32],
-        here: usize,
-        high: f32,
-        t: &ChromeTheme,
-    ) -> Vec<(f32, f32, f32, f32, Rgba)> {
-        let long = |stop: &Stop| match stop.ms.unwrap_or_default() {
-            0..60_000 => 3.0,
-            60_000..600_000 => 4.5,
-            _ => 6.0_f32,
-        };
-        let chat = self.chat();
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < stops.len() {
-            let slot = (at_place(places[i], high) / 3.0).round();
-            let same = |j: &usize| (at_place(places[*j], high) / 3.0).round() == slot;
-            let to = (i..stops.len()).take_while(same).last().unwrap_or(i) + 1;
-            let group = &stops[i..to];
-            let is_here = (i..to).contains(&here);
-            let pin = group.iter().any(|s| self.pinned(chat, s));
-            let worst = group.iter().map(mood).min().unwrap_or(Mood::Plain);
-            let strong = is_here || pin;
-            let wide = if strong { 6.0 } else { group.iter().map(long).fold(3.0, f32::max) };
-            let colour = match worst {
-                _ if is_here => t.accent,
-                _ if pin => t.text,
-                Mood::Changed => t.text_dim,
-                Mood::Plain => t.text_faint.with_alpha(0.55),
-                worst => worst.colour(t),
-            };
-            let thick = if strong { 2.0 } else { 1.0 };
-            // Left of the thumb.
-            out.push((LANE - 8.0 - wide, slot * 3.0 - thick / 2.0, wide, thick, colour));
-            i = to;
-        }
-        out
-    }
-
-    /// Whether the message or its answer is pinned.
-    fn pinned(&self, chat: &Chat, stop: &Stop) -> bool {
-        self.pins.has(chat, stop.id) || stop.answered.is_some_and(|id| self.pins.has(chat, id))
-    }
-
-    /// `Yesterday 09:33 · 21m · 14 files +203 −167 · waited`.
-    fn quiet(&self, stop: &Stop, t: &ChromeTheme) -> gpui::Div {
-        let dot = || div().flex_none().child("\u{b7}");
-        let files = match stop.changed.len() {
-            0 => None,
-            1 => Some("1 file".to_owned()),
-            n => Some(format!("{n} files")),
-        };
-        let sum = stop.changed.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
-        let state = match mood(stop) {
-            Mood::Failed => Some(("failed", t.danger.readable_on(t.bg))),
-            Mood::Waited => Some(("waited", t.warning.readable_on(t.bg))),
-            _ => None,
-        };
-        let mut parts: Vec<AnyElement> = Vec::new();
-        parts.extend(
-            stop.at
-                .and_then(|at| when::short(at, epoch_now_ms()))
-                .map(|at| div().flex_none().child(at).into_any_element()),
-        );
-        parts.extend(
-            stop.ms
-                .filter(|ms| *ms >= 1000)
-                .map(|ms| div().flex_none().child(took_words(ms)).into_any_element()),
-        );
-        parts.extend(files.map(|files| {
-            div()
-                .flex()
-                .flex_none()
-                .gap(px(5.0))
-                .child(files)
-                .child(counts(sum.0, sum.1, t))
-                .into_any_element()
-        }));
-        parts.extend(state.map(|(word, colour)| {
-            div().flex_none().text_color(hsla(colour)).child(word).into_any_element()
-        }));
-        let line = div()
-            .flex()
-            .justify_end()
-            .gap(px(5.0))
-            .overflow_hidden()
-            .text_size(px(tokens::UI_FONT_XS))
-            .line_height(px(17.0))
-            .text_color(hsla(t.text_faint));
-        parts
-            .into_iter()
-            .enumerate()
-            .fold(line, |line, (i, part)| line.when(i > 0, |d| d.child(dot())).child(part))
-    }
-
-    fn render_lens(
-        &self,
-        stops: &[Stop],
-        high: f32,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let lens = self.rail.lens.as_ref()?;
-        let pane = f32::from(self.list.viewport_bounds().size.width);
-        let wide = (pane - 56.0).min(372.0);
-        // One that came while it is open has no place in it yet.
-        let stops = &stops[..stops.len().min(lens.places.len())];
-        let find = self.looks_for(cx);
-        let mut strokes = Strokes { all: Vec::new(), curve: None, right: wide - EDGE };
-        let body = match &find {
-            Some(_) => self.found(lens, stops, high, &mut strokes, t, cx),
-            None => self.around(lens, stops, high, &mut strokes, t, cx),
-        };
-        let count = find.is_some().then(|| {
-            let own = lens.hits.iter().filter(|h| h.part == Part::Prompt).count();
-            let rest = lens.hits.len() - own;
-            let s = |n: usize| if n == 1 { "" } else { "s" };
-            format!("{own} prompt{}, {rest} other{}", s(own), s(rest))
-        });
-        let curve_colour = t.text_dim;
-        let art = canvas(
-            |_, _, _| {},
-            move |b, _, window, _| {
-                if let Some((from, to)) = strokes.curve {
-                    let at = |(x, y): (f32, f32)| b.origin + point(px(x), px(y));
-                    let mut path = gpui::PathBuilder::stroke(px(1.0));
-                    path.move_to(at(from));
-                    path.cubic_bezier_to(
-                        at(to),
-                        at((from.0 + 18.0, from.1)),
-                        at((to.0 - 18.0, to.1)),
-                    );
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, hsla(curve_colour));
-                    }
-                }
-                for (rect, colour) in strokes.all {
-                    let round = if rect.3 > 1.5 && rect.2 != rect.3 { 1.0 } else { 0.0 };
-                    quad(b, rect, round, colour, window);
-                }
-            },
-        );
-        Some(
-            div()
-                .id("chat-lens")
-                .debug_selector(|| "chat-lens".into())
-                .absolute()
-                .top_0()
-                .right_0()
-                .h_full()
-                .w(px(wide))
-                .occlude()
-                .cursor_default()
-                .overflow_hidden()
-                .bg(hsla(t.bg))
-                .border_l_1()
-                .border_color(hsla(t.border))
-                .line_height(gpui::relative(tokens::LINE_HEIGHT))
-                .on_hover(
-                    cx.listener(|this, over: &bool, window, cx| this.lens_hover(*over, window, cx)),
-                )
-                .on_mouse_move(cx.listener(Self::lens_moves))
-                .on_scroll_wheel(cx.listener(Self::lens_wheel))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        if e.position.x >= this.rail.lane.get().right() - px(TOUCH) {
-                            this.lane_down(e, window, cx);
-                        }
-                    }),
-                )
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .child(art.absolute().inset_0())
-                .children(body)
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(4.0))
-                        .left(px(tokens::SPACE_SM))
-                        .right(px(TOUCH))
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::SPACE_SM))
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(hsla(t.text_faint))
-                        .child(icons::icon(icons::SEARCH, 13.0).flex_none())
-                        .child(div().flex_1().min_w(px(0.0)).child(lens.field.clone()))
-                        .children(count.map(|count| div().flex_none().child(count))),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// The prompts around the one chosen.
-    fn around(
-        &self,
-        lens: &Lens,
-        stops: &[Stop],
-        high: f32,
-        strokes: &mut Strokes,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let (n, at) = (stops.len(), lens.at.min(stops.len().saturating_sub(1)));
-        let (ys, few) = spread(&lens.places[..n], at, high);
-        let chat = self.chat();
-        let mut out = Vec::new();
-        for (i, stop) in stops.iter().enumerate().filter(|(i, _)| *i != at) {
-            let far = i.abs_diff(at);
-            let room = alone(&ys, i);
-            if room < 17.5 || ys[i] < HEAD + 10.0 || !few && far > 5 {
-                continue;
-            }
-            // Where few stand there is room for what came of each.
-            let two = room >= 44.0 && n < 12 && !(i + 1 == at && ys[at] - ys[i] < 74.0);
-            let clear = if n < 6 { 1.0 } else { CLEAR[far.min(5)] };
-            out.push(
-                div()
-                    .id(("rail-stop", i))
-                    .debug_selector(move || format!("rail-stop-{i}"))
-                    .absolute()
-                    .top(px(ys[i] - 10.0))
-                    .left(px(if few && n > 4 { 90.0 } else { tokens::SPACE_LG }))
-                    .right(px(54.0))
-                    .opacity(clear)
-                    .cursor_pointer()
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .line_height(px(20.0))
-                    .text_right()
-                    .text_color(hsla(t.text))
-                    .hover(|s| s.opacity(1.0))
-                    .child(div().truncate().child(words_of(stop)))
-                    .when(two, |d| d.child(self.quiet(stop, t)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(lens) = &mut this.rail.lens {
-                            lens.at = i;
-                        }
-                        this.take_stop(window, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
-        self.days(stops, &ys, at, few, high, t, &mut out);
-        if let Some(stop) = stops.get(at) {
-            out.push(self.render_stop(stop, ys[at], t, cx));
-        }
-        // The strokes: those with no room of their own are pooled.
-        let mut i = 0;
-        while i < n {
-            if i == lens.here && i != at {
-                i += 1;
-                continue;
-            }
-            if alone(&ys, i) >= 3.5 || i == at {
-                let colour = match mood(&stops[i]) {
-                    _ if i == lens.here => t.accent,
-                    Mood::Plain if i == at => t.text,
-                    mood => mood.colour(t),
-                };
-                let long = length(stops[i].ms).max(if i == lens.here { 14.0 } else { 0.0 });
-                strokes.line(ys[i], long, if i == at { 3.0 } else { 2.0 }, colour);
-                if self.pinned(chat, &stops[i]) {
-                    strokes.pin(ys[i], t.text);
-                }
-                i += 1;
-                continue;
-            }
-            let slot = (ys[i] / 3.0).round();
-            let same = |j: &usize| {
-                (ys[*j] / 3.0).round() == slot
-                    && alone(&ys, *j) < 3.5
-                    && *j != at
-                    && *j != lens.here
-            };
-            let to = (i..n).take_while(same).last().unwrap_or(i) + 1;
-            let group = &stops[i..to];
-            let worst = group.iter().map(mood).min().unwrap_or(Mood::Plain);
-            let colour = if worst == Mood::Changed { t.text_dim } else { worst.colour(t) };
-            let long = group.iter().map(|s| length(s.ms)).fold(4.0, f32::max);
-            strokes.line(slot * 3.0, long, 1.0, colour);
-            if group.iter().any(|s| self.pinned(chat, s)) {
-                strokes.pin(slot * 3.0, t.text);
-            }
-            i = to;
-        }
-        if lens.here != at
-            && let Some(stop) = stops.get(lens.here)
-        {
-            let y = ys[lens.here];
-            let right = strokes.right;
-            strokes.all.push(((right - 29.0, y - 4.0, 29.0, 8.0), t.bg));
-            strokes.line(y, length(stop.ms).max(14.0), 3.0, t.accent);
-        }
-        out
-    }
-
-    /// The day's name where the first prompt of a day stands.
-    #[expect(clippy::too_many_arguments, reason = "what the lens is drawn from")]
-    fn days(
-        &self,
-        stops: &[Stop],
-        ys: &[f32],
-        at: usize,
-        few: bool,
-        high: f32,
-        t: &ChromeTheme,
-        out: &mut Vec<AnyElement>,
-    ) {
-        let now = epoch_now_ms();
-        let (mut day, mut last) = (None, HEAD);
-        for (i, stop) in stops.iter().enumerate().filter(|_| stops.len() > 4) {
-            let Some(when) = stop.at else { continue };
-            if day.replace(when).is_some_and(|day| when::same_day(day, when)) {
-                continue;
-            }
-            let clear = (ys[i] - ys[at]).abs() > if few { 50.0 } else { 150.0 };
-            if !clear || ys[i] - last <= 18.0 || ys[i] > high - AIR {
-                continue;
-            }
-            last = ys[i];
-            out.push(
-                div()
-                    .absolute()
-                    .top(px(ys[i] - 8.0))
-                    .left(px(tokens::SPACE_LG))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .line_height(px(16.0))
-                    .text_color(hsla(t.text_faint))
-                    .children(when::day_short(when, now))
-                    .into_any_element(),
-            );
-        }
-    }
-
-    /// The card of the prompt pointed at.
-    fn render_stop(
-        &self,
-        stop: &Stop,
-        y: f32,
-        t: &ChromeTheme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let mut moves = self.glides();
+        let tops = self.row_tops();
+        let thumb = self.thumb(&tops);
+        let colour = hsla(if self.rail.held.is_some() { t.scroll_hover } else { t.scroll });
+        let bar = thumb.map(|(top, long, _)| (top, long, colour));
+        self.rail.bar = bar.is_some();
+        let lane = self.rail.lane.get();
+        let wide = f32::from(lane.size.width);
+        let mut sheet = Sheet::default();
+        if self.place.is_none() && (thumb.is_some() || self.rail.reel.shows()) {
+            self.tell_reel(window);
+            if self.rail.reel.is_empty() {
+                self.close_rail(window, cx);
+            }
+            if let Some(here) = self.reads(&tops) {
+                self.rail.reel.reads(here);
+            }
+            {
+                let mut bubbles = self.rail.bubbles.borrow_mut();
+                if bubbles.wide != wide {
+                    *bubbles = Bubbles { wide, ..Bubbles::default() };
+                }
+                let goal = bubbles.goal.map(|(at, left)| {
+                    let (from, size) = (at.origin - lane.origin, at.size);
+                    let of = |v: Pixels| f32::from(v);
+                    (of(from.x), of(from.y) - left, of(size.width), of(size.height))
+                });
+                self.rail.reel.lands_at(goal, self.rail.left.get());
+            }
+            moves |= self.rail.reel.pass(!motion::moving(cx), &measure(window));
+            let words = |words: &str| stage::wide(words, 12.0, false, window);
+            sheet = self.rail.reel.draw(&Paints::of(t), bar, self.size, &words);
+        } else {
+            sheet.shape(thumb_of(wide, bar));
+        }
+        if !self.rail.reel.shows() {
+            self.rail.seek = None;
+        }
+        if moves {
+            window.request_animation_frame();
+        }
+        let press = match thumb.is_some() && !self.rail.reel.open {
+            true => {
+                let roomy = (wide - COLUMN) / 2.0 > WIDE_LANE;
+                let lane = div().id("chat-rail").debug_selector(|| "chat-rail".into());
+                let lane = lane.absolute().top_0().right_0().h_full().cursor_default();
+                let lane = lane.w(px(if roomy { WIDE_LANE } else { LANE }));
+                Some(lane.on_mouse_down(MouseButton::Left, cx.listener(Self::lane_down)))
+            }
+            false => None,
+        };
+        let open = if self.rail.reel.open { self.render_open(cx) } else { Vec::new() };
+        let field = self.rail.seek.as_ref().map(|seek| {
+            // It has the keys from the start, and shows once something is looked for.
+            let ((x, y, w, h), clear) =
+                self.rail.reel.field.unwrap_or(((wide - 2.0, 0.0, 1.0, 20.0), 0.0));
+            let field = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).opacity(clear);
+            let field = field.text_size(px(tokens::UI_FONT_MD)).line_height(px(20.0));
+            field.overflow_hidden().child(seek.field.clone())
+        });
         div()
-            .id("rail-card")
-            .debug_selector(|| "rail-card".into())
             .absolute()
-            .top(px(y - CARD / 2.0))
-            .left(px(EDGE))
-            .right(px(46.0))
-            .px(px(11.0))
-            .pt(px(8.0))
-            .pb(px(9.0))
-            .bg(hsla(t.bg_elev))
-            .border(trunkr_ui::line())
-            .border_color(hsla(t.border))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-            .cursor_pointer()
-            .text_right()
-            .text_color(hsla(t.text))
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(tokens::UI_FONT_MD))
-                    .line_height(px(20.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(words_of(stop)),
-            )
-            .child(
-                div()
-                    .truncate()
-                    .h(px(17.0))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .line_height(px(17.0))
-                    .text_color(hsla(t.text_dim))
-                    .child(match (stop.answer.is_empty(), stop.outcome) {
-                        (true, None) => "Works on it".to_owned(),
-                        (true, _) => "No answer".to_owned(),
-                        _ => stop.answer.clone(),
-                    }),
-            )
-            .child(self.quiet(stop, t))
-            .on_click(cx.listener(|this, _, window, cx| this.take_stop(window, cx)))
+            .inset_0()
+            .overflow_hidden()
+            .line_height(relative(tokens::LINE_HEIGHT))
+            .child(sheet.paint().absolute().inset_0())
+            .child(self.rail_events(cx).absolute().inset_0())
+            .children(press)
+            .children(open)
+            .children(field)
             .into_any_element()
     }
 
-    /// The places where the words looked for stand.
-    fn found(
-        &self,
-        lens: &Lens,
-        stops: &[Stop],
-        high: f32,
-        strokes: &mut Strokes,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut out = Vec::new();
-        let note = |y: f32, words: &'static str| {
-            div()
-                .absolute()
-                .top(px(y))
-                .right(px(74.0))
-                .text_size(px(tokens::UI_FONT_XS))
-                .line_height(px(16.0))
-                .text_color(hsla(t.text_faint))
-                .child(words)
-                .into_any_element()
+    /// Where the pointer works on it while it is open: the card, and the column of the strokes.
+    fn render_open(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (x, top, foot) = self.rail.reel.card();
+        let hand = !matches!(self.rail.reel.over(), Over::Nothing);
+        let part = |id: &'static str| {
+            let part = div().id(id).debug_selector(move || id.into()).absolute().occlude();
+            let part = if hand { part.cursor_pointer() } else { part.cursor_default() };
+            part.on_scroll_wheel(cx.listener(Self::rail_wheel))
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         };
-        if lens.hits.is_empty() {
-            out.push(note(HEAD + 16.0, "Nothing found"));
-        }
-        let place = |i: usize| at_place(lens.places.get(i).copied().unwrap_or_default(), high);
-        let mut hit: Vec<bool> = vec![false; stops.len()];
-        lens.hits.iter().for_each(|h| {
-            if let Some(hit) = hit.get_mut(h.stop) {
-                *hit = true;
-            }
+        let card = part("chat-rail-card")
+            .left(px(x))
+            .right(px(STRIP))
+            .top(px(top))
+            .h(px((foot - top).max(0.0)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                let at = this.in_lane(e.position());
+                this.press_rail(at, window, cx);
+            }));
+        let strip = part("chat-rail-strip")
+            .right_0()
+            .top_0()
+            .h_full()
+            .w(px(STRIP))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::rail_down));
+        let tips = self.rail.reel.tips().into_iter().map(|((x, y, w, h), words)| {
+            let place = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h));
+            let key = if words == "Find" { super::menus::FIND_KEY } else { "Space" };
+            let tip = Tip::new(words, format!("{words}  {key}"), div().size_full());
+            place.child(tip).into_any_element()
         });
-        let chosen = lens.hits.get(lens.hit).map(|h| h.stop);
-        for (i, stop) in stops.iter().enumerate() {
-            let (thick, colour) = match hit[i] {
-                true => (if chosen == Some(i) { 3.0 } else { 2.0 }, t.text),
-                false => (1.0, mood(stop).colour(t).with_alpha(0.35)),
-            };
-            strokes.line(place(i), length(stop.ms), thick, colour);
-        }
-        let room = ((high - HEAD - 6.0 - 2.0 * PART) / ROW).floor().max(1.0) as usize;
-        let shown = window_of(lens.hits.len(), lens.hit, room);
-        let mut y = HEAD + 6.0;
-        let mut part = Part::Prompt;
-        for k in shown {
-            let hit = &lens.hits[k];
-            if hit.part != part {
-                part = hit.part;
-                let words = if part == Part::Answer { "In answers" } else { "In its work" };
-                out.push(note(y + 8.0, words));
-                y += PART;
+        [card.into_any_element(), strip.into_any_element()].into_iter().chain(tips).collect()
+    }
+
+    /// Pressed in the strokes' column: the button and the way back at once, the rest as in the lane.
+    fn rail_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.in_lane(e.position);
+        self.rail.reel.points(at, &measure(window));
+        match self.rail.reel.over() {
+            Over::Find | Over::Back => {
+                cx.stop_propagation();
+                self.press_rail(at, window, cx);
             }
-            let is = k == lens.hit;
-            if let Some(stop) = stops.get(hit.stop) {
-                out.push(found_row(k, hit, stop, y, is, self.quiet(stop, t), t, cx));
-                if is {
-                    let to = strokes.right - length(stop.ms) - 3.0;
-                    let middle = y + (ROW - 2.0) / 2.0;
-                    strokes.curve = Some(((strokes.right - 49.0, middle), (to, place(hit.stop))));
+            _ => self.lane_down(e, window, cx),
+        }
+    }
+
+    /// Follows the pointer: it may leave the narrow lane, or the window.
+    fn rail_events(&self, cx: &Context<Self>) -> gpui::Canvas<gpui::Hitbox> {
+        let (cell, this) = (self.rail.lane.clone(), cx.weak_entity());
+        let (open, held) = (self.rail.reel.open, self.rail.held.is_some());
+        let near = self.rail.near.is_some();
+        let view = this.clone();
+        canvas(
+            move |b, window, _| {
+                if cell.replace(b).size != b.size {
+                    window.on_next_frame(move |_, cx| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    });
                 }
-            }
-            y += ROW;
-        }
-        out
-    }
-}
-
-/// What a prompt is called: its words, or its pictures.
-fn words_of(stop: &Stop) -> String {
-    match (stop.text.is_empty(), stop.pictures) {
-        (true, 1) => "A picture".to_owned(),
-        (true, n) if n > 1 => format!("{n} pictures"),
-        _ => stop.text.clone(),
-    }
-}
-
-#[expect(clippy::too_many_arguments, reason = "one row of a list")]
-fn found_row(
-    k: usize,
-    hit: &Hit,
-    stop: &Stop,
-    y: f32,
-    is: bool,
-    quiet: gpui::Div,
-    t: &ChromeTheme,
-    cx: &mut Context<ChatView>,
-) -> AnyElement {
-    let (words, at) = near(&hit.words, hit.at.clone());
-    let mark = HighlightStyle {
-        font_weight: Some(FontWeight::SEMIBOLD),
-        color: Some(hsla(t.text)),
-        underline: Some(UnderlineStyle {
-            thickness: px(2.0),
-            color: Some(hsla(t.text)),
-            wavy: false,
-        }),
-        ..Default::default()
-    };
-    let marks = (!at.is_empty()).then(|| (at.clone(), mark));
-    let own = hit.part == Part::Prompt;
-    div()
-        .id(("rail-hit", k))
-        .debug_selector(move || format!("rail-hit-{k}"))
-        .absolute()
-        .top(px(y))
-        .left(px(tokens::SPACE_SM))
-        .right(px(TOUCH + 17.0))
-        .h(px(ROW - 2.0))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .px(px(11.0))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .when(is, |d| d.bg(hsla(t.bg_elev)).border_color(hsla(t.border)))
-        .when(!is, |d| d.hover(|s| s.bg(hsla(t.hover))))
-        .cursor_pointer()
-        .text_right()
-        .child(
-            div()
-                .truncate()
-                .text_size(px(tokens::UI_FONT_SM))
-                .line_height(px(18.0))
-                .text_color(hsla(if own { t.text } else { t.text_dim }))
-                .child(StyledText::new(words).with_highlights(marks)),
+                let wide = px(WIDE_LANE);
+                let lane = Bounds::new(point(b.right() - wide, b.top()), size(wide, b.size.height));
+                window.insert_hitbox(lane, HitboxBehavior::Normal)
+            },
+            move |b, lane, window, _| {
+                let in_it = move |at: gpui::Point<Pixels>| {
+                    let at = at - b.origin;
+                    (f32::from(at.x), f32::from(at.y))
+                };
+                let moves = this.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    let on = lane.is_hovered(window);
+                    if phase != DispatchPhase::Bubble || !(on || open || held || near) {
+                        return;
+                    }
+                    let at = in_it(e.position);
+                    let left = e.pressed_button == Some(MouseButton::Left);
+                    let _ = moves.update(cx, |this, cx| match held {
+                        true if left => this.lane_drag(at.1, window, cx),
+                        true => this.rail.held = None,
+                        false => {
+                            let pressed = e.pressed_button.is_some();
+                            this.pointer_at(Some(at), on, pressed, window, cx)
+                        }
+                    });
+                });
+                let leaves = this.clone();
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && (open || near) {
+                        let _ = leaves
+                            .update(cx, |this, cx| this.pointer_at(None, false, false, window, cx));
+                    }
+                });
+                if held {
+                    let ends = this.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let at = in_it(e.position);
+                            let _ = ends.update(cx, |this, cx| this.lane_up(at, window, cx));
+                        }
+                    });
+                }
+                if open {
+                    window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let at = in_it(e.position);
+                            let _ = this.update(cx, |this, cx| {
+                                if !this.rail.reel.holds(at) {
+                                    this.close_rail(window, cx);
+                                }
+                            });
+                        }
+                    });
+                }
+            },
         )
-        .child(match own {
-            true => quiet,
-            false => div()
-                .truncate()
-                .text_size(px(tokens::UI_FONT_XS))
-                .line_height(px(17.0))
-                .text_color(hsla(t.text_faint))
-                .child(format!("to \u{201c}{}\u{201d}", prefix(&words_of(stop), 80))),
-        })
-        .on_click(cx.listener(move |this, _, window, cx| {
-            if let Some(lens) = &mut this.rail.lens {
-                lens.hit = k;
-            }
-            this.take_stop(window, cx);
-        }))
-        .into_any_element()
-}
-
-/// Which place is nearest to `y`.
-fn nearest(places: &[f32], y: f32, high: f32) -> usize {
-    let far = |p: &f32| (at_place(*p, high) - y).abs();
-    let all = places.iter().enumerate();
-    all.min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map_or(0, |(i, _)| i)
-}
-
-type Rect = (f32, f32, f32, f32);
-
-/// What is painted in the lens beside its words.
-struct Strokes {
-    all: Vec<(Rect, Rgba)>,
-    curve: Option<((f32, f32), (f32, f32))>,
-    right: f32,
-}
-
-impl Strokes {
-    fn line(&mut self, y: f32, long: f32, thick: f32, colour: Rgba) {
-        self.all.push(((self.right - long, y - thick / 2.0, long, thick), colour));
     }
-
-    fn pin(&mut self, y: f32, colour: Rgba) {
-        self.all.push(((self.right + 4.0, y - 2.0, 4.0, 4.0), colour));
-    }
-}
-
-fn quad(b: Bounds<Pixels>, (x, y, w, h): Rect, round: f32, colour: Rgba, window: &mut Window) {
-    let at = b.origin + point(px(x), px(y));
-    let quad = gpui::fill(Bounds::new(at, size(px(w), px(h))), hsla(colour));
-    window.paint_quad(quad.corner_radii(trunkr_ui::rpx(round)));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn even(n: usize) -> Vec<f32> {
-        (0..n).map(|i| i as f32 / n as f32).collect()
-    }
-
-    /// WHEN the lens stands on any prompt THEN all strokes keep their order inside the lane, and
-    /// the words around it never touch.
     #[test]
-    fn strokes_keep_their_order_and_the_words_their_room() {
-        for (n, high) in
-            [(1, 500.0), (3, 300.0), (12, 700.0), (40, 700.0), (300, 640.0), (60, 240.0)]
-        {
-            // All of a piece at the end as well: that is how a long answer leaves them.
-            let packed = |i: usize| 0.9 + i as f32 / n as f32 / 10.0;
-            for places in [even(n), (0..n).map(packed).collect()] {
-                for at in 0..n {
-                    let (ys, few) = spread(&places, at, high);
-                    let ordered = ys.windows(2).all(|w| w[0] <= w[1] + 0.01);
-                    assert!(ordered, "{n} {at}: {ys:?}");
-                    assert!(ys[0] >= AIR - 0.01 && ys[n - 1] <= high - AIR + 0.01, "{n} {at}");
-                    let room = |i: usize| i.abs_diff(at).min(if few { 9 } else { 4 });
-                    for i in (0..n).filter(|i| *i != at && (few || i.abs_diff(at) <= 5)) {
-                        let to = if i < at { ys[i + 1] - ys[i] } else { ys[i] - ys[i - 1] };
-                        let least = if room(i) == 1 { 55.9 } else { 19.9 };
-                        assert!(to >= least || high < 300.0, "{n} {at} {i}: {to}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_stop_with_much_room_stays_where_it_is() {
-        let (ys, _) = spread(&[0.1, 0.5, 0.9], 1, 800.0);
-        assert_eq!(ys[1], at_place(0.5, 800.0));
-        assert_eq!(nearest(&[0.1, 0.5, 0.9], 420.0, 800.0), 1);
-        assert_eq!(nearest(&[], 1.0, 800.0), 0);
-    }
-
-    #[test]
-    fn a_hit_far_into_its_line_shows() {
-        let words = "The long way there goes on and on until the cart is right";
-        let at = words.find("cart").unwrap();
-        let (short, range) = near(words, at..at + 4);
-        assert_eq!(&short[range], "cart");
-        assert!(short.starts_with('\u{2026}') && short.len() < words.len());
-        assert_eq!(near("a cart", 2..6), ("a cart".into(), 2..6));
-    }
-
-    #[test]
-    fn the_rows_of_a_search_follow_the_one_chosen() {
-        assert_eq!(window_of(3, 0, 8), 0..3);
-        assert_eq!(window_of(20, 0, 8), 0..8);
-        assert_eq!(window_of(20, 10, 8), 6..14);
-        assert_eq!(window_of(20, 19, 8), 12..20);
-        assert_eq!(window_of(0, 0, 8), 0..0);
+    fn the_message_read_is_near_the_top_and_at_the_end_the_last() {
         assert_eq!(tops([10.0, 5.0].into_iter()), [0.0, 10.0, 15.0]);
+        assert_eq!(read_at(0.0, 1000.0, 600.0), 130.0);
+        assert!(read_at(500.0, 1000.0, 600.0) < 635.0);
+        assert_eq!(read_at(1000.0, 1000.0, 600.0), 1560.0);
+        // All of it in view.
+        assert_eq!(read_at(0.0, 0.0, 600.0), 560.0);
+    }
+
+    /// WHEN messages are of several days THEN the first of each begins it, and one of today tells
+    /// its time where another tells its day.
+    #[test]
+    fn a_mark_tells_what_came_of_a_message() {
+        const DAY: u64 = 86_400_000;
+        let now = epoch_now_ms();
+        let stop = |id: u64, at: u64| Stop {
+            id,
+            last: id,
+            turn: id,
+            at: Some(at),
+            text: String::new(),
+            pictures: 2,
+            answer: String::new(),
+            answered: None,
+            ms: Some(65_000),
+            outcome: None,
+            waited: 0,
+            changed: Vec::new(),
+        };
+        let stops = [stop(1, now - 3 * DAY), stop(5, now - 3 * DAY), stop(9, now)];
+        let all = marks(&stops, now, |stop| stop.id == 5);
+        assert_eq!(all[0].words, "2 pictures");
+        assert_eq!(all[0].answer, "Works on it");
+        assert_eq!(all.iter().map(|m| m.day.is_some()).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(all.iter().map(|m| m.pinned).collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!((all[2].on == all[2].clock, all[0].on == all[0].clock), (true, false));
+        assert_eq!((all[0].took.as_deref(), &all[0].files), (Some("1m 5s"), &None));
+        // All of one day: no day has to be told.
+        assert!(marks(&stops[2..], now, |_| false).iter().all(|m| m.day.is_none()));
     }
 }
