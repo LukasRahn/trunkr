@@ -104,6 +104,8 @@ pub enum SyncPut {
     TooLarge,
     /// The account's address is not confirmed yet (#635).
     EmailUnconfirmed,
+    /// The account has no Premium, or none any more.
+    PremiumRequired,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -117,6 +119,7 @@ pub enum SyncReset {
     Unauthorized,
     TooLarge,
     EmailUnconfirmed,
+    PremiumRequired,
 }
 
 impl SyncApi for AuthManager {
@@ -136,6 +139,7 @@ impl SyncApi for AuthManager {
             Err(SyncError::Unauthorized) => SyncPut::Unauthorized,
             Err(SyncError::TooLarge) => SyncPut::TooLarge,
             Err(SyncError::EmailUnconfirmed) => SyncPut::EmailUnconfirmed,
+            Err(SyncError::PremiumRequired) => SyncPut::PremiumRequired,
             // `NoRoute` is the memory route's alone: the vault's 404 is "no vault".
             Err(SyncError::Network | SyncError::ReauthRequired | SyncError::NoRoute) => {
                 SyncPut::Network
@@ -150,6 +154,7 @@ impl SyncApi for AuthManager {
             Err(SyncError::TooLarge) => SyncReset::TooLarge,
             Err(SyncError::Network | SyncError::NoRoute) => SyncReset::Network,
             Err(SyncError::EmailUnconfirmed) => SyncReset::EmailUnconfirmed,
+            Err(SyncError::PremiumRequired) => SyncReset::PremiumRequired,
         }
     }
     fn memory_get(&self) -> Result<Option<MemoryBlob>, SyncError> {
@@ -340,10 +345,12 @@ pub enum Note {
     StoreUnreadable,
     /// The server takes no push before the account's address is confirmed (#635).
     EmailUnconfirmed,
+    /// Nor one of an account without Premium.
+    PremiumRequired,
 }
 
 impl Note {
-    pub const ALL: [Note; 10] = [
+    pub const ALL: [Note; 11] = [
         Note::Rollback,
         Note::BadPayload,
         Note::Unauthorized,
@@ -354,6 +361,7 @@ impl Note {
         Note::VaultReset,
         Note::StoreUnreadable,
         Note::EmailUnconfirmed,
+        Note::PremiumRequired,
     ];
 
     /// The code [`report::note_label`] renders.
@@ -369,6 +377,7 @@ impl Note {
             Note::VaultReset => "vault-reset",
             Note::StoreUnreadable => "store-unreadable",
             Note::EmailUnconfirmed => "email-unconfirmed",
+            Note::PremiumRequired => "premium-required",
         }
     }
 }
@@ -441,6 +450,7 @@ pub enum SetupError {
     TooLarge,
     /// The account's address is not confirmed yet (#635).
     EmailUnconfirmed,
+    PremiumRequired,
 }
 
 impl SetupError {
@@ -460,6 +470,7 @@ impl SetupError {
             SetupError::ReauthRequired => "reauth-required",
             SetupError::TooLarge => "too-large",
             SetupError::EmailUnconfirmed => "email-unconfirmed",
+            SetupError::PremiumRequired => "premium-required",
         }
     }
 }
@@ -1249,6 +1260,7 @@ impl SyncManager {
                 Some(Note::PayloadTooLarge) => SetupError::TooLarge,
                 Some(Note::Unauthorized) => SetupError::Network,
                 Some(Note::EmailUnconfirmed) => SetupError::EmailUnconfirmed,
+                Some(Note::PremiumRequired) => SetupError::PremiumRequired,
                 _ => SetupError::VaultExists,
             };
             inner.wipe();
@@ -1302,6 +1314,7 @@ impl SyncManager {
             SyncReset::Unauthorized => return Err(SetupError::NotSignedIn),
             SyncReset::TooLarge => return Err(SetupError::TooLarge),
             SyncReset::EmailUnconfirmed => return Err(SetupError::EmailUnconfirmed),
+            SyncReset::PremiumRequired => return Err(SetupError::PremiumRequired),
         };
         self.rewrap_device(&mut inner, &vmk);
         inner.set_vmk(Some(vmk));
@@ -1959,6 +1972,7 @@ impl SyncManager {
             SyncPut::Unauthorized => SyncState::noted(Status::Error, Note::Unauthorized),
             SyncPut::TooLarge => SyncState::noted(Status::Error, Note::PayloadTooLarge),
             SyncPut::EmailUnconfirmed => SyncState::noted(Status::Error, Note::EmailUnconfirmed),
+            SyncPut::PremiumRequired => SyncState::noted(Status::Error, Note::PremiumRequired),
         };
         self.emit(&mut inner, state);
         Ok(Step::Done)

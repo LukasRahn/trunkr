@@ -1749,6 +1749,7 @@ fn each_refused_put_maps_to_one_state_and_adopts_nothing() {
         (SyncPut::Unauthorized, Status::Error, Some(Note::Unauthorized)),
         (SyncPut::TooLarge, Status::Error, Some(Note::PayloadTooLarge)),
         (SyncPut::EmailUnconfirmed, Status::Error, Some(Note::EmailUnconfirmed)),
+        (SyncPut::PremiumRequired, Status::Error, Some(Note::PremiumRequired)),
     ] {
         let (s, c) = (Arc::new(Server::default()), clock());
         let a = device(&s, &c, "ocean");
@@ -1959,6 +1960,7 @@ fn a_refused_reset_changes_nothing() {
         (SyncReset::Network, SetupError::Network),
         (SyncReset::TooLarge, SetupError::TooLarge),
         (SyncReset::EmailUnconfirmed, SetupError::EmailUnconfirmed),
+        (SyncReset::PremiumRequired, SetupError::PremiumRequired),
     ] {
         *s.reset_result.lock().unwrap() = Some(answer);
         assert_eq!(a.mgr.reset_vault("pw", "brand-new-passphrase").unwrap_err(), err);
@@ -2586,6 +2588,7 @@ fn a_setup_whose_first_upload_is_refused_says_why_and_leaves_nothing() {
         (SyncPut::TooLarge, SetupError::TooLarge),
         (SyncPut::Unauthorized, SetupError::Network),
         (SyncPut::EmailUnconfirmed, SetupError::EmailUnconfirmed),
+        (SyncPut::PremiumRequired, SetupError::PremiumRequired),
     ] {
         let (s, c) = (Arc::new(Server::default()), clock());
         let a = device(&s, &c, "ocean");

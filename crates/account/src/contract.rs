@@ -167,6 +167,8 @@ pub enum Code {
     EmailUnconfirmed,
     /// Redeem code on an account that has Premium for good (#636).
     AlreadyPremium,
+    /// The server stores Settings Sync for an account with Premium alone.
+    PremiumRequired,
     /// From the provider sign-in's browser tab: the user said no at the provider.
     Denied,
     /// The provider would not vouch for the address.
@@ -190,7 +192,7 @@ pub enum Code {
     Unsupported,
 }
 
-const WIRE: [(&str, Code); 31] = [
+const WIRE: [(&str, Code); 32] = [
     ("invalid-credentials", Code::InvalidCredentials),
     ("registration-failed", Code::RegistrationFailed),
     ("locked", Code::Locked),
@@ -218,6 +220,7 @@ const WIRE: [(&str, Code); 31] = [
     ("password-required", Code::PasswordRequired),
     ("email-unconfirmed", Code::EmailUnconfirmed),
     ("already-premium", Code::AlreadyPremium),
+    ("premium-required", Code::PremiumRequired),
     // The provider sign-in's loopback (`oauth`), not an error body.
     ("denied", Code::Denied),
     ("unverified-email", Code::UnverifiedEmail),

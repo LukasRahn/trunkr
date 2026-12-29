@@ -171,6 +171,8 @@ pub enum SyncError {
     ReauthRequired,
     /// A push or reset before the address is confirmed (#635).
     EmailUnconfirmed,
+    /// A push or reset without Premium, which may have ended since. A pull still answers.
+    PremiumRequired,
     /// The server has no route for the memory notes (#888): an older server, or something in
     /// front of it. Never "no notes stored".
     NoRoute,
@@ -1364,6 +1366,7 @@ impl AuthManager {
                 self.unconfirmed(&token);
                 Err(SyncError::EmailUnconfirmed)
             }
+            403 if error_code(&r) == Code::PremiumRequired => Err(SyncError::PremiumRequired),
             403 => Err(SyncError::Unauthorized),
             413 => Err(SyncError::TooLarge),
             200 => rev_field(&r.json).map(|rev| SyncPut::Stored { rev }).ok_or(SyncError::Network),
@@ -1412,6 +1415,7 @@ impl AuthManager {
                 self.unconfirmed(&token);
                 Err(SyncError::EmailUnconfirmed)
             }
+            403 if error_code(&r) == Code::PremiumRequired => Err(SyncError::PremiumRequired),
             403 => Err(SyncError::Unauthorized),
             413 => Err(SyncError::TooLarge),
             200 => {
@@ -1451,6 +1455,7 @@ impl AuthManager {
                 self.unconfirmed(&token);
                 Err(SyncError::EmailUnconfirmed)
             }
+            403 if error_code(&r) == Code::PremiumRequired => Err(SyncError::PremiumRequired),
             403 => Err(SyncError::Unauthorized),
             413 => Err(SyncError::TooLarge),
             200 => rev_field(&r.json).ok_or(SyncError::Network),

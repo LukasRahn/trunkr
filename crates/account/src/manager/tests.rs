@@ -972,7 +972,7 @@ fn sync_get_maps_404_401_and_no_answer() {
 }
 
 #[test]
-fn an_unconfirmed_address_refuses_sync_and_two_factor_and_asks_for_the_link() {
+fn a_refused_push_says_why_and_ends_no_session() {
     let h = routed(|_| err(403, "email-unconfirmed"));
     h.sign_in();
     assert_eq!(h.m.state().email_confirmed, None);
@@ -981,6 +981,11 @@ fn an_unconfirmed_address_refuses_sync_and_two_factor_and_asks_for_the_link() {
     assert_eq!(h.m.sync_reset("X", None), Err(SyncError::EmailUnconfirmed));
     assert_eq!(h.m.totp_setup().err(), Some(Code::EmailUnconfirmed));
     assert_eq!(h.status(), AuthStatus::LoggedIn, "it ends no session");
+    let h = routed(|_| err(403, "premium-required"));
+    h.sign_in();
+    assert_eq!(h.m.sync_put(1, "X"), Err(SyncError::PremiumRequired));
+    assert_eq!(h.m.sync_reset("X", None), Err(SyncError::PremiumRequired));
+    assert_eq!(h.status(), AuthStatus::LoggedIn, "nor does Premium that ended");
     // Any other 403 stays what it was.
     let h = routed(|_| err(403, "forbidden"));
     h.sign_in();
@@ -1207,7 +1212,7 @@ fn memory_put_maps_its_conflicts_the_cap_and_the_403s() {
     assert_eq!(h.m.state().email_confirmed, Some(false));
     let h = routed(|_| err(403, "premium-required"));
     h.sign_in();
-    assert_eq!(h.m.sync_memory_put(1, "X"), Err(SyncError::Unauthorized));
+    assert_eq!(h.m.sync_memory_put(1, "X"), Err(SyncError::PremiumRequired));
     assert_eq!(h.status(), AuthStatus::LoggedIn);
     let h = routed(|_| err(401, "unauthorized"));
     h.sign_in();

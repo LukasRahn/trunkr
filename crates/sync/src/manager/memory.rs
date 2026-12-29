@@ -145,6 +145,7 @@ pub enum MemoryProblem {
     Offline,
     Unauthorized,
     EmailUnconfirmed,
+    PremiumRequired,
     /// Over the server's cap: the settings synced, the notes did not.
     TooLarge,
     /// Another device kept pushing at the same time.
@@ -292,6 +293,7 @@ fn problem_of(e: SyncError) -> MemoryProblem {
         SyncError::Unauthorized => MemoryProblem::Unauthorized,
         SyncError::TooLarge => MemoryProblem::TooLarge,
         SyncError::EmailUnconfirmed => MemoryProblem::EmailUnconfirmed,
+        SyncError::PremiumRequired => MemoryProblem::PremiumRequired,
         SyncError::NoRoute => MemoryProblem::NoRoute,
     }
 }
