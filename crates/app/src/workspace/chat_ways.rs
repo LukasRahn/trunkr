@@ -8,15 +8,18 @@ use std::time::Duration;
 use gpui::{AppContext as _, Context, Task, Window};
 use trunkr_chat::offer::Choice;
 use trunkr_core::agents::AgentDef;
+use trunkr_core::browser_pane::stored_url;
 use trunkr_core::layout::Dir;
 use trunkr_core::layout::PaneId;
+use trunkr_core::page_files::{HtmlFile, html_file, there_without_links, url_of};
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::terminal_paths::parse_terminal_path;
 use trunkr_core::workspace_files::terminal_path_resolver;
 
 use super::Workspace;
-use crate::pane::{FileWay, WebWay};
+use crate::chat_pane::stills::FOLDER as PAGES;
+use crate::pane::{FileWay, PageWay, WebWay};
 use crate::show_in_folder::{self, as_the_system_writes};
 
 /// What the system opens and never runs. Whatever is not here may be a program or a script on one
@@ -35,15 +38,6 @@ const PROMPT_LOOKS: usize = 50;
 pub(crate) fn opens(path: &str) -> bool {
     let end = Path::new(path).extension().and_then(|e| e.to_str());
     end.is_some_and(|e| OPENS.contains(&e.to_ascii_lowercase().as_str()))
-}
-
-/// Whether `path` is there with no link on the way to it. Looked at from the root down, so a link,
-/// which could lead to a share, is seen before anything behind it is. Reads the disk.
-pub(crate) fn there_without_links(path: &Path) -> bool {
-    let mut way: Vec<&Path> = path.ancestors().collect();
-    way.reverse();
-    way.into_iter()
-        .all(|at| std::fs::symlink_metadata(at).is_ok_and(|m| !m.file_type().is_symlink()))
 }
 
 /// The file or folder on this disk that `path` means for an agent in `base`: never a share, never
@@ -116,6 +110,57 @@ impl Workspace {
             WebWay::Here => self.open_browser_tab(url, false, id, window, cx),
             WebWay::System => crate::pane::open_link(url, cx),
         }
+    }
+
+    /// The page in `file` of an answer in pane `id`, the way the user clicked.
+    pub(super) fn open_page_way(
+        &mut self,
+        id: PaneId,
+        file: &Path,
+        way: PageWay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match way {
+            PageWay::Folder => show_in_folder::show(file, cx).detach(),
+            PageWay::Browser => show_in_folder::browse(file, cx),
+            PageWay::Beside => self.page_beside(id, file, window, cx),
+        }
+    }
+
+    /// The page in `file` beside pane `id`: in the browser pane of its tab that has it or another
+    /// page of an answer, else in a new one. The keyboard stays where it is.
+    fn page_beside(
+        &mut self,
+        id: PaneId,
+        file: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tab_index_of_pane(id) else { return };
+        // As the disk has it, which is what a pane says of its page.
+        let page = html_file(file, &[]).ok();
+        let Some(url) = page.as_ref().map(HtmlFile::url).or_else(|| url_of(file)) else { return };
+        let ours = page.as_ref().zip(crate::config::data_dir(cx)).and_then(|(page, dir)| {
+            let own = html_file(&dir.join(PAGES).join(&page.name), &[]).ok()?;
+            (own == *page).then(|| url_of(&page.folder).map(|url| format!("{url}/")))?
+        });
+        let views = self.panes_in_tab(tab).into_iter().filter_map(|p| self.browser_view_of(p));
+        let views: Vec<_> = views.collect();
+        let there = |is: &dyn Fn(&str) -> bool| views.iter().find(|v| is(v.read(cx).url()));
+        let ours = |at: &str| ours.as_deref().is_some_and(|ours| at.starts_with(ours));
+        if let Some(view) = there(&|at| at == url).or_else(|| there(&ours)).cloned() {
+            self.unmaximize_tab_of(id);
+            return view.update(cx, |view, cx| view.come_to(&url, window, cx));
+        }
+        self.unmaximize_tab_of(id);
+        let new = self.tabs.next_pane_id();
+        if !self.tabs.split_beside(id, Dir::Row, new, &PaneLaunch::default()) {
+            return trunkr_ui::flash_refused(window, cx, super::NO_ROOM);
+        }
+        self.tabs.set_browser(new, serde_json::json!({"url": stored_url(&url)}));
+        self.browsers.first_url.insert(new, url);
+        cx.notify();
     }
 
     /// A terminal beside pane `id`, in the folder its agent works in, with the agent's `text` in its

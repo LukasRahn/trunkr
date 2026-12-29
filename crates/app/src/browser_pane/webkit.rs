@@ -30,8 +30,6 @@ pub const UNSELECT: &str = "getSelection()?.removeAllRanges()";
 /// How many lines of the console are read, the last ones, and how much of each, in characters.
 const LINES: usize = 100;
 const LINE: usize = 2000;
-/// The longest side of a picture, in its own pixels.
-pub const PICTURE_MAX: f64 = 1600.0;
 /// What a picture has around an element, in CSS pixels.
 const AROUND: f64 = 16.0;
 
@@ -207,7 +205,7 @@ pub fn region(at: Option<[f64; 4]>, view: [f64; 2]) -> Option<[f64; 4]> {
 }
 
 /// The PNG of [`region`] in what cairo drew of the view: 32 bits a pixel, `stride` bytes a row,
-/// `size` in its own pixels.
+/// `size` in its own pixels; no side longer than `most` of the picture's.
 #[cfg(any(target_os = "linux", test))]
 pub fn png(
     pixels: &[u8],
@@ -215,6 +213,7 @@ pub fn png(
     size: [u32; 2],
     view: [f64; 2],
     at: Option<[f64; 4]>,
+    most: f64,
 ) -> Option<Vec<u8>> {
     use image::{ImageFormat, Rgb, RgbImage, imageops};
 
@@ -234,8 +233,8 @@ pub fn png(
         Rgb([r, g, b])
     });
     let longest = f64::from(width.max(height));
-    if longest > PICTURE_MAX {
-        let fits = |n: u32| ((f64::from(n) * PICTURE_MAX / longest).round() as u32).max(1);
+    if longest > most {
+        let fits = |n: u32| ((f64::from(n) * most / longest).round() as u32).max(1);
         picture = imageops::thumbnail(&picture, fits(width), fits(height));
     }
     let mut out = std::io::Cursor::new(Vec::new());
@@ -417,16 +416,17 @@ mod tests {
         let mut pixels: Vec<u8> = 0xff00_00ffu32.to_ne_bytes().repeat(84 * 40);
         pixels[stride + 4..stride + 8].copy_from_slice(&0xffff_0000u32.to_ne_bytes());
         let read = |png: Vec<u8>| image::load_from_memory(&png).expect("a PNG").into_rgb8();
-        let all = read(png(&pixels, stride, size, [40.0, 20.0], None).expect("a picture"));
+        let all = read(png(&pixels, stride, size, [40.0, 20.0], None, 1600.0).expect("a picture"));
         assert_eq!(all.dimensions(), (80, 40));
         assert_eq!(all.get_pixel(1, 1).0, [255, 0, 0]);
         assert_eq!(all.get_pixel(2, 1).0, [0, 0, 255]);
-        let part = png(&pixels, stride, size, [40.0, 20.0], Some([30.0, 18.0, 2.0, 2.0]));
+        let part = png(&pixels, stride, size, [40.0, 20.0], Some([30.0, 18.0, 2.0, 2.0]), 1600.0);
         assert_eq!(read(part.expect("a picture")).dimensions(), (52, 36));
 
         // One wider than a picture may be keeps its shape.
         let wide = 0xffff_ffffu32.to_ne_bytes().repeat(3200 * 10);
-        let wide = png(&wide, 3200 * 4, [3200, 10], [3200.0, 10.0], None).expect("a picture");
+        let wide =
+            png(&wide, 3200 * 4, [3200, 10], [3200.0, 10.0], None, 1600.0).expect("a picture");
         assert_eq!(read(wide).dimensions(), (1600, 5));
     }
 

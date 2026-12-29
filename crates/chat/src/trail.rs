@@ -4,6 +4,7 @@
 use trunkr_core::diff_lines::DiffKind;
 
 use crate::model::{Chat, Entry, Kind, Outcome, Sent, ToolKind, ToolStatus, prefix};
+use crate::page;
 use crate::rows::Changed;
 
 /// Characters of a message and of its answer that a stop keeps.
@@ -71,7 +72,7 @@ pub fn stops(chat: &Chat) -> Vec<Stop> {
 fn follow(chat: &Chat, e: &Entry, stop: &mut Stop) {
     match &e.kind {
         Kind::Text { text, .. } if !text.trim().is_empty() => {
-            (stop.answer, stop.answered) = (one_line(text), Some(e.id));
+            (stop.answer, stop.answered) = (one_line(&page::without(text)), Some(e.id));
         }
         Kind::Tool(t) => {
             add(e, &mut stop.changed);
@@ -164,9 +165,13 @@ pub fn search(chat: &Chat, stops: &[Stop], find: &str) -> Vec<Hit> {
     }
     let mut all = Vec::new();
     for e in chat.thread.entries().iter().rev() {
+        let said;
         let (texts, part): (Vec<&str>, Part) = match &e.kind {
             Kind::User { text, .. } => (vec![text], Part::Prompt),
-            Kind::Text { text, .. } => (vec![text], Part::Answer),
+            Kind::Text { text, .. } => {
+                said = page::without(text);
+                (vec![&said], Part::Answer)
+            }
             Kind::Tool(t) => {
                 let lines = t.changes.iter().flat_map(|c| &c.lines);
                 let lines = lines.filter(|l| l.kind != DiffKind::Hunk).map(|l| l.text.as_str());

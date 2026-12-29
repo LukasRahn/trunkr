@@ -167,6 +167,10 @@ const scenes = {
     }
     goesOn()
   },
+  async page() {
+    await write("Here is how the shop did this year, next to the last.\n\n" + PAGE + "\nThe coupons of May paid off: **a fifth more** than in the month before.")
+    end()
+  },
   async finish() { flowEnds = true; await pause(200); await write('They are through: two prices round twice.'); end() },
   async compact() {
     await pause(300)
@@ -175,6 +179,23 @@ const scenes = {
   },
   async other(text) { await pause(400); await write(`You said: ${text}`); end() },
 }
+
+// A page as an agent writes one into its answer.
+const PAGE = (() => {
+  const [now, before] = [[31, 34, 38, 41, 49, 47], [28, 30, 33, 35, 36, 39]]
+  const bar = (v, i, c, dx) => `<rect x="${44 + i * 92 + dx}" y="${190 - v * 3}" width="30" height="${v * 3}" rx="3" fill="var(${c})"/>`
+  const bars = now.map((v, i) => bar(before[i], i, '--c2', 0) + bar(v, i, '--c1', 34)).join('')
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'].map((m, i) => `<text x="${76 + i * 92}" y="210" text-anchor="middle" font-size="12">${m}</text>`).join('')
+  const rows = [['Lamps', '18 400', '+24 %'], ['Chairs', '12 950', '+9 %'], ['Shelves', '8 730', '-3 %']]
+  return '```html page Sales this year\n<style>.key{display:inline-block;width:10px;height:10px;border-radius:3px;margin:0 6px 0 14px}</style>\n'
+    + '<div class="cards"><div class="card"><div class="dim">Sales</div><div class="big">240 000</div></div>'
+    + '<div class="card"><div class="dim">Orders</div><div class="big">1 812</div></div>'
+    + '<div class="card"><div class="dim">With a coupon</div><div class="big">31 %</div></div></div>\n'
+    + '<h3>By month, in thousands<span class="key" style="background:var(--c2)"></span><small>last year</small><span class="key" style="background:var(--c1)"></span><small>this year</small></h3>\n'
+    + `<svg viewBox="0 0 600 216" role="img" aria-label="Sales by month"><line x1="30" x2="590" y1="190" y2="190" stroke="var(--line)"/>${bars}${months}</svg>\n`
+    + `<table><tr><th>What</th><th>Sales</th><th>Change</th></tr>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>\n`
+    + '<button onclick="this.textContent=\'Clicked\'">Show the details</button>\n```\n'
+})()
 
 // A picture of a page, drawn here: a head, a side, cards.
 function png(w, h) {

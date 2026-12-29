@@ -45,6 +45,8 @@ mod page;
 mod page_menu;
 mod pick;
 mod popup;
+#[cfg_attr(not(page), path = "browser_pane/no_shot.rs")]
+pub(crate) mod shot;
 mod start;
 mod strips;
 #[cfg(page)]
@@ -1231,6 +1233,14 @@ impl BrowserPane {
             return self.reload(window, cx);
         }
         self.ask(self.url().to_owned(), None, false, window, cx);
+    }
+
+    /// The user's click elsewhere in the app leads to `url`: there, or once more.
+    pub(crate) fn come_to(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.is_on(url) {
+            true => self.reload(window, cx),
+            false => self.go(url.to_owned(), None, window, cx),
+        }
     }
 
     /// Whether the page is on exactly `url`, or on its way there.

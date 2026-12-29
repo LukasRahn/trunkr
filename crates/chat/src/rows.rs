@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use trunkr_core::diff_lines::DiffKind;
 
 use crate::model::{Chat, Entry, Kind, Level, Outcome, Thread, ToolKind, ToolStatus};
+use crate::page;
 use crate::tool::{count_words, verb};
 
 /// What the reader opened and closed.
@@ -337,10 +338,10 @@ pub fn matches(thread: &Thread, find: &str) -> Vec<u64> {
     }
     let has = |text: &str| text.to_lowercase().contains(&find);
     let hit = |e: &&Entry| match &e.kind {
-        Kind::User { text, .. }
-        | Kind::Text { text, .. }
-        | Kind::Thought { text, .. }
-        | Kind::Notice { text, .. } => has(text),
+        Kind::Text { text, .. } => has(&page::without(text)),
+        Kind::User { text, .. } | Kind::Thought { text, .. } | Kind::Notice { text, .. } => {
+            has(text)
+        }
         Kind::Tool(t) => {
             let lines = t.changes.iter().flat_map(|c| &c.lines);
             let mut lines = lines.filter(|l| l.kind != DiffKind::Hunk);
@@ -357,7 +358,7 @@ pub fn tail(chat: &Chat, lines: usize) -> String {
     for e in chat.thread.entries().iter().rev() {
         let text = match &e.kind {
             Kind::User { text, .. } => format!("> {text}"),
-            Kind::Text { text, .. } | Kind::Notice { text, .. } => text.clone(),
+            Kind::Text { text, .. } | Kind::Notice { text, .. } => page::without(text).into_owned(),
             Kind::Tool(t) => format!("[{} {}]", verb(t, false), t.title),
             _ => continue,
         };

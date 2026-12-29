@@ -201,6 +201,13 @@ const OWN_NETWORK_RULE: &str = "--enable-features=msWebViewAllowLocalNetworkAcce
     LocalNetworkAccessChecksWebTransport,LocalNetworkAccessForWorkers,\
     LocalNetworkAccessForSubframeNavigations";
 
+/// Beyond that for a page nobody clicked for ([`Store::Shut`]): no name leads anywhere, no proxy
+/// takes what it asks, and WebRTC sends nothing by itself. So what no rule of a page's holds, a
+/// connection made ahead, ends here too.
+const NO_NETWORK: &str = "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\" \
+    --no-proxy-server --webrtc-ip-handling-policy=disable_non_proxied_udp \
+    --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
+
 /// Makes the profile of `store` load nothing ahead: what a page has the engine fetch or connect to
 /// before the user goes there comes by no hook, and neither rule holds it. The runtime offers no
 /// call for it, only this setting of its own, which it reads as it opens the profile.
@@ -236,6 +243,9 @@ impl Page {
         events: Sender<PageEvent>,
     ) -> Result<Page, String> {
         let judge = Guard::new(known, loads, events);
+        if store == Store::Shut {
+            judge.shut();
+        }
         let kit = Kit { store: store.clone(), chords, app: parent };
         let (page, making) = Page::begin(&kit, judge.clone(), None).map_err(|e| e.message())?;
         let mut making = Some(making);
@@ -258,7 +268,11 @@ impl Page {
             log::warn!("browser pane: its profile may load ahead: {e}");
         }
         let options = CoreWebView2EnvironmentOptions::default();
-        unsafe { options.set_additional_browser_arguments(OWN_NETWORK_RULE.into()) };
+        let rules = match store {
+            Store::Shut => format!("{OWN_NETWORK_RULE} {NO_NETWORK}"),
+            _ => OWN_NETWORK_RULE.to_owned(),
+        };
+        unsafe { options.set_additional_browser_arguments(rules) };
         let options: ICoreWebView2EnvironmentOptions = options.into();
         let folder = HSTRING::from(folder.as_os_str());
         let made = unsafe {
@@ -447,9 +461,10 @@ impl Page {
     }
 
     /// A picture of what the page shows, as PNG: `at` of it (left, top, width, height in the
-    /// viewport, CSS pixels) with a little around it, or all.
-    pub fn picture(&self, at: Option<[f64; 4]>, done: Done<Option<Vec<u8>>>) {
-        self.with_view(|view| cdp::picture(view, at, done));
+    /// viewport, CSS pixels) with a little around it, or all; no side longer than `most` of its own
+    /// pixels.
+    pub fn picture(&self, at: Option<[f64; 4]>, most: f64, done: Done<Option<Vec<u8>>>) {
+        self.with_view(|view| cdp::picture(view, at, most, done));
     }
 
     /// The errors and warnings in the page's console since it loaded, the oldest first.

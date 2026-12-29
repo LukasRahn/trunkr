@@ -23,6 +23,9 @@ use trunkr_core::page_downloads::{MAX_RUNNING, State};
 /// What takes an answer of a page, once. Dropped, it says that none will come.
 pub type Done<T> = Box<dyn FnOnce(T)>;
 
+/// The longest side of a picture an agent gets of a page, in its own pixels.
+pub const PICTURE_MAX: f64 = 1600.0;
+
 /// Why there is no page where WebKit takes no rules for what a page may ask for.
 #[cfg_attr(windows, allow(dead_code))]
 pub const NO_RULES: &str = "WebKit took no rules that keep pages off this computer.";
@@ -323,6 +326,8 @@ pub struct Guard {
     gave_file: Cell<bool>,
     /// It is closed, and there for its downloads alone ([`Loads::outlive`]).
     retired: Cell<bool>,
+    /// Nobody clicked for its page ([`Guard::shut`]).
+    shut: Cell<bool>,
     /// There while the pane has a pop-up: a pane has one at most.
     popup: RefCell<Weak<()>>,
     loads: RefCell<Weak<Loads>>,
@@ -347,6 +352,7 @@ impl Guard {
             back: Cell::new(false),
             gave_file: Cell::new(false),
             retired: Cell::new(false),
+            shut: Cell::new(false),
             popup: RefCell::default(),
             loads: RefCell::new(Rc::downgrade(loads)),
         })
@@ -375,10 +381,25 @@ impl Guard {
             back: Cell::new(false),
             gave_file: Cell::new(false),
             retired: Cell::new(false),
+            shut: self.shut.clone(),
             popup: self.popup.clone(),
             loads: self.loads.clone(),
         };
         (Rc::new(guard), open)
+    }
+
+    /// Nobody clicked for its page: neither that nor a frame of it goes anywhere or asks for
+    /// anything but below its folder's address, and all it wants of the user is a no at once.
+    pub fn shut(&self) {
+        self.shut.set(true);
+    }
+
+    /// Whether [`Guard::shut`] keeps the page from `to`.
+    fn keeps_from(&self, to: &str) -> bool {
+        let own = |base: String| to.starts_with(&base);
+        let stays =
+            is_blank(to) || to == "about:srcdoc" || self.zone.get().file_base().is_some_and(own);
+        self.shut.get() && !stays
     }
 
     pub fn send(&self, event: PageEvent) {
@@ -413,7 +434,7 @@ impl Guard {
         let id = AskId(self.asks.get());
         self.asks.set(id.0 + 1);
         self.waiting.borrow_mut().insert(id, Box::new(told));
-        let heard = !self.retired.get();
+        let heard = !self.retired.get() && !self.shut.get();
         if !heard || self.events.try_send(PageEvent::Ask(id, ask, by_user)).is_err() {
             self.answer(id, Answer::No);
         }
@@ -484,7 +505,7 @@ impl Guard {
 
     /// Whether a frame inside the page may go to `to`. Refused without a word: no user asked.
     pub fn frame(&self, to: &str) -> bool {
-        let may = frame_allowed(self.zone.get(), &self.page.borrow(), to);
+        let may = !self.keeps_from(to) && frame_allowed(self.zone.get(), &self.page.borrow(), to);
         if may && !is_here(to) && !to.starts_with("about:") {
             self.frames_others.set(true);
         }
@@ -516,6 +537,9 @@ impl Guard {
     /// one came, the next one's: both have to be allowed it.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn request(&self, owner: Option<&str>, to: &str) -> bool {
+        if self.keeps_from(to) {
+            return false;
+        }
         if let Some(owner) = owner {
             return request_allowed(owner, to);
         }
@@ -529,13 +553,13 @@ impl Guard {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn document(&self, to: &str) -> bool {
         let goes_there = near_origin(to) == near_origin(&self.under_way.borrow());
-        goes_there || self.frame(to)
+        (goes_there && !self.keeps_from(to)) || self.frame(to)
     }
 
     /// The page asks for a new window at `to`. The pane hears of a tab to open and of a pop-up
     /// that was blocked. Whether the engine is to make a pop-up, under [`Guard::popup`].
     pub fn new_window(&self, to: &str, wish: &Wish) -> bool {
-        if self.retired.get() {
+        if self.retired.get() || self.shut.get() {
             return false;
         }
         let (judged, from) = match is_blank(to) {
@@ -566,7 +590,8 @@ impl Guard {
     /// frame is on its way to. One more than may run at once is refused too.
     pub fn download(&self, from: &str) -> bool {
         let goes_there = near_origin(from) == near_origin(&self.under_way.borrow());
-        let may = !self.retired.get() && (goes_there || request_allowed(&self.page.borrow(), from));
+        let shut = self.retired.get() || self.shut.get();
+        let may = !shut && (goes_there || request_allowed(&self.page.borrow(), from));
         may && self.loads.borrow().upgrade().is_some_and(|loads| loads.has_room(from))
     }
 
@@ -1054,6 +1079,45 @@ mod tests {
         guard.goes_back();
         guard.committed(true);
         assert!(guard.frames_others(), "it may have come with its frames");
+    }
+
+    /// WHEN nobody clicked for a page THEN it and its frames stay below its folder's address, and
+    /// what it wants of the user is a no at once.
+    #[test]
+    fn a_page_nobody_clicked_for_stays_in_its_folder() {
+        let (tx, events) = async_channel::unbounded();
+        let (loads, _heard) = Loads::new();
+        let guard = Guard::new(Known::default(), &loads, tx);
+        guard.shut();
+        let zone = Zone::File { port: 4000, token: 7 };
+        let at = |path: &str| format!("{}{path}", zone.file_base().unwrap());
+        guard.ask(&at("a.html"), zone);
+        shows(&guard, &at("a.html"));
+        assert!(guard.frame(&at("b.html")) && guard.frame("about:srcdoc"));
+        assert!(guard.any_frame(&at("b.html"), Redirect::No) && guard.document(&at("b.html")));
+        assert!(guard.request(Some(&at("a.html")), &at("a.css")));
+        for to in [
+            "https://example.com/",
+            "http://localhost:5173/",
+            "http://127.0.0.1:4000/",
+            "http://127.0.0.1:4001/x",
+            "mailto:a@example.com",
+        ] {
+            assert!(
+                !guard.top(to, Redirect::No, true) && !guard.top(to, Redirect::Yes, true),
+                "{to}"
+            );
+            assert!(!guard.frame(to) && !guard.any_frame(to, Redirect::No), "{to}");
+            assert!(!guard.request(None, to) && !guard.document(to), "{to}");
+            assert!(!guard.new_window(to, &click()) && !guard.download(to), "{to}");
+        }
+        assert!(!guard.download(&at("a.zip")) && !guard.new_window(&at("b.html"), &click()));
+        let refused = Rc::new(Cell::new(false));
+        let told = refused.clone();
+        let ask = Ask::External { from: String::new(), url: "mailto:a@example.com".into() };
+        guard.ask_user(ask, true, move |answer| told.set(answer == Answer::No));
+        assert!(refused.get(), "it waits for nobody");
+        assert!(!all(&events).iter().any(|event| matches!(event, PageEvent::Ask(..))));
     }
 
     /// A page that is only there for its downloads does nothing more.

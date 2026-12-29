@@ -86,6 +86,10 @@ const OBSERVED: [&str; 4] = ["URL", "title", "canGoBack", "canGoForward"];
 /// The id file of the data store claude.ai had for itself in older versions (#691).
 const CLAUDE_STORE_ID: &str = "claude-store-id";
 
+/// Takes WebRTC from a page nobody clicked for ([`Store::Shut`]): the rule list does not see what
+/// that sends.
+const NO_PEERS: &str = "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;";
+
 /// WebKit's number for the middle button.
 const MIDDLE: isize = 4;
 
@@ -230,6 +234,15 @@ impl Page {
             if prefs.respondsToSelector(sel!(_setDeveloperExtrasEnabled:)) {
                 let _: () = msg_send![&*prefs, _setDeveloperExtrasEnabled: true];
             }
+            if store == Store::Shut {
+                let none = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                    WKUserScript::alloc(mtm),
+                    &NSString::from_str(NO_PEERS),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    false,
+                );
+                config.userContentController().addUserScript(&none);
+            }
             if picks() {
                 let hears =
                     WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
@@ -243,6 +256,9 @@ impl Page {
             }
         }
         let guard = Guard::new(known, loads, events);
+        if store == Store::Shut {
+            guard.shut();
+        }
         let page = Page::make(Kit { host, store, chords }, &config, guard.clone(), None)?;
         // Nothing is loaded before: a rule must not be missing.
         rule_then_ready(folder, unsafe { config.userContentController() }, guard, mtm)?;
@@ -446,7 +462,7 @@ impl Page {
 
     /// A picture of what the page shows, as PNG: `at` of it (left, top, width, height in the
     /// viewport, CSS pixels) with a little around it, or all.
-    pub fn picture(&self, at: Option<[f64; 4]>, done: Done<Option<Vec<u8>>>) {
+    pub fn picture(&self, at: Option<[f64; 4]>, most: f64, done: Done<Option<Vec<u8>>>) {
         let zoom = self.placed.get().map_or(1.0, |(_, zoom, _)| zoom);
         let size = self.view.bounds().size;
         let view = [size.width / zoom, size.height / zoom];
@@ -464,8 +480,8 @@ impl Page {
             how.setRect(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)));
             // Nothing is waited for: a page out of sight would not come to it.
             how.setAfterScreenUpdates(false);
-            if longest > shared::PICTURE_MAX {
-                let width = NSNumber::new_f64(w * shared::PICTURE_MAX / longest);
+            if longest > most {
+                let width = NSNumber::new_f64(w * most / longest);
                 how.setSnapshotWidth(Some(&width));
             }
             self.view.takeSnapshotWithConfiguration_completionHandler(Some(&how), &taken);

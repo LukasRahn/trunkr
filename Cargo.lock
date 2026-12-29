@@ -6548,6 +6548,7 @@ dependencies = [
  "chrono",
  "diffy",
  "serde_json",
+ "sha2",
  "trunkr_core",
  "trunkr_pulse",
  "uuid",

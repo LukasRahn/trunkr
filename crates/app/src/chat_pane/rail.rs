@@ -15,6 +15,7 @@ use gpui::{
     relative, size,
 };
 use trunkr_chat::model::{Chat, Kind};
+use trunkr_chat::page;
 use trunkr_chat::rows::{Row, took_words};
 use trunkr_chat::trail::{self, Part, Stop};
 use trunkr_chat::when;
@@ -234,7 +235,10 @@ impl ChatView {
                 (text.len().min(1800), if images.is_empty() { 0.0 } else { 140.0 })
             }
             Some(Kind::Text { text, .. }) => {
-                (text.len() + text.matches('\n').count() * letters as usize / 2, 0.0)
+                let pages = page::count(text);
+                let text = page::without(text);
+                let more = pages as f32 * 420.0;
+                (text.len() + text.matches('\n').count() * letters as usize / 2, more)
             }
             _ => (0, 0.0),
         };
@@ -243,7 +247,10 @@ impl ChatView {
                 let (len, more) = words(id);
                 64.0 + more + (len as f32 / letters).floor() * 22.0
             }
-            Row::Text(id) => 12.0 + (words(id).0 as f32 / letters).ceil() * 22.0,
+            Row::Text(id) => {
+                let (len, more) = words(id);
+                12.0 + more + (len as f32 / letters).ceil() * 22.0
+            }
             Row::Day(_) => 58.0,
             _ => 34.0,
         }
@@ -586,7 +593,7 @@ impl ChatView {
         let Some(Kind::Text { text, .. }) = self.chat().thread.entry(id).map(|e| &e.kind) else {
             return 0.0;
         };
-        let low = text.to_lowercase();
+        let low = page::without(text).to_lowercase();
         low.find(find).map_or(0.0, |at| at as f32 / low.len() as f32)
     }
 

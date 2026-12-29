@@ -41,6 +41,7 @@ pub(super) enum About {
     Entry(u64),
     Code(At),
     Picture(Which),
+    Page(super::stills::Key),
 }
 
 /// Where a file or a page goes.
@@ -403,6 +404,7 @@ impl ChatView {
         self.card = None;
         let at = e.position;
         let place = self.shelf.places.iter().find(|(b, _)| b.contains(&at)).cloned();
+        let page = self.stills.places.iter().find(|(b, _)| b.contains(&at)).cloned();
         let link = self.texts.borrow().link(at);
         let code = self.texts.borrow().code(at);
         let picked = self.picked().filter(|_| self.in_pick(at));
@@ -411,6 +413,9 @@ impl ChatView {
         let items = if let Some((_, which)) = place {
             self.about = Some(About::Picture(which.clone()));
             self.picture_menu(which, cx)
+        } else if let Some((_, key)) = page {
+            self.about = Some(About::Page(key.clone()));
+            self.page_menu(&key, cx)
         } else if let Some((to, label)) = link {
             self.link_menu(to, label, cx)
         } else if let Some(text) = picked {
@@ -441,7 +446,7 @@ impl ChatView {
     }
 
     /// A row of a menu that does `act` here.
-    fn entry(
+    pub(super) fn entry(
         &self,
         label: &'static str,
         icon: &'static [u8],

@@ -25,6 +25,7 @@ mod reel;
 mod rich;
 mod sign_in;
 mod stage;
+pub(crate) mod stills;
 mod tasks;
 mod viewer;
 
@@ -183,6 +184,7 @@ pub(crate) struct ChatView {
     ask: ask::AskState,
     signing_in: Option<sign_in::SigningIn>,
     shelf: pictures::Shelf,
+    stills: stills::Stills,
     /// How many pictures came since the start.
     came: u64,
     rail: rail::Rail,
@@ -254,6 +256,7 @@ impl ChatView {
             area.grows(12)
         });
         let typed = cx.subscribe(&composer, |this, _, _: &TextFieldEvent, cx| this.typed(cx));
+        cx.on_release(|this, cx| this.stills.clear(cx)).detach();
         let list = ListState::new(0, ListAlignment::Top, px(600.0));
         list.set_follow_mode(FollowMode::Tail);
         let this = cx.weak_entity();
@@ -300,6 +303,7 @@ impl ChatView {
             ask: ask::AskState::default(),
             signing_in: None,
             shelf: pictures::Shelf::default(),
+            stills: stills::Stills::default(),
             came: 0,
             rail: rail::Rail::default(),
             card: None,
@@ -427,6 +431,7 @@ impl ChatView {
         // It counts its questions and its entries anew.
         self.asked = None;
         self.shelf.clear();
+        self.stills.clear(cx);
         self.said = self
             .chat()
             .thread
@@ -865,12 +870,15 @@ impl ChatView {
         slot.1.clone()
     }
 
-    fn row(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some((row, _)) = self.shown.get(index).cloned() else {
             return div().into_any_element();
         };
         let t = *chrome(cx);
         let turn = self.turn_of(&row);
+        // Never asked of the list, which is at work on this very row.
+        let room = f32::from(self.body.get().size.width - px(2.0 * tokens::SPACE_LG));
+        let room = room.clamp(120.0, COLUMN);
         let paper = Paper {
             t: &t,
             size: self.size,
@@ -883,9 +891,8 @@ impl ChatView {
             part: Cell::new(0),
             whole: false,
             pictures: self.named_pictures(&row, cx),
-            // Never asked of the list, which is at work on this very row.
-            room: f32::from(self.body.get().size.width - px(2.0 * tokens::SPACE_LG))
-                .clamp(120.0, COLUMN),
+            stills: self.stills_of(&row, room, window, cx),
+            room,
             about: self.about.clone(),
         };
         let body = self.render_row(&row, &paper, cx);
@@ -962,6 +969,7 @@ impl Render for ChatView {
         let t = *chrome(cx);
         self.texts.borrow_mut().begin();
         self.shelf.places.clear();
+        self.stills.begin_frame();
         // A question comes first: nothing may lie over it.
         let asked = self.chat().asks.iter().map(|ask| ask.number).max();
         if asked > self.asked {

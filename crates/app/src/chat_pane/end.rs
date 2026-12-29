@@ -313,6 +313,7 @@ impl ChatView {
 
     /// `text` stands quoted in the message field, for the user to answer to.
     pub(super) fn quote(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = trunkr_chat::page::without(text);
         let mut lines: Vec<String> = text.trim().lines().map(|l| format!("> {l}")).collect();
         // The whole of a long answer is above already.
         if lines.len() > 12 {

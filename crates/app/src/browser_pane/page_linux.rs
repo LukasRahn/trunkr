@@ -465,6 +465,9 @@ impl Page {
             .website_policies(&policies)
             .build();
         let guard = Guard::new(known, loads, events);
+        if store == Store::Shut {
+            guard.shut();
+        }
         let kit = Kit { parent, x11, store, chords, rules: rules.clone(), settings, policies };
         let page = Page::make(kit, view, guard.clone(), None)?;
         // Nothing is loaded before: a rule must not be missing.
@@ -693,7 +696,7 @@ impl Page {
 
     /// A picture of what the page shows, as PNG: `at` of it (left, top, width, height in the
     /// viewport, CSS pixels) with a little around it, or all.
-    pub fn picture(&self, at: Option<[f64; 4]>, done: Done<Option<Vec<u8>>>) {
+    pub fn picture(&self, at: Option<[f64; 4]>, most: f64, done: Done<Option<Vec<u8>>>) {
         let zoom = self.view.zoom_level();
         let css = |n: i32| f64::from(n) / zoom;
         let view = [css(self.view.allocated_width()), css(self.view.allocated_height())];
@@ -705,7 +708,7 @@ impl Page {
                 let size = [side(drawn.width())?, side(drawn.height())?];
                 let stride = usize::try_from(drawn.stride()).ok()?;
                 let mut png = None;
-                let read = drawn.with_data(|d| png = shared::png(d, stride, size, view, at));
+                let read = drawn.with_data(|d| png = shared::png(d, stride, size, view, at, most));
                 read.ok().and(png)
             }));
         });

@@ -6,6 +6,8 @@ use std::ops::Range;
 
 use trunkr_core::markdown::{self, Link, Rich, Run};
 
+use crate::page;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
     Left,
@@ -45,6 +47,13 @@ pub enum Block {
         text: String,
         open: bool,
     },
+    /// A page the agent wrote, or a file it names; `open`: its end has not come yet.
+    Page {
+        depth: u8,
+        title: String,
+        what: Source,
+        open: bool,
+    },
     /// Pictures the text names, in the place it names them.
     Pictures {
         depth: u8,
@@ -63,6 +72,15 @@ pub struct Named {
     pub about: String,
     /// A file, or a web address, which nothing here asks for by itself.
     pub target: String,
+}
+
+/// Where a page is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// In the answer itself: what goes into its body.
+    Html(String),
+    /// An HTML file on the disk, as the agent names it.
+    File(String),
 }
 
 const MAX_DEPTH: u8 = 6;
@@ -85,13 +103,14 @@ pub fn parse(md: &str) -> Vec<Block> {
     let mut list: Vec<usize> = Vec::new();
     let mut blank = false;
     let mut i = 0;
+    let mut pages = 0;
     while i < lines.len() {
         let line = lines[i].trim_end();
         let body = line.trim_start_matches([' ', '\t']);
         let column = indent(line);
         i += 1;
         if body.is_empty() {
-            flush(&mut open, &mut out);
+            flush(&mut open, &mut out, &mut pages);
             blank = true;
             continue;
         }
@@ -103,41 +122,40 @@ pub fn parse(md: &str) -> Vec<Block> {
         }
         let was_blank = std::mem::take(&mut blank);
         let depth = list.len().min(MAX_DEPTH as usize) as u8;
-        if let Some((fence, lang)) = fence(body) {
-            flush(&mut open, &mut out);
+        if let Some((fence, info)) = page::opens(body) {
+            flush(&mut open, &mut out, &mut pages);
             let mut code: Vec<&str> = Vec::new();
             let mut closed = false;
             while i < lines.len() {
                 let l = lines[i];
                 i += 1;
-                let t = l.trim();
-                if t.len() >= fence.len()
-                    && t.starts_with(fence)
-                    && t.chars().all(|c| fence.starts_with(c))
-                {
+                if page::closes(l, fence) {
                     closed = true;
                     break;
                 }
                 code.push(strip(l, column));
             }
-            out.push(Block::Code {
-                depth,
-                lang: lang.to_owned(),
-                text: code.join("\n"),
-                open: !closed,
-            });
+            let (text, open) = (code.join("\n"), !closed);
+            if let Some(title) = page::title_in(info).filter(|_| pages < page::MAX) {
+                pages += 1;
+                let title = page::name_of(title, &text);
+                out.push(Block::Page { depth, title, what: Source::Html(text), open });
+                continue;
+            }
+            let lang = info.split([' ', '{', ',']).next().unwrap_or("").to_owned();
+            out.push(Block::Code { depth, lang, text, open });
             continue;
         }
         let hashes = body.bytes().take_while(|b| *b == b'#').count();
         if (1..=6).contains(&hashes) && body[hashes..].starts_with([' ', '\t']) {
-            flush(&mut open, &mut out);
+            flush(&mut open, &mut out, &mut pages);
             list.clear();
             let text = body[hashes..].trim().trim_end_matches('#').trim_end();
             out.push(Block::Heading { level: hashes as u8, text: inline(text) });
             continue;
         }
         if rule(body) {
-            flush(&mut open, &mut out);
+            flush(&mut open, &mut out, &mut pages);
             list.clear();
             out.push(Block::Rule);
             continue;
@@ -150,7 +168,7 @@ pub fn parse(md: &str) -> Vec<Block> {
                     text.push_str(quoted);
                 }
                 _ => {
-                    flush(&mut open, &mut out);
+                    flush(&mut open, &mut out, &mut pages);
                     open = Some((Open::Quote, quoted.to_owned()));
                 }
             }
@@ -161,7 +179,7 @@ pub fn parse(md: &str) -> Vec<Block> {
         {
             let head = cells(body);
             if head.len() == align.len() && align.len() <= MAX_COLUMNS {
-                flush(&mut open, &mut out);
+                flush(&mut open, &mut out, &mut pages);
                 i += 1;
                 let mut rows = Vec::new();
                 while let Some(l) = lines.get(i).map(|l| l.trim()).filter(|l| l.contains('|')) {
@@ -176,7 +194,7 @@ pub fn parse(md: &str) -> Vec<Block> {
             }
         }
         if let Some((mark, text)) = marker(body) {
-            flush(&mut open, &mut out);
+            flush(&mut open, &mut out, &mut pages);
             while list.last().is_some_and(|c| column < *c) {
                 list.pop();
             }
@@ -197,16 +215,17 @@ pub fn parse(md: &str) -> Vec<Block> {
                 text.push_str(body);
             }
             _ => {
-                flush(&mut open, &mut out);
+                flush(&mut open, &mut out, &mut pages);
                 open = Some((Open::Para(depth), body.to_owned()));
             }
         }
     }
-    flush(&mut open, &mut out);
+    flush(&mut open, &mut out, &mut pages);
     out
 }
 
-fn flush(open: &mut Option<(Open, String)>, out: &mut Vec<Block>) {
+/// Puts what is `open` among the blocks; `pages`: how many of them are pages.
+fn flush(open: &mut Option<(Open, String)>, out: &mut Vec<Block>, pages: &mut usize) {
     let Some((what, text)) = open.take() else { return };
     let (words, all) = pictures(&text);
     let text = inline(words.as_deref().unwrap_or(&text));
@@ -227,8 +246,21 @@ fn flush(open: &mut Option<(Open, String)>, out: &mut Vec<Block>) {
             0
         }
     };
+    let (files, all): (Vec<Named>, Vec<Named>) =
+        all.into_iter().partition(|one| page::is_file(&one.target));
     if !all.is_empty() {
         out.push(Block::Pictures { depth, all });
+    }
+    for Named { about, target } in files {
+        if *pages == page::MAX {
+            // Its name, as if the agent had only named it.
+            out.push(Block::Para { depth, text: inline(&format!("`{target}`")) });
+            continue;
+        }
+        *pages += 1;
+        let file = || target.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
+        let title = if about.is_empty() { file() } else { about };
+        out.push(Block::Page { depth, title, what: Source::File(target), open: false });
     }
 }
 
@@ -303,17 +335,6 @@ fn strip(line: &str, n: usize) -> &str {
         stop
     });
     at.map_or("", |(i, _)| &line[i..])
-}
-
-/// A fence's marks and the language behind them.
-fn fence(body: &str) -> Option<(&str, &str)> {
-    let mark = body.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let n = body.bytes().take_while(|b| *b == mark as u8).count();
-    let info = body[n..].trim();
-    if n < 3 || (mark == '`' && info.contains('`')) {
-        return None;
-    }
-    Some((&body[..n], info.split([' ', '{', ',']).next().unwrap_or("")))
 }
 
 fn rule(body: &str) -> bool {
@@ -430,6 +451,7 @@ pub fn words(md: &str) -> String {
                 format!("{}{sign} {}", "  ".repeat(usize::from(depth)), text.text)
             }
             Block::Code { text, .. } => text,
+            Block::Page { title, .. } => title,
             Block::Table { head, rows, .. } => {
                 let line = |cells: &Vec<Rich>| {
                     cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join("\t")
@@ -523,6 +545,33 @@ mod tests {
         assert!(text.text.contains("![no](n.png)"), "{}", text.text);
         // Alone, it leaves no empty line behind.
         assert_eq!(parse("![a](a.png)").len(), 1);
+    }
+
+    /// WHEN an agent writes a page into its answer, or names an HTML file as a picture, THEN it is a
+    /// page there; one more than there may be stays code.
+    #[test]
+    fn a_page_stands_in_the_place_it_is_written() {
+        let blocks = parse(
+            "See:\n\n```html page Sales\n<b>1</b>\n```\n\nand ![Cover](out/a.html) ![x](x.png)",
+        );
+        let page = |title: &str, what: Source, open: bool| Block::Page {
+            depth: 0,
+            title: title.into(),
+            what,
+            open,
+        };
+        assert_eq!(blocks[1], page("Sales", Source::Html("<b>1</b>".into()), false));
+        assert!(matches!(&blocks[3], Block::Pictures { all, .. } if all.len() == 1));
+        assert_eq!(blocks[4], page("Cover", Source::File("out/a.html".into()), false));
+        let halfway = parse("```html page Sales\n<b>1");
+        assert_eq!(halfway, [page("Sales", Source::Html("<b>1".into()), true)]);
+        let many = parse(&"```html page\nx\n```\n".repeat(page::MAX + 1));
+        assert!(matches!(many.last(), Some(Block::Code { lang, .. }) if lang == "html"));
+        // Files count as well, wherever they are named.
+        let many = parse(&"![a](a.html) ![b](b.html)\n\n".repeat(20));
+        assert_eq!(many.iter().filter(|b| matches!(b, Block::Page { .. })).count(), page::MAX);
+        assert!(matches!(many.last(), Some(Block::Para { text, .. }) if text.text == "b.html"));
+        assert_eq!(words("```html page Sales\n<b>1</b>\n```"), "Sales");
     }
 
     #[test]
