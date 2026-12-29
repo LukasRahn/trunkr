@@ -774,6 +774,12 @@ fn a_junction_on_a_windows_host_is_not_followed() {
     let shared = a.path().join("shared");
     std::fs::create_dir(&shared).unwrap();
     std::fs::write(shared.join("big.bin"), "big").unwrap();
+    // Not of the same second as the junction to it.
+    let mut open = std::fs::OpenOptions::new();
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut open, 0x0200_0000);
+    let folder = open.write(true).open(&shared).unwrap();
+    folder.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30)).unwrap();
+    drop(folder);
     let made = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J", &s(&src.join("link")), &s(&shared)])
         .output()

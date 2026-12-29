@@ -120,6 +120,16 @@ fn both_sides_do_the_same() {
     exercise(&fs, &remote_path(dir.path()));
 }
 
+/// Gives the folder at `path`, or the link itself there, the time `secs`.
+#[cfg(windows)]
+fn set_time(path: &Path, secs: u64) {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_FLAG_BACKUP_SEMANTICS and FILE_FLAG_OPEN_REPARSE_POINT.
+    let mut open = std::fs::OpenOptions::new();
+    let folder = open.write(true).custom_flags(0x0220_0000).open(path).unwrap();
+    folder.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+}
+
 /// A junction in a folder of a Windows host is a link: a listing says so, and a delete takes the
 /// junction and leaves what it points at. The folders beside it are folders.
 #[cfg(windows)]
@@ -144,6 +154,7 @@ fn a_junction_on_a_windows_host_is_a_link() {
     junction(&folder.join("shared"), &outside);
     junction(&folder.join("own").join("gone"), &tmp.path().join("nowhere"));
     junction(&tmp.path().join("alone"), &outside);
+    set_time(&outside, 1_700_000_000);
     let session = start(&server, &[], &[]).expect("the server speaks SFTP");
     let fs = RemoteFs::with_home(session, &remote_path(tmp.path()));
     let at = |path: &Path| remote_path(path);
@@ -155,10 +166,17 @@ fn a_junction_on_a_windows_host_is_a_link() {
     let kind = |path: &Path| fs.lstat(&at(path)).unwrap().map(|st| st.kind);
     assert_eq!(kind(&folder.join("shared")), Some(Kind::Link));
     assert_eq!((kind(&folder), kind(&outside)), (Some(Kind::Dir), Some(Kind::Dir)));
+    let own = fs.list(&at(&folder.join("own")), 100).unwrap().entries;
+    let gone = own.iter().find(|e| e.name == "gone").map(|e| (e.kind, e.link_to));
+    assert_eq!(gone, Some((Kind::Link, Some(LinkTo::Broken))));
     trunkr_sftp::fs::remove_tree(&fs, &at(&folder), &|| false).unwrap();
     assert!(!folder.exists());
-    trunkr_sftp::fs::remove_tree(&fs, &at(&tmp.path().join("alone")), &|| false).unwrap();
-    assert!(!tmp.path().join("alone").exists());
+    // One of the same time as what it leads to is told from no folder, and goes alone all the same.
+    let alone = tmp.path().join("alone");
+    set_time(&alone, 1_700_000_000);
+    assert_eq!(kind(&alone), Some(Kind::Dir));
+    trunkr_sftp::fs::remove_tree(&fs, &at(&alone), &|| false).unwrap();
+    assert!(!alone.exists());
     assert_eq!(std::fs::read_to_string(outside.join("keep.txt")).unwrap(), "precious");
     // What is no link does not go this way.
     assert!(fs.unlink(&at(&outside)).is_err() && outside.exists());

@@ -37,6 +37,9 @@ pub const MAX_LISTING_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_NAME_BYTES: usize = 1024;
 /// READs or WRITEs one remote file keeps in flight.
 const IN_FLIGHT: usize = 16;
+/// Folders of a Windows host one listing opens at once to tell what they are. Its server answers no
+/// more past some 250 open at a time, and two transfers list 32 folders beside each other.
+const OPEN_AT_ONCE: usize = 4;
 /// Bytes read from the local disk at a time.
 const LOCAL_CHUNK: usize = 64 * 1024;
 
@@ -117,6 +120,11 @@ pub trait Fs: Send + Sync {
     fn rename_replacing(&self, from: &str, to: &str) -> Result<()>;
     fn unlink(&self, p: &str) -> Result<()>;
     fn rmdir(&self, p: &str) -> Result<()>;
+    /// Whether the folder `p` went without a look into it, on a side that cannot say for sure of a
+    /// folder that it is no link. `false`: something is in it, to be deleted first.
+    fn went_unopened(&self, _p: &str) -> Result<bool> {
+        Ok(false)
+    }
     fn chmod(&self, p: &str, mode: u32) -> Result<()>;
     /// An empty file; fails when anything is there already.
     fn create_file(&self, p: &str) -> Result<()>;
@@ -194,7 +202,8 @@ pub const MAX_DEPTH: usize = 256;
 /// longer a folder (swapped for a link meanwhile). That narrows the window between the look and
 /// the listing, it does not close it: that would take handle-relative calls (`openat`), which SFTP
 /// has none of. On a host the server is the authority over its own disk anyway; here it takes a
-/// program with write access to that very folder.
+/// program with write access to that very folder. Where a server cannot tell a link to a folder from
+/// one, it is asked to take it away as it is first ([`Fs::went_unopened`]).
 pub fn remove_tree(fs: &dyn Fs, p: &str, stop: &dyn Fn() -> bool) -> Result<()> {
     let cancelled = || Error::new(ErrorKind::Failed, "Cancelled");
     // (path, depth, what its folder's listing called it, listed): a folder is visited twice, to
@@ -227,6 +236,9 @@ pub fn remove_tree(fs: &dyn Fs, p: &str, stop: &dyn Fn() -> bool) -> Result<()> 
         if fs.lstat(&path)?.is_none_or(|s| s.kind != Kind::Dir) {
             let message = format!("Changed while it was deleted: {path}");
             return Err(Error::new(ErrorKind::Failed, message));
+        }
+        if fs.went_unopened(&path)? {
+            continue;
         }
         let entries = fs.list(&path, usize::MAX)?.entries;
         stack.push((path.clone(), depth, None, true));
@@ -834,20 +846,75 @@ impl RemoteFs {
         }
     }
 
-    /// Asks a Windows host what the folder `p` links to; [`leads_elsewhere`] reads the answer.
-    fn ask_link(&self, p: &str) -> Result<Ticket> {
-        self.session.send(|id| wire::Packet::request(wire::fxp::READLINK, id).str(p).finish())
+    /// A request about `p` alone, its reply still to come.
+    fn ask(&self, what: u8, p: &str) -> Result<Ticket> {
+        self.session.send(|id| wire::Packet::request(what, id).str(p).finish())
+    }
+
+    /// Which of `folders` on a Windows host are links to a folder, which rule 1 takes for the links
+    /// they are, and to what. Each comes with the time it was listed or looked at with.
+    ///
+    /// The server calls a junction a folder. Asked for its target it gives none for a plain folder
+    /// ("Failure"), and cannot put into words that of a junction ("Bad message"), nor that of a folder
+    /// kept in a cloud (OneDrive's), which is no link. Those two differ in their times: opened, a
+    /// junction has that of the folder it leads to, any other folder still its own. Where that tells
+    /// nothing it stays a folder here, and [`Fs::went_unopened`] keeps a delete out of it.
+    fn folder_links(&self, folders: &[(String, Option<u32>)]) -> Result<Vec<Option<LinkTo>>> {
+        use wire::{Packet, Reply, fxp, status};
+        let mut links = vec![None; folders.len()];
+        let mut unclear = Vec::new();
+        let asks: Vec<_> = folders.iter().map(|(p, _)| self.ask(fxp::READLINK, p)).collect();
+        for (i, ask) in asks.into_iter().enumerate() {
+            match ask?.wait()? {
+                Reply::Name { .. } => links[i] = Some(LinkTo::Dir),
+                Reply::Status { code: status::BAD_MESSAGE, .. } => unclear.push(i),
+                _ => {}
+            }
+        }
+        for some in unclear.chunks(OPEN_AT_ONCE) {
+            let open = |p: &str| {
+                let read = |id| Packet::request(fxp::OPEN, id).str(p).u32(wire::open::READ);
+                self.session.send(|id| read(id).attrs(&Attrs::default()).finish())
+            };
+            let opened: Vec<_> = some.iter().map(|&i| (i, open(&folders[i].0))).collect();
+            let mut looks = Vec::new();
+            for (i, opened) in opened {
+                match opened?.wait()? {
+                    Reply::Handle { handle, .. } => {
+                        let on = |what: u8| {
+                            self.session
+                                .send(|id| Packet::request(what, id).bytes(&handle).finish())
+                        };
+                        let (there, close) = (on(fxp::FSTAT), on(fxp::CLOSE));
+                        // Its own time once more, after the other: a folder may change meanwhile.
+                        looks.push((i, there, close, self.ask(fxp::LSTAT, &folders[i].0)));
+                    }
+                    Reply::Status { code: status::NO_SUCH_FILE, .. } => {
+                        links[i] = Some(LinkTo::Broken);
+                    }
+                    _ => {}
+                }
+            }
+            let time = |look: Result<Ticket>| -> Result<Option<u32>> {
+                match look?.wait()? {
+                    Reply::Attrs { attrs, .. } => Ok(mtime(&attrs)),
+                    _ => Ok(None),
+                }
+            };
+            for (i, there, close, own) in looks {
+                let (there, own) = (time(there)?, time(own)?);
+                close?.wait()?;
+                if own == folders[i].1 && own.is_some() && there.is_some() && there != own {
+                    links[i] = Some(LinkTo::Dir);
+                }
+            }
+        }
+        Ok(links)
     }
 }
 
-/// Whether what a Windows host calls a folder is a junction, which rule 1 takes for the link it is.
-/// Every other answer of the server calls it a folder; asked for its target, it gives none for a real
-/// one ("Failure"), and cannot put a junction's into words ("Bad message").
-// shortcut: a folder kept in a cloud (OneDrive's) answers as a junction does, so it counts as a link
-// too: not followed, not emptied. Tell them apart once SFTP says more.
-fn leads_elsewhere(reply: &wire::Reply) -> bool {
-    use wire::{Reply, status};
-    matches!(reply, Reply::Name { .. } | Reply::Status { code: status::BAD_MESSAGE, .. })
+fn mtime(a: &Attrs) -> Option<u32> {
+    a.atime_mtime.map(|(_, m)| m)
 }
 
 fn remote_stat(a: &Attrs) -> FsStat {
@@ -1063,21 +1130,9 @@ impl Fs for RemoteFs {
         let mut asks = Vec::new();
         for (i, (name, attrs)) in kept.iter().enumerate() {
             if remote_stat(attrs).kind == Kind::Link {
-                let full = self.join(&path, name);
-                let ticket = self
-                    .session
-                    .send(|id| wire::Packet::request(wire::fxp::STAT, id).str(&full).finish());
-                asks.push((i, ticket));
+                asks.push((i, self.ask(wire::fxp::STAT, &self.join(&path, name))));
             }
         }
-        // Which of a Windows host's folders are junctions, the same way. No other host is asked.
-        let folder = |attrs: &Attrs| self.windows_host && remote_stat(attrs).kind == Kind::Dir;
-        let folders: Vec<_> = kept
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, attrs))| folder(attrs))
-            .map(|(i, (name, _))| (i, self.ask_link(&self.join(&path, name))))
-            .collect();
         let mut entries: Vec<Entry> = kept
             .iter()
             .map(|(name, attrs)| {
@@ -1111,10 +1166,17 @@ impl Fs for RemoteFs {
                 None => LinkTo::Broken,
             });
         }
-        for (i, ticket) in folders {
-            if leads_elsewhere(&ticket.and_then(Ticket::wait)?) {
-                entries[i].kind = Kind::Link;
-                entries[i].link_to = Some(LinkTo::Dir);
+        // Which of a Windows host's folders are none. No other host is asked.
+        let folder = |attrs: &Attrs| self.windows_host && remote_stat(attrs).kind == Kind::Dir;
+        let (at, folders): (Vec<usize>, Vec<_>) = kept
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, attrs))| folder(attrs))
+            .map(|(i, (name, attrs))| (i, (self.join(&path, name), mtime(attrs))))
+            .unzip();
+        for (i, to) in at.into_iter().zip(self.folder_links(&folders)?) {
+            if to.is_some() {
+                (entries[i].kind, entries[i].link_to) = (Kind::Link, to);
             }
         }
         Ok(Listing { path, entries, truncated, invalid })
@@ -1127,15 +1189,18 @@ impl Fs for RemoteFs {
 
     fn lstat(&self, p: &str) -> Result<Option<FsStat>> {
         self.assert_abs(p)?;
-        let mut stat = absent(self.session.lstat(p))?;
+        let attrs = match self.session.lstat(p) {
+            Err(e) if e.kind == ErrorKind::NotFound => return Ok(None),
+            attrs => attrs?,
+        };
+        let mut st = remote_stat(&attrs);
         if self.windows_host
-            && let Some(st) = &mut stat
             && st.kind == Kind::Dir
-            && leads_elsewhere(&self.ask_link(p)?.wait()?)
+            && self.folder_links(&[(p.to_owned(), mtime(&attrs))])?[0].is_some()
         {
             st.kind = Kind::Link;
         }
-        Ok(stat)
+        Ok(Some(st))
     }
 
     fn realpath(&self, p: &str) -> Result<String> {
@@ -1226,6 +1291,20 @@ impl Fs for RemoteFs {
                 e
             }
         })
+    }
+
+    /// A Windows host takes a junction away as a folder, whatever is in the one it leads to, and never
+    /// that one, or says why not. Only of a folder with something in it does it say "Failure".
+    fn went_unopened(&self, p: &str) -> Result<bool> {
+        use wire::{Reply, status};
+        self.assert_abs(p)?;
+        if !self.windows_host {
+            return Ok(false);
+        }
+        match self.ask(wire::fxp::RMDIR, p)?.wait()? {
+            Reply::Status { code: status::FAILURE, .. } => Ok(false),
+            reply => session::expect_ok(reply).map(|()| true).map_err(|e| with_path(e, p)),
+        }
     }
 
     fn chmod(&self, p: &str, mode: u32) -> Result<()> {
