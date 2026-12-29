@@ -315,7 +315,7 @@ pub(super) mod tests {
             keep: None,
             start: crate::pane_start::PaneStart::now(),
             after: None,
-            far: false,
+            far: None,
         };
         Shell::start(
             launch,

@@ -35,6 +35,7 @@ use trunkr_core::layout::{self, PaneId};
 use trunkr_core::library_items::{self, Installed, Kind};
 use trunkr_core::mcp_library;
 use trunkr_core::own_login::OWN_LOGIN;
+use trunkr_core::projects::Place;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::shell::{
     CachedWhich, PaneLaunch, Pulse, ShellEnv, ShellKind, ShellSpec, missing_shell, pane_env,
@@ -90,9 +91,32 @@ pub struct Launch {
     pub start: PaneStart,
     /// The program that had its conversation until now: two at once would tear it apart.
     pub after: Option<trunkr_process::Gone>,
-    /// Its folder is on another computer, and nobody has looked yet whether it is there: that may
-    /// take some 20 s ([`Launch::make_ready`]).
-    pub far: bool,
+    /// Its folder is on another computer, and nobody has looked there yet: that may take some 20 s
+    /// ([`Launch::make_ready`]).
+    pub far: Option<Far>,
+}
+
+/// What a start does by what it finds on another computer.
+#[derive(Default)]
+pub struct Far {
+    /// Where the pane belongs once its folder is gone ([`Launch::comes_from`]).
+    back: Option<PathBuf>,
+    /// The conversation its agent may find there.
+    pub resume: Option<LateResume>,
+}
+
+/// The lines that go on with a conversation, for a folder in which `finds` says that the agent finds
+/// it. It looks at that folder.
+pub struct LateResume {
+    pub lines: Vec<String>,
+    pub finds: Box<dyn FnOnce(&Path) -> bool + Send>,
+}
+
+/// A launch that does not start, as its folder is not there ([`NOT_HERE`]).
+#[derive(Debug, PartialEq)]
+pub struct Gone {
+    /// The folder where the pane belongs then is there ([`Launch::comes_from`]).
+    pub goes_back: bool,
 }
 
 /// What an account needs on the disk, and the environment of a pane that goes without it.
@@ -102,17 +126,21 @@ pub struct Ready {
 }
 
 impl Launch {
-    /// Looks whether its folder is there, where the launcher did not: `Err` says why it does not
-    /// start. Then gives its account what that needs on the disk; where that fails, the shell starts
-    /// without the account, as for one that cannot be applied. Never on the UI's thread.
-    pub fn make_ready(&mut self) -> Result<(), String> {
-        let is_dir = |cwd: &Path| cwd.is_dir();
-        if std::mem::take(&mut self.far) && !answers(&self.spec.cwd, &self.start, is_dir) {
-            // An ssh runs from anywhere: it goes on as [`Launcher::launch_ssh`] does here.
-            if self.ssh_label.is_none() {
-                return Err(NOT_HERE.into());
-            }
-            self.spec.cwd = home_dir().unwrap_or_default();
+    /// The pane is in a tab on `place`: where its folder is gone, it belongs where that tab came from
+    /// with its agent.
+    pub fn comes_from(&mut self, place: Option<&Place>) {
+        if let Some(far) = &mut self.far {
+            let back = place.and_then(|place| place.back_from(&self.spec.cwd.to_string_lossy()));
+            far.back = back.map(PathBuf::from);
+        }
+    }
+
+    /// Looks at its folder, where the launcher did not. Then gives its account what that needs on the
+    /// disk; where that fails, the shell starts without the account, as for one that cannot be
+    /// applied. Never on the UI's thread.
+    pub fn make_ready(&mut self) -> Result<(), Gone> {
+        if let Some(far) = self.far.take() {
+            self.look_there(far)?;
         }
         if let Some(gone) = self.after.take()
             && !gone.wait(LEAVES)
@@ -129,11 +157,44 @@ impl Launch {
         }
         Ok(())
     }
+
+    /// The looks at its folder on another computer that the launcher left to its start.
+    fn look_there(&mut self, far: Far) -> Result<(), Gone> {
+        let cwd = &self.spec.cwd;
+        if answers(cwd, &self.start, Path::is_dir) {
+            if let Some(LateResume { lines, finds }) = far.resume
+                && answers(cwd, &self.start, finds)
+            {
+                self.lines = lines;
+            }
+            return Ok(());
+        }
+        // An ssh runs from anywhere: it goes on as [`Launcher::launch_ssh`] does here.
+        if self.ssh_label.is_some() {
+            self.spec.cwd = home_dir().unwrap_or_default();
+            return Ok(());
+        }
+        let goes_back = far.back.is_some_and(|back| {
+            answers(cwd, &self.start, is_gone) && answers(&back, &self.start, Path::is_dir)
+        });
+        Err(Gone { goes_back })
+    }
 }
 
-/// Whether `folder` on another computer is there, by `look`. A server that does not answer is
-/// waited for on a thread of its own: a start that nobody wants any more, as the pane started again
-/// or the app ends, is over at once.
+/// Whether `folder` was removed, and is not just out of reach: then its drive or share does not
+/// answer, or a link on the way leads nowhere now. Asks from the top down, so a server that is off
+/// only once.
+fn is_gone(folder: &Path) -> bool {
+    let way: Vec<&Path> = folder.ancestors().collect();
+    let missing = way.into_iter().rev().find(|at| !at.is_dir());
+    let is_removed =
+        |at: &Path| at.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    missing.is_some_and(|at| at.parent().is_some() && is_removed(at))
+}
+
+/// What `look` says of `folder` on another computer. A server that does not answer is waited for on
+/// a thread of its own: a start that nobody wants any more, as the pane started again or the app
+/// ends, is over at once.
 fn answers(
     folder: &Path,
     start: &PaneStart,
@@ -162,6 +223,11 @@ fn answers(
 /// there until its pane starts ([`Launch::far`]).
 pub fn is_there(folder: &Path) -> bool {
     on_network(folder) || folder.is_dir()
+}
+
+/// What is left to look at as `pane` starts.
+fn far(pane: &PaneLaunch) -> Option<Far> {
+    pane.cwd.as_deref().filter(|cwd| on_network(cwd)).map(|_| Far::default())
 }
 
 /// A pane's holder to be (#765): the data folder's holders and the leaf's id.
@@ -754,7 +820,7 @@ impl Launcher {
             keep: self.keep(id, account_id),
             start: PaneStart::default(),
             after: None,
-            far: pane.cwd.as_deref().is_some_and(on_network),
+            far: far(pane),
         }
     }
 
@@ -979,7 +1045,7 @@ impl Launcher {
             keep: self.keep(id, None),
             start: PaneStart::default(),
             after: None,
-            far: pane.cwd.as_deref().is_some_and(on_network),
+            far: far(pane),
         })
     }
 
@@ -1413,8 +1479,8 @@ pub fn config_hosts(home: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Askpass, ExitReason, Launcher, Machine, PLUGIN_DIR, SshRelay, SystemHomes, instance_key,
-        path_env, queue_root, trunkr_home,
+        Askpass, ExitReason, Far, Gone, Launcher, Machine, PLUGIN_DIR, SshRelay, SystemHomes,
+        instance_key, path_env, queue_root, trunkr_home,
     };
     use serde_json::json;
     use std::path::{Path, PathBuf};
@@ -1422,6 +1488,7 @@ mod tests {
     use trunkr_core::agents::find;
     use trunkr_core::names;
     use trunkr_core::own_login::OWN_LOGIN;
+    use trunkr_core::projects::Place;
     use trunkr_core::server_place::ServerPlace;
     use trunkr_core::shell::PaneLaunch;
     use trunkr_core::ssh::{ForClaude, InFolder};
@@ -1546,21 +1613,71 @@ mod tests {
         let since = std::time::Instant::now();
         let launch = l.launch_pane(1, &pane, &PaneLaunch::default(), &[]).unwrap();
         assert!(since.elapsed().as_secs() < 2, "{:?}", since.elapsed());
-        assert_eq!((launch.far, launch.spec.cwd.as_path()), (true, folder));
+        assert_eq!((launch.far.is_some(), launch.spec.cwd.as_path()), (true, folder));
 
         let here = tempfile::tempdir().unwrap();
         let starts = |cwd: &Path, far: bool, ssh: Option<&str>| {
             let mut launch = l.launch(1, &PaneLaunch::default());
-            (launch.far, launch.spec.cwd) = (far, cwd.into());
+            (launch.far, launch.spec.cwd) = (far.then(Far::default), cwd.into());
             launch.ssh_label = ssh.map(Into::into);
             launch.make_ready().map(|()| launch.spec.cwd)
         };
         let gone = here.path().join("gone");
         assert_eq!(starts(here.path(), true, None), Ok(here.path().into()));
-        assert_eq!(starts(&gone, true, None), Err(super::NOT_HERE.into()));
+        assert_eq!(starts(&gone, true, None), Err(Gone { goes_back: false }));
         assert_eq!(starts(&gone, false, None), Ok(gone.clone()), "the launcher looked");
         let home = trunkr_config::paths::home_dir().unwrap_or_default();
         assert_eq!(starts(&gone, true, Some("box")), Ok(home), "an ssh runs from anywhere");
+    }
+
+    /// WHEN the folder on a server is gone THEN the start says whether the pane goes back to where
+    /// its tab came from: only from a worktree its agent took it into, to a folder that is there.
+    #[test]
+    fn a_pane_goes_back_from_a_worktree_that_is_gone_on_a_server() {
+        let l = launcher(json!({}), None);
+        let here = tempfile::tempdir().unwrap();
+        let at = |name: &str| here.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir(at("shop")).unwrap();
+        let goes_back = |place: Option<Place>, cwd: String| {
+            let mut launch = l.launch(1, &PaneLaunch::default());
+            (launch.far, launch.spec.cwd) = (Some(Far::default()), cwd.into());
+            launch.comes_from(place.as_ref());
+            launch.make_ready().unwrap_err().goes_back
+        };
+        let from =
+            |from: &str| Place { from: Some(at(from)), ..Place::here(&at("shop"), &at("fix")) };
+        assert!(goes_back(Some(from("shop")), at("fix")));
+        assert!(goes_back(Some(from("shop")), at("fix/src")));
+        assert!(!goes_back(Some(from("gone")), at("fix")), "that is gone too");
+        assert!(!goes_back(Some(from("shop")), at("docs")), "it was in another one");
+        assert!(!goes_back(Some(Place::here(&at("shop"), &at("fix"))), at("fix")), "opened there");
+        assert!(!goes_back(None, at("fix")));
+    }
+
+    /// A server that does not answer has removed nothing: its tabs stay where they are.
+    #[test]
+    fn a_folder_out_of_reach_is_not_gone() {
+        let here = tempfile::tempdir().unwrap();
+        let (server, link) = (here.path().join("server"), here.path().join("link"));
+        std::fs::create_dir(&server).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&server, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .args([&link, &server])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        let folder = link.join("worktrees").join("fix");
+        assert!(super::is_gone(&folder));
+        std::fs::remove_dir(&server).unwrap();
+        assert!(!super::is_gone(&folder), "the link leads nowhere now");
+        assert!(!super::is_gone(here.path()), "it is there");
+        #[cfg(windows)]
+        assert!(!super::is_gone(Path::new(r"\\?\nothing\share\fix")), "its drive is not there");
     }
 
     /// The app does not wait for a server as it ends, nor does a pane that starts again.

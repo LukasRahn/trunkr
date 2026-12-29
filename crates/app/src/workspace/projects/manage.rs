@@ -697,7 +697,7 @@ impl Workspace {
         }
         let folder = self.tab_folder(index)?;
         let away = !is_network_path(&folder) && !same_path(&folder, &self.projects.home, WINDOWS);
-        (away && Path::new(&folder).is_dir()).then_some(folder)
+        (away && crate::launch::is_there(Path::new(&folder))).then_some(folder)
     }
 
     /// The loose tab's folder becomes a project, and the tab is in it.

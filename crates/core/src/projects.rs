@@ -13,7 +13,7 @@ use crate::command_name::without_keys;
 use crate::home::{inside, path_key, same_path};
 use crate::js::js_truthy;
 use crate::pane_names::{clamp_agent_pane_name, is_first_name};
-use crate::path_links::{effective_path, set_path_link, ws_link_key};
+use crate::path_links::{effective_path, is_under, set_path_link, ws_link_key};
 use crate::server_place::ServerPlace;
 use crate::session::Conversation;
 use crate::sftp::visible_name;
@@ -153,6 +153,12 @@ impl Place {
     /// The checkout's folder on the server it is on; `None`: it is on this device.
     pub fn server(&self) -> Option<ServerPlace> {
         ServerPlace::of_text(&self.folder)
+    }
+
+    /// Where what starts in `folder` belongs once that is gone: where the tab came from with its agent,
+    /// if `folder` is in the worktree it was taken to.
+    pub fn back_from(&self, folder: &str) -> Option<&str> {
+        self.from.as_deref().filter(|_| is_under(folder, &self.folder))
     }
 
     pub fn same(&self, other: &Place, windows: bool) -> bool {

@@ -372,11 +372,16 @@ test('an update that is cut short is finished at the next sign-in', { skip: miss
   const found = spawnSync('reg', ['query', UNINSTALL, '/s', '/f', NAME, '/d'], { encoding: 'utf8' }).stdout.match(/^HKEY_CURRENT_USER.*$/m)
   assert.equal(spawnSync('reg', ['delete', found[0].trim(), '/f']).status, 0)
   assert.equal(entries(), 0)
+  // What the user has in the folder stays there, and does not keep the app away.
+  const notes = join(app, 'notes.txt')
+  writeFileSync(notes, 'mine')
   signIn()
-  assert.deepEqual(listed(app), installed('0.0.2'))
+  assert.deepEqual(listed(app), [...installed('0.0.2'), 'notes.txt'].sort())
+  assert.equal(readFileSync(notes, 'utf8'), 'mine')
   assert.equal(versionThere(), '0.0.2')
   assert.equal(entries(), 1)
   assert.equal(atSignIn(), null)
+  rmSync(notes)
 
   // One that comes to its end leaves nothing to finish.
   assert.equal(setup('0.0.2', app, '--updated'), 0)

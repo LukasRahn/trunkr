@@ -50,6 +50,7 @@ use super::conversation::STILL_THERE;
 use super::projects::shown_folder;
 use super::{Message, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
+use crate::launch::is_there;
 use crate::pane::{LIST_AGE, lately};
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::bell::{Kind, Target};
@@ -2374,7 +2375,7 @@ impl Workspace {
     ) -> Result<String, String> {
         match card {
             Card::OpenFolder(path) => {
-                if !path.is_dir() {
+                if !is_there(path) {
                     return Err("Not opened: the folder is gone".into());
                 }
                 let before = self.tabs.count();
@@ -2391,7 +2392,7 @@ impl Workspace {
             }
             Card::SwitchFolder { workspace, folder, .. } => {
                 // Again at the click: the card named a folder that was there, and a project.
-                if !folder.is_dir() {
+                if !is_there(folder) {
                     return Err("Not switched: the folder is gone".into());
                 }
                 if self.project_of_entry(workspace).is_none() {
@@ -2450,7 +2451,8 @@ impl Workspace {
             // with the keyboard, but only on the user's own click.
             Card::ShowFile { workspace, rel, line } => {
                 let root = crate::files_panel::effective_root(workspace, cx);
-                if !root.is_some_and(|root| root.join(rel).is_file()) {
+                let file = root.map(|root| root.join(rel));
+                if !file.is_some_and(|file| trunkr_term::on_network(&file) || file.is_file()) {
                     return Err("Not shown: the file is gone".into());
                 }
                 if !clicked {
@@ -2460,9 +2462,9 @@ impl Workspace {
                 Ok("the file is open in Trunkr's Files panel.".into())
             }
             Card::CreateWorkspace { create, profiles, .. } => {
-                // Again at the click: a folder gone since would start its commands in the home
-                // folder, and a profile renamed or gone is not the one the card named.
-                if !Path::new(&create.folder).is_dir() {
+                // Again at the click: nothing starts in a folder gone since, and a profile renamed or
+                // gone is not the one the card named.
+                if !is_there(Path::new(&create.folder)) {
                     return Err("Not created: its folder is gone".into());
                 }
                 let now = crate::config::list(cx, "sshProfiles");
@@ -2558,7 +2560,7 @@ impl Workspace {
                     return Err("Not started: Agent status is off".into());
                 }
                 // Gone since the ask: it would start beside the asking agent, in that one's files.
-                if cwd.as_ref().is_some_and(|cwd| !cwd.is_dir()) {
+                if cwd.as_ref().is_some_and(|cwd| !is_there(cwd)) {
                     return Err("Not started: its folder is gone".into());
                 }
                 let account = self.account_beside(pane, "claude", cx);
@@ -4788,10 +4790,10 @@ impl Workspace {
             return Err("Not run: its pane is not in a tab".into());
         };
         let source = asking.launch.split();
-        // Again at the click: a folder gone since the ask would start the pane in the home folder.
+        // Again at the click: the folder may be gone since the ask.
         // shortcut: checked by path, so a folder swapped for a link meanwhile is followed; an
         // agent that can do that can run the command itself anyway.
-        if on.is_none() && !cwd.is_dir() {
+        if on.is_none() && !is_there(&cwd) {
             return Err("Not run: its folder is gone".into());
         }
         let server = on.map(|(_, name)| name.to_owned());
@@ -4847,7 +4849,7 @@ impl Workspace {
         if !(local && still) {
             return Err("Not run: the pane is not the agent's to replace any more".into());
         }
-        if !cwd.is_dir() {
+        if !is_there(&cwd) {
             return Err("Not run: its folder is gone".into());
         }
         let account = self.account_beside(pane, &command, cx);
@@ -5606,7 +5608,7 @@ pub(super) mod tests {
                 keep: None,
                 start: crate::pane_start::PaneStart::now(),
                 after: None,
-                far: false,
+                far: None,
             };
             let shell =
                 Shell::start(launch, trunkr_core::theme_file::Palette::builtin(ThemeId::default()))
@@ -5978,6 +5980,65 @@ pub(super) mod tests {
         click("Run", cx);
         assert_eq!(cx.update(|_, cx| view.read(cx).panes.len()), 1, "not run in the home folder");
         assert!(!asking(&view, 1, cx));
+    }
+
+    /// WHEN the user agrees to a card whose folder is on a server THEN the click does not ask that
+    /// server for it, which may take long: what starts there says it when the folder is gone.
+    #[gpui::test]
+    fn a_yes_does_not_wait_for_the_server_of_its_folder(cx: &mut TestAppContext) {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(root.path()));
+        // A folder that is not there, by a name of this computer's that reads as a server's: a look
+        // would refuse the click.
+        let mark = if cfg!(windows) { r"\\?\" } else { "/" };
+        let far = |name: &str| PathBuf::from(format!("{mark}{}", root.path().join(name).display()));
+        let create = crate::wizard::Create {
+            name: "api".into(),
+            folder: far("api").to_string_lossy().into_owned(),
+            grid: (1, 1),
+            start_command: None,
+            cells: vec![None],
+            picked: Vec::new(),
+        };
+        let brief = data.path().join("brief.md");
+        std::fs::write(&brief, "Go on").unwrap();
+        let on = crate::pulse::PulseSettings(serde_json::json!({"enabled": true}));
+        cx.update(|_, cx| cx.set_global(on));
+        let cards = [
+            Card::OpenFolder(far("docs")),
+            Card::RunInPane { command: "npm run dev".into(), cwd: far("app") },
+            Card::HandOff {
+                path: brief,
+                brief: "Go on".into(),
+                cwd: Some(far("fix")),
+                place: None,
+            },
+            Card::CreateWorkspace {
+                create,
+                project: "api".into(),
+                joins: false,
+                lines: vec![],
+                profiles: vec![],
+            },
+            Card::SwitchFolder {
+                workspace: "w1".into(),
+                name: "W1".into(),
+                folder: far("moved"),
+                start: false,
+            },
+        ];
+        change(&view, cx, |ws, window, cx| {
+            ws.starts.on_thread = Some(std::sync::Arc::new(
+                |launched: Result<crate::launch::Launch, String>, _, _| {
+                    assert!(launched.is_ok_and(|launch| launch.far.is_some()), "looked for before");
+                    Ok(crate::pane::Shell::silent("").0)
+                },
+            ));
+            for card in &cards {
+                let said = ws.carry_out(1, card, true, window, cx);
+                assert!(said.is_ok(), "{:?}: {said:?}", card_text(card));
+            }
+        });
     }
 
     /// Two panes ask: each card answers for its own pane, and a closed pane takes its card along.

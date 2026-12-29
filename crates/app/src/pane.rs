@@ -58,7 +58,7 @@ use trunkr_ui::{
 
 use crate::find_bar::{FindPress, Over, find_bar};
 use crate::holders::{Kept, OnHolder};
-use crate::launch::Launch;
+use crate::launch::{Launch, NOT_HERE};
 use crate::pane_start::GUESS;
 use crate::paste_confirm::{Answer, confirm_multiline_paste};
 use crate::timing;
@@ -156,6 +156,8 @@ pub struct Shell {
     pub attached: bool,
     /// What its agent did when the app was closed.
     pub left: Option<LeftState>,
+    /// It did not start, and its pane belongs elsewhere now ([`crate::launch::Gone::goes_back`]).
+    pub goes_back: bool,
 }
 
 impl Shell {
@@ -221,6 +223,7 @@ impl Shell {
             on_holder,
             attached: false,
             left: None,
+            goes_back: false,
         })
     }
 
@@ -245,6 +248,7 @@ impl Shell {
             on_holder: Some(on_holder),
             attached: true,
             left: None,
+            goes_back: false,
         })
     }
 
@@ -257,7 +261,14 @@ impl Shell {
         ssh_label: Option<String>,
         palette: Palette,
     ) -> Result<Shell, String> {
-        let launch = launch.and_then(|mut launch| launch.make_ready().map(|()| launch));
+        let mut goes_back = false;
+        let launch = launch.and_then(|mut launch| match launch.make_ready() {
+            Ok(()) => Ok(launch),
+            Err(gone) => {
+                goes_back = gone.goes_back;
+                Err(NOT_HERE.to_owned())
+            }
+        });
         // A local pane keeps its folder and why it runs without its account: its header says both.
         let local = launch.as_ref().ok().filter(|_| ssh_label.is_none());
         let cwd = local.map(|l| l.spec.cwd.clone());
@@ -291,6 +302,7 @@ impl Shell {
             on_holder: None,
             attached: false,
             left: None,
+            goes_back,
         })
     }
 
@@ -327,6 +339,7 @@ impl Shell {
             on_holder: None,
             attached: false,
             left: None,
+            goes_back: false,
         }
     }
 
@@ -397,6 +410,7 @@ impl Shell {
             on_holder: None,
             attached: false,
             left: None,
+            goes_back: false,
         }
     }
 }
@@ -3498,7 +3512,7 @@ mod tests {
             keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned(), account: None }),
             start: crate::pane_start::PaneStart::now(),
             after: None,
-            far: false,
+            far: None,
         };
         let theme = trunkr_core::palette::ThemeId::default();
         let palette = trunkr_core::theme_file::Palette::builtin(theme);
@@ -3621,7 +3635,7 @@ mod tests {
             keep: None,
             start: crate::pane_start::PaneStart::now(),
             after: None,
-            far: false,
+            far: None,
         };
         let theme =
             trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());

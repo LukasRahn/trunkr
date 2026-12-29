@@ -291,6 +291,7 @@
     ${If} $hasPerMachineInstallation != "1"
     ${OrIf} ${UAC_IsAdmin}
       Call strangerInFolder
+      !insertmacro finishBesideOthers
     ${EndIf}
     ${If} $R1 != ""
       ; An update says why it does not go in; a script reads the exit code.
