@@ -7,8 +7,7 @@ use crate::contract::{
     is_valid_email, is_valid_reset_code, is_valid_totp_code, is_valid_username,
     normalize_backup_code, normalize_reset_code, validate_password,
 };
-use crate::contract::{InviteState, admin_invite_state};
-use crate::manager::{AdminInvite, AdminUser, Device, LoginError, Methods};
+use crate::manager::{AdminUser, Device, LoginError, Methods};
 use crate::oauth::{PROVIDERS, provider_name};
 use crate::state::{AuthState, AuthStatus, Premium};
 
@@ -664,29 +663,12 @@ pub fn admin_user_meta(u: &AdminUser, now: i64, date: impl Fn(i64) -> String) ->
     bits.join(" \u{b7} ")
 }
 
-/// An invite row's meta line.
-pub fn invite_meta(i: &AdminInvite, now: i64, date: impl Fn(i64) -> String) -> String {
-    match admin_invite_state(i.used_at, i.expires_at, now) {
-        InviteState::Used => format!("used by {}", i.used_by_email.as_deref().unwrap_or("unknown")),
-        InviteState::Open => format!("open \u{b7} created {}", date(i.created_at)),
-        InviteState::Expired => format!("expired \u{b7} created {}", date(i.created_at)),
-    }
-}
-
-/// The fold headings' counts: the open invites ("" for none), and the accounts with the
-/// disabled ones.
-pub fn admin_counts(invites: &[AdminInvite], users: &[AdminUser], now: i64) -> (String, String) {
-    let open = invites
-        .iter()
-        .filter(|i| admin_invite_state(i.used_at, i.expires_at, now) == InviteState::Open)
-        .count();
-    let disabled = users.iter().filter(|u| u.disabled).count();
-    let invites = if open == 0 { String::new() } else { format!("{open} open") };
-    let users = match disabled {
+/// The Accounts heading's count, with the disabled ones.
+pub fn admin_user_count(users: &[AdminUser]) -> String {
+    match users.iter().filter(|u| u.disabled).count() {
         0 => users.len().to_string(),
         n => format!("{} \u{b7} {n} disabled", users.len()),
-    };
-    (invites, users)
+    }
 }
 
 /// What the admin page's step-up cards show, from the server's last answers: Confirm… after a
@@ -798,17 +780,6 @@ mod tests {
         }
     }
 
-    fn invite(used: Option<i64>, expires: Option<i64>) -> AdminInvite {
-        AdminInvite {
-            id: 1,
-            prefix: "abcd1234".into(),
-            created_at: 5,
-            used_at: used,
-            used_by_email: used.map(|_| "u@b.de".into()),
-            expires_at: expires,
-        }
-    }
-
     #[test]
     fn admin_rows_say_what_they_know() {
         let date = |ms: i64| format!("d{ms}");
@@ -825,16 +796,10 @@ mod tests {
         assert_eq!(relative_time(now - 90_000_000, now, date), format!("d{}", now - 90_000_000));
         // A clock that went back is "just now".
         assert_eq!(relative_time(now + 5, now, date), "just now");
-        assert_eq!(invite_meta(&invite(Some(7), None), now, date), "used by u@b.de");
-        assert_eq!(invite_meta(&invite(None, Some(now)), now, date), "expired \u{b7} created d5");
-        assert_eq!(invite_meta(&invite(None, None), now, date), "open \u{b7} created d5");
-        let counts = admin_counts(
-            &[invite(None, None), invite(Some(1), None)],
-            &[user(1, None, false, true), user(1, None, false, false)],
-            now,
-        );
-        assert_eq!(counts, ("1 open".into(), "2 \u{b7} 1 disabled".into()));
-        assert_eq!(admin_counts(&[], &[], now), (String::new(), "0".into()));
+        let users = [user(1, None, false, true), user(1, None, false, false)];
+        assert_eq!(admin_user_count(&users), "2 \u{b7} 1 disabled");
+        assert_eq!(admin_user_count(&users[1..]), "1");
+        assert_eq!(admin_user_count(&[]), "0");
     }
 
     #[test]

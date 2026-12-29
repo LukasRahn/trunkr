@@ -75,7 +75,8 @@ need a running Secret Service such as GNOME Keyring, which the package recommend
 not run the GUI as root.
 
 `apt remove` does not end the terminals that Trunkr keeps running after it is quit, nor the agents
-in them. Quit Trunkr and end them first, as yourself (not with `sudo`):
+in them, and Codex and Gemini CLI would go on naming Trunkr's servers. Quit Trunkr and run this
+first, as yourself (not with `sudo`); it does both:
 
 ```sh
 trunkr --end-kept-terminals
@@ -96,7 +97,9 @@ It deletes the app's data folder in `$XDG_CONFIG_HOME` or `~/.config` (config, s
 trust list, sync vaults), its folder in your home folder (Claude login profiles with their logins,
 transcripts and memory, and messages that wait for an agent) and the Pulse hook in `~/.claude` (or
 `$CLAUDE_CONFIG_DIR`), taking its registration out of Claude Code's `settings.json` first; and the
-same places of an install under the app's former name. It keeps the keyring entry and your account
+same places of an install under the app's former name. Trunkr's servers go out of Codex's and
+Gemini CLI's files, and the copies of its skills out of `~/.agents/skills`, unless you changed them.
+It keeps the keyring entry and your account
 and Sync vault on the server. It refuses while the app runs.
 Exit code 0: all deleted; 1: something stayed (listed on stderr); 2: nothing deleted. On Windows
 the uninstaller asks and runs the same command.

@@ -54,6 +54,70 @@ pub fn profile_dir(trunkr_home: &Path, id: &str) -> Option<PathBuf> {
     account_dir(trunkr_home, "claude", id)
 }
 
+/// What of `.claude.json` is a login: who it is, and the key Claude Code made for it.
+const LOGIN_KEYS: [&str; 2] = ["oauthAccount", "primaryApiKey"];
+
+/// Deletes the login that lies in the folder of `agent`'s account `id`, with those of its MCP
+/// servers. Its chats and settings stay, and so does everything of the agent's own login
+/// (`system`), wherever a link in that folder leads. `Err`: something of it is still there.
+///
+/// On macOS Claude Code keeps an account's login in the Keychain, which this does not touch.
+pub fn forget_login(
+    trunkr_home: &Path,
+    agent: &str,
+    id: &str,
+    system: &SystemHomes,
+) -> io::Result<()> {
+    let Some(dir) = account_dir(trunkr_home, agent, id) else { return Ok(()) };
+    let (dir, own, files) = match agent {
+        "claude" => (dir, &system.claude, [".credentials.json"].as_slice()),
+        "codex" => (dir, &system.codex, [codex::AUTH_FILE, ".credentials.json"].as_slice()),
+        "opencode" => {
+            let files = [opencode::AUTH_FILE, "mcp-auth.json"].as_slice();
+            (dir.join(opencode::DATA_FOLDER), &system.opencode, files)
+        }
+        _ => return Ok(()),
+    };
+    if !dir.is_dir() || same_path(&dir, own) {
+        return Ok(());
+    }
+    let mut files: Vec<PathBuf> = files.iter().map(|name| dir.join(name)).collect();
+    if agent == "claude" {
+        // The copies Claude Code keeps of the file below.
+        for folder in [dir.clone(), dir.join("backups")] {
+            let found = fs::read_dir(folder).into_iter().flatten().flatten();
+            let copy = |name: &std::ffi::OsStr| {
+                name.to_str().is_some_and(|name| name.starts_with(".claude.json.backup"))
+            };
+            files.extend(found.filter(|file| copy(&file.file_name())).map(|file| file.path()));
+        }
+    }
+    let mut done = Ok(());
+    for file in files {
+        // A link goes, not what it leads to.
+        let gone = fs::remove_file(file).or_else(|e| match e.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        });
+        done = done.and(gone);
+    }
+    let config = dir.join(".claude.json");
+    if agent != "claude" || !config.exists() || same_path(&config, &system.claude_config) {
+        return done;
+    }
+    let known = read_json(&config).ok_or_else(|| io::Error::other(".claude.json does not read"))?;
+    if LOGIN_KEYS.iter().any(|key| known.get(key).is_some()) {
+        let file = fs::canonicalize(&config)?;
+        let forget = |config: &mut Map<String, Value>| config.retain(|key, _| !is_login(key));
+        done = done.and(crate::carry::change_config(&file, forget));
+    }
+    done
+}
+
+fn is_login(key: &str) -> bool {
+    LOGIN_KEYS.contains(&key)
+}
+
 /// The agent an account is for, by its catalog id: an entry of `claudeAccounts` names none.
 pub fn agent_of(account: &Value) -> &str {
     account.get("agent").and_then(Value::as_str).unwrap_or("claude")
@@ -1212,6 +1276,74 @@ mod tests {
         put(own, json!({"zen": {"type": "api", "key": "k"}}));
         let has = |provider| all("opencode", provider)[1].has_provider;
         assert_eq!([Some("zen"), Some("openai"), None].map(has), [true, false, true]);
+    }
+
+    /// A removed account's login goes and its chats stay; the agent's own login stays whatever
+    /// the account's folder leads to.
+    #[test]
+    fn a_removed_accounts_login_goes_and_its_chats_stay() {
+        let user = tempfile::tempdir().unwrap();
+        let system = homes(user.path(), &[]);
+        let home = user.path().join(names::HOME_DIR);
+        let put = |path: &Path, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let [claude, codex, opencode] =
+            ["claude", "codex", "opencode"].map(|agent| account_dir(&home, agent, "a").unwrap());
+        let own = [
+            system.claude.join(".credentials.json"),
+            system.codex.join("auth.json"),
+            system.opencode.join("auth.json"),
+        ];
+        let logins = [
+            claude.join(".credentials.json"),
+            claude.join(".claude.json.backup"),
+            claude.join("backups").join(".claude.json.backup.1790000000000"),
+            codex.join("auth.json"),
+            codex.join(".credentials.json"),
+            opencode.join("opencode").join("auth.json"),
+            opencode.join("opencode").join("mcp-auth.json"),
+        ];
+        let stay = [
+            claude.join("projects").join("C--shop").join("1.jsonl"),
+            claude.join("settings.json"),
+            codex.join("sessions").join("1.jsonl"),
+            codex.join("config.toml"),
+            opencode.join("opencode").join("log").join("1.log"),
+        ];
+        for file in own.iter().chain(&logins).chain(&stay) {
+            put(file, "{}");
+        }
+        let config = r#"{"theme": "dark", "oauthAccount": {"emailAddress": "x@y.z"},
+            "primaryApiKey": "k", "projects": {"C:/shop": {"hasTrustDialogAccepted": true}}}"#;
+        put(&claude.join(".claude.json"), config);
+        put(&system.claude_config, config);
+        for agent in ["claude", "codex", "opencode", "goose"] {
+            forget_login(&home, agent, "a", &system).unwrap();
+            // Nothing there any more, no folder at all, no id of one.
+            forget_login(&home, agent, "a", &system).unwrap();
+            forget_login(&home, agent, "never", &system).unwrap();
+            forget_login(&home, agent, "../a", &system).unwrap();
+        }
+        let left = |files: &[PathBuf]| files.iter().filter(|f| f.is_file()).count();
+        assert_eq!((left(&logins), left(&stay), left(&own)), (0, stay.len(), own.len()));
+        let now = read_json(&claude.join(".claude.json")).unwrap();
+        let keys: Vec<&String> = now.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["theme", "projects"]);
+        assert!(!claude.join(".claude.json.lock").exists());
+        assert_eq!(fs::read_to_string(&system.claude_config).unwrap(), config);
+        let accounts = [json!({"id": "a", "name": "A", "kind": "login"})];
+        assert!(account_statuses("claude", &accounts, &home, &system)[1].signed_out());
+        // The user names the account's folder as the agent's own: then it is that.
+        put(&logins[3], "{}");
+        let named = homes(user.path(), &[("CODEX_HOME", &codex)]);
+        let named = SystemHomes { codex: codex.clone(), ..named };
+        forget_login(&home, "codex", "a", &named).unwrap();
+        assert!(logins[3].is_file());
+        // What cannot be read may hold a key: it is said.
+        put(&claude.join(".claude.json"), "{");
+        assert!(forget_login(&home, "claude", "a", &system).is_err());
     }
 
     #[test]

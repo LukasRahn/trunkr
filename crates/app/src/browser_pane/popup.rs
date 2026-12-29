@@ -3,7 +3,9 @@
 //! kind of new window that can answer its opener, as a sign-in does. In the place of the bar stands
 //! whose page it is, and no way to go elsewhere. And the strip for one that was blocked.
 
-use super::strips::strip;
+use trunkr_core::page_asks::Piece;
+
+use super::strips::{host_line, strip};
 use super::*;
 
 #[derive(Default)]
@@ -289,8 +291,10 @@ impl BrowserPane {
     pub(super) fn render_blocked(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let url = self.refused.url.clone().unwrap_or_default();
         let line = match url.is_empty() {
-            true => "Pop-up blocked".to_owned(),
-            false => format!("Pop-up blocked: {}", name_of(&url)),
+            true => vec![Piece::Words("Pop-up blocked".into())],
+            false => {
+                vec![Piece::Words("Pop-up blocked: ".into()), Piece::Host(name_of(&url))]
+            }
         };
         let open = (!url.is_empty()).then(|| {
             let press = cx.listener(move |this, _: &trunkr_ui::Pressed, _, cx| {
@@ -308,7 +312,7 @@ impl BrowserPane {
         });
         strip(t)
             .debug_selector(|| "bp-blocked".into())
-            .child(cut_text("bp-blocked-line", line).flex_1())
+            .child(host_line("bp-blocked-line", &line).flex_1())
             .children(open)
             .child(bar::bar_button("bp-blocked-x", glyph, tip, true, t.text_dim, t, close))
     }

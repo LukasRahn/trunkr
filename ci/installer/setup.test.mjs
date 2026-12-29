@@ -11,7 +11,8 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import {
-  copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, parse } from 'node:path'
@@ -23,6 +24,7 @@ const here = fileURLToPath(new URL('.', import.meta.url))
 const NAME = 'TrunkrSetupTest'
 const APP_ID = 'dev.trunkr.app.setup-test'
 const UNINSTALL = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'
+const SIGN_IN = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce'
 const UNINSTALLER = `Uninstall ${NAME}.exe`
 const PROGRAMS = [`${NAME}.exe`, 'trunkr-askpass.exe', 'trunkr-holder.exe', 'OpenConsole.exe']
 const FILES = ['LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'conpty.dll']
@@ -55,6 +57,20 @@ Section
     FileWrite $1 "$0$\\r$\\n"
     FileClose $1
   \${EndIf}
+SectionEnd
+`
+
+/// The stand-in for an uninstaller that is not done yet: it says that it runs, and goes on.
+const WAITS = () => `
+Unicode true
+Name "waits"
+OutFile "${dir}\\waits.exe"
+RequestExecutionLevel user
+SilentInstall silent
+Section
+  FileOpen $1 "${dir}\\waits.txt" w
+  FileClose $1
+  Sleep 120000
 SectionEnd
 `
 
@@ -110,6 +126,18 @@ function run(program, args) {
   assert.equal(done.error, undefined, `${program} ${args.join(' ')}`)
   return done.status
 }
+/// What Windows starts at the next sign-in, null for nothing.
+function atSignIn() {
+  const read = `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-ItemProperty 'HKCU:${SIGN_IN.slice(4)}').'${NAME} update'`
+  return spawnSync('powershell', ['-NoProfile', '-Command', read], { encoding: 'utf8' }).stdout.trim() || null
+}
+const forgetSignIn = () => spawnSync('reg', ['delete', SIGN_IN, '/v', `${NAME} update`, '/f'])
+/// The sign-in: Windows takes the line away, then starts it.
+function signIn() {
+  const [, program, args] = atSignIn().match(/^"([^"]+)" (.*)$/)
+  forgetSignIn()
+  run(program, [args])
+}
 const fileOf = (version) => join(dir, version, `Trunkr-${version}-setup.exe`)
 const setup = (version, folder, ...args) => run(fileOf(version), [...args, '/S', `/D=${folder}`])
 /// The last version's uninstaller, as a setup starts it.
@@ -151,6 +179,7 @@ before(() => {
     ...process.env, USERPROFILE: home, LOCALAPPDATA: local, APPDATA: join(home, 'AppData', 'Roaming'), TEMP: join(local, 'Temp'), TMP: join(local, 'Temp'),
   }
   compile(dir, 'program', PROGRAM())
+  compile(dir, 'waits', WAITS())
   writeFileSync(join(dir, 'installer.nsh'), INCLUDE())
   for (const version of ['0.0.1', '0.0.2']) pack(version)
 })
@@ -161,6 +190,7 @@ after(async () => {
     child.kill()
     await once(child, 'exit')
   }
+  forgetSignIn()
   if (entries()) {
     // The uninstaller first, for what it alone knows.
     if (existsSync(join(app, UNINSTALLER))) await uninstall()
@@ -306,6 +336,57 @@ test('an install folder that is a link to another one', { skip: missing }, async
   } finally {
     rmSync(app, { recursive: true, force: true })
   }
+})
+
+// Windows shuts down, or the power goes, while the last version's files are away and the new ones are not
+// there yet.
+test('an update that is cut short is finished at the next sign-in', { skip: missing }, async () => {
+  clean()
+  assert.equal(setup('0.0.1', app), 0)
+  assert.equal(atSignIn(), null, 'an install by hand has nothing to finish')
+
+  const uninstaller = join(app, UNINSTALLER)
+  renameSync(uninstaller, join(dir, 'uninstaller.exe'))
+  copyFileSync(join(dir, 'waits.exe'), uninstaller)
+  const update = spawn(fileOf('0.0.2'), ['--updated', '/S', `/D=${app}`], { env, windowsVerbatimArguments: true, stdio: 'ignore' })
+  running.push(update)
+  for (let i = 0; i < 240 && !existsSync(join(dir, 'waits.txt')); i++) await sleep(250)
+  spawnSync('taskkill', ['/PID', String(update.pid), '/T', '/F'])
+  if (runs(update)) await once(update, 'exit')
+  copyFileSync(join(dir, 'uninstaller.exe'), uninstaller)
+  assert.ok(existsSync(join(dir, 'waits.txt')), 'the last version\'s uninstaller did not start')
+  const line = atSignIn()
+  assert.ok(line?.endsWith(` /D=${app}`), String(line))
+  assert.ok(line.length <= 260, 'Windows starts no longer one')
+
+  // Cut short before anything of it went, the app is whole, and may be open.
+  signIn()
+  assert.equal(versionThere(), '0.0.1')
+  assert.equal(atSignIn(), null)
+
+  // As that uninstaller leaves it: the program is the first to go, the entry the last.
+  const add = spawnSync('reg', ['add', SIGN_IN, '/v', `${NAME} update`, '/d', line, '/f'], { encoding: 'utf8' })
+  assert.equal(add.status, 0, add.stderr)
+  assert.equal(atSignIn(), line)
+  for (const name of installed('0.0.1').filter((name) => name !== 'conpty.dll' && name !== 'resources')) rmSync(join(app, name))
+  const found = spawnSync('reg', ['query', UNINSTALL, '/s', '/f', NAME, '/d'], { encoding: 'utf8' }).stdout.match(/^HKEY_CURRENT_USER.*$/m)
+  assert.equal(spawnSync('reg', ['delete', found[0].trim(), '/f']).status, 0)
+  assert.equal(entries(), 0)
+  // What the user has in the folder stays there, and does not keep the app away.
+  const notes = join(app, 'notes.txt')
+  writeFileSync(notes, 'mine')
+  signIn()
+  assert.deepEqual(listed(app), [...installed('0.0.2'), 'notes.txt'].sort())
+  assert.equal(readFileSync(notes, 'utf8'), 'mine')
+  assert.equal(versionThere(), '0.0.2')
+  assert.equal(entries(), 1)
+  assert.equal(atSignIn(), null)
+  rmSync(notes)
+
+  // One that comes to its end leaves nothing to finish.
+  assert.equal(setup('0.0.2', app, '--updated'), 0)
+  assert.equal(atSignIn(), null)
+  await uninstall()
 })
 
 // Moved to another drive, a file is copied, and Windows calls that done where a program still runs from

@@ -7,11 +7,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use gpui::{
-    AnyView, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyView, App, Context, Entity, FocusHandle, Focusable, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
 use qrcode::{Color, EcLevel, QrCode};
 use serde_json::{Value, json};
@@ -39,6 +38,7 @@ use trunkr_ui::{
 use zeroize::Zeroizing;
 
 use crate::account::{self, Account};
+use crate::secret_clipboard;
 use crate::workspace::{Message, say};
 
 const UNREACHABLE: &str = "Server unreachable. Check your connection.";
@@ -404,8 +404,7 @@ impl Render for SetupContent {
             )
             .child(Button::new("totp-copy-key", "Copy").size(Size::Compact).on_press(
                 move |_, window, cx| {
-                    copy_for_a_minute(secret.to_string(), cx);
-                    flash(window, cx, "Copied");
+                    secret_clipboard::copy(&secret, window, cx);
                 },
             ));
         let label = |text: &'static str| {
@@ -453,26 +452,9 @@ pub struct BackupCodes {
 
 impl BackupCodes {
     fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        copy_for_a_minute(self.text.clone(), cx);
-        flash(window, cx, "Copied");
-        self.copied = true;
+        self.copied = secret_clipboard::copy(&self.text, window, cx);
         cx.notify();
     }
-}
-
-/// Copies a one-time secret. Clipboard history and cloud clipboards keep what is there: it is
-/// cleared after a minute, unless something else was copied meanwhile.
-pub(crate) fn copy_for_a_minute(text: String, cx: &mut App) {
-    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(Duration::from_secs(60)).await;
-        cx.update(|cx| {
-            if cx.read_from_clipboard().and_then(|c| c.text()).as_deref() == Some(text.as_str()) {
-                cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-            }
-        });
-    })
-    .detach();
 }
 
 impl Render for BackupCodes {
@@ -526,7 +508,7 @@ impl Render for BackupCodes {
                         .mb(px(12.0))
                         .text_size(px(tokens::UI_FONT_SM))
                         .text_color(hsla(t.text_dim))
-                        .child("Copied. The clipboard clears automatically in 60 seconds."),
+                        .child(secret_clipboard::COPIED),
                 )
             })
             .child(
@@ -1352,6 +1334,16 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use trunkr_core::names;
     use trunkr_ui::OverlayHost;
+
+    /// The backup codes' Copy marks them as a secret for the system's clipboard history.
+    #[gpui::test]
+    fn copied_backup_codes_are_marked_as_a_secret(cx: &mut TestAppContext) {
+        let (_, _dir, cx) = setup(cx, |_, _| resp(404, json!({})));
+        let codes = ["ABCDEFGHJK".to_owned(), "KJHGFEDCBA".to_owned()];
+        cx.update(|window, cx| backup_codes(&codes, window, cx));
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(secret_clipboard::tests::marked(cx), ["ABCDE-FGHJK\nKJHGF-EDCBA"]);
+    }
 
     /// A config in memory, as a start has one: where `settings.premiumWelcomed` is kept.
     fn with_config(cx: &mut VisualTestContext) {

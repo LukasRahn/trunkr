@@ -13,10 +13,13 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::file_stamp::FileStamp;
 use trunkr_core::flags::Flags;
 use trunkr_core::port_forward::{self as pf, Field, Kind, PortForward};
 use trunkr_core::ssh::{SshRef, label as server_label, target_list};
 use trunkr_core::ssh_form::parse_port;
+use trunkr_core::text_eol::Eol;
+use trunkr_core::unsaved::{At, Unsaved};
 use trunkr_core::window_layout::Block;
 use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{
@@ -30,6 +33,7 @@ use crate::icons;
 use crate::port_forward::picture::{self, Picture, status_colour, status_text};
 use crate::port_forward::{OpenPortForwards, PortForwards, Status, forwards, id_of};
 use crate::workspace::Workspace;
+use crate::workspace::unsaved::NotBack;
 
 /// The section, as its heading and a message name it, and where it starts.
 pub(super) const TITLE: &str = trunkr_core::settings_index::FORWARDS;
@@ -363,6 +367,51 @@ impl ForwardsEditor {
     fn unsaved(&self, cx: &App) -> Option<String> {
         let d = self.draft.as_ref().filter(|d| d.edited(cx))?;
         Some(text_of(&d.name, cx)).filter(|name| !name.is_empty()).or(Some("New forward".into()))
+    }
+
+    /// The open forward as its editor has it while that is unsaved, for the next start.
+    fn unsaved_text(&self, cx: &App) -> Option<Unsaved> {
+        let d = self.draft.as_ref().filter(|d| d.edited(cx))?;
+        Some(Unsaved {
+            at: At::Forward { id: d.id.clone(), stored: d.base.clone() },
+            text: d.to_json(cx).to_string(),
+            seen: FileStamp::Absent,
+            eol: Eol::Lf,
+            bom: false,
+        })
+    }
+
+    /// The forward `was` in the editor, as unsaved. One that is stored no more is a new one.
+    fn put_back(
+        &mut self,
+        was: &Unsaved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), NotBack> {
+        if let Some(open) = self.unsaved(cx) {
+            return Err(NotBack::after(&open));
+        }
+        let At::Forward { id, stored } = &was.at else { return Ok(()) };
+        let raw: Option<Value> = serde_json::from_str(&was.text).ok();
+        let raw = raw.ok_or_else(|| NotBack::for_good("it could not be read"))?;
+        let now = id.as_deref().and_then(|id| {
+            forwards(cx).into_iter().find(|f| id_of(f) == Some(id)).map(|now| (id.to_owned(), now))
+        });
+        let opened = now.as_ref().map(|(id, now)| {
+            self.open_draft(Some(id.clone()), now, cx);
+            self.draft.as_ref().map(|d| d.opened.clone()).unwrap_or_default()
+        });
+        let (id, base) = now.unzip();
+        self.selected = id.clone();
+        self.open_draft(id, &raw, cx);
+        if base.as_ref().is_some_and(|base| base != stored) {
+            trunkr_ui::flash(window, cx, "The forward changed since: look before you save");
+        }
+        if let Some(d) = &mut self.draft {
+            (d.base, d.opened) = (base.unwrap_or_default(), opened.unwrap_or_default());
+        }
+        cx.notify();
+        Ok(())
     }
 
     /// The open forward's changes go: it is again as it is stored, and one not added yet is gone.
@@ -1162,6 +1211,23 @@ impl Workspace {
     /// The port forward being edited, while that is not saved.
     pub(in crate::workspace) fn unsaved_forward(&self, cx: &App) -> Option<String> {
         self.forwards_editor(cx)?.read(cx).unsaved(cx)
+    }
+
+    pub(in crate::workspace) fn unsaved_forward_text(&self, cx: &App) -> Option<Unsaved> {
+        self.forwards_editor(cx)?.read(cx).unsaved_text(cx)
+    }
+
+    /// Settings on its port forwards, with `was` in the editor.
+    pub(in crate::workspace) fn put_back_forward(
+        &mut self,
+        was: &Unsaved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), NotBack> {
+        self.open_forwards_page(window, cx);
+        let editor = self.forwards_editor(cx);
+        let editor = editor.ok_or_else(|| NotBack::for_good("port forwards are off"))?;
+        editor.update(cx, |editor, cx| editor.put_back(was, window, cx))
     }
 
     /// The port forwards' editor, while Settings is open and its page was shown.

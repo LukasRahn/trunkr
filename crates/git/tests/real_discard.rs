@@ -121,6 +121,52 @@ fn a_file_moved_by_hand_goes_back_to_its_old_name() {
     assert!(open.has("c.txt") && !open.has("b.txt"));
 }
 
+/// `git mv a.txt A.txt` on a disk that ignores case, where the two names are one file: the old name
+/// comes back with git's text, as the question says, and an undo brings the new one with its own.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_new_name_that_differs_only_in_case_goes_back() {
+    let names = |open: &Checkout| {
+        let all = fs::read_dir(&open.dir).unwrap().map(|entry| entry.unwrap());
+        let files = all.filter(|entry| entry.file_type().unwrap().is_file());
+        files.map(|entry| entry.file_name().into_string().unwrap()).collect::<Vec<_>>()
+    };
+    let text = "1\n2\n3\n4\n5\n6\n";
+    for (staged, then, states) in [
+        (text, text, vec!["R. A.txt", "R. Src/x.txt"]),
+        (text, "1\n2\n3\n4\n5\n6\nmore\n", vec!["R. Src/x.txt", "RM A.txt"]),
+        // Written anew: to git another file.
+        ("other\n", "other\n", vec!["A. A.txt", "D. a.txt", "R. Src/x.txt"]),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let open = Checkout::new(tmp.path());
+        open.write("a.txt", text);
+        open.write("src/x.txt", "x\n");
+        open.commit("files");
+        plain(&open.dir, &["mv", "a.txt", "A.txt"]);
+        // git renames a folder to its own name in another case in two steps only.
+        plain(&open.dir, &["mv", "src", "aside"]);
+        plain(&open.dir, &["mv", "aside", "Src"]);
+        open.write("A.txt", staged);
+        plain(&open.dir, &["add", "A.txt"]);
+        open.write("A.txt", then);
+        let mut before = open.states();
+        before.sort();
+        assert_eq!(before, states);
+        let done = open.git.discard(&open.at, &open.changes().entries).unwrap();
+        assert_eq!((open.states(), &done.left), (Vec::new(), &vec![]), "{states:?}");
+        assert_eq!((open.read("a.txt").as_str(), open.read("src/x.txt").as_str()), (text, "x\n"));
+        assert_eq!(names(&open), ["a.txt"]);
+        assert_eq!(stored(&open, &done.id, "files")[0], ("A.txt".into(), then.into()));
+        let undone = open.git.undo_discard(&open.at, &done.id).unwrap();
+        assert_eq!(undone.left, vec![]);
+        let mut after = open.states();
+        after.sort();
+        assert_eq!((after, open.read("A.txt").as_str()), (before, then));
+        assert_eq!(names(&open), ["A.txt"]);
+    }
+}
+
 #[test]
 fn what_was_staged_goes_too_and_is_staged_again_when_it_comes_back() {
     let tmp = tempfile::tempdir().unwrap();

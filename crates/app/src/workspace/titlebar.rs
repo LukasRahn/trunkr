@@ -469,9 +469,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(body) = self.restart_question(cx) else { return };
-        let this = cx.entity().downgrade();
-        let answer = move |ok: bool, _: &mut Window, cx: &mut App| {
+        let (this, named) = (cx.entity().downgrade(), self.unsaved_docs(cx));
+        let answer = move |ok: bool, window: &mut Window, cx: &mut App| {
             if !ok {
+                return;
+            }
+            let asked_again = this.update(cx, |ws, cx| {
+                // Changed under the question, in the SFTP window: it was not named.
+                let unnamed = ws.unsaved_docs(cx).iter().any(|doc| !named.contains(doc));
+                if unnamed {
+                    ws.restart_to_update(&RestartToUpdate, window, cx);
+                }
+                unnamed
+            });
+            if asked_again.unwrap_or(false) {
                 return;
             }
             crate::updates::relaunch_after_quit(cx);
@@ -1316,5 +1327,37 @@ mod tests {
         assert_eq!(notice_place(pill(800.0), 1200.0), (568.0, 44.0, 248.0));
         // Past a narrow window's edge: the card stays in it, the arrow at the end of its edge.
         assert_eq!(notice_place(pill(900.0), 600.0), (320.0, 44.0, 250.0));
+    }
+
+    /// The SFTP window stays usable under the question of "Restart & update": a file changed there
+    /// meanwhile is named in a new one before anything ends.
+    #[gpui::test]
+    fn restart_to_update_asks_about_what_was_typed_under_its_question(cx: &mut TestAppContext) {
+        let (view, cx) = super::super::onboarding::bare_window(cx);
+        cx.update(|_, cx| crate::updates::staged_for_test(cx, "0.62.0"));
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_sftp_to(None, window, cx)));
+        cx.run_until_parked();
+        let sftp = cx.update(|_, cx| view.read(cx).sftp_window()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "one\n").unwrap();
+        let notes = dir.path().join("notes.txt").to_string_lossy().into_owned();
+        sftp.update(cx, |w, window, cx| w.edit_for_test(notes, window, cx)).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |ws, cx| ws.restart_to_update(&RestartToUpdate, window, cx))
+        });
+        cx.run_until_parked();
+        let asked = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_body(cx))
+        };
+        assert!(asked(cx).is_some_and(|body| !body.contains("notes.txt")));
+        sftp.update(cx, |w, _, cx| w.type_for_test("x", cx)).unwrap();
+        // Its yes.
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        let body = asked(cx).expect("the restart goes past what was typed");
+        assert!(body.contains("notes.txt"), "{body}");
+        cx.update(|_, cx| assert!(!view.read(cx).quit.under_way));
     }
 }

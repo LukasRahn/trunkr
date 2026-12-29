@@ -95,15 +95,17 @@ const FETCH: [&str; 14] = [
     "maintenance.auto=false",
     "fetch",
     "--prune",
+    // Tags are the user's own too.
+    "--no-prune-tags",
     "--quiet",
     "--no-write-fetch-head",
     "--no-recurse-submodules",
-    "--",
 ];
 
 impl Git {
-    /// Asks `remote` what is new, or says why not. Only a trusted repository on this disk, and never
-    /// through an ssh the user set up: nobody knows what that one asks.
+    /// Asks `remote` what is new, or says why not. Only a trusted repository on this disk, never
+    /// through an ssh the user set up, as nobody knows what that one asks, and whatever the settings
+    /// say only for what is known of the remote ([`Git::reach`]): nobody asked for more.
     pub fn fetch_quietly(&self, at: &RepoAt, remote: &str, watch: &Watch) -> Result<(), String> {
         self.gate(&at.root)?;
         if at.disk != Disk::Here {
@@ -117,7 +119,8 @@ impl Git {
                 return Err("An ssh of the user's own".into());
             }
         }
-        let args = [&FETCH[..], &[remote]].concat();
+        let reach = self.reach(&at.root)?;
+        let args = [&FETCH[..], &reach.only_known(remote)?].concat();
         let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &SILENT) };
         let out = self.run(&call).map_err(not_run)?;
         if out.code == 0 { Ok(()) } else { Err(why(&out.stderr, "git fetch failed")) }

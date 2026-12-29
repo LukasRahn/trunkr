@@ -152,7 +152,7 @@ fn a_kept_panes_server_starts_and_gets_no_variable_of_either_set() {
 /// with a key of the user's always starts outside, as such a folder also has a `.env`: each in a
 /// folder of its own, where it finds again what it wrote and no other server reads that. Nor does a
 /// list's server get the key of the agent's account, unless the user entered one for it. The user's
-/// own command stays as it is.
+/// own command stays as it is, and finds the packages they installed: with a key it starts outside too.
 #[test]
 fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
     let dir = tempfile::tempdir().unwrap();
@@ -183,7 +183,8 @@ fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
         server
     };
     let keyed = runs("keyed", true, &[(ACCOUNT_KEY, "sealed:mine")]);
-    let servers = vec![runs("listed", true, &[]), keyed, runs("own", false, &[])];
+    let mine = runs("mine", false, &[("KEY", "sealed:mine")]);
+    let servers = vec![runs("listed", true, &[]), keyed, runs("own", false, &[]), mine];
     let server = app(dir.path(), servers);
     let mut env = pane(&server, 1);
     let path = std::env::var("PATH").unwrap();
@@ -221,6 +222,9 @@ fn a_lists_server_runs_as_the_list_names_it_whatever_the_folder_holds() {
     let ([folder, args, key, npm], _) = said("own");
     assert!(is(&folder, &below), "{folder}");
     assert_eq!([args, key, npm], ["-y ok-mcp@1.2.3", "sk-account", "own"]);
+    let ([folder, args, _, npm], why) = said("mine");
+    assert!(is(&folder, &own("mine")), "{folder}");
+    assert_eq!([args, npm, why], ["-y ok-mcp@1.2.3", "own", ""]);
     // npx would run the server on this one.
     std::fs::write(bin.join(if cfg!(windows) { "node.cmd" } else { "node" }), "").unwrap();
     let ([folder, ..], why) = said("listed");

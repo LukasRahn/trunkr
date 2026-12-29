@@ -5,8 +5,10 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use super::{Checkout, Config, GitState, Listing, Project, entry_server, text};
-use crate::server_place::ServerPlace;
+use super::{Checkout, Config, GitState, Listing, Project, entry_server, listing_key, text};
+use crate::home::inside;
+use crate::server_place::{ServerPlace, is_there};
+use crate::shell::PaneLaunch;
 use crate::tree::{Node, map_leaves};
 
 /// Where the config of this device keeps them, under `ui`.
@@ -16,7 +18,8 @@ pub const KEPT: &str = "serverWorktrees";
 const NOT_READ: &str = "Not read again yet";
 
 /// The worktrees of the projects on servers as git listed them last (`ui.serverWorktrees`, never
-/// synced), by the project's folder. Each counts as one that git has not answered for since.
+/// synced), by [`listing_key`] of the project's folder. Each counts as one that git has not
+/// answered for since.
 pub fn last_listings(config: &Config) -> HashMap<String, Listing> {
     let kept = config.get("ui").and_then(|ui| ui.get(KEPT)?.as_object());
     let listing = |(project, rows): (&String, &Value)| {
@@ -32,7 +35,8 @@ pub fn last_listings(config: &Config) -> HashMap<String, Listing> {
         };
         let rows: Vec<Checkout> = rows.as_array()?.iter().filter_map(row).collect();
         let error = Some(NOT_READ.to_owned());
-        Some((project.clone(), Listing { state: GitState::Repo, rows, error }))
+        // The system does not matter for a server's folder.
+        Some((listing_key(project, false), Listing { state: GitState::Repo, rows, error }))
     };
     kept.into_iter().flatten().filter_map(listing).collect()
 }
@@ -70,10 +74,8 @@ pub fn move_to_server(config: &Config, project: &Project, to: &ServerPlace) -> C
         Some(at).filter(|at| at.profile == from.profile).and_then(|at| at.moved(&from, to))
     };
     let leaf = |leaf: &mut Map<String, Value>| {
-        let at = crate::shell::PaneLaunch::of_leaf(&Value::Object(leaf.clone())).server_place();
-        if let Some(at) = at.as_ref().and_then(moved) {
-            leaf["ssh"]["id"] = at.profile.into();
-            leaf["sshFolder"] = at.folder.into();
+        if let Some(at) = place_of_leaf(leaf).as_ref().and_then(moved) {
+            put_leaf(leaf, at);
         }
     };
     let mut next = config.clone();
@@ -90,6 +92,35 @@ pub fn move_to_server(config: &Config, project: &Project, to: &ServerPlace) -> C
         }
     }
     next
+}
+
+/// The layout of an open tab as its saved entry, which is on the server folder `to`, keeps it. Its
+/// panes run where they were opened, below `open_root`: those the project left there as it moved
+/// open in its new folder the next time. A pane of this device keeps its own folder, as nothing of a
+/// server stands for it.
+pub fn commit_there(tree: &Node, open_root: Option<&str>, to: &ServerPlace) -> Node {
+    let from = open_root.and_then(ServerPlace::of_text).filter(|from| from != to);
+    map_leaves(tree, &|leaf| {
+        if leaf.get("cwd").and_then(Value::as_str).is_some_and(is_there) {
+            leaf.shift_remove("cwd");
+        }
+        let left = place_of_leaf(leaf).zip(from.as_ref()).filter(|(at, from)| {
+            at.profile == from.profile && !inside(&at.text(), &to.text(), false)
+        });
+        if let Some(at) = left.and_then(|(at, from)| at.moved(from, to)) {
+            put_leaf(leaf, at);
+        }
+    })
+}
+
+/// The folder on a server that the pane of `leaf` is in.
+fn place_of_leaf(leaf: &Map<String, Value>) -> Option<ServerPlace> {
+    PaneLaunch::of_leaf(&Value::Object(leaf.clone())).server_place()
+}
+
+fn put_leaf(leaf: &mut Map<String, Value>, at: ServerPlace) {
+    leaf["ssh"]["id"] = at.profile.into();
+    leaf["sshFolder"] = at.folder.into();
 }
 
 #[cfg(test)]
@@ -258,5 +289,44 @@ mod tests {
         let leaves = &list[0]["tree"]["children"];
         assert_eq!(leaves[0], leaf("p2", "/srv/api/src"));
         assert_eq!(leaves[1], leaf("p3", API), "a pane of another server");
+    }
+
+    /// A project on a server's root folder is found by the key its folder has everywhere, which has
+    /// lost the last `/`.
+    #[test]
+    fn the_worktrees_of_a_servers_root_folder_are_found_again() {
+        let ui = json!({"ui": {KEPT: {there("/"): [{"folder": "/", "main": true}]}}});
+        let back = last_listings(ui.as_object().unwrap());
+        assert_eq!(back[&listing_key(&there("/"), true)].rows.len(), 1);
+    }
+
+    /// The saved tab of a server's project holds what runs on it. What was opened before the project
+    /// moved is kept as it opens in the new place; what runs elsewhere stays there, a pane of this
+    /// device with its own folder too, for which no folder of a server stands.
+    #[test]
+    fn a_saved_tab_is_kept_where_its_project_is() {
+        let on = |profile: &str, folder: &str| {
+            json!({"type": "leaf", "id": "pane-1", "ssh": {"kind": "profile", "id": profile},
+                "sshFolder": folder})
+        };
+        let here = |cwd: &str| json!({"type": "leaf", "id": "pane-2", "cwd": cwd});
+        let split = |children: Value| {
+            json!({"type": "split", "id": "split-1", "direction": "row", "children": children,
+                "sizes": [0.25, 0.25, 0.25, 0.25]})
+        };
+        let to = ServerPlace::new("p2", "/srv/api").unwrap();
+        let own = here(r"C:\code\shop");
+        let tree =
+            split(json!([on("p1", API), on("p1", &format!("{API}/src")), on("p3", API), own]));
+        let kept = commit_there(&tree, Some(&there(API)), &to);
+        let want = [on("p2", "/srv/api"), on("p2", "/srv/api/src"), on("p3", API), own.clone()];
+        assert_eq!(kept["children"], json!(want));
+        // Nothing moved, or nobody knows from where.
+        for root in [Some(to.text()), None] {
+            assert_eq!(commit_there(&kept, root.as_deref(), &to), kept);
+            assert_eq!(commit_there(&own, root.as_deref(), &to), own);
+        }
+        let odd = commit_there(&here(&to.text()), None, &to);
+        assert_eq!(odd.get("cwd"), None, "a server's place is no folder here");
     }
 }

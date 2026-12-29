@@ -1789,6 +1789,29 @@ mod tests {
         assert!((below || above) && beside, "{menu:?} is not at {row:?}");
     }
 
+    /// A commit picked by key is read a moment later. One whose checkout was left before that is
+    /// read once the user is back, and not left without a word.
+    #[gpui::test]
+    fn a_commit_left_before_it_was_read_shows_its_files_on_return(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop, docs] = &folders(&dir, ["shop", "docs"]);
+        real_repository(docs, &[("b.txt", "b\n")], cx);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        commit(shop, "a.txt", "2\n", "Second");
+        let (view, cx) = tabs_in(&[shop, docs], cx);
+        change(&view, cx, |ws, window, cx| ws.git_history(&GitHistory, window, cx));
+        click(of_commit("git-commit", shop, "main"), cx);
+        let picked = |cx: &mut VisualTestContext| history(&view, cx).1.map(|(said, _)| said);
+        assert_eq!(picked(cx).as_deref(), Some("Second"));
+        cx.simulate_keystrokes("down");
+        assert_eq!(picked(cx), None, "read at once");
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
+        cx.executor().advance_clock(Duration::from_millis(200));
+        draw(cx);
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(1, window, cx));
+        assert_eq!(picked(cx).as_deref(), Some("first"));
+    }
+
     /// The history lists what the branches lead to with their names, the changes above it; a commit
     /// shows its message and files, a file its diff, and the keys lead on from there.
     #[gpui::test]

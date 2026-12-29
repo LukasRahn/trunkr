@@ -48,8 +48,9 @@ use super::about::about_held;
 use super::agent_place::Opened;
 use super::conversation::STILL_THERE;
 use super::projects::shown_folder;
-use super::{Message, Workspace};
+use super::{Message, Pane, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
+use crate::launch::is_there;
 use crate::pane::{LIST_AGE, lately};
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::bell::{Kind, Target};
@@ -1986,6 +1987,16 @@ impl Workspace {
             && self.maximized_in_tab().is_none_or(|max| max == id)
     }
 
+    /// Whether a question's card is drawn: one of a tab's pane that is not on screen has a line among
+    /// the messages instead ([`Self::place_asks`]).
+    pub(super) fn asks_on_screen(&self) -> bool {
+        self.asks.iter().any(|ask| !self.ask_away(ask.pane))
+    }
+
+    fn ask_away(&self, pane: PaneId) -> bool {
+        self.tabs.tab_of(pane).is_some() && !self.in_sight(pane)
+    }
+
     /// Whether pane `id` can show its card itself (#557): it is on screen and was drawn with room
     /// for a card, as high as this one `needs` where a frame found that out, and the side panel does
     /// not lie over that.
@@ -2019,9 +2030,7 @@ impl Workspace {
                 ask.needs = Some(height + cut);
             }
         }
-        let away =
-            |ask: &AgentAsk| self.tabs.tab_of(ask.pane).is_some() && !self.in_sight(ask.pane);
-        let away: Vec<bool> = self.asks.iter().map(away).collect();
+        let away: Vec<bool> = self.asks.iter().map(|ask| self.ask_away(ask.pane)).collect();
         let mut at_pane: Vec<bool> =
             self.asks.iter().map(|a| self.ask_fits(a.pane, a.needs)).collect();
         // The stack lies at the panes' right edge, beside the side panel or the window's: while it
@@ -2366,7 +2375,7 @@ impl Workspace {
     ) -> Result<String, String> {
         match card {
             Card::OpenFolder(path) => {
-                if !path.is_dir() {
+                if !is_there(path) {
                     return Err("Not opened: the folder is gone".into());
                 }
                 let before = self.tabs.count();
@@ -2379,11 +2388,11 @@ impl Workspace {
                     Some(index) => self.tell_opened(index, window, cx),
                     None => self.activate_in_main(id, window, cx),
                 }
-                Ok("the folder is open in a new tab.".into())
+                Ok("a new tab is open for the folder.".into())
             }
             Card::SwitchFolder { workspace, folder, .. } => {
                 // Again at the click: the card named a folder that was there, and a project.
-                if !folder.is_dir() {
+                if !is_there(folder) {
                     return Err("Not switched: the folder is gone".into());
                 }
                 if self.project_of_entry(workspace).is_none() {
@@ -2399,7 +2408,7 @@ impl Workspace {
                     return Err("Not switched: the folder belongs to a project now".into());
                 }
                 self.switch_folder(workspace, &folder, cx);
-                Ok("the project is in that folder on this device now. New tabs start there, the \
+                Ok("the project is set to that folder on this device now. New tabs start there, the \
                     open panes stay where they run."
                     .into())
             }
@@ -2407,12 +2416,12 @@ impl Workspace {
                 let (command, cwd) = (command.clone(), cwd.clone());
                 let (at, name) = self.run_beside(pane, command, cwd, None, clicked, window, cx)?;
                 let at = at.tells("in a new pane beside yours", &name);
-                Ok(format!("it runs {at}; read_output shows its last lines."))
+                Ok(format!("it starts {at}; read_output shows whether it runs."))
             }
             Card::ReplacePane { target, command, cwd, .. } => {
                 let (command, cwd) = (command.clone(), cwd.clone());
                 self.replace_started(pane, *target, command, cwd, clicked, window, cx)?;
-                Ok("that pane started again and runs it; read_output shows the new run.".into())
+                Ok("that pane starts again with it; read_output shows whether it runs.".into())
             }
             Card::RunOnServer { command, id, name, fingerprint, .. } => {
                 // The profile as the card showed it: the user agreed to that server.
@@ -2442,7 +2451,8 @@ impl Workspace {
             // with the keyboard, but only on the user's own click.
             Card::ShowFile { workspace, rel, line } => {
                 let root = crate::files_panel::effective_root(workspace, cx);
-                if !root.is_some_and(|root| root.join(rel).is_file()) {
+                let file = root.map(|root| root.join(rel));
+                if !file.is_some_and(|file| trunkr_term::on_network(&file) || file.is_file()) {
                     return Err("Not shown: the file is gone".into());
                 }
                 if !clicked {
@@ -2452,9 +2462,9 @@ impl Workspace {
                 Ok("the file is open in Trunkr's Files panel.".into())
             }
             Card::CreateWorkspace { create, profiles, .. } => {
-                // Again at the click: a folder gone since would start its commands in the home
-                // folder, and a profile renamed or gone is not the one the card named.
-                if !Path::new(&create.folder).is_dir() {
+                // Again at the click: nothing starts in a folder gone since, and a profile renamed or
+                // gone is not the one the card named.
+                if !is_there(Path::new(&create.folder)) {
                     return Err("Not created: its folder is gone".into());
                 }
                 let now = crate::config::list(cx, "sshProfiles");
@@ -2550,7 +2560,7 @@ impl Workspace {
                     return Err("Not started: Agent status is off".into());
                 }
                 // Gone since the ask: it would start beside the asking agent, in that one's files.
-                if cwd.as_ref().is_some_and(|cwd| !cwd.is_dir()) {
+                if cwd.as_ref().is_some_and(|cwd| !is_there(cwd)) {
                     return Err("Not started: its folder is gone".into());
                 }
                 let account = self.account_beside(pane, "claude", cx);
@@ -3788,9 +3798,10 @@ impl Workspace {
             .started_by(pane)
             .into_iter()
             .filter_map(|(id, s)| {
-                let tail = match self.chat_in(*id, cx) {
-                    Some(chat) => chat.read(cx).tail(lines),
-                    None => self.panes.get(id)?.view.read(cx).tail_text(lines),
+                let tail = match (self.chat_in(*id, cx), self.panes.get(id)?) {
+                    (Some(chat), _) => chat.read(cx).tail(lines),
+                    (None, Pane { refusal: Some(why), .. }) => format!("It did not start: {why}"),
+                    (None, pane) => pane.view.read(cx).tail_text(lines),
                 };
                 let place = match &s.on {
                     Some(server) => format!("an SSH pane on {server}"),
@@ -4780,10 +4791,10 @@ impl Workspace {
             return Err("Not run: its pane is not in a tab".into());
         };
         let source = asking.launch.split();
-        // Again at the click: a folder gone since the ask would start the pane in the home folder.
+        // Again at the click: the folder may be gone since the ask.
         // shortcut: checked by path, so a folder swapped for a link meanwhile is followed; an
         // agent that can do that can run the command itself anyway.
-        if on.is_none() && !cwd.is_dir() {
+        if on.is_none() && !is_there(&cwd) {
             return Err("Not run: its folder is gone".into());
         }
         let server = on.map(|(_, name)| name.to_owned());
@@ -4810,9 +4821,7 @@ impl Workspace {
         let id = self.tabs.next_pane_id();
         let opened = self.open_for(pane, id, &leaf, cx);
         self.start_agreed(id, start, clicked, window, cx);
-        if let Some(new) = self.panes.get_mut(&id) {
-            new.launch.start_command = None;
-        }
+        self.ran_once(id);
         let given = self.pane_handle(id, cx);
         self.started.insert(id, Started { given: given.clone(), ..started });
         self.opened_by(id, pane, window, cx);
@@ -4839,7 +4848,7 @@ impl Workspace {
         if !(local && still) {
             return Err("Not run: the pane is not the agent's to replace any more".into());
         }
-        if !cwd.is_dir() {
+        if !is_there(&cwd) {
             return Err("Not run: its folder is gone".into());
         }
         let account = self.account_beside(pane, &command, cx);
@@ -4861,9 +4870,7 @@ impl Workspace {
         self.ssh_panes.remove(&target);
         self.edit_leaf(target, |tabs| tabs.set_account(target, start.account.as_deref()));
         self.start_agreed(target, start, clicked, window, cx);
-        if let Some(again) = self.panes.get_mut(&target) {
-            again.launch.start_command = None;
-        }
+        self.ran_once(target);
         if focused {
             self.activate_unless_detached(target, window, cx);
         }
@@ -4929,6 +4936,7 @@ pub(super) mod tests {
     use trunkr_core::agent_tools::{ALLOW_ALL, ALLOWED};
     use trunkr_core::layout::Tabs;
     use trunkr_core::palette::ThemeId;
+    use trunkr_core::projects::Place;
     use trunkr_core::shell::PaneLaunch;
 
     /// One tab with pane 1, whose shell never started; the agent tools' plugin goes in `data`.
@@ -5598,6 +5606,7 @@ pub(super) mod tests {
                 keep: None,
                 start: crate::pane_start::PaneStart::now(),
                 after: None,
+                far: None,
             };
             let shell =
                 Shell::start(launch, trunkr_core::theme_file::Palette::builtin(ThemeId::default()))
@@ -5918,8 +5927,8 @@ pub(super) mod tests {
         let command = "echo allowed-ran";
         let run = |reply| ToolRequest::RunInPane { pane: 1, command: command.into(), cwd, reply };
         let heard = asked(&view, run, cx);
-        let said = "Allowed by the user's setting: it runs in a new pane beside yours; \
-            read_output shows its last lines.";
+        let said = "Allowed by the user's setting: it starts in a new pane beside yours; \
+            read_output shows whether it runs.";
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(said)));
         assert_eq!(cards(&view, cx), 0, "a card came up");
         let new = cx.update(|_, cx| {
@@ -5969,6 +5978,168 @@ pub(super) mod tests {
         click("Run", cx);
         assert_eq!(cx.update(|_, cx| view.read(cx).panes.len()), 1, "not run in the home folder");
         assert!(!asking(&view, 1, cx));
+    }
+
+    /// WHEN the user agrees to a card whose folder is on a server THEN the click does not ask that
+    /// server for it, which may take long: what starts there says it when the folder is gone, and the
+    /// agent hears no more than is known.
+    #[gpui::test]
+    fn a_yes_does_not_wait_for_the_server_of_its_folder(cx: &mut TestAppContext) {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(root.path()));
+        // A folder that is not there, by a name of this computer's that reads as a server's: a look
+        // would refuse the click.
+        let mark = if cfg!(windows) { r"\\?\" } else { "/" };
+        let far = |name: &str| PathBuf::from(format!("{mark}{}", root.path().join(name).display()));
+        let create = crate::wizard::Create {
+            name: "api".into(),
+            folder: far("api").to_string_lossy().into_owned(),
+            grid: (1, 1),
+            start_command: None,
+            cells: vec![None],
+            picked: Vec::new(),
+        };
+        let brief = data.path().join("brief.md");
+        std::fs::write(&brief, "Go on").unwrap();
+        let on = crate::pulse::PulseSettings(serde_json::json!({"enabled": true}));
+        cx.update(|_, cx| cx.set_global(on));
+        let hand_off = Card::HandOff {
+            path: brief,
+            brief: "Go on".into(),
+            cwd: Some(far("fix")),
+            place: None,
+        };
+        let create = Card::CreateWorkspace {
+            create,
+            project: "api".into(),
+            joins: false,
+            lines: vec![],
+            profiles: vec![],
+        };
+        let switch = Card::SwitchFolder {
+            workspace: "w1".into(),
+            name: "W1".into(),
+            folder: far("moved"),
+            start: false,
+        };
+        let cards = [
+            (Card::OpenFolder(far("docs")), "a new tab is open for the folder."),
+            (
+                Card::RunInPane { command: "npm run dev".into(), cwd: far("app") },
+                "it starts in a new pane beside yours; read_output shows whether it runs.",
+            ),
+            (hand_off, "a new agent starts beside you and gets the brief once it is ready."),
+            (create, "project api is created and open in a tab of its own."),
+            (
+                switch,
+                "the project is set to that folder on this device now. New tabs start there, the \
+                 open panes stay where they run.",
+            ),
+        ];
+        // Each start's folder, and whether it is still to be looked for there.
+        let (start, starts) = std::sync::mpsc::channel();
+        change(&view, cx, |ws, window, cx| {
+            ws.starts.on_thread = Some(std::sync::Arc::new(
+                move |launched: Result<crate::launch::Launch, String>, _, _| {
+                    let _ = start.send(launched.map(|l| (l.spec.cwd, l.far.is_some())));
+                    Ok(crate::pane::Shell::silent("").0)
+                },
+            ));
+            for (card, heard) in &cards {
+                let said = ws.carry_out(1, card, true, window, cx);
+                assert_eq!(said.as_deref(), Ok(*heard), "{:?}", card_text(card));
+            }
+        });
+        let next = || starts.recv_timeout(Duration::from_secs(10)).expect("a card started nothing");
+        let mut started: Vec<_> = (0..4).map(|_| next().unwrap()).collect();
+        started.sort();
+        assert_eq!(started, ["api", "app", "docs", "fix"].map(|name| (far(name), true)));
+    }
+
+    /// WHEN the worktree on a server went by the time the user agrees to run something there THEN its
+    /// pane says that the folder is not there, and so the agent reads: a pane that went back with its tab
+    /// would be an empty shell, the command lost without a word.
+    #[gpui::test]
+    fn a_command_does_not_get_lost_with_its_worktree(cx: &mut TestAppContext) {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(root.path()));
+        // A name of this computer's folder that reads as a server's.
+        let mark = if cfg!(windows) { r"\\?\" } else { "/" };
+        let gone = PathBuf::from(format!("{mark}{}", root.path().join("gone").display()));
+        let brief = data.path().join("brief.md");
+        std::fs::write(&brief, "Go on").unwrap();
+        let on = crate::pulse::PulseSettings(serde_json::json!({"enabled": true}));
+        cx.update(|_, cx| cx.set_global(on));
+        change(&view, cx, |ws, _, _| {
+            let (from, gone) = (root.path().to_string_lossy(), gone.to_string_lossy());
+            let place = Place { from: Some(from.to_string()), ..Place::here(&from, &gone) };
+            ws.tabs.set_place(0, Some(place));
+            ws.starts.on_thread = Some(std::sync::Arc::new(Shell::start_pane));
+        });
+        let command = || "echo hi".to_owned();
+        let run = |_: PaneId| Card::RunInPane { command: command(), cwd: gone.clone() };
+        let again = |target: PaneId| {
+            let (name, cwd) = ("it".to_owned(), gone.clone());
+            Card::ReplacePane { target, name, command: command(), cwd }
+        };
+        let hand_off = |_: PaneId| Card::HandOff {
+            path: brief.clone(),
+            brief: "Go on".into(),
+            cwd: Some(gone.clone()),
+            place: None,
+        };
+        let newest = |ws: &Workspace| ws.panes.keys().copied().max().unwrap();
+        let cards: [&dyn Fn(PaneId) -> Card; 3] = [&run, &again, &hand_off];
+        for (card, panes) in cards.into_iter().zip([1, 1, 2]) {
+            let mut shown = String::new();
+            change(&view, cx, |ws, window, cx| {
+                let card = card(newest(ws));
+                shown = card_text(&card).0;
+                ws.carry_out(1, &card, true, window, cx).unwrap();
+                assert!(ws.panes[&newest(ws)].refusal.is_none(), "not looked for yet");
+            });
+            let until = Instant::now() + Duration::from_secs(10);
+            let says = |ws: &Workspace| ws.panes[&newest(ws)].refusal.clone();
+            while cx.update(|_, cx| says(view.read(cx)).is_none()) {
+                assert!(Instant::now() < until, "{shown} It says nothing");
+                std::thread::sleep(Duration::from_millis(5));
+                cx.run_until_parked();
+            }
+            change(&view, cx, |ws, _, cx| {
+                assert_eq!(says(ws).as_deref(), Some(crate::launch::NOT_HERE), "{shown}");
+                assert!(ws.tabs.place(0).unwrap().from.is_some(), "{shown} The tab went back");
+                let read = ws.read_output(1, 40, cx).text;
+                let why = format!("It did not start: {}", crate::launch::NOT_HERE);
+                assert_eq!(read.matches(&why).count(), panes, "{shown} {read}");
+            });
+        }
+        // Its folder is back: Try again runs what the user agreed to, there, and the agent reads it.
+        std::fs::create_dir(root.path().join("gone")).unwrap();
+        let (start, starts) = std::sync::mpsc::channel();
+        change(&view, cx, |ws, window, cx| {
+            ws.starts.on_thread = Some(std::sync::Arc::new(
+                move |launched: Result<crate::launch::Launch, String>, _, _| {
+                    let _ = start.send(launched.map(|l| (l.spec.cwd, l.lines)));
+                    Ok(Shell::silent("").0)
+                },
+            ));
+            let mut panes: Vec<_> = ws.panes.keys().copied().filter(|&id| id != 1).collect();
+            panes.sort();
+            for id in panes {
+                ws.shell_exited(id, cx);
+                ws.restart_ended(id, false, window, cx);
+                assert_eq!(
+                    ws.panes[&id].launch.start_command, None,
+                    "a later start is a plain one"
+                );
+            }
+            assert_eq!(ws.started_by(1).len(), 2);
+        });
+        let next = || starts.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        let mut started = [next(), next()];
+        started.sort();
+        let there = |command: &str| (gone.clone(), vec![command.to_owned()]);
+        assert_eq!(started, [there("claude"), there("echo hi")]);
     }
 
     /// Two panes ask: each card answers for its own pane, and a closed pane takes its card along.
@@ -9761,7 +9932,7 @@ steps"
         let folder = here.path().to_path_buf();
         let heard =
             asked(&view, |reply| ToolRequest::OpenFolder { pane: 1, path: folder, reply }, cx);
-        let said = "Allowed by the user's setting: the folder is open in a new tab.";
+        let said = "Allowed by the user's setting: a new tab is open for the folder.";
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(said)));
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2));
         // Nothing listens on port 1 here: ssh ends at once before any login (or there is none).
@@ -11090,7 +11261,7 @@ steps"
         let lines = vec![Line::command("echo two"), at, "What runs there now ends.".into()];
         assert_eq!(card_up(&view, cx), (format!("Restart pane {shown}?"), lines, "Restart"));
         click("Restart", cx);
-        let again = "that pane started again and runs it; read_output shows the new run.";
+        let again = "that pane starts again with it; read_output shows whether it runs.";
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(format!("The user agreed: {again}"))));
         assert_eq!(tab_panes(&view, cx), before, "in its place, no new pane");
         assert_eq!(pane_name(&view, id, cx), name, "under its name");
@@ -11495,7 +11666,8 @@ steps"
         };
         let url =
             |reply| ToolRequest::OpenUrl { pane: 1, url: "http://localhost:3000".into(), reply };
-        let opened = Outcome::ok("Allowed by the user's setting: the folder is open in a new tab.");
+        let opened =
+            Outcome::ok("Allowed by the user's setting: a new tab is open for the folder.");
         set(false, serde_json::json!({OPEN_FOLDER: true}), cx);
         assert_eq!(done(&view, folder(here.path()), cx), opened);
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2));

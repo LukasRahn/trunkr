@@ -15,6 +15,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use trunkr_core::file_stamp::FileStamp;
 use trunkr_core::js::js_space;
 use trunkr_core::sftp::{collate, safe_local_name};
 
@@ -394,6 +395,18 @@ pub struct Stamp {
 impl Stamp {
     fn of(meta: &fs::Metadata) -> Stamp {
         Stamp { modified: meta.modified().ok(), len: meta.len() }
+    }
+
+    /// Of no file there is: a save that expects it asks.
+    pub fn of_none() -> Stamp {
+        Stamp { modified: None, len: u64::MAX }
+    }
+
+    /// The version as it is kept over a restart, to be compared with another one from here.
+    pub fn kept(&self) -> FileStamp {
+        let since = self.modified.and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
+        let mtime_us = since.map_or(0, |since| since.as_micros() as i64);
+        FileStamp::Seen { mtime_us, size: self.len }
     }
 }
 

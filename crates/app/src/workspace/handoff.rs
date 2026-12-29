@@ -42,7 +42,7 @@ pub(super) struct Handoff {
 }
 
 /// What the new pane's leaf keeps, and what it starts with: beside `source` in its folder (or in
-/// `cwd`, when that is a folder) and shell, under `account`. The agent command stays out of the
+/// `cwd`, when that is there) and shell, under `account`. The agent command stays out of the
 /// leaf, so a restored pane is a shell.
 fn successor(
     source: &PaneLaunch,
@@ -50,7 +50,7 @@ fn successor(
     cwd: Option<std::path::PathBuf>,
 ) -> (PaneLaunch, PaneLaunch) {
     let mut leaf = PaneLaunch { account, ..source.split() };
-    if let Some(dir) = cwd.filter(|d| d.is_dir()) {
+    if let Some(dir) = cwd.filter(|d| crate::launch::is_there(d)) {
         leaf.cwd = Some(dir);
     }
     let start = PaneLaunch { start_command: Some(AGENT_COMMAND.into()), ..leaf.clone() };
@@ -236,9 +236,7 @@ impl Workspace {
         self.confirm_commands([AGENT_COMMAND], cx);
         self.start_pane(id, start, window, cx);
         // The agent was this start's: a later switch of account or shell restarts a plain shell.
-        if let Some(new) = self.panes.get_mut(&id) {
-            new.launch.start_command = None;
-        }
+        self.ran_once(id);
         self.arm_brief(id, name, line, Some(done), cx);
         cx.notify();
         Ok((id, opened))

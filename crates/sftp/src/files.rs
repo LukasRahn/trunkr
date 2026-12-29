@@ -73,6 +73,12 @@ impl Files {
         }
     }
 
+    /// Whether file `rel` is gone while its folder is there: a save makes it again.
+    pub fn is_gone(&self, rel: &str) -> bool {
+        let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        self.list(folder).is_some_and(|all| all.entries.iter().all(|entry| entry.name != name))
+    }
+
     /// Saves `content` with every line ending `eol`, only over the version `expect` names
     /// ([`here::write_file`]); the stamp of what was written.
     pub fn write(
@@ -100,11 +106,15 @@ impl Files {
     }
 
     /// The version of file `rel` that a save of `content` left when it broke off. `None`: something
-    /// else is there, or the file is here, where a save is whole or not at all.
+    /// else is there.
     pub fn left_of(&self, rel: &str, content: &str, eol: Eol) -> Option<FileStamp> {
-        let Files::There { fs, root } = self else { return None };
-        let (path, _) = There::of(fs, root).real(rel).ok()?;
-        left_of(fs.as_ref(), &path, content, eol)
+        match self {
+            Files::Here(root) => here::left_of(root, rel, content, eol),
+            Files::There { fs, root } => {
+                let (path, _) = There::of(fs, root).real(rel).ok()?;
+                left_of(fs.as_ref(), &path, content, eol)
+            }
+        }
     }
 
     /// A new, empty file, with any missing folders on the way; never over an existing entry.
@@ -322,6 +332,43 @@ mod tests {
 
     fn save(files: &Files, rel: &str) -> std::result::Result<FileStamp, FileError> {
         files.write(rel, "new\n", Eol::Lf, SaveExpect::Overwrite)
+    }
+
+    #[test]
+    fn a_save_goes_over_what_the_last_one_left_when_it_broke_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        for files in [Files::Here(dir.path().into()), posing(dir.path())] {
+            fs::write(&path, "one\r\ntw").unwrap();
+            let left = files.left_of("a.txt", "one\ntwo\n", Eol::Crlf).expect("its own");
+            let expect = SaveExpect::Stamp(left);
+            assert!(files.write("a.txt", "one\ntwo\n", Eol::Crlf, expect).is_ok());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "one\r\ntwo\r\n");
+            fs::write(&path, "one\r\nof another").unwrap();
+            assert_eq!(files.left_of("a.txt", "one\ntwo\n", Eol::Crlf), None);
+        }
+    }
+
+    /// A file that is only out of reach, as its folder is, is not gone: a save would not make it.
+    #[test]
+    fn a_file_is_gone_only_from_a_folder_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "one").unwrap();
+        fs::create_dir(dir.path().join("in")).unwrap();
+        let there =
+            |files: &Files| ["a.txt", "in", "b.txt", "in/b.txt"].map(|rel| files.is_gone(rel));
+        for files in [Files::Here(dir.path().into()), posing(dir.path())] {
+            assert_eq!(there(&files), [false, false, true, true]);
+            assert!(!files.is_gone("away/b.txt"));
+        }
+        let away = dir.path().join("away");
+        for files in [Files::Here(away.clone()), posing(&away)] {
+            assert!(!files.is_gone("b.txt"));
+        }
+        let gone = |rel: &str| {
+            crate::text::is_gone(&LocalFs::default(), dir.path().join(rel).to_str().unwrap())
+        };
+        assert_eq!(["a.txt", "in", "b.txt", "away/b.txt"].map(gone), [false, false, true, false]);
     }
 
     #[test]

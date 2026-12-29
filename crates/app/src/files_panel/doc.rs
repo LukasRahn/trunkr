@@ -20,6 +20,7 @@ use trunkr_core::terminal_paths::text_position;
 use trunkr_core::text_edit::utf16_to_byte;
 use trunkr_core::text_eol::Eol;
 use trunkr_core::theme_file::Palette;
+use trunkr_core::unsaved::{At, Unsaved};
 use trunkr_core::workspace_files::{BOM, FileError, FileText};
 use trunkr_sftp::Files;
 use trunkr_ui::{
@@ -28,7 +29,7 @@ use trunkr_ui::{
 };
 
 use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
-use crate::editor_dialogs::{Conflict, ask_over, unmark};
+use crate::editor_dialogs::{CHANGED_SINCE, Conflict, GONE_SINCE, ask_over, unmark};
 use crate::find_bar::{FindPress, Over, find_bar};
 use crate::icons;
 use crate::theme::ActiveTheme;
@@ -168,6 +169,11 @@ impl FileDoc {
         self.input.focus_handle(cx)
     }
 
+    /// The whole of it: the text, the bar over it and its head.
+    pub fn whole_focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     pub fn path(&self) -> Option<&str> {
         self.open.as_ref().map(|o| o.path.as_str())
     }
@@ -212,6 +218,36 @@ impl FileDoc {
         self.opened += 1;
         self.dirty = false;
         self.colour(cx);
+    }
+
+    /// The text while it is unsaved, with what its save needs, for the next start.
+    pub fn unsaved_text(&self, at: impl FnOnce(String) -> At, cx: &App) -> Option<Unsaved> {
+        let open = self.open.as_ref().filter(|_| self.dirty)?;
+        let text = self.input.read(cx).content().to_owned();
+        let Open { stamp: seen, eol, bom, .. } = *open;
+        Some(Unsaved { at: at(open.path.clone()), text, seen, eol, bom })
+    }
+
+    /// Lays `was`, what the last run had unsaved here, over the file just shown; undo brings the
+    /// file's own text back. Where the file changed since, a save asks.
+    pub fn put_back(&mut self, was: &Unsaved, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_mut().filter(|o| o.saved.as_ref() != was.text) else {
+            return;
+        };
+        match open.stamp {
+            FileStamp::Absent => self.problem.set(GONE_SINCE),
+            now if now != was.seen => {
+                open.stamp = was.seen;
+                self.problem.set(CHANGED_SINCE);
+            }
+            _ => {}
+        }
+        (open.eol, open.bom) = (was.eol, was.bom);
+        self.input.update(cx, |input, cx| {
+            input.replace_text(&was.text, cx);
+            input.select(0..0, cx);
+        });
+        self.edited(cx);
     }
 
     /// The open file's folder is reached over `files` now: its server was connected again.
@@ -339,7 +375,7 @@ impl FileDoc {
 
     fn edited(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).content();
-        // Half a save on the server is not what was read, whatever the text is by now.
+        // Half a save on disk is not what was read, whatever the text is by now.
         self.dirty = self.open.as_ref().is_some_and(|o| o.saved != text || o.cut_off.is_some());
         self.colour(cx);
     }

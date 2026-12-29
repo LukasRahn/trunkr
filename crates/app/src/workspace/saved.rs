@@ -3,8 +3,9 @@
 //! workspace, and a project is led by one of them ([`super::projects`]).
 //!
 //! Two rules: a saved tab is open in ONE tab, and this device's folder for it is a re-link override,
-//! resolved when it opens and mapped back before a layout is saved, so no local path reaches the
-//! synced config.
+//! resolved when it opens and mapped back before a layout is saved, so where a project is on this
+//! device does not reach the synced config. One on a server has no folder here: a pane of this device
+//! in it is saved with its own.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -188,7 +189,11 @@ impl Workspace {
         let closed = self.tabs.closed_workspace(id);
         let opened = match tree {
             Some(tree) => {
-                self.tabs.open_saved(Tab { tree: remap_tree_cwds(&tree, canonical, &root), ..tab })
+                let tree = match there {
+                    Some(_) => tree,
+                    None => remap_tree_cwds(&tree, canonical, &root),
+                };
+                self.tabs.open_saved(Tab { tree, ..tab })
             }
             // A workspace from before trees: its grid, every pane in its folder.
             None => {
@@ -389,7 +394,8 @@ impl Workspace {
 
     /// Every open workspace whose layout or title changed since it was saved, saved again
     /// (`commitWorkspaceLayout`): its folders mapped back from where the panes run here onto the
-    /// synced root (#1223). A tab first seen (restored) is taken as saved.
+    /// synced root (#1223), those on a server onto the one its project is on. A tab first seen
+    /// (restored) is taken as saved.
     pub(super) fn commit_layouts(&mut self, cx: &mut Context<Self>) {
         let mut changed: Vec<(String, Node, String, Option<String>)> = Vec::new();
         for i in 0..self.tabs.count() {
@@ -443,13 +449,14 @@ impl Workspace {
             let mut next = c.clone();
             for (id, tree, title, open_root) in &changed {
                 // Gone meanwhile (removed, or by a sync): nothing to save into.
-                let Some(canonical) = workspaces::find(&next, id)
-                    .and_then(|w| w["rootCwd"].as_str())
-                    .map(String::from)
-                else {
+                let Some(w) = workspaces::find(&next, id) else { continue };
+                let (Some(canonical), root) = (w["rootCwd"].as_str(), open_root.as_deref()) else {
                     continue;
                 };
-                let tree = commit_tree_cwds(tree, open_root.as_deref(), &canonical);
+                let tree = match projects::entry_server(w) {
+                    Some(there) => projects::commit_there(tree, root, &there),
+                    None => commit_tree_cwds(tree, root, canonical),
+                };
                 next = projects::rename_tab(&next, id, title, self.leads_project(id));
                 next = workspaces::sync_layout(&next, id, &tree);
             }

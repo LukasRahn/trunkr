@@ -69,6 +69,12 @@ pub fn read_text(fs: &dyn Fs, p: &str) -> Result<FileText, NotOpened> {
     Ok(FileText { content, eol: info.eol, mixed_eol: info.mixed, stamp })
 }
 
+/// Whether nothing is at `p` while its folder is there: a save makes the file.
+pub fn is_gone(fs: &dyn Fs, p: &str) -> bool {
+    let is_folder = |at: Option<FsStat>| at.is_some_and(|at| at.kind == Kind::Dir);
+    fs.stat(p).is_ok_and(|at| at.is_none()) && fs.stat(&fs.parent(p)).is_ok_and(is_folder)
+}
+
 /// What a save did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Saved {

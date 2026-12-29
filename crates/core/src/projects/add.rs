@@ -2,6 +2,7 @@
 //! what an address is, and what the new folder may be called.
 
 use std::collections::HashSet;
+use std::fs::FileType;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,12 @@ pub const OFFERED: usize = 8;
 
 /// How many entries of one folder are looked at for repositories.
 const BESIDE_MAX: usize = 500;
+
+/// What `folder`'s own `.git` is; `None` when it has none. Never looked at through a link: that may
+/// lead to a share, and git is not asked in such a folder either.
+pub fn own_git(folder: &Path) -> Option<FileType> {
+    std::fs::symlink_metadata(folder.join(".git")).ok().map(|git| git.file_type())
+}
 
 /// How far below the home folder repositories are looked for, in how many folders and for how long.
 const BELOW: usize = 3;
@@ -59,15 +66,18 @@ pub fn folder_candidates(
     let mut found = Vec::new();
     for folder in known.iter().filter(|f| !f.is_empty() && !is_network_path(f)) {
         let path = Path::new(folder);
-        let git = path.join(".git");
+        if !seen.insert(path_key(folder, windows)) || !path.is_dir() {
+            continue;
+        }
+        let git = own_git(path);
         // A `.git` file: a worktree or a submodule, which its repository's project has.
-        if !seen.insert(path_key(folder, windows)) || !path.is_dir() || git.is_file() {
+        if git.is_some_and(|git| git.is_file()) {
             continue;
         }
         if has_no_files(path) {
             continue;
         }
-        let repo = git.is_dir();
+        let repo = git.is_some_and(|git| git.is_dir());
         if repo || !checkouts.iter().any(|checkout| inside(folder, checkout, windows)) {
             found.push(Candidate { folder: folder.clone(), repo, added: false });
         }
@@ -86,7 +96,7 @@ pub fn folder_candidates(
         let folders = folders.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
         let mut beside: Vec<String> = folders
             .map(|entry| entry.path())
-            .filter(|folder| folder.join(".git").is_dir())
+            .filter(|folder| own_git(folder).is_some_and(|git| git.is_dir()))
             .map(|folder| folder.to_string_lossy().into_owned())
             .collect();
         beside.sort_by_key(|folder| folder.to_lowercase());
@@ -131,11 +141,10 @@ fn repos_below(home: &Path) -> Vec<String> {
                     continue;
                 }
                 let path = entry.path();
-                let git = path.join(".git");
-                if git.is_dir() {
-                    found.push(path.to_string_lossy().into_owned());
-                } else if !git.exists() {
-                    next.push(path);
+                match own_git(&path) {
+                    Some(git) if git.is_dir() => found.push(path.to_string_lossy().into_owned()),
+                    Some(_) => {}
+                    None => next.push(path),
                 }
             }
         }
@@ -198,10 +207,12 @@ pub const NO_FILES: &str = "This repository has no files. Clone it from its serv
 /// Whether `folder` is such a repository: what git keeps lies in it openly, not in its `.git`.
 pub fn has_no_files(folder: &Path) -> bool {
     let is_git_of_another = folder.file_name().is_some_and(|name| name == ".git");
+    // Not through a link: it may lead to a share.
+    let part = |name: &str| std::fs::symlink_metadata(folder.join(name)).ok();
     !is_git_of_another
-        && folder.join("HEAD").is_file()
-        && ["objects", "refs"].iter().all(|part| folder.join(part).is_dir())
-        && !folder.join(".git").exists()
+        && part("HEAD").is_some_and(|head| !head.is_dir())
+        && ["objects", "refs"].iter().all(|name| part(name).is_some_and(|part| part.is_dir()))
+        && own_git(folder).is_none()
 }
 
 /// Said of a folder's path: only what is elsewhere is cloned.
@@ -476,6 +487,52 @@ mod tests {
         assert_eq!(usual_folder(&at("home")), at("home/code"));
         assert_eq!(usual_folder(&at("notes")), at("notes"));
         assert_eq!(matching(&offered, "\u{1f980}", "", windows), []);
+    }
+
+    /// A link at `link` to the folder `target`: on Windows a junction, which needs no privilege.
+    fn link(link: &Path, target: &Path) {
+        #[cfg(windows)]
+        {
+            let mut cmd = std::process::Command::new("cmd");
+            let made = cmd.args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// Where such a link leads is not looked at: it may be a share, and git is not asked there.
+    #[test]
+    fn a_git_folder_behind_a_link_is_no_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Joined part by part: `mklink` takes a `/` for an option.
+        let at = |name: &str| name.split('/').fold(tmp.path().to_owned(), |at, part| at.join(part));
+        for dir in ["real/.git", "home/code", "shop", "bare/refs", "objects"] {
+            std::fs::create_dir_all(at(dir)).unwrap();
+        }
+        std::fs::write(at("bare/HEAD"), "ref: refs/heads/main\n").unwrap();
+        for folder in ["shop", "home/code"] {
+            link(&at(folder).join(".git"), &at("real/.git"));
+        }
+        let text = |path: PathBuf| path.to_string_lossy().into_owned();
+        let home = text(at("home"));
+        let offered = folder_candidates(&[text(at("shop"))], &[], &home, cfg!(windows));
+        let shop = Candidate { folder: text(at("shop")), repo: false, added: false };
+        assert_eq!(offered, [shop]);
+        // It is there all the same, wherever it leads.
+        assert!(own_git(&at("shop")).is_some_and(|git| git.is_symlink()));
+        std::fs::remove_dir(at("real/.git")).unwrap();
+        assert!(own_git(&at("shop")).is_some());
+        assert!(own_git(&at("real")).is_none());
+
+        link(&at("bare/objects"), &at("objects"));
+        assert!(!has_no_files(&at("bare")));
+        #[cfg(windows)]
+        std::fs::remove_dir(at("bare/objects")).unwrap();
+        #[cfg(unix)]
+        std::fs::remove_file(at("bare/objects")).unwrap();
+        std::fs::create_dir(at("bare/objects")).unwrap();
+        assert!(has_no_files(&at("bare")));
     }
 
     #[test]

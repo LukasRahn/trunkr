@@ -354,7 +354,7 @@ impl Workspace {
         if panes.is_empty() {
             return;
         }
-        let this = cx.weak_entity();
+        let (this, project) = (cx.weak_entity(), place.project.clone());
         confirm(
             window,
             cx,
@@ -368,10 +368,24 @@ impl Workspace {
                         panes
                             .iter()
                             .for_each(|(pane, at)| ws.move_pane_there(*pane, at, window, cx));
+                        ws.opened_there(&project, cx);
                     });
                 }
             },
         );
+    }
+
+    /// The panes of the open saved tabs of the project on `folder` run in the folder it is in now.
+    fn opened_there(&mut self, folder: &str, cx: &mut Context<Self>) {
+        for index in 0..self.tabs.count() {
+            let Some(id) = self.tabs.tab(index).and_then(|tab| tab.workspace_id.clone()) else {
+                continue;
+            };
+            let ours = self.place_of_tab(index).is_some_and(|at| at.project == folder);
+            if let Some(root) = self.workspace_root(&id, cx).filter(|_| ours) {
+                self.tabs.set_workspace(index, Some((id, root)));
+            }
+        }
     }
 
     /// Pane `pane` starts anew in the folder `at`, in its place, with its name and its command.
@@ -1285,5 +1299,119 @@ mod tests {
         assert_eq!(why, Some(("Not reachable".into(), Some(refused.into()))));
         assert_eq!(there(Link::On).folder("/srv/api"), "me@b \u{b7} /srv/api");
         assert_eq!(there(Link::On).place("/srv/api"), "build-box \u{b7} /srv/api");
+    }
+
+    /// A project may be a server's whole disk. What git lists there is taken in like any other's, and
+    /// later looks go on.
+    #[gpui::test]
+    fn a_project_on_a_servers_root_folder_is_looked_at(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![tab(1, "1", "/elsewhere", None)], cx);
+        cx.update(|_, cx| {
+            config::update(cx, |c| {
+                let mut c = c.clone();
+                c["workspaces"][0]["server"]["folder"] = "/".into();
+                c
+            });
+        });
+        change(&view, cx, |ws, _, cx| ws.refresh_projects(cx));
+        link(Link::On, Some(git()), cx);
+        for _ in 0..2 {
+            change(&view, cx, |ws, _, cx| ws.look_at_project("ssh:p1:/", true, cx));
+        }
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(!ws.projects.listings.is_empty(), "nothing of the look was taken in");
+        });
+    }
+
+    /// The open saved tab "API" of the project on p1.
+    fn saved_there() -> Tab {
+        let mut open = there(1, "p1", API);
+        open.workspace_id = Some("api".into());
+        open.open_root = Some(ServerPlace::new("p1", API).unwrap().text());
+        open.title = "API".into();
+        open
+    }
+
+    /// "Change server…" answered with "Later": the panes stay for now, and the saved tab is on the new
+    /// server whatever changes in its open tab. Once the panes restarted there, it follows them.
+    #[gpui::test]
+    fn a_saved_tab_stays_on_the_new_server_after_later(cx: &mut TestAppContext) {
+        let (view, cx) = on_a_server(vec![saved_there()], cx);
+        let saved = |cx: &mut VisualTestContext| {
+            let leaf = cx.update(|_, cx| config::list(cx, "workspaces")[0]["tree"].clone());
+            [leaf["ssh"]["id"].clone(), leaf["sshFolder"].clone()]
+        };
+        let renamed = |name: &'static str, cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, _, cx| {
+                ws.tabs.rename_tab(0, name);
+                cx.notify();
+            });
+        };
+        change(&view, cx, |ws, _, cx| ws.commit_layouts(cx));
+        renamed("One", cx);
+        assert_eq!(saved(cx), [json!("p1"), json!(API)]);
+        let to = ServerPlace::new("p2", "/srv/api").unwrap();
+        change(&view, cx, |ws, window, cx| ws.put_project_there("api", &to, window, cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        renamed("Two", cx);
+        assert_eq!(saved(cx), [json!("p2"), json!("/srv/api")]);
+        let on = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).tabs.tab(0).unwrap().open_root.clone())
+        };
+        assert_eq!(on(cx), Some(ServerPlace::new("p1", API).unwrap().text()), "they run on there");
+        change(&view, cx, |ws, _, cx| ws.opened_there(&to.text(), cx));
+        assert_eq!(on(cx), Some(to.text()));
+    }
+
+    /// The app was started again with a saved tab of a server's project open; the project is removed
+    /// and brought back with Undo: the tab is its saved one again.
+    #[gpui::test]
+    fn an_open_saved_tab_on_a_server_is_its_projects_again_after_undo(cx: &mut TestAppContext) {
+        use trunkr_core::session::{restore, snapshot};
+        let config = json!({
+            "workspaces": [{"id": "api", "name": "API", "rootCwd": "",
+                "server": {"profile": "p1", "folder": API}}],
+            "lastLayout": snapshot(&[saved_there()], 0),
+        });
+        let open = restore(config.as_object().unwrap()).unwrap().tabs.remove(0);
+        let (view, cx) = on_a_server(vec![open], cx);
+        let of = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).tabs.tab(0).unwrap().workspace_id.clone())
+        };
+        change(&view, cx, |ws, window, cx| ws.remove_project(&["api".into()], window, cx));
+        assert_eq!(of(cx), None);
+        let id = cx.update(|_, cx| view.read(cx).last_message()).expect("no word of it");
+        click(&format!("button:message-action-{id}"), cx);
+        assert_eq!(of(cx).as_deref(), Some("api"));
+    }
+
+    /// A terminal of this device moved into a saved tab of a server's project: closed and opened
+    /// again, it is where it was, and not in a folder of the server.
+    #[gpui::test]
+    fn a_pane_of_this_device_in_a_servers_saved_tab_keeps_its_folder(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        // Not there, so no shell starts in it.
+        let own = root.path().join("shop").to_string_lossy().into_owned();
+        let mut open = saved_there();
+        open.tree = json!({"type": "leaf", "id": "pane-1", "cwd": own});
+        let (view, cx) = on_a_server(vec![open, there(2, "p1", API)], cx);
+        change(&view, cx, |ws, _, cx| ws.commit_layouts(cx));
+        change(&view, cx, |ws, window, cx| {
+            ws.tabs.rename_tab(0, "One");
+            ws.commit_layouts(cx);
+            ws.close_tab_at(0, window, cx);
+        });
+        cx.update(|_, cx| {
+            assert_eq!(config::list(cx, "workspaces")[0]["tree"]["cwd"], json!(own));
+        });
+        change(&view, cx, |ws, window, cx| ws.open_or_focus("api", window, cx));
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let index = ws.tabs.tab_of_workspace("api").expect("it did not open");
+            let pane = ws.panes_in_tab(index)[0];
+            assert_eq!(ws.tabs.leaf(pane).unwrap()["cwd"], json!(own));
+        });
     }
 }

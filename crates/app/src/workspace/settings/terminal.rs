@@ -261,16 +261,46 @@ impl SettingsPanel {
         });
     }
 
-    /// Run on open is saved by Ctrl+Enter, a preset, or when the panel closes. Only what was
-    /// typed here counts as confirmed (#500): a synced command the field merely shows does not.
-    pub(super) fn commit_start_command(&mut self, cx: &mut Context<Self>) {
+    /// Run on open is saved by Ctrl+Enter, a preset, or when the panel or the app closes. Only what
+    /// was typed here is, and counts as confirmed (#500): a synced command the field merely shows
+    /// does not, and one that came in since stays.
+    pub(in crate::workspace) fn commit_start_command(&mut self, cx: &mut Context<Self>) {
         let typed = self.start_command.read(cx).text(cx).to_string();
-        let saved = setting_value(cx, "startCommand").and_then(Value::as_str).unwrap_or_default();
-        if typed != saved {
+        if typed == self.shown_start {
+            return;
+        }
+        if !same_lines(saved_start_command(cx), &typed) {
             set_setting(cx, "startCommand", json!(typed));
         }
         crate::config::confirm_typed(cx, &self.shown_start, &typed);
+        self.shown_start = typed;
     }
+
+    /// Run on open after a save: a command that came in, from a sync say, shows in the field while
+    /// nothing is typed there.
+    pub(super) fn follow_start_command(&mut self, cx: &mut Context<Self>) {
+        let saved = saved_start_command(cx).to_owned();
+        let shown = self.start_command.read(cx).text(cx).to_string();
+        if same_lines(&saved, &shown) {
+            // Saved by a preset or a pick, which confirm it themselves: nothing typed is left. One
+            // that only came in the same waits for its commit.
+            if crate::config::confirmed(cx, &saved) {
+                self.shown_start = shown;
+            }
+        } else if shown == self.shown_start {
+            self.start_command.update(cx, |area, cx| area.set_text(&saved, cx));
+            self.shown_start = self.start_command.read(cx).text(cx).to_string();
+        }
+    }
+}
+
+fn saved_start_command(cx: &App) -> &str {
+    setting_value(cx, "startCommand").and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Whether a field that shows `saved` holds `text`: it has any line break as its own.
+fn same_lines(saved: &str, text: &str) -> bool {
+    saved.replace("\r\n", "\n").replace('\r', "\n") == text
 }
 
 /// Run on open set to `command` in `area` and the config, confirmed as typed here (#500).

@@ -153,6 +153,31 @@ mod tests {
         assert!(asked.load(Ordering::SeqCst));
     }
 
+    /// Without a lease ssh asks nowhere, neither on a console nobody sees nor through a program of the
+    /// user's, and says why it failed. No ssh of the app is started past that.
+    #[test]
+    fn an_ssh_nobody_can_answer_for_asks_nothing() {
+        let mut ssh = crate::launch::SftpStart::unanswered(&["-N", "h"]);
+        assert!(lease_or_no_questions(&mut ssh).is_none());
+        assert_eq!(ssh.args, ["-o", "BatchMode=yes", "-N", "h"]);
+        for (key, value) in EXEC_ENV {
+            assert!(ssh.env.contains(&(key.to_owned(), value.map(str::to_owned))), "{key}");
+        }
+        let (mut folders, mut past) =
+            (vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if std::fs::read_to_string(&path).unwrap_or_default().contains(".lease()") {
+                    past.push(path.file_name().unwrap().to_owned());
+                }
+            }
+        }
+        assert_eq!(past, ["ssh_exec.rs"], "a lease is taken without the way out");
+    }
+
     /// A shell running `script`, standing in for ssh.
     fn fake(script: &str) -> (PathBuf, Vec<String>) {
         if cfg!(windows) {

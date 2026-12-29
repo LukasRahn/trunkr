@@ -1,46 +1,30 @@
-//! Settings › Admin: the accounts with Disable / Enable and Sign out, the invite codes, and the
-//! step-up cards the server asks for. Only an admin's panel lists the page, and that is UI gating
-//! only: the server authorizes every call, and the lists are always pulled fresh from it.
+//! Settings › Admin: the accounts with Disable / Enable and Sign out, and the step-up cards the
+//! server asks for. Only an admin's panel lists the page, and that is UI gating only: the server
+//! authorizes every call, and the list is always pulled fresh from it.
 
-use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, SharedString, Subscription, Window, div,
-    prelude::*, px,
-};
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use trunkr_account::contract::Code;
 use trunkr_account::copy::{
-    admin_counts, admin_error_text, admin_needs_totp, admin_user_meta, invite_meta, step_up,
+    admin_error_text, admin_needs_totp, admin_user_count, admin_user_meta, step_up,
 };
-use trunkr_account::manager::{AdminInvite, AdminUser, system_clock};
+use trunkr_account::manager::{AdminUser, system_clock};
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_ui::{
-    Button, ButtonVariant, Select, SelectEvent, Size, Tip, agree, chrome, hsla, info_tip,
-};
+use trunkr_ui::{Button, ButtonVariant, Size, Tip, agree, chrome, hsla, info_tip};
 
-use super::settings::{cards, fold_box, note_row, row, row_box, value};
+use super::settings::{cards, fold_box, note_row, row_box, value};
 use crate::account;
-
-/// How many invite codes one Create makes.
-const COUNTS: [u32; 3] = [1, 5, 10];
 
 pub(super) struct AdminPage {
     users: Vec<AdminUser>,
-    invites: Vec<AdminInvite>,
     users_error: Option<&'static str>,
-    invites_error: Option<&'static str>,
-    /// Codes just made: shown this once (only their hashes are stored), gone with the panel.
-    new_codes: Vec<String>,
     /// The server's last answer was `reauth-required`: Confirm… shows.
     reauth: bool,
     /// The server's last answer was `mfa-required`.
     mfa_missing: bool,
-    creating: bool,
     confirming: bool,
     /// Each load's number: an answer for an older one is dropped.
     load_seq: u64,
-    count: Entity<Select>,
     users_open: bool,
-    invites_open: bool,
-    _subscription: Subscription,
 }
 
 fn now() -> i64 {
@@ -49,24 +33,14 @@ fn now() -> i64 {
 
 impl AdminPage {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
-        let labels = COUNTS.iter().map(|n| SharedString::from(n.to_string())).collect();
-        let count = cx.new(|cx| Select::new(Size::Compact, labels, 0, cx));
-        let subscription = cx.subscribe(&count, |_, _, _: &SelectEvent, cx| cx.notify());
         let mut page = AdminPage {
             users: Vec::new(),
-            invites: Vec::new(),
             users_error: None,
-            invites_error: None,
-            new_codes: Vec::new(),
             reauth: false,
             mfa_missing: false,
-            creating: false,
             confirming: false,
             load_seq: 0,
-            count,
             users_open: true,
-            invites_open: false,
-            _subscription: subscription,
         };
         page.load(cx);
         page
@@ -80,25 +54,19 @@ impl AdminPage {
         }
     }
 
-    /// Both lists, fresh from the server: when the page opens and after every change.
+    /// The accounts, fresh from the server: when the page opens and after every change.
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
         self.load_seq += 1;
         let seq = self.load_seq;
-        let invites = account::run(cx, |m| m.admin_invite_list());
         let users = account::run(cx, |m| m.admin_user_list());
         cx.spawn(async move |this, cx| {
-            let invites = invites.await.unwrap_or(Err(Code::Network));
             let users = users.await.unwrap_or(Err(Code::Network));
             this.update(cx, |page, cx| {
                 if seq != page.load_seq {
                     return;
                 }
-                page.reflect(&[invites.as_ref().err(), users.as_ref().err()]);
-                page.invites_error = invites.as_ref().err().map(admin_error_text);
+                page.reflect(&[users.as_ref().err()]);
                 page.users_error = users.as_ref().err().map(admin_error_text);
-                if let Ok(list) = invites {
-                    page.invites = list;
-                }
                 if let Ok(list) = users {
                     page.users = list;
                 }
@@ -109,36 +77,7 @@ impl AdminPage {
         .detach();
     }
 
-    fn create_invites(&mut self, cx: &mut Context<Self>) {
-        if self.creating {
-            return;
-        }
-        self.creating = true;
-        cx.notify();
-        let n = COUNTS.get(self.count.read(cx).selected()).copied().unwrap_or(1);
-        let task = account::run(cx, move |m| m.admin_invite_create(n));
-        cx.spawn(async move |this, cx| {
-            let r = task.await.unwrap_or(Err(Code::Network));
-            this.update(cx, |page, cx| {
-                page.creating = false;
-                page.reflect(&[r.as_ref().err()]);
-                match r {
-                    Ok(codes) => {
-                        page.invites_error = None;
-                        page.new_codes = codes;
-                        page.invites_open = true;
-                        page.load(cx);
-                    }
-                    Err(code) => page.invites_error = Some(admin_error_text(&code)),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// After a change to an account: its error line, the step-up cards, the lists again.
+    /// After a change to an account: its error line, the step-up cards, the accounts again.
     fn changed(&mut self, r: Result<(), Code>, cx: &mut Context<Self>) {
         self.reflect(&[r.as_ref().err()]);
         self.users_error = r.err().as_ref().map(admin_error_text);
@@ -258,7 +197,7 @@ impl AdminPage {
                 ));
             }
         }
-        list_row(None, u.email.clone(), meta, false, buttons, t)
+        list_row(None, u.email.clone(), meta, buttons, t)
     }
 
     fn fold(
@@ -281,17 +220,16 @@ impl AdminPage {
     }
 }
 
-/// An account or invite row: a logo if it has one (#708), the name, a meta line that gives way
-/// first, buttons.
+/// An account's row: a logo if it has one (#708), the name, a meta line that gives way first,
+/// buttons.
 pub(super) fn list_row(
     lead: Option<AnyElement>,
     name: String,
     meta: String,
-    mono: bool,
     buttons: impl IntoElement,
     t: &ChromeTheme,
 ) -> AnyElement {
-    // An email or a code: one row each, so it names the row.
+    // An email or the like: one row each, so it names the row.
     let id = gpui::ElementId::Name(name.clone().into());
     row_box()
         .min_h(px(48.0))
@@ -302,8 +240,7 @@ pub(super) fn list_row(
                 .flex_none()
                 .max_w(px(260.0))
                 .text_size(px(tokens::UI_FONT_MD))
-                .text_color(hsla(t.text))
-                .when(mono, |d| d.font_family(trunkr_ui::mono_font())),
+                .text_color(hsla(t.text)),
         )
         .child(
             trunkr_ui::cut_text((id, "meta"), meta)
@@ -371,9 +308,9 @@ impl Render for AdminPage {
             );
             steps.push(step_row("Admin actions need two-factor.", info, None, &t));
         }
-        let (invites_n, users_n) = admin_counts(&self.invites, &self.users, now());
+        let count = admin_user_count(&self.users);
         let mut users =
-            vec![self.fold("admin-users-fold", "Accounts", users_n, self.users_open, cx, |p| {
+            vec![self.fold("admin-users-fold", "Accounts", count, self.users_open, cx, |p| {
                 p.users_open = !p.users_open
             })];
         if self.users_open {
@@ -386,63 +323,7 @@ impl Render for AdminPage {
                 users.push(note_row("No accounts.", &t));
             }
         }
-        let mut invites = vec![self.fold(
-            "admin-invites-fold",
-            "Invite codes",
-            invites_n,
-            self.invites_open,
-            cx,
-            |p| p.invites_open = !p.invites_open,
-        )];
-        if self.invites_open {
-            let create = div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().w(px(64.0)).child(self.count.clone()))
-                .child(
-                    Button::new("set-admin-invite-create", "Create")
-                        .size(Size::Compact)
-                        .variant(if self.reauth {
-                            ButtonVariant::Standard
-                        } else {
-                            ButtonVariant::Primary
-                        })
-                        .disabled(self.creating)
-                        .on_press(cx.listener(|p, _, _, cx| p.create_invites(cx))),
-                );
-            invites.push(row(
-                "Create invite codes",
-                Some("Shown only once. Copy it right away."),
-                Some((
-                    "set-admin-invite-tip",
-                    "For handing someone access directly: anyone can sign up. Only the code's hash is \
-                     stored.",
-                )),
-                create,
-                &t,
-            ));
-            for (i, code) in self.new_codes.iter().enumerate() {
-                let text = code.clone();
-                let copy = Button::new(("admin-invite-copy", i), "Copy")
-                    .size(Size::Compact)
-                    .on_press(move |_, window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        trunkr_ui::flash(window, cx, "Copied");
-                    });
-                invites.push(list_row(None, code.clone(), String::new(), true, copy, &t));
-            }
-            invites.extend(self.invites_error.map(|e| error_row(e, &t)));
-            if self.invites.is_empty() && self.invites_error.is_none() {
-                invites.push(note_row("No invite codes yet.", &t));
-            }
-            for inv in &self.invites {
-                let meta = invite_meta(inv, now(), crate::account::date_label);
-                let prefix = format!("{}\u{2026}", inv.prefix);
-                invites.push(list_row(None, prefix, meta, true, div(), &t));
-            }
-        }
-        cards(vec![steps, users, invites], &t)
+        cards(vec![steps, users], &t)
     }
 }
 
@@ -471,16 +352,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_lists_load_and_a_disable_is_asked_first(cx: &mut TestAppContext) {
+    fn the_accounts_load_and_a_disable_is_asked_first(cx: &mut TestAppContext) {
         let (fake, _dir, cx) = setup(cx, |path, _| match path {
             "/v1/login" => admin_session(),
             "/v1/admin/users" => resp(200, users()),
-            "/v1/admin/invites" => resp(
-                200,
-                json!({ "invites": [
-                    { "id": 1, "prefix": "abcd1234", "createdAt": 5, "usedAt": null, "usedByEmail": null }
-                ]}),
-            ),
             "/v1/admin/users/2/disable" => resp(200, json!({})),
             _ => resp(404, json!({})),
         });
@@ -489,7 +364,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| {
             let p = page.read(cx);
-            assert_eq!((p.users.len(), p.invites.len()), (2, 1));
+            assert_eq!(p.users.len(), 2);
             assert!(!p.reauth && p.users_error.is_none());
         });
         let bob = cx.update(|_, cx| page.read(cx).users[1].clone());
@@ -501,8 +376,11 @@ mod tests {
         cx.run_until_parked();
         let calls = fake.calls();
         assert!(calls.iter().any(|c| c.path == "/v1/admin/users/2/disable"));
-        // And the lists again after it.
+        // And the accounts again after it; the page asks the server for nothing else.
         assert_eq!(calls.iter().filter(|c| c.path == "/v1/admin/users").count(), 2);
+        let others = |c: &&&str| !c.starts_with("/v1/admin/users");
+        let asked: Vec<&str> = calls.iter().map(|c| c.path.as_str()).collect();
+        assert!(!asked.iter().filter(others).any(|p| p.starts_with("/v1/admin/")), "{asked:?}");
     }
 
     #[gpui::test]
@@ -513,7 +391,6 @@ mod tests {
             "/v1/login" => admin_session(),
             _ if !answer.load(Ordering::SeqCst) => resp(403, json!({ "error": "reauth-required" })),
             "/v1/admin/users" => resp(200, users()),
-            "/v1/admin/invites" => resp(200, json!({ "invites": [] })),
             _ => resp(404, json!({})),
         });
         sign_in(cx);

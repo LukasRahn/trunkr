@@ -30,6 +30,10 @@ const LABELS = {
   done: 'Done', input: 'Needs input', ready: 'Ready', idle: 'Idle'
 }
 
+// OpenCode asks for a permission even where it answers for the user a moment later (`--auto`): one
+// is said only once it has stood this long.
+const HOLD_MS = 500
+
 // OpenCode's tool -> the hook's state key
 function keyForTool(tool) {
   switch (tool) {
@@ -96,7 +100,8 @@ function pulseHooks(env, out, proc, formerBeside, kept = {}) {
   const live = !!(pane && out && out.isTTY)
   const start = former ? '\x1b]777;manifold;' : '\x1b]777;trunkr;'
   // Sessions a subagent runs in: their status is not the pane's (their idle is not the turn's end).
-  const children = new Set()
+  // Each with the session that started it.
+  const children = new Map()
   // Sessions whose turn runs: the end of one is reported once, though OpenCode says it twice
   // (`session.status` idle and `session.idle`).
   const busy = new Set()
@@ -105,6 +110,9 @@ function pulseHooks(env, out, proc, formerBeside, kept = {}) {
   // Sessions whose plan is used up: OpenCode tries again and again, and is `busy` for a moment each
   // time, which is no work before an answer comes.
   const limited = new Set()
+  // What OpenCode has asked and the user has not answered, by the request's id. The turn waits
+  // until the last one is settled, whatever runs beside it.
+  const asks = new Map()
   // The conversation the pane is in: the one whose turn began last, never a subagent's.
   let main = kept.main || ''
   let last = ''
@@ -117,6 +125,7 @@ function pulseHooks(env, out, proc, formerBeside, kept = {}) {
 
   function send(k, extra) {
     if (!live || over) return
+    if (k !== 'input' && waiting().length) return
     said = [k, extra]
     const state = Object.assign({ k, label: LABELS[k] || k, agent: 'opencode' }, extra || {})
     if (main) state.sid = main
@@ -135,7 +144,7 @@ function pulseHooks(env, out, proc, formerBeside, kept = {}) {
       case 'session.created': case 'session.updated': {
         const info = p.info || {}
         if (typeof info.id !== 'string') return
-        if (info.parentID) children.add(info.id)
+        if (info.parentID) children.set(info.id, info.parentID)
         else named(info.id, info.title)
         return
       }
@@ -143,11 +152,20 @@ function pulseHooks(env, out, proc, formerBeside, kept = {}) {
         if (sid && p.error) (p.error.name === 'MessageAbortedError' ? aborted : failed).add(sid)
         return
       // A subagent's question blocks the pane's turn as well: it is the pane's.
-      case 'permission.asked': case 'permission.updated':
-        return step(sid, 'input', { needsApproval: true })
-      case 'permission.replied': return step(sid, 'thinking')
+      case 'permission.asked': case 'permission.updated': return asked(sid, p.id, true)
+      case 'question.asked': return asked(sid, p.id, false)
+      case 'permission.replied': case 'question.replied': case 'question.rejected': {
+        const id = p.requestID || p.permissionID
+        return settled((ask, of) => (id ? of === id : ask.sid === sid))
+      }
     }
-    if (children.has(sid)) return
+    if (children.has(sid)) {
+      // It ended with its questions open: nobody can answer them any more.
+      const ended = event.type === 'session.idle' ||
+        (event.type === 'session.status' && p.status && p.status.type === 'idle')
+      if (ended) settled((ask) => ask.sid === sid)
+      return
+    }
     switch (event.type) {
       case 'session.status': {
         const type = p.status && p.status.type
@@ -178,11 +196,16 @@ function pulseHooks(env, out, proc, formerBeside, kept = {}) {
     if (sid === main && said) send(said[0], said[1])
   }
 
-  function working(sid, k, extra) {
+  // The turn of session `sid` runs.
+  function runs(sid) {
     if (sid && !busy.has(sid)) main = kept.main = sid
     if (!busy.has(sid)) failed.delete(sid)
     busy.add(sid)
     limited.delete(sid)
+  }
+
+  function working(sid, k, extra) {
+    runs(sid)
     send(k, extra)
   }
 
@@ -192,9 +215,60 @@ function pulseHooks(env, out, proc, formerBeside, kept = {}) {
     else working(sid, k, extra)
   }
 
+  // The asks the pane shows: all but a permission that may still answer itself.
+  function waiting() {
+    return [...asks.values()].filter((ask) => ask.shown)
+  }
+
+  function sayWaiting() {
+    send('input', waiting().some((ask) => ask.approval) ? { needsApproval: true } : undefined)
+  }
+
+  // OpenCode asks the user something in session `sid`: a permission (`approval`) or a question.
+  function asked(sid, id, approval) {
+    if (!children.has(sid)) runs(sid)
+    const key = id || sid
+    if (asks.has(key)) return
+    const ask = { sid, approval, shown: !approval }
+    asks.set(key, ask)
+    if (ask.shown) return sayWaiting()
+    ask.hold = setTimeout(() => {
+      ask.shown = true
+      sayWaiting()
+    }, HOLD_MS)
+    // It keeps no process alive.
+    if (ask.hold && ask.hold.unref) ask.hold.unref()
+  }
+
+  // Lets go of the asks that `are`; whether the pane showed one of them.
+  function drop(are) {
+    let shown = false
+    for (const [id, ask] of [...asks]) {
+      if (!are(ask, id)) continue
+      clearTimeout(ask.hold)
+      asks.delete(id)
+      shown = shown || ask.shown
+    }
+    return shown
+  }
+
+  // The asks that `are` are answered or gone: the turn goes on once no other one waits.
+  function settled(are) {
+    if (!drop(are)) return
+    if (waiting().length) sayWaiting()
+    else send('thinking')
+  }
+
+  // The session whose turn `sid` works for: its own, or for a subagent the one above it all.
+  function turnOf(sid) {
+    for (let up = 0; children.has(sid) && up < 32; up++) sid = children.get(sid)
+    return sid
+  }
+
   // Idle after the user stopped the turn is back at the prompt, not a finished turn.
   function turnEnded(sid) {
     if (!busy.delete(sid)) return
+    drop((ask) => turnOf(ask.sid) === sid)
     limited.delete(sid)
     const broke = failed.delete(sid)
     if (aborted.delete(sid)) send('ready')
@@ -207,6 +281,7 @@ function pulseHooks(env, out, proc, formerBeside, kept = {}) {
   // exit (1.18.32). It calls that before it loads its plugins anew too (a new provider); the first
   // word of the next hooks is then that the conversation goes on.
   function end() {
+    drop(() => true)
     send('idle')
     over = true
   }

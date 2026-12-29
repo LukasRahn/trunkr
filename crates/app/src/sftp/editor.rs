@@ -12,15 +12,19 @@ use trunkr_core::file_stamp::{FileStamp, SaveExpect};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::syntax::Lang;
 use trunkr_core::text_eol::Eol;
-use trunkr_core::workspace_files::BOM;
-use trunkr_sftp::text::{Saved, left_of, read_text, write_text};
+use trunkr_core::unsaved::{At, Unsaved};
+use trunkr_core::workspace_files::{BOM, FileText, Unreadable};
+use trunkr_sftp::text::{Saved, is_gone, left_of, read_text, write_text};
 use trunkr_ui::{IconButton, IconKind, Pressed, Problem, TextFieldEvent, TextInput, Tip, hsla};
 
 use super::Place;
 use crate::doc_head::{DocHead, EDGE, SAVE_TIP, save_button};
-use crate::editor_dialogs::{Conflict, Leave, ask_over, ask_save, unmark, unreadable};
+use crate::editor_dialogs::{
+    CHANGED_SINCE, Conflict, GONE_SINCE, Leave, ask_over, ask_save, gone, unmark, unreadable,
+};
 use crate::files_panel::doc::{highlights, mixed_eol_line};
 use crate::theme::ActiveTheme;
+use crate::workspace::unsaved::{Done, NotBack};
 
 actions!(sftp_editor, [SaveFile, LeaveFile]);
 
@@ -57,6 +61,8 @@ pub struct Editor {
     saving: bool,
     /// Runs once the text as it is then is saved; a save that does not go through drops it.
     after_save: Option<AfterSave>,
+    /// What the last run had unsaved here, laid over the file once it is read.
+    back: Option<(Unsaved, Done)>,
     /// What the last save or reload failed at, under the head until the next one.
     problem: Problem,
     focus: FocusHandle,
@@ -99,6 +105,7 @@ impl Editor {
             dirty: false,
             saving: false,
             after_save: None,
+            back: None,
             problem: Problem::default(),
             focus: cx.focus_handle(),
             _task: None,
@@ -113,31 +120,32 @@ impl Editor {
         self.problem.clear();
         cx.notify();
         let (fs, path) = (self.place.fs.clone(), self.path.clone());
-        let read = cx.background_executor().spawn(async move { read_text(fs.as_ref(), &path) });
+        let read = cx.background_executor().spawn(async move {
+            let read = read_text(fs.as_ref(), &path);
+            let missing = matches!(&read, Err(e) if e.why == Unreadable::Missing);
+            (read, missing && is_gone(fs.as_ref(), &path))
+        });
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let read = read.await;
-            let _ = this.update_in(cx, |this, window, cx| match read {
-                Ok(file) => {
-                    let (text, bom) = file.without_bom();
-                    this.input.update(cx, |i, cx| {
-                        i.set_text(text, cx);
-                        i.select(0..0, cx);
-                    });
-                    this.saved = this.input.read(cx).text();
-                    this.eol = file.eol;
-                    this.mixed_eol = file.mixed_eol;
-                    this.bom = bom;
-                    this.stamp = Some(file.stamp);
-                    this.cut_off = None;
-                    this.dirty = false;
-                    this.colour(cx);
-                    window.focus(&this.input.focus_handle(cx), cx);
-                    cx.notify();
+            let (read, no_file) = read.await;
+            let _ = this.update_in(cx, |this, window, cx| match (read, this.back.take()) {
+                (Ok(file), None) => this.show(file, window, cx),
+                (Ok(file), Some((was, done))) => {
+                    this.show(file, window, cx);
+                    this.lay_over(&was, cx);
+                    done(Ok(()), cx);
                 }
-                Err(e) => {
+                (Err(_), Some((was, done))) if no_file => {
+                    this.show(gone(was.eol), window, cx);
+                    this.lay_over(&was, cx);
+                    done(Ok(()), cx);
+                }
+                (Err(e), back) => {
                     // What the server named in it is shown as the file list shows it (#921).
-                    let text = e.message.map(|m| visible_name(&m));
+                    let text = e.message.as_ref().map(|m| visible_name(m));
                     let text = text.unwrap_or_else(|| unreadable(e.why).to_string());
+                    if let Some((_, done)) = back {
+                        done(Err(NotBack::unread(e)), cx);
+                    }
                     // A text already shown is the only copy left: it stays, and says so here.
                     match this.stamp {
                         Some(_) => this.failed(text, cx),
@@ -146,6 +154,61 @@ impl Editor {
                 }
             });
         }));
+    }
+
+    fn show(&mut self, file: FileText, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, bom) = file.without_bom();
+        self.input.update(cx, |i, cx| {
+            i.set_text(text, cx);
+            i.select(0..0, cx);
+        });
+        self.saved = self.input.read(cx).text();
+        self.eol = file.eol;
+        self.mixed_eol = file.mixed_eol;
+        self.bom = bom;
+        self.stamp = Some(file.stamp);
+        self.cut_off = None;
+        self.dirty = false;
+        self.colour(cx);
+        window.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Lays `was`, what the last run had unsaved here, over the file just shown; undo brings the
+    /// file's own text back. Where the file changed since, a save asks.
+    fn lay_over(&mut self, was: &Unsaved, cx: &mut Context<Self>) {
+        if self.saved.as_ref() == was.text {
+            return;
+        }
+        match self.stamp {
+            Some(FileStamp::Absent) => self.problem.set(GONE_SINCE),
+            now if now != Some(was.seen) => {
+                self.stamp = Some(was.seen);
+                self.problem.set(CHANGED_SINCE);
+            }
+            _ => {}
+        }
+        (self.eol, self.bom) = (was.eol, was.bom);
+        self.input.update(cx, |i, cx| {
+            i.replace_text(&was.text, cx);
+            i.select(0..0, cx);
+        });
+        self.dirty = true;
+        self.colour(cx);
+    }
+
+    /// `was` over the file once that is read; `done` hears whether it was.
+    pub(super) fn put_back(&mut self, was: Unsaved, done: Done) {
+        self.back = Some((was, done));
+    }
+
+    /// The text while it is unsaved, with what its save needs, for the next start.
+    pub(super) fn unsaved_text(&self, cx: &App) -> Option<Unsaved> {
+        let seen = self.stamp.filter(|_| self.dirty)?;
+        let server = self.place.host.clone().map(|host| (host, self.place.label.clone()));
+        let at = At::Sftp { server, path: self.path.clone() };
+        let text = self.input.read(cx).content().to_owned();
+        Some(Unsaved { at, text, seen, eol: self.eol, bom: self.bom })
     }
 
     pub(super) fn save(

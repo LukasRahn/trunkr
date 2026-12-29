@@ -80,4 +80,10 @@ impl GitPanel {
         self.ticks.retain(|key, _| !same_checkout(key, root));
         self.pulls.update(cx, |pulls, _| pulls.forget(root));
     }
+
+    /// Whether a commit message is written for the checkout `root`.
+    #[cfg(test)]
+    pub(crate) fn has_draft(&self, root: &str) -> bool {
+        self.drafts.iter().any(|(key, draft)| same_checkout(key, root) && !draft.text.is_empty())
+    }
 }

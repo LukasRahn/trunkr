@@ -20,10 +20,11 @@ use trunkr_pulse::agent_session::{
 };
 use trunkr_pulse::{Agent, codex};
 
-use crate::launch::Launch;
+use crate::launch::{LateResume, Launch};
 
 /// What the start's restore resumes: the conversations the saved panes' agents were in, and where
 /// those would be.
+#[derive(Clone)]
 pub struct Resumes {
     sessions: HashMap<PaneId, Thread>,
     /// The worktree a pane's agent was in that is gone by now: Claude Code finds what it kept for
@@ -80,7 +81,9 @@ impl Resumes {
     /// conversation is handed back. So it is, with nothing changed, by a pane that runs without its
     /// account (no agent may run there at all) or without its start command (not confirmed here,
     /// #500): it waits for a later start. `None` leaves the pane as it was: no conversation, an SSH
-    /// pane, a start command the resume cannot join, or a conversation the agent would not find.
+    /// pane, a start command the resume cannot join, or a conversation the agent would not find. One
+    /// that only another computer can tell of is handed back too, and looked for as the pane starts
+    /// ([`Launch::far`]): not found, it types nothing of it.
     pub fn apply(&self, id: PaneId, pane: &PaneLaunch, launch: &mut Launch) -> Option<Thread> {
         let thread = self.sessions.get(&id)?;
         if pane.ssh.is_some() {
@@ -89,6 +92,8 @@ impl Resumes {
         if launch.account_error.is_some() || launch.held.is_some() {
             return Some(thread.clone());
         }
+        let def = agents::find(thread.agent.name())?;
+        let lines = resume_lines(def, &launch.lines, &thread.id, Say::Nothing)?;
         let there = match thread.agent {
             Agent::Claude => self.claude_finds(id, &thread.id, pane, launch),
             Agent::Codex => codex::has_thread(self.codex_home(launch), &thread.id),
@@ -96,8 +101,14 @@ impl Resumes {
             Agent::OpenCode => true,
             Agent::Program => false,
         };
-        let def = agents::find(thread.agent.name()).filter(|_| there)?;
-        launch.lines = resume_lines(def, &launch.lines, &thread.id, Say::Nothing)?;
+        if there {
+            launch.lines = lines;
+        } else {
+            let far = launch.far.as_mut().filter(|_| thread.agent == Agent::Claude)?;
+            let (resumes, sid, account) = (self.clone(), thread.id.clone(), pane.account.clone());
+            let finds = move |cwd: &Path| resumes.kept_for_main(&sid, account.as_deref(), cwd);
+            far.resume = Some(LateResume { lines, finds: Box::new(finds) });
+        }
         Some(thread.clone())
     }
 
@@ -109,37 +120,56 @@ impl Resumes {
     }
 
     /// Whether Claude Code would find session `sid` of pane `id`; it looks for it by the folder
-    /// `launch`'s shell starts in, in a linked worktree by its main checkout too: a session that went
-    /// into the worktree may be kept there. And by the worktree the pane left.
+    /// `launch`'s shell starts in, in a linked worktree by its main checkout too
+    /// ([`Self::kept_for_main`]), and by the worktree the pane left. A folder on another computer is
+    /// not looked at here, so what only that one says of it is left out.
     fn claude_finds(&self, id: PaneId, sid: &str, pane: &PaneLaunch, launch: &Launch) -> bool {
         let Some(cwd) = launch.spec.cwd.to_str() else { return false };
-        let check = TranscriptCheck {
+        let (account, check) = (pane.account.as_deref(), self.check());
+        let kept = |folder: &str| kept_for(sid, account, folder, &check);
+        let here = match launch.far.is_some() {
+            true => kept(cwd),
+            false => {
+                session_transcript_exists(sid, account, cwd, &check)
+                    || self.kept_for_main(sid, account, &launch.spec.cwd)
+            }
+        };
+        here || self.left.get(&id).is_some_and(|folder| kept(folder))
+    }
+
+    /// Whether Claude Code keeps session `sid` for the main checkout of the linked worktree `cwd` is
+    /// in: one that went into the worktree may be kept there. Looks at that folder.
+    fn kept_for_main(&self, sid: &str, account: Option<&str>, cwd: &Path) -> bool {
+        let main = cwd.to_str().and_then(checkout_of);
+        let main = main.as_deref().and_then(Path::to_str);
+        main.is_some_and(|main| session_transcript_exists(sid, account, main, &self.check()))
+    }
+
+    fn check(&self) -> TranscriptCheck<'_> {
+        TranscriptCheck {
             accounts: &self.accounts,
             trunkr_home: &self.trunkr_home,
             system_dir: &self.system_dir,
             home: &self.home,
             now: SystemTime::now(),
-        };
-        let there =
-            |cwd: &str| session_transcript_exists(sid, pane.account.as_deref(), cwd, &check);
-        let main = || checkout_of(cwd).is_some_and(|main| main.to_str().is_some_and(there));
-        let gone = |folder: &String| kept_for(sid, pane.account.as_deref(), folder, &check);
-        there(cwd) || main() || self.left.get(&id).is_some_and(gone)
+        }
     }
 }
 
 /// Pane `id`, which did not start its agent before or was closed, starts again: the conversation
-/// `thread` that waited in it goes on. The setting is about a start of the app: it says nothing
-/// here.
+/// `thread` that waited in it goes on. `left`: the worktree the pane was in that is gone by now. The
+/// setting is about a start of the app: it says nothing here.
 pub fn again(
     config: &Config,
     id: PaneId,
     thread: Thread,
+    left: Option<String>,
     pane: &PaneLaunch,
     launched: &mut Result<Launch, String>,
 ) -> Option<Thread> {
     let conversation = (thread.agent.name().to_owned(), thread.id.clone());
-    let resumes = Resumes::of(config, HashMap::from([(id, conversation)]), HashMap::new())?;
+    let left = left.map(|left| (id, left)).into_iter().collect();
+    let resumes = Resumes::of(config, HashMap::from([(id, conversation)]), left)?;
     match launched {
         Ok(launch) => resumes.apply(id, pane, launch),
         Err(_) => Some(thread),
@@ -149,6 +179,7 @@ pub fn again(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launch::Far;
     use serde_json::json;
     use std::fs;
     use trunkr_pulse::memory::mangle_project_dir;
@@ -213,6 +244,7 @@ mod tests {
             keep: None,
             start: Default::default(),
             after: None,
+            far: None,
         }
     }
 
@@ -226,6 +258,57 @@ mod tests {
         let mut own = launch(&m.project, &["claude --model opus"]);
         assert!(m.resumes.apply(1, &pane(), &mut own).is_some());
         assert_eq!(own.lines, [format!("claude --model opus --resume {SID}")]);
+    }
+
+    /// Its folder on a server that may not answer is not looked for: what Claude Code keeps of it is
+    /// on this computer.
+    #[test]
+    fn a_session_in_a_folder_on_a_server_is_found_without_the_server() {
+        let m = machine();
+        fs::remove_dir(&m.project).unwrap();
+        let mut started = launch(&m.project, &[]);
+        assert_eq!(m.resumes.apply(1, &pane(), &mut started), None, "a folder that is gone");
+        started.far = Some(Far::default());
+        assert!(m.resumes.apply(1, &pane(), &mut started).is_some());
+        assert_eq!(started.lines, [format!("claude --resume {SID}")]);
+        assert!(started.far.unwrap().resume.is_none(), "nothing is left to look for");
+    }
+
+    /// WHEN a session on a server went into a worktree THEN it is found by the main checkout too, as
+    /// on this computer, but only as the pane starts: the server says which one that is.
+    #[test]
+    fn a_session_from_the_main_checkout_on_a_server_is_found_as_the_pane_starts() {
+        let mut m = machine();
+        let (main, worktree) = (&m.project, m.tmp.path().join("fix"));
+        let git = main.join(".git").join("worktrees").join("fix");
+        fs::create_dir_all(&git).unwrap();
+        fs::create_dir(&worktree).unwrap();
+        let points = format!("gitdir: {}\n", git.display());
+        fs::write(worktree.join(".git"), points).unwrap();
+        fs::write(git.join("gitdir"), format!("{}\n", worktree.join(".git").display())).unwrap();
+        fs::write(git.join("commondir"), "../..\n").unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/fix\n").unwrap();
+        let resumes = [format!("claude --resume {SID}")];
+        let mut near = launch(&worktree, &["claude"]);
+        assert!(m.resumes.apply(1, &pane(), &mut near).is_some());
+        assert_eq!(near.lines, resumes);
+
+        let starts = |m: &Machine, folder: &Path| {
+            let mut far = launch(folder, &["claude"]);
+            far.far = Some(Far::default());
+            let resumed = m.resumes.apply(1, &pane(), &mut far);
+            assert_eq!(resumed, Some(thread(Agent::Claude)), "forgotten before anybody looked");
+            assert_eq!(far.lines, ["claude"], "nothing looked yet");
+            far.make_ready().unwrap();
+            far.lines
+        };
+        assert_eq!(starts(&m, &worktree), resumes);
+        // One it does not find starts as without it.
+        let other = m.tmp.path().join("other");
+        fs::create_dir(&other).unwrap();
+        assert_eq!(starts(&m, &other), ["claude"]);
+        m.resumes.system_dir = m.tmp.path().join("elsewhere");
+        assert_eq!(starts(&m, &worktree), ["claude"]);
     }
 
     /// A pane that starts without its agent types no resume, and its conversation is not forgotten.

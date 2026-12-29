@@ -33,6 +33,7 @@
 !define UPDATE_BANNER_TEXT "Updating Trunkr..."
 
 !include "${__FILEDIR__}\folder.nsh"
+!include "${__FILEDIR__}\finish.nsh"
 ; By a file of its own, as a macro cannot define another one.
 !define ALL_USERS_NSH "${__FILEDIR__}\all-users.nsh"
 
@@ -52,9 +53,13 @@
     !include "${ALL_USERS_NSH}"
   !endif
   !insertmacro endOwnPrograms
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro finishAtSignIn
+  !endif
 !macroend
 
 !macro customInit
+  !insertmacro finishOnlyWhatIsCut
   !insertmacro followOlderAppsMode
   !insertmacro updateThisUsersApp
   !insertmacro checkSilentFolder
@@ -92,6 +97,7 @@
 !macroend
 
 !macro customInstall
+  !insertmacro nothingToFinish
   !insertmacro hideUpdateBanner
 !macroend
 
@@ -102,13 +108,15 @@
 ; installer then waits on it forever, with "Updating Trunkr..." on screen for good. The only hook
 ; is customUnInstallCheck, and defining it REPLACES the default check (the template inserts it and
 ; then Returns). So this macro is that default check VERBATIM plus one hideUpdateBanner before the
-; box: compare it with the installed template when electron-builder's version changes.
+; box, and nothingToFinish, as the last version is whole again then: compare it with the installed
+; template when electron-builder's version changes.
 !macro updateBannerUninstallCheck
   IfErrors 0 +3
   DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
   Return
 
   ${if} $R0 != 0
+    !insertmacro nothingToFinish
     !insertmacro hideUpdateBanner
     MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
     DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
@@ -283,6 +291,7 @@
     ${If} $hasPerMachineInstallation != "1"
     ${OrIf} ${UAC_IsAdmin}
       Call strangerInFolder
+      !insertmacro finishBesideOthers
     ${EndIf}
     ${If} $R1 != ""
       ; An update says why it does not go in; a script reads the exit code.
@@ -328,8 +337,8 @@
 ; templates/nsis/uninstaller.nsh). Instead the app itself deletes, as
 ; `Trunkr.exe --delete-user-data` (trunkr_pulse::uninstall, where `cargo test` reaches it): the
 ; data folder, the updater's folder, the app's folder in the home folder and the Pulse hook, under
-; the app's former name too, the hook's registration first. customUnInstall runs before the
-; template removes the files, so the exe is still there.
+; the app's former name too, the hook's registration first, and what Trunkr put among other agents'
+; files. customUnInstall runs before the template removes the files, so the exe is still there.
 ;
 ; Deleted only when the user asked:
 ;  - never at an update: every update runs the OLD uninstaller with `--updated /S /KEEP_APP_DATA`
@@ -341,7 +350,8 @@
 ;
 ; Terminals kept running run from the data folder, so removing the app does not end them, and
 ; nothing would show them any more, nor the agents in them. The delete ends them first; every other
-; uninstall that is no update does it with `Trunkr.exe --end-kept-terminals`.
+; uninstall that is no update does it with `Trunkr.exe --end-kept-terminals`, which also takes
+; Trunkr's servers out of Codex's and Gemini CLI's files: their program is gone then.
 !define DELETE_DATA_PROMPT "Also delete your Trunkr data on this PC, including Claude logins and transcripts?"
 !define DELETE_DATA_FAILED "Some Trunkr data could not be deleted."
 
@@ -376,6 +386,7 @@
   ; which an install for all users has here: any program of the user can have made a link of the folder.
   ${IfNot} ${isUpdated}
   ${AndIf} $installMode == "CurrentUser"
+    !insertmacro nothingToFinish
     Delete "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater\installer.exe"
     Delete "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater\pending\*.exe"
     Delete "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater\pending\*.part"

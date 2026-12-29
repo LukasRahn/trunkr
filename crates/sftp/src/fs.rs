@@ -13,15 +13,15 @@
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use trunkr_core::names;
+use trunkr_core::file_save::{self, Unsaved};
+use trunkr_core::share_links::leads_to_a_share;
 
 use trunkr_core::sftp::{
     Entry, Kind, LinkTo, PathStyle, base_name, join_path, parent_path, path_style, posix_normalize,
 };
 
-use crate::engine::random_tag;
 use crate::session::{self, Error, ErrorKind, Result, Session, Ticket};
 use crate::wire::{self, Attrs};
 
@@ -37,6 +37,9 @@ pub const MAX_LISTING_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_NAME_BYTES: usize = 1024;
 /// READs or WRITEs one remote file keeps in flight.
 const IN_FLIGHT: usize = 16;
+/// Folders of a Windows host one listing opens at once to tell what they are. Its server answers no
+/// more past some 250 open at a time, and two transfers list 32 folders beside each other.
+const OPEN_AT_ONCE: usize = 4;
 /// Bytes read from the local disk at a time.
 const LOCAL_CHUNK: usize = 64 * 1024;
 
@@ -117,6 +120,11 @@ pub trait Fs: Send + Sync {
     fn rename_replacing(&self, from: &str, to: &str) -> Result<()>;
     fn unlink(&self, p: &str) -> Result<()>;
     fn rmdir(&self, p: &str) -> Result<()>;
+    /// Whether the folder `p` went without a look into it, on a side that cannot say for sure of a
+    /// folder that it is no link. `false`: something is in it, to be deleted first.
+    fn went_unopened(&self, _p: &str) -> Result<bool> {
+        Ok(false)
+    }
     fn chmod(&self, p: &str, mode: u32) -> Result<()>;
     /// An empty file; fails when anything is there already.
     fn create_file(&self, p: &str) -> Result<()>;
@@ -194,7 +202,8 @@ pub const MAX_DEPTH: usize = 256;
 /// longer a folder (swapped for a link meanwhile). That narrows the window between the look and
 /// the listing, it does not close it: that would take handle-relative calls (`openat`), which SFTP
 /// has none of. On a host the server is the authority over its own disk anyway; here it takes a
-/// program with write access to that very folder.
+/// program with write access to that very folder. Where a server cannot tell a link to a folder from
+/// one, it is asked to take it away as it is first ([`Fs::went_unopened`]).
 pub fn remove_tree(fs: &dyn Fs, p: &str, stop: &dyn Fn() -> bool) -> Result<()> {
     let cancelled = || Error::new(ErrorKind::Failed, "Cancelled");
     // (path, depth, what its folder's listing called it, listed): a folder is visited twice, to
@@ -227,6 +236,9 @@ pub fn remove_tree(fs: &dyn Fs, p: &str, stop: &dyn Fn() -> bool) -> Result<()> 
         if fs.lstat(&path)?.is_none_or(|s| s.kind != Kind::Dir) {
             let message = format!("Changed while it was deleted: {path}");
             return Err(Error::new(ErrorKind::Failed, message));
+        }
+        if fs.went_unopened(&path)? {
+            continue;
         }
         let entries = fs.list(&path, usize::MAX)?.entries;
         stack.push((path.clone(), depth, None, true));
@@ -541,54 +553,20 @@ impl Fs for LocalFs {
         false
     }
 
-    /// On this device a save puts a new file in the old one's place (#861): the bytes go to a
-    /// part file beside it, with its permission bits, reach the disk and are renamed over it, so a
-    /// save cut short leaves the file as it was. Written in place as before, as on a host: what a
-    /// new file would not be the same as ([`one_file`]: a link, a file with another name or of
-    /// another owner), a file the user may not write, and a file the system refuses a part file
-    /// beside or a rename over (a folder the user may not write to, a program that holds the file).
+    /// On this device a save cut short leaves the file as it was where that can be (#861,
+    /// [`file_save`]). Through a link, as on a host, what it leads to is written in place.
     fn write_file_stat(&self, p: &str, data: &[u8]) -> Result<FsStat> {
         self.assert_abs(p)?;
-        let old = fs::symlink_metadata(p).ok();
-        if old.as_ref().is_some_and(|m| !one_file(m)) {
-            return self.write_in_place(p, data);
-        }
-        // A rename over a file needs no leave to write it: one the user may not write (a `0444`
-        // file in their own folder) is refused as before, by the write in place.
-        if old.is_some() && OpenOptions::new().write(true).open(p).is_err() {
-            return self.write_in_place(p, data);
-        }
-        let mode = old.as_ref().and_then(|m| self.stat_of(m).mode);
-        let temp = self.join(&self.parent(p), &format!("{}{}", names::PART_PREFIX, random_tag()));
-        let mut file = match self.create_new(&temp, mode) {
-            Err(e) if e.kind == ErrorKind::Permission => return self.write_in_place(p, data),
-            made => made.map_err(|e| told_as(e, &temp, p))?,
-        };
-        if old.as_ref().is_some_and(|m| !same_owner(m, &temp)) {
-            drop(file);
-            let _ = fs::remove_file(&temp);
-            return self.write_in_place(p, data);
-        }
-        let written = (|| {
+        if fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+            let mut file = self.create(p, None)?;
             file.write(data)?;
-            if let Some(mode) = mode {
-                // The umask may have narrowed them: the old file's bits exactly.
-                self.chmod(&temp, mode)?;
-            }
-            // Stamped from the open file: the rename keeps its time and size.
-            let st = file.finish(None)?;
-            self.rename_replacing(&temp, p).map(|()| st)
-        })();
-        match written {
-            Ok(st) => Ok(st),
-            Err(e) => {
-                let _ = fs::remove_file(&temp);
-                // A refusal here is the rename's: writing in place may still be allowed.
-                if e.kind == ErrorKind::Permission {
-                    return self.write_in_place(p, data);
-                }
-                Err(told_as(e, &temp, p))
-            }
+            return file.finish(None);
+        }
+        // Whether the version there may go was asked before.
+        match file_save::save(Path::new(p), data, || true) {
+            Ok(meta) => Ok(self.stat_of(&meta)),
+            Err(Unsaved::Untouched(e) | Unsaved::Cut(e)) => Err(local_error(e, p)),
+            Err(Unsaved::Changed) => Err(local_error(std::io::ErrorKind::ResourceBusy.into(), p)),
         }
     }
 
@@ -608,6 +586,8 @@ impl Fs for LocalFs {
         let path = self.normalize(dir);
         let read = fs::read_dir(&path).map_err(|e| local_error(e, &path))?;
         let (mut entries, mut invalid, mut truncated) = (Vec::new(), 0, false);
+        // Where the folder really is, asked once and only for a link in it.
+        let mut real = None;
         for (seen, item) in read.enumerate() {
             if seen >= MAX_FOLDER_ENTRIES {
                 let message = format!("The folder has too many entries: {path}");
@@ -635,13 +615,23 @@ impl Fs for LocalFs {
                 mode: st.mode,
             };
             if st.kind == Kind::Link {
-                entry.link_to = Some(match fs::metadata(item.path()) {
-                    Ok(t) if t.is_dir() => LinkTo::Dir,
-                    Ok(t) => {
-                        entry.size = t.len();
-                        LinkTo::File
+                let real = real.get_or_insert_with(|| {
+                    fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path))
+                });
+                // A share is not looked at before the user goes there: the link itself says whether
+                // it is one to a folder.
+                let away = leads_to_a_share(real, Path::new(&entry.name));
+                entry.link_to = Some(if away {
+                    if is_folder_link(&meta) { LinkTo::Dir } else { LinkTo::File }
+                } else {
+                    match fs::metadata(item.path()) {
+                        Ok(t) if t.is_dir() => LinkTo::Dir,
+                        Ok(t) => {
+                            entry.size = t.len();
+                            LinkTo::File
+                        }
+                        Err(_) => LinkTo::Broken,
                     }
-                    Err(_) => LinkTo::Broken,
                 });
             }
             entries.push(entry);
@@ -795,53 +785,7 @@ impl Fs for LocalFs {
     }
 }
 
-/// Whether a new file renamed over `m` is still that file to the user: a plain file with one
-/// name, which on Windows is neither hidden nor a system file (a rename would drop that).
-// shortcut: Windows' link count and a file's own ACL and streams need the file opened (or
-// ReplaceFileW); a rename there gives such a file the folder's. Upgrade if users report it.
-// Extended attributes (macOS tags, SELinux labels) are not looked at either.
-fn one_file(m: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    let alone = std::os::unix::fs::MetadataExt::nlink(m) == 1;
-    #[cfg(windows)]
-    let alone = {
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM,
-        };
-        let attributes = std::os::windows::fs::MetadataExt::file_attributes(m);
-        attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == 0
-    };
-    #[cfg(not(any(unix, windows)))]
-    let alone = true;
-    m.is_file() && alone
-}
-
-/// Whether the part file `part` has `old`'s owner and group: a rename would hand the file to
-/// the user who saves it (and their group), away from whoever shared it.
-#[cfg(unix)]
-fn same_owner(old: &fs::Metadata, part: &str) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    fs::symlink_metadata(part).is_ok_and(|n| (n.uid(), n.gid()) == (old.uid(), old.gid()))
-}
-
-#[cfg(not(unix))]
-fn same_owner(_: &fs::Metadata, _: &str) -> bool {
-    true
-}
-
-/// `e`, which names the part file `temp`, told about `p`: the user never sees a part file.
-fn told_as(e: Error, temp: &str, p: &str) -> Error {
-    Error::new(e.kind, e.message.replace(temp, p))
-}
-
 impl LocalFs {
-    /// `data` written into `p` itself, as a host's save does.
-    fn write_in_place(&self, p: &str, data: &[u8]) -> Result<FsStat> {
-        let mut file = self.create(p, None)?;
-        file.write(data)?;
-        file.finish(None)
-    }
-
     fn open_write(&self, p: &str, mode: Option<u32>, new: bool) -> Result<Box<dyn WriteFile>> {
         self.assert_abs(p)?;
         let mut options = OpenOptions::new();
@@ -901,6 +845,76 @@ impl RemoteFs {
             Err(Error::new(ErrorKind::Invalid, format!("Not an absolute path: {p}")))
         }
     }
+
+    /// A request about `p` alone, its reply still to come.
+    fn ask(&self, what: u8, p: &str) -> Result<Ticket> {
+        self.session.send(|id| wire::Packet::request(what, id).str(p).finish())
+    }
+
+    /// Which of `folders` on a Windows host are links to a folder, which rule 1 takes for the links
+    /// they are, and to what. Each comes with the time it was listed or looked at with.
+    ///
+    /// The server calls a junction a folder. Asked for its target it gives none for a plain folder
+    /// ("Failure"), and cannot put into words that of a junction ("Bad message"), nor that of a folder
+    /// kept in a cloud (OneDrive's), which is no link. Those two differ in their times: opened, a
+    /// junction has that of the folder it leads to, any other folder still its own. Where that tells
+    /// nothing it stays a folder here, and [`Fs::went_unopened`] keeps a delete out of it.
+    fn folder_links(&self, folders: &[(String, Option<u32>)]) -> Result<Vec<Option<LinkTo>>> {
+        use wire::{Packet, Reply, fxp, status};
+        let mut links = vec![None; folders.len()];
+        let mut unclear = Vec::new();
+        let asks: Vec<_> = folders.iter().map(|(p, _)| self.ask(fxp::READLINK, p)).collect();
+        for (i, ask) in asks.into_iter().enumerate() {
+            match ask?.wait()? {
+                Reply::Name { .. } => links[i] = Some(LinkTo::Dir),
+                Reply::Status { code: status::BAD_MESSAGE, .. } => unclear.push(i),
+                _ => {}
+            }
+        }
+        for some in unclear.chunks(OPEN_AT_ONCE) {
+            let open = |p: &str| {
+                let read = |id| Packet::request(fxp::OPEN, id).str(p).u32(wire::open::READ);
+                self.session.send(|id| read(id).attrs(&Attrs::default()).finish())
+            };
+            let opened: Vec<_> = some.iter().map(|&i| (i, open(&folders[i].0))).collect();
+            let mut looks = Vec::new();
+            for (i, opened) in opened {
+                match opened?.wait()? {
+                    Reply::Handle { handle, .. } => {
+                        let on = |what: u8| {
+                            self.session
+                                .send(|id| Packet::request(what, id).bytes(&handle).finish())
+                        };
+                        let (there, close) = (on(fxp::FSTAT), on(fxp::CLOSE));
+                        // Its own time once more, after the other: a folder may change meanwhile.
+                        looks.push((i, there, close, self.ask(fxp::LSTAT, &folders[i].0)));
+                    }
+                    Reply::Status { code: status::NO_SUCH_FILE, .. } => {
+                        links[i] = Some(LinkTo::Broken);
+                    }
+                    _ => {}
+                }
+            }
+            let time = |look: Result<Ticket>| -> Result<Option<u32>> {
+                match look?.wait()? {
+                    Reply::Attrs { attrs, .. } => Ok(mtime(&attrs)),
+                    _ => Ok(None),
+                }
+            };
+            for (i, there, close, own) in looks {
+                let (there, own) = (time(there)?, time(own)?);
+                close?.wait()?;
+                if own == folders[i].1 && own.is_some() && there.is_some() && there != own {
+                    links[i] = Some(LinkTo::Dir);
+                }
+            }
+        }
+        Ok(links)
+    }
+}
+
+fn mtime(a: &Attrs) -> Option<u32> {
+    a.atime_mtime.map(|(_, m)| m)
 }
 
 fn remote_stat(a: &Attrs) -> FsStat {
@@ -1116,11 +1130,7 @@ impl Fs for RemoteFs {
         let mut asks = Vec::new();
         for (i, (name, attrs)) in kept.iter().enumerate() {
             if remote_stat(attrs).kind == Kind::Link {
-                let full = self.join(&path, name);
-                let ticket = self
-                    .session
-                    .send(|id| wire::Packet::request(wire::fxp::STAT, id).str(&full).finish());
-                asks.push((i, ticket));
+                asks.push((i, self.ask(wire::fxp::STAT, &self.join(&path, name))));
             }
         }
         let mut entries: Vec<Entry> = kept
@@ -1156,6 +1166,19 @@ impl Fs for RemoteFs {
                 None => LinkTo::Broken,
             });
         }
+        // Which of a Windows host's folders are none. No other host is asked.
+        let folder = |attrs: &Attrs| self.windows_host && remote_stat(attrs).kind == Kind::Dir;
+        let (at, folders): (Vec<usize>, Vec<_>) = kept
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, attrs))| folder(attrs))
+            .map(|(i, (name, attrs))| (i, (self.join(&path, name), mtime(attrs))))
+            .unzip();
+        for (i, to) in at.into_iter().zip(self.folder_links(&folders)?) {
+            if to.is_some() {
+                (entries[i].kind, entries[i].link_to) = (Kind::Link, to);
+            }
+        }
         Ok(Listing { path, entries, truncated, invalid })
     }
 
@@ -1166,7 +1189,18 @@ impl Fs for RemoteFs {
 
     fn lstat(&self, p: &str) -> Result<Option<FsStat>> {
         self.assert_abs(p)?;
-        absent(self.session.lstat(p))
+        let attrs = match self.session.lstat(p) {
+            Err(e) if e.kind == ErrorKind::NotFound => return Ok(None),
+            attrs => attrs?,
+        };
+        let mut st = remote_stat(&attrs);
+        if self.windows_host
+            && st.kind == Kind::Dir
+            && self.folder_links(&[(p.to_owned(), mtime(&attrs))])?[0].is_some()
+        {
+            st.kind = Kind::Link;
+        }
+        Ok(Some(st))
     }
 
     fn realpath(&self, p: &str) -> Result<String> {
@@ -1229,7 +1263,13 @@ impl Fs for RemoteFs {
 
     fn unlink(&self, p: &str) -> Result<()> {
         self.assert_abs(p)?;
-        self.session.remove(p)
+        self.session.remove(p).or_else(|e| {
+            // Windows removes a link to a folder as a folder: the link alone, never what is in there.
+            let link = self.windows_host
+                && e.kind != ErrorKind::Disconnected
+                && self.lstat(p)?.is_some_and(|st| st.kind == Kind::Link);
+            if link { self.session.rmdir(p).map_err(|_| e) } else { Err(e) }
+        })
     }
 
     fn rmdir(&self, p: &str) -> Result<()> {
@@ -1251,6 +1291,20 @@ impl Fs for RemoteFs {
                 e
             }
         })
+    }
+
+    /// A Windows host takes a junction away as a folder, whatever is in the one it leads to, and never
+    /// that one, or says why not. Only of a folder with something in it does it say "Failure".
+    fn went_unopened(&self, p: &str) -> Result<bool> {
+        use wire::{Reply, status};
+        self.assert_abs(p)?;
+        if !self.windows_host {
+            return Ok(false);
+        }
+        match self.ask(wire::fxp::RMDIR, p)?.wait()? {
+            Reply::Status { code: status::FAILURE, .. } => Ok(false),
+            reply => session::expect_ok(reply).map(|()| true).map_err(|e| with_path(e, p)),
+        }
     }
 
     fn chmod(&self, p: &str, mode: u32) -> Result<()> {
@@ -1413,22 +1467,6 @@ mod tests {
         LocalFs::default().write_file_stat(&a.to_string_lossy(), b"new").unwrap();
         assert_eq!(fs::read_to_string(&b).unwrap(), "new");
         assert_eq!(fs::metadata(&a).unwrap().ino(), fs::metadata(&b).unwrap().ino());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_file_of_another_owner_is_not_handed_to_the_saver() {
-        let dir = tempfile::tempdir().unwrap();
-        let part = dir.path().join("part");
-        fs::write(&part, "").unwrap();
-        let part = part.to_string_lossy();
-        assert!(same_owner(&fs::symlink_metadata(&*part).unwrap(), &part));
-        // root's, unless the test runs as root.
-        let root = fs::symlink_metadata("/").unwrap();
-        let me = std::os::unix::fs::MetadataExt::uid(&fs::symlink_metadata(&*part).unwrap());
-        if me != 0 {
-            assert!(!same_owner(&root, &part));
-        }
     }
 
     #[cfg(windows)]

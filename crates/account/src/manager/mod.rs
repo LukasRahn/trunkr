@@ -15,9 +15,7 @@
 //! A server that cannot be reached never signs out (#547): a held session stays signed in, offline,
 //! until the server itself answers 401 or the user signs out.
 
-use crate::contract::{
-    ADMIN_INVITE_CREATE_MAX, Code, TOTP_PENDING_MAX_ATTEMPTS, TOTP_PENDING_TTL_MS,
-};
+use crate::contract::{Code, TOTP_PENDING_MAX_ATTEMPTS, TOTP_PENDING_TTL_MS};
 use crate::oauth::{self, Flow};
 use crate::state::{AuthState, AuthStatus, Premium, compute_auth_state};
 use crate::store::{self, StoredAuth};
@@ -171,6 +169,8 @@ pub enum SyncError {
     ReauthRequired,
     /// A push or reset before the address is confirmed (#635).
     EmailUnconfirmed,
+    /// A push or reset without Premium, which may have ended since. A pull still answers.
+    PremiumRequired,
     /// The server has no route for the memory notes (#888): an older server, or something in
     /// front of it. Never "no notes stored".
     NoRoute,
@@ -228,18 +228,6 @@ pub struct Device {
     pub last_used_at: i64,
     /// The device this app runs on.
     pub current: bool,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct AdminInvite {
-    pub id: i64,
-    /// The first 8 hex digits of the stored hash: for telling rows apart, not redeemable.
-    pub prefix: String,
-    pub created_at: i64,
-    pub used_at: Option<i64>,
-    pub used_by_email: Option<String>,
-    /// Absent from a server before invites expired.
-    pub expires_at: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -1364,6 +1352,7 @@ impl AuthManager {
                 self.unconfirmed(&token);
                 Err(SyncError::EmailUnconfirmed)
             }
+            403 if error_code(&r) == Code::PremiumRequired => Err(SyncError::PremiumRequired),
             403 => Err(SyncError::Unauthorized),
             413 => Err(SyncError::TooLarge),
             200 => rev_field(&r.json).map(|rev| SyncPut::Stored { rev }).ok_or(SyncError::Network),
@@ -1412,6 +1401,7 @@ impl AuthManager {
                 self.unconfirmed(&token);
                 Err(SyncError::EmailUnconfirmed)
             }
+            403 if error_code(&r) == Code::PremiumRequired => Err(SyncError::PremiumRequired),
             403 => Err(SyncError::Unauthorized),
             413 => Err(SyncError::TooLarge),
             200 => {
@@ -1451,6 +1441,7 @@ impl AuthManager {
                 self.unconfirmed(&token);
                 Err(SyncError::EmailUnconfirmed)
             }
+            403 if error_code(&r) == Code::PremiumRequired => Err(SyncError::PremiumRequired),
             403 => Err(SyncError::Unauthorized),
             413 => Err(SyncError::TooLarge),
             200 => rev_field(&r.json).ok_or(SyncError::Network),
@@ -1645,22 +1636,6 @@ impl AuthManager {
         }
     }
 
-    /// `count` new invite codes (1 to [`ADMIN_INVITE_CREATE_MAX`]); anything else is refused here.
-    pub fn admin_invite_create(&self, count: u32) -> Result<Vec<String>, Code> {
-        if !(1..=ADMIN_INVITE_CREATE_MAX).contains(&count) {
-            return Err(Code::InvalidRequest);
-        }
-        self.admin_call(Method::Post, "/v1/admin/invites", Some(json!({ "count": count })), |j| {
-            j.get("codes")?.as_array()?.iter().map(|c| c.as_str().map(String::from)).collect()
-        })
-    }
-
-    pub fn admin_invite_list(&self) -> Result<Vec<AdminInvite>, Code> {
-        self.admin_call(Method::Get, "/v1/admin/invites", None, |j| {
-            j.get("invites")?.as_array()?.iter().map(admin_invite).collect()
-        })
-    }
-
     pub fn admin_user_list(&self) -> Result<Vec<AdminUser>, Code> {
         self.admin_call(Method::Get, "/v1/admin/users", None, |j| {
             j.get("users")?.as_array()?.iter().map(admin_user).collect()
@@ -1850,25 +1825,6 @@ fn device(j: &Value) -> Option<Device> {
         },
         last_used_at: int(j.get("lastUsedAt")?)?,
         current: j.get("current")?.as_bool()?,
-    })
-}
-
-fn admin_invite(j: &Value) -> Option<AdminInvite> {
-    Some(AdminInvite {
-        id: int(j.get("id")?)?,
-        prefix: str_field(j, "prefix")?,
-        created_at: int(j.get("createdAt")?)?,
-        used_at: null_or_int(j.get("usedAt")?)?,
-        used_by_email: match j.get("usedByEmail")? {
-            Value::Null => None,
-            Value::String(s) => Some(s.clone()),
-            _ => return None,
-        },
-        // Optional: an older server has no expiry.
-        expires_at: match j.get("expiresAt") {
-            None => None,
-            Some(v) => Some(int(v)?),
-        },
     })
 }
 

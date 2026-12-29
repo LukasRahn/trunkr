@@ -395,7 +395,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(pane) = self.panes.get(&id) else { return };
-        let (launch, last) = (pane.launch.clone(), pane.view.clone());
+        let (mut launch, last) = (pane.launch.clone(), pane.view.clone());
+        // What it was to run for this once has not run yet: it still does, by the same yes.
+        let once = pane.agent.place.runs_once.clone();
+        let once = once.filter(|_| pane.refusal.is_some() && launch.ssh.is_none());
         let had_keys = last.read(cx).focus_handle().contains_focused(window, cx);
         // One that never connected has nothing to show.
         let last = (launch.ssh.is_some() && pane.refusal.is_none()).then_some(last);
@@ -413,7 +416,15 @@ impl Workspace {
         // where the user types: only the pane that has it keeps it.
         let focused = !auto || (self.active == id && had_keys);
         // A pane always starts, if only to say why it did not start or connect.
-        self.start_pane(id, launch, window, cx);
+        if let Some(command) = once {
+            launch.start_command = Some(command.clone());
+            self.start_once(&[command], window, cx, |ws, window, cx| {
+                ws.start_pane(id, launch, window, cx)
+            });
+            self.ran_once(id);
+        } else {
+            self.start_pane(id, launch, window, cx);
+        }
         if let Some((known, pane)) = known.zip(self.panes.get_mut(&id)) {
             pane.pulse = known;
         }

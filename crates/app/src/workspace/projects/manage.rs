@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui::{Context, PathPromptOptions, Window};
 use trunkr_core::path_links::{is_network_path, remap_path};
-use trunkr_core::projects::{self, GitState, Kept, Place, Project, checkout_name, names};
+use trunkr_core::projects::{self, GitState, Kept, Place, Project, Trouble, checkout_name, names};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::workspaces::{self, Taken};
 use trunkr_core::{
@@ -17,6 +17,7 @@ use trunkr_core::{
 use trunkr_git::service::{Git, PaneRoot, Trust};
 use trunkr_ui::{CheckText, PromptOptions, agree, confirm, flash, flash_refused, prompt};
 
+use super::add::HOME;
 use super::watch::is_whole;
 use super::{WINDOWS, change_server, on_disk, shown_folder};
 use crate::config::{self, AppConfig};
@@ -33,7 +34,7 @@ struct RemovedProject {
     whose: Whose,
     kept: Kept,
     /// Its open saved tabs, which run on as plain ones: the entry and the root each was opened with.
-    tabs: Vec<(TabKey, String, String)>,
+    tabs: Vec<(TabKey, String, Option<String>)>,
     /// Where the user was, if that was in it.
     was_in: Option<Place>,
 }
@@ -194,6 +195,9 @@ impl Workspace {
     }
 
     /// The project's folder is `path` on this device from now on; its open tabs may restart there.
+    /// Not one another project has: the two would be one from then on, and nothing parts them. Only
+    /// one that was not found here may join it, as a project synced under another path is the one
+    /// that is here already; the user is asked.
     pub(super) fn move_project_folder(
         &mut self,
         id: &str,
@@ -204,7 +208,46 @@ impl Workspace {
         let Some(project) = self.project_of_entry(id).cloned() else {
             return flash_refused(window, cx, REMOVED);
         };
-        self.put_project_on(&project, path, cx);
+        if same_path(path, &self.projects.home, WINDOWS) {
+            return flash_refused(window, cx, HOME);
+        }
+        let other = self.project_with(path).filter(|other| other.id != project.id);
+        let Some(name) = other.map(|other| visible_name(&other.name)) else {
+            return self.put_and_offer(&project, path, window, cx);
+        };
+        let at = self.projects.built.iter().position(|p| p.id == project.id);
+        if at.and_then(|at| self.trouble((at, 0))) != Some(Trouble::Missing) {
+            let line = format!("That folder is in \u{201c}{name}\u{201d} already");
+            return flash_refused(window, cx, line);
+        }
+        let own = visible_name(&project.name);
+        let (this, id, path) = (cx.weak_entity(), project.id.clone(), path.to_owned());
+        confirm(
+            window,
+            cx,
+            format!("Join \u{201c}{own}\u{201d} with \u{201c}{name}\u{201d}?"),
+            "Both are one project on this device then. You cannot part them here again.",
+            "Join",
+            "Cancel",
+            move |join, window, cx| {
+                let _ = this.update(cx, |ws, cx| {
+                    let project = ws.project_of_entry(&id).filter(|_| join).cloned();
+                    if let Some(project) = project {
+                        ws.put_and_offer(&project, &path, window, cx);
+                    }
+                });
+            },
+        );
+    }
+
+    fn put_and_offer(
+        &mut self,
+        project: &Project,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.put_project_on(project, path, cx);
         self.offer_restart(&project.entries, window, cx);
     }
 
@@ -507,7 +550,7 @@ impl Workspace {
         let tabs = (0..self.tabs.count()).filter_map(|index| {
             let tab = self.tabs.tab(index)?;
             let id = tab.workspace_id.clone().filter(|id| entries.contains(id))?;
-            Some((self.tabs.tab_key(index)?, id, tab.open_root.clone()?))
+            Some((self.tabs.tab_key(index)?, id, tab.open_root.clone()))
         });
         // One that is in a tab stays there: it runs on.
         let next_place = self.on_empty_place().then(|| self.after_leaving(&project)).flatten();
@@ -540,7 +583,8 @@ impl Workspace {
             let index = (0..self.tabs.count()).find(|&i| self.tabs.tab_key(i) == Some(*key));
             let plain = |&i: &usize| self.tabs.tab(i).is_some_and(|t| t.workspace_id.is_none());
             if let Some(index) = index.filter(plain) {
-                self.tabs.set_workspace(index, Some((id.clone(), root.clone())));
+                let root = root.clone().or_else(|| self.workspace_root(id, cx));
+                self.tabs.set_workspace(index, Some((id.clone(), root.unwrap_or_default())));
             }
         }
         let folders: Vec<&str> = back.project.checkouts.iter().map(|c| c.folder.as_str()).collect();
@@ -653,7 +697,7 @@ impl Workspace {
         }
         let folder = self.tab_folder(index)?;
         let away = !is_network_path(&folder) && !same_path(&folder, &self.projects.home, WINDOWS);
-        (away && Path::new(&folder).is_dir()).then_some(folder)
+        (away && crate::launch::is_there(Path::new(&folder))).then_some(folder)
     }
 
     /// The loose tab's folder becomes a project, and the tab is in it.

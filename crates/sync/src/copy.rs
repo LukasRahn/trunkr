@@ -8,7 +8,7 @@ use crate::manager::{
 use crate::recovery::{PASSPHRASE_MIN, PassphraseError, passphrase_error};
 use crate::report::{self, Area, Level, Status};
 use serde_json::Map;
-use trunkr_account::copy::SyncShown;
+use trunkr_account::copy::{SYNC_NEEDS_PREMIUM, SyncShown};
 use trunkr_pulse::memory::sync::{Key, Wait};
 
 /// Which flow failed: each has its own codes and its own fallback line.
@@ -37,6 +37,7 @@ pub fn setup_error_text(flow: Flow, error: SetupError) -> String {
             Some("That passphrase is too easy to guess. Pick something else".into())
         }
         SetupError::EmailUnconfirmed => Some("Confirm your address first".into()),
+        SetupError::PremiumRequired => Some(SYNC_NEEDS_PREMIUM.into()),
         // The vault was rolled back rather than left half made, so a retry is safe.
         SetupError::PersistFailed => {
             Some("Could not save sync to this device. Check disk space and try again".into())
@@ -92,6 +93,7 @@ pub fn status_label(state: &SyncState, signed_out: bool, when: impl Fn(u64) -> S
         Status::Error => match state.note {
             // The account settings say how (#635): one line, as there.
             Some(Note::EmailUnconfirmed) => "Confirm your address first".into(),
+            Some(Note::PremiumRequired) => "Needs Premium".into(),
             Some(Note::BadPayload) => "Needs a newer version".into(),
             Some(Note::Unauthorized) => "Sign in again".into(),
             Some(Note::PayloadTooLarge) => "Too large to sync".into(),
@@ -575,6 +577,7 @@ mod tests {
             MemoryProblem::Offline,
             MemoryProblem::Unauthorized,
             MemoryProblem::EmailUnconfirmed,
+            MemoryProblem::PremiumRequired,
             MemoryProblem::TooLarge,
             MemoryProblem::RetryExhausted,
             MemoryProblem::Newer,
@@ -672,6 +675,9 @@ mod tests {
         assert_eq!(reset(SetupError::AlreadySetup), "Could not reset sync");
         assert_eq!(setup(SetupError::AccountChanged), "Could not set up sync");
         assert_eq!(reset(SetupError::EmailUnconfirmed), "Confirm your address first");
+        for told in [setup(SetupError::PremiumRequired), reset(SetupError::PremiumRequired)] {
+            assert_eq!(told, "Settings Sync is part of Premium. Redeem a code to use it.");
+        }
     }
 
     #[test]
@@ -689,6 +695,10 @@ mod tests {
         );
         let unconfirmed = SyncState { note: Some(Note::EmailUnconfirmed), ..state(Status::Error) };
         assert_eq!(status_label(&unconfirmed, false, when), "Confirm your address first");
+        let ended = SyncState { note: Some(Note::PremiumRequired), ..state(Status::Error) };
+        assert_eq!(status_label(&ended, false, when), "Needs Premium");
+        let tip = status_tip(&ended, false).expect("a reason");
+        assert_eq!(tip, "It is part of Premium; what changes here stays on this device.");
     }
 
     /// A device locked by a reset on another one says so and which passphrase opens it now.

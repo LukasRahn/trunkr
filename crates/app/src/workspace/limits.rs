@@ -24,6 +24,7 @@ use trunkr_ui::mono_ms;
 
 use super::{Message, Workspace};
 use crate::agents;
+use crate::pane::runs_agent;
 
 /// When the agent's record is looked at, after the hint.
 const LOOKS: [Duration; 4] = [
@@ -143,7 +144,7 @@ impl Workspace {
             Agent::Claude if info.limit => self.look_at_claude(pane, info, began, cx),
             Agent::OpenCode if info.limit => {
                 if let Some(hit) = opencode_hit(info, now) {
-                    self.limit_met(pane, &hit, window, cx);
+                    self.opencode_waits(pane, hit, cx);
                 }
             }
             Agent::Claude | Agent::OpenCode if info.status == Status::Done && !info.failed => {
@@ -180,6 +181,41 @@ impl Workspace {
         let look =
             move || claude_hit(&root, &sid, since as f64).map_or(TurnEnd::Open, TurnEnd::Limit);
         self.look_for_end(pane, SystemTime::now(), look, cx);
+    }
+
+    /// A line in pane `pane` says that OpenCode waits at `hit`. What a pane shows can say that of an
+    /// OpenCode that is not there, and at a limit a pane's program is ended to go on elsewhere: so it
+    /// counts only while the pane's shell runs one, looked for off the UI thread, whatever the pane
+    /// was started with. Anywhere else the pane only shows it.
+    fn opencode_waits(&mut self, pane: PaneId, hit: Hit, cx: &mut Context<Self>) {
+        let id = Agent::OpenCode.name();
+        let Some(p) = self.panes.get_mut(&pane) else { return };
+        let (started, number) = (p.started, p.limit.look());
+        let (pid, main) = (p.view.read(cx).pid(), self.main_window);
+        let runs = cx.background_executor();
+        let runs = runs.spawn(async move { pid.is_some_and(|pid| runs_agent(pid, id)) });
+        cx.spawn(async move |this, cx| {
+            let runs = runs.await;
+            let _ = main.update(cx, |_, window, cx| {
+                this.update(cx, |ws, cx| {
+                    let p = ws.panes.get_mut(&pane).filter(|p| p.started == started);
+                    let Some(p) = p.filter(|_| !ws.quit.under_way) else { return };
+                    if p.limit.looked(number).is_none() {
+                        return;
+                    }
+                    if runs {
+                        return ws.limit_met(pane, &hit, window, cx);
+                    }
+                    let waits = p.limit.met.replace(hit.until).is_some();
+                    cx.notify();
+                    if !waits {
+                        ws.tell_waits(pane, window, cx);
+                    }
+                    ws.keep_blinking(window, cx);
+                })
+            });
+        })
+        .detach();
     }
 
     /// The turn that began at `began` in pane `pane`'s Codex is over, says its status.
