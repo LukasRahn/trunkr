@@ -339,7 +339,7 @@ impl FileDoc {
 
     fn edited(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).content();
-        // Half a save on the server is not what was read, whatever the text is by now.
+        // Half a save on disk is not what was read, whatever the text is by now.
         self.dirty = self.open.as_ref().is_some_and(|o| o.saved != text || o.cut_off.is_some());
         self.colour(cx);
     }

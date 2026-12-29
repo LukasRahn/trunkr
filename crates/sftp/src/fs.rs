@@ -15,13 +15,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use trunkr_core::names;
+use trunkr_core::file_save::{self, Unsaved};
 
 use trunkr_core::sftp::{
     Entry, Kind, LinkTo, PathStyle, base_name, join_path, parent_path, path_style, posix_normalize,
 };
 
-use crate::engine::random_tag;
 use crate::session::{self, Error, ErrorKind, Result, Session, Ticket};
 use crate::wire::{self, Attrs};
 
@@ -541,54 +540,20 @@ impl Fs for LocalFs {
         false
     }
 
-    /// On this device a save puts a new file in the old one's place (#861): the bytes go to a
-    /// part file beside it, with its permission bits, reach the disk and are renamed over it, so a
-    /// save cut short leaves the file as it was. Written in place as before, as on a host: what a
-    /// new file would not be the same as ([`one_file`]: a link, a file with another name or of
-    /// another owner), a file the user may not write, and a file the system refuses a part file
-    /// beside or a rename over (a folder the user may not write to, a program that holds the file).
+    /// On this device a save cut short leaves the file as it was where that can be (#861,
+    /// [`file_save`]). Through a link, as on a host, what it leads to is written in place.
     fn write_file_stat(&self, p: &str, data: &[u8]) -> Result<FsStat> {
         self.assert_abs(p)?;
-        let old = fs::symlink_metadata(p).ok();
-        if old.as_ref().is_some_and(|m| !one_file(m)) {
-            return self.write_in_place(p, data);
-        }
-        // A rename over a file needs no leave to write it: one the user may not write (a `0444`
-        // file in their own folder) is refused as before, by the write in place.
-        if old.is_some() && OpenOptions::new().write(true).open(p).is_err() {
-            return self.write_in_place(p, data);
-        }
-        let mode = old.as_ref().and_then(|m| self.stat_of(m).mode);
-        let temp = self.join(&self.parent(p), &format!("{}{}", names::PART_PREFIX, random_tag()));
-        let mut file = match self.create_new(&temp, mode) {
-            Err(e) if e.kind == ErrorKind::Permission => return self.write_in_place(p, data),
-            made => made.map_err(|e| told_as(e, &temp, p))?,
-        };
-        if old.as_ref().is_some_and(|m| !same_owner(m, &temp)) {
-            drop(file);
-            let _ = fs::remove_file(&temp);
-            return self.write_in_place(p, data);
-        }
-        let written = (|| {
+        if fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+            let mut file = self.create(p, None)?;
             file.write(data)?;
-            if let Some(mode) = mode {
-                // The umask may have narrowed them: the old file's bits exactly.
-                self.chmod(&temp, mode)?;
-            }
-            // Stamped from the open file: the rename keeps its time and size.
-            let st = file.finish(None)?;
-            self.rename_replacing(&temp, p).map(|()| st)
-        })();
-        match written {
-            Ok(st) => Ok(st),
-            Err(e) => {
-                let _ = fs::remove_file(&temp);
-                // A refusal here is the rename's: writing in place may still be allowed.
-                if e.kind == ErrorKind::Permission {
-                    return self.write_in_place(p, data);
-                }
-                Err(told_as(e, &temp, p))
-            }
+            return file.finish(None);
+        }
+        // Whether the version there may go was asked before.
+        match file_save::save(Path::new(p), data, || true) {
+            Ok(meta) => Ok(self.stat_of(&meta)),
+            Err(Unsaved::Untouched(e) | Unsaved::Cut(e)) => Err(local_error(e, p)),
+            Err(Unsaved::Changed) => Err(local_error(std::io::ErrorKind::ResourceBusy.into(), p)),
         }
     }
 
@@ -795,53 +760,7 @@ impl Fs for LocalFs {
     }
 }
 
-/// Whether a new file renamed over `m` is still that file to the user: a plain file with one
-/// name, which on Windows is neither hidden nor a system file (a rename would drop that).
-// shortcut: Windows' link count and a file's own ACL and streams need the file opened (or
-// ReplaceFileW); a rename there gives such a file the folder's. Upgrade if users report it.
-// Extended attributes (macOS tags, SELinux labels) are not looked at either.
-fn one_file(m: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    let alone = std::os::unix::fs::MetadataExt::nlink(m) == 1;
-    #[cfg(windows)]
-    let alone = {
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM,
-        };
-        let attributes = std::os::windows::fs::MetadataExt::file_attributes(m);
-        attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == 0
-    };
-    #[cfg(not(any(unix, windows)))]
-    let alone = true;
-    m.is_file() && alone
-}
-
-/// Whether the part file `part` has `old`'s owner and group: a rename would hand the file to
-/// the user who saves it (and their group), away from whoever shared it.
-#[cfg(unix)]
-fn same_owner(old: &fs::Metadata, part: &str) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    fs::symlink_metadata(part).is_ok_and(|n| (n.uid(), n.gid()) == (old.uid(), old.gid()))
-}
-
-#[cfg(not(unix))]
-fn same_owner(_: &fs::Metadata, _: &str) -> bool {
-    true
-}
-
-/// `e`, which names the part file `temp`, told about `p`: the user never sees a part file.
-fn told_as(e: Error, temp: &str, p: &str) -> Error {
-    Error::new(e.kind, e.message.replace(temp, p))
-}
-
 impl LocalFs {
-    /// `data` written into `p` itself, as a host's save does.
-    fn write_in_place(&self, p: &str, data: &[u8]) -> Result<FsStat> {
-        let mut file = self.create(p, None)?;
-        file.write(data)?;
-        file.finish(None)
-    }
-
     fn open_write(&self, p: &str, mode: Option<u32>, new: bool) -> Result<Box<dyn WriteFile>> {
         self.assert_abs(p)?;
         let mut options = OpenOptions::new();
@@ -1456,22 +1375,6 @@ mod tests {
         LocalFs::default().write_file_stat(&a.to_string_lossy(), b"new").unwrap();
         assert_eq!(fs::read_to_string(&b).unwrap(), "new");
         assert_eq!(fs::metadata(&a).unwrap().ino(), fs::metadata(&b).unwrap().ino());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_file_of_another_owner_is_not_handed_to_the_saver() {
-        let dir = tempfile::tempdir().unwrap();
-        let part = dir.path().join("part");
-        fs::write(&part, "").unwrap();
-        let part = part.to_string_lossy();
-        assert!(same_owner(&fs::symlink_metadata(&*part).unwrap(), &part));
-        // root's, unless the test runs as root.
-        let root = fs::symlink_metadata("/").unwrap();
-        let me = std::os::unix::fs::MetadataExt::uid(&fs::symlink_metadata(&*part).unwrap());
-        if me != 0 {
-            assert!(!same_owner(&root, &part));
-        }
     }
 
     #[cfg(windows)]

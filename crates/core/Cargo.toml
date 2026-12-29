@@ -28,9 +28,14 @@ toml_edit = "0.22"
 sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
-# `O_NOFOLLOW` and `ELOOP` for the Files editor's save, `setsid` for an ssh without a terminal.
-# Already locked (trunkr_config uses it).
+# `O_NOFOLLOW` and what is attached to a file, for the Files editor's save, `setsid` for an ssh
+# without a terminal. Already locked (trunkr_config uses it).
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# A saved file put in the old one's place with its rights and attributes (`ReplaceFileW`), and how
+# many names it has. Already locked (trunkr_sftp uses it).
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 # The config file's own JSON text, to compare trees and answers as JavaScript writes them.

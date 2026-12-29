@@ -7,6 +7,7 @@
 //! out) and [`safe_resolve_real`] (a symlink inside the root cannot point out). Containment is
 //! always [`within_root`].
 
+use crate::file_save::{self, Unsaved};
 use crate::file_stamp::{FileStamp, SaveExpect};
 use crate::path_links::{effective_path, ws_link_key};
 use crate::sftp::collate;
@@ -16,7 +17,7 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 /// The largest file the editor opens or saves, in bytes.
@@ -108,7 +109,7 @@ pub enum FileError {
     /// The file changed on disk since it was read; nothing was written.
     Conflict,
     Io(String),
-    /// Writing it on a server broke off: a part of it may be there, or all.
+    /// Writing it broke off: a part of it may be there, or all.
     CutOff(String),
 }
 
@@ -128,6 +129,16 @@ impl fmt::Display for FileError {
 impl From<io::Error> for FileError {
     fn from(e: io::Error) -> Self {
         FileError::Io(e.to_string())
+    }
+}
+
+impl From<Unsaved> for FileError {
+    fn from(why: Unsaved) -> Self {
+        match why {
+            Unsaved::Changed => FileError::Conflict,
+            Unsaved::Untouched(e) => e.into(),
+            Unsaved::Cut(e) => FileError::CutOff(e.to_string()),
+        }
     }
 }
 
@@ -415,6 +426,10 @@ pub fn read_file(root: &Path, rel: &str) -> Result<FileText, Unreadable> {
 /// absent, not its folder. `eol` and `expect` have no default on purpose: a default `eol` is the
 /// whole-file CRLF rewrite (#504), a default `expect` the silent clobber (#503). The size limit
 /// applies to the converted text, since a CRLF file gains a byte per line.
+///
+/// Written where the file really is, so a link that stays inside the root still saves (#263), and
+/// from there on no link is followed: one swapped in after the check cannot send the write outside
+/// (#159). The old text goes only once the new one is whole, where that can be ([`file_save`]).
 pub fn write_file(
     root: &Path,
     rel: &str,
@@ -422,15 +437,17 @@ pub fn write_file(
     eol: Eol,
     expect: SaveExpect,
 ) -> Result<FileStamp, FileError> {
-    let abs = on_disk(&safe_resolve_real(root, rel).ok_or(FileError::InvalidPath)?);
+    let (_, real, _) = real_target(root, rel).ok_or(FileError::InvalidPath)?;
     let text = apply_eol(content, eol);
     if text.len() as u64 > MAX_FILE_BYTES {
         return Err(FileError::TooLarge);
     }
-    if !expect.allows(current_stamp(&abs)) {
+    let still = || expect.allows(current_stamp(&real));
+    if !still() {
         return Err(FileError::Conflict);
     }
-    Ok(FileStamp::of(&write_no_follow(root, &abs, text.as_bytes())?))
+    let saved = file_save::save(&real, text.as_bytes(), still);
+    saved.map(|meta| FileStamp::of(&meta)).map_err(FileError::from)
 }
 
 /// The stamp of what is at `abs` now; `Absent` for nothing there or no regular file.
@@ -441,55 +458,18 @@ fn current_stamp(abs: &Path) -> FileStamp {
     }
 }
 
-/// Writes `bytes` to `abs` with `O_NOFOLLOW`, so a symlink swapped onto the last component after
-/// [`safe_resolve_real`]'s check cannot send the write outside the root (#159). A link that stays
-/// inside the root must still save (#263): on `ELOOP` it is resolved, checked, and its target
-/// opened, again without following. Windows has no `O_NOFOLLOW`, so a link there (one without
-/// privileges is a junction, but Developer Mode allows any) is looked at before the open and takes
-/// the same checked way: a dangling one would otherwise create its target wherever it points.
-/// `abs` is the [`on_disk`] path. Returns the metadata of the handle written through, which a link
-/// swapped in afterwards cannot redirect.
-fn write_no_follow(root: &Path, abs: &Path, bytes: &[u8]) -> io::Result<fs::Metadata> {
-    let open = |p: &Path| {
-        let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
-        options.open(p)
-    };
-    let through_link = |e: io::Error| {
-        let real = fs::canonicalize(abs)?;
-        if !real_root(root).is_some_and(|r| within_root(&r, &real)) {
-            return Err(e);
-        }
-        open(&real)
-    };
-    #[cfg(windows)]
-    let link = fs::symlink_metadata(abs).is_ok_and(|m| m.file_type().is_symlink());
-    #[cfg(not(windows))]
-    let link = false;
-    let mut file = if link {
-        through_link(io::ErrorKind::PermissionDenied.into())?
-    } else {
-        match open(abs) {
-            Ok(file) => file,
-            Err(e) if hit_a_link(&e) => through_link(e)?,
-            Err(e) => return Err(e),
-        }
-    };
-    file.write_all(bytes)?;
-    file.metadata()
-}
-
-/// An `O_NOFOLLOW` open found a symlink.
-#[cfg(unix)]
-fn hit_a_link(e: &io::Error) -> bool {
-    e.raw_os_error() == Some(libc::ELOOP)
-}
-
-#[cfg(not(unix))]
-fn hit_a_link(_: &io::Error) -> bool {
-    false
+/// The version of file `rel` that a save of `content` left when it broke off
+/// ([`FileError::CutOff`]): the start of it, down to nothing, or all of it. `None`: something else is
+/// there.
+pub fn left_of(root: &Path, rel: &str, content: &str, eol: Eol) -> Option<FileStamp> {
+    let abs = on_disk(&safe_resolve_real(root, rel)?);
+    let sent = apply_eol(content, eol);
+    let meta = fs::metadata(&abs).ok()?;
+    if !meta.is_file() || meta.len() > sent.len() as u64 {
+        return None;
+    }
+    let left = fs::read(&abs).ok()?;
+    sent.as_bytes().starts_with(&left).then(|| FileStamp::of(&meta))
 }
 
 /// A new, empty file, with any missing folders on the way. Never replaces an existing entry.
@@ -944,6 +924,25 @@ mod tests {
     }
 
     #[test]
+    fn what_a_save_that_broke_off_left_is_told_from_another_text() {
+        let d = tmp();
+        let d = d.path();
+        let left = |content: &str| {
+            put(d, "a.txt", content);
+            left_of(d, "a.txt", "one\ntwo\n", Eol::Crlf)
+        };
+        for content in ["", "one", "one\r\ntwo\r\n"] {
+            let stamp = left(content).expect(content);
+            assert_eq!(SaveExpect::Stamp(stamp), seen(d, "a.txt"), "{content:?}");
+        }
+        for other in ["One", "one\ntwo\n", "one\r\ntwo\r\nthree"] {
+            assert_eq!(left(other), None, "{other:?}");
+        }
+        assert_eq!(left_of(d, "gone.txt", "one", Eol::Lf), None);
+        assert_eq!(left_of(d, "../a.txt", "one", Eol::Lf), None);
+    }
+
+    #[test]
     fn overwrite_saves_anyway() {
         let d = tmp();
         let d = d.path();
@@ -1179,8 +1178,8 @@ mod tests {
 
         #[test]
         fn the_no_follow_write_takes_an_inner_link_and_refuses_an_escaping_one() {
-            // #159: the check and the write are separate calls; O_NOFOLLOW, and on ELOOP the
-            // checked real path, keep a link swapped in between from redirecting the write.
+            // #159: the check and the write are separate calls; the checked real path, and
+            // O_NOFOLLOW from there on, keep a link swapped in between from redirecting the write.
             let (ws, outside) = setup();
             let (d, out) = (ws.path(), outside.path());
             put(d, "real.txt", "ORIGINAL");
@@ -1189,7 +1188,7 @@ mod tests {
             assert_eq!(text(d, "real.txt"), "THROUGH LINK");
             // The open itself, with the escaping link already in place past the path check.
             symlink(out.join("secret.txt"), d.join("escape.txt")).unwrap();
-            assert!(write_no_follow(d, &d.join("escape.txt"), b"PWNED").is_err());
+            assert!(file_save::save(&d.join("escape.txt"), b"PWNED", || true).is_err());
             assert_eq!(text(out, "secret.txt"), "TOP SECRET");
         }
 

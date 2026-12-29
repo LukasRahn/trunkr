@@ -49,6 +49,7 @@ pub mod dialog;
 pub mod diff_lines;
 pub mod doc_tabs;
 pub mod drop_path_quote;
+pub mod file_save;
 pub mod file_stamp;
 pub mod find_text;
 pub mod first_steps;
