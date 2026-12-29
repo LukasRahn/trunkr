@@ -385,7 +385,9 @@ impl Reel {
         self.here = self.here.min(self.marks.len().saturating_sub(1));
         if self.marks.is_empty() {
             (self.rows, self.near, self.tape) = (Vec::new(), Vec::new(), Vec::new());
-            (self.flight, self.head) = (None, None);
+            (self.flight, self.head, self.at) = (None, None, 0);
+            self.hits.clear();
+            self.sought.clear();
             return;
         }
         if !same {
@@ -448,6 +450,9 @@ impl Reel {
     /// All rows as they are while nothing is looked for, at once.
     fn lies_plain(&mut self) {
         self.sought.clear();
+        // What else the tape has may be of messages that are gone.
+        let last = self.tape.pop().filter(|_| self.open);
+        self.tape = last.into_iter().collect();
         self.near = vec![(1.0, 1.0); self.marks.len()];
         self.rows.clear();
         self.rows_become(self.plain());
@@ -646,8 +651,10 @@ impl Reel {
     }
 
     /// The rows become `new`, in the order of the list: those that go fold in, those that come
-    /// fold out.
+    /// fold out. Where none would be left, the one looked at stays, folded.
     fn rows_become(&mut self, mut new: Vec<Row>) {
+        // Where they were drawn is of the rows before.
+        self.hits.clear();
         let p = part(self.s.sift.now);
         let several = self.marks.iter().any(|m| m.day.is_some());
         let mut before = None;
@@ -666,6 +673,7 @@ impl Reel {
             row.head = (lerp(row.head.0, row.head.1, p), 0.0);
         }
         let (row_now, row_to) = (self.s.row.now, self.s.row.to);
+        let looked_at = old.get(self.at).cloned();
         let order = |row: &Row| (row.part, row.entry);
         let mut all: Vec<Row> = Vec::with_capacity(old.len().max(new.len()));
         // Where each old row, and the end after them, is now.
@@ -685,6 +693,9 @@ impl Reel {
         }
         moved.push(all.len());
         all.extend(next);
+        if all.is_empty() {
+            all.extend(looked_at);
+        }
         let last = all.len().saturating_sub(1);
         let place = |x: f32| {
             let i = (x.max(0.0) as usize).min(moved.len() - 1);
@@ -845,7 +856,7 @@ impl Reel {
 
     /// From the list back to the roll, round the message found.
     pub(super) fn back(&mut self, lines: Lines) {
-        let mark = self.rows[self.at].mark;
+        let Some(mark) = self.rows.get(self.at).map(|row| row.mark) else { return };
         self.find = false;
         self.from = Some(mark);
         self.s.find.to = 0.0;
@@ -900,7 +911,7 @@ impl Reel {
 
     /// Goes to the first message of the day before or after.
     pub(super) fn go_day(&mut self, by: isize, lines: Lines) {
-        let mark = self.rows[self.at].mark;
+        let Some(mark) = self.rows.get(self.at).map(|row| row.mark) else { return };
         let begins = |i: &usize| *i == 0 || self.marks[*i].day.is_some();
         let to = match by < 0 {
             true => (0..mark).rev().find(begins),
@@ -1023,7 +1034,9 @@ impl Reel {
         }
         match self.over {
             Over::Row(row) if row != self.at => {
-                (self.leaned, self.s.lean.to) = (self.rows[row].mark, 1.0);
+                if let Some(row) = self.rows.get(row) {
+                    (self.leaned, self.s.lean.to) = (row.mark, 1.0);
+                }
             }
             _ => self.s.lean.to = 0.0,
         }
@@ -2011,6 +2024,91 @@ mod tests {
         assert_eq!((reel.rows.len(), reel.counts()), (34, [34, 0, 0]));
         reel.show(4, LINES);
         assert_eq!(reel.chosen().map(|row| row.mark), Some(4));
+    }
+
+    /// WHEN letter after letter finds nothing THEN it says so, and the way back is as before.
+    #[test]
+    fn nothing_found_again_and_again() {
+        for step in [0.0, 0.05, 1.0] {
+            let mut reel = reel(34, 700.0);
+            reel.show(7, LINES);
+            reel.look(LINES);
+            let mut words = String::new();
+            for _ in 0..12 {
+                words.push('z');
+                reel.sift(&words, Vec::new(), LINES);
+                frame(&mut reel);
+                (0..20).for_each(|_| reel.run(step / 20.0, LINES));
+                reel.go_day(1, LINES);
+                reel.go(-1, LINES);
+                frame(&mut reel);
+                assert!(reel.chosen().is_none() && reel.counts() == [0, 0, 0]);
+            }
+            reel.back(LINES);
+            settle(&mut reel);
+            assert_eq!(reel.counts(), [34, 0, 0]);
+            assert_eq!(reel.chosen().map(|row| row.mark), Some(7));
+        }
+    }
+
+    /// Whatever comes in whatever order: it draws, and comes to rest.
+    #[test]
+    fn it_stands_any_order_of_things() {
+        let mut seed = 7u64;
+        let mut any = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        let sizes = [(980.0, 700.0), (320.0, 90.0), (60.0, 20.0), (1.0, 1.0), (700.0, 2400.0)];
+        for _ in 0..60 {
+            let mut reel = reel(1 + any(40), 700.0);
+            reel.still = any(4) == 0;
+            for _ in 0..120 {
+                let at = (any(1000) as f32, any(720) as f32);
+                match any(16) {
+                    0 => {
+                        let mut marks = marks(any(40));
+                        let other = any(3) as u64;
+                        marks.iter_mut().for_each(|mark| mark.entry += other);
+                        reel.follow(marks, LINES);
+                    }
+                    1 => reel.stands_in(sizes[any(sizes.len())], 780.0),
+                    2 => reel.reads(any(50)),
+                    3 => reel.show(any(50), LINES),
+                    4 => reel.look(LINES),
+                    5..=7 if reel.find => {
+                        let mut hits = Vec::new();
+                        for (i, mark) in reel.marks.iter().enumerate() {
+                            if any(9) == 0 {
+                                hits.push(Row::new(Part::Prompt, i, mark.entry));
+                            }
+                        }
+                        reel.sift(&"zzzzzz"[..1 + any(6)], hits, LINES);
+                    }
+                    5 => reel.go(-1, LINES),
+                    6 => reel.go(1, LINES),
+                    7 => reel.go_day(any(3) as isize - 1, LINES),
+                    8 if reel.find => reel.back(LINES),
+                    8 => reel.close(),
+                    9 if reel.open && reel.row(reel.at()).is_some() => reel.fly(reel.at()),
+                    10 => reel.pinned(any(2) == 0),
+                    11 => reel.lands_at((any(2) == 0).then_some((500.0, 24.0, 300.0, 41.0)), 9.0),
+                    12 => reel.rise((any(2) == 0 && !reel.marks.is_empty()).then_some(0)),
+                    13 if reel.open => {
+                        reel.points(at, LINES);
+                    }
+                    _ => (0..any(9)).for_each(|_| reel.run(0.03, LINES)),
+                }
+                if any(3) > 0 {
+                    frame(&mut reel);
+                }
+            }
+            reel.close();
+            (0..400).for_each(|_| reel.run(0.05, LINES));
+            assert!(!reel.moves, "it rests");
+        }
     }
 
     #[test]

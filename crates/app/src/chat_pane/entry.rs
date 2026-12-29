@@ -884,7 +884,6 @@ pub(super) fn about_line(t: &ChromeTheme) -> Div {
     line.rounded(trunkr_ui::rpx(1.0)).bg(hsla(t.text))
 }
 
-/// A message's time left of it, with the square of a pinned one.
 /// The light around a message that was come to.
 fn lit_by(t: &ChromeTheme, strong: f32) -> Vec<gpui::BoxShadow> {
     let colour = hsla(t.accent.visible_on(t.bg));
@@ -892,6 +891,7 @@ fn lit_by(t: &ChromeTheme, strong: f32) -> Vec<gpui::BoxShadow> {
     vec![light(0.45).blur_radius(px(22.0)), light(1.0).spread_radius(px(1.5))]
 }
 
+/// A message's time left of it, with the square of a pinned one.
 fn time_beside(
     id: u64,
     words: String,

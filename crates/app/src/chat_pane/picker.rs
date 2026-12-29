@@ -609,7 +609,18 @@ impl ChatView {
         (picker.finds, picker.cursor, picker.scroll) = (false, 0, 0);
         let find = picker.find.clone();
         find.update(cx, |find, cx| find.set_text("", cx));
+        self.ring_on_the_chosen(cx);
         cx.notify();
+    }
+
+    /// The keys go on from the model that is chosen.
+    fn ring_on_the_chosen(&mut self, cx: &mut Context<Self>) {
+        let Some((Shows::Grid(all) | Shows::Tiles(all), _)) = self.picker_shows(cx) else { return };
+        let chosen = model_at(self.seen());
+        let at = all.iter().position(|at| Some(*at) == chosen);
+        if let Some((at, picker)) = at.zip(self.picker()) {
+            picker.cursor = at;
+        }
     }
 
     fn pick_model(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -624,6 +635,7 @@ impl ChatView {
             }
             None => self.set_model(&id, cx),
         }
+        self.ring_on_the_chosen(cx);
     }
 
     fn pick_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
@@ -874,8 +886,10 @@ impl ChatView {
         let Some((shows, cursor)) = self.picker_shows(cx) else { return };
         let Some(picker) = self.picker() else { return };
         let (finds, home) = (picker.finds, picker.look.id == own);
+        // Only one that shows its ring.
+        let rings = finds || picker.by_keys;
         let hit = match &shows {
-            Shows::Grid(all) => all.get(cursor),
+            Shows::Grid(all) if rings => all.get(cursor),
             Shows::Tiles(all) if finds => all.get(cursor),
             _ => None,
         };
@@ -1246,7 +1260,8 @@ mod tests {
                 }
             })
             .detach();
-            offers::learn("codex", &chat(&["GPT-5.5", "GPT-5.4"], "max"), cx);
+            let offer = |chat| offer::Offer::of(&chat).unwrap();
+            offers::learn("codex", &offer(chat(&["GPT-5.5", "GPT-5.4"], "max")), cx);
             view.update(cx, |view, cx| {
                 view.open_picker(None, window, cx);
                 assert!(!view.sees_nothing());
@@ -1269,6 +1284,24 @@ mod tests {
         });
         let choice = Choice { model: Some("gpt-5.4".into()), effort: Some("low".into()) };
         assert_eq!(*asked.borrow(), [("codex", Some(choice))]);
+        // Among many, Enter after a click leaves the one clicked, and the arrows go on from it.
+        let names: Vec<String> = (0..30).map(|i| format!("Model{i} 1")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        cx.update(|window, cx| {
+            offers::learn("codex", &offer::Offer::of(&chat(&names, "max")).unwrap(), cx);
+            view.update(cx, |view, cx| {
+                view.open_picker(Some(agent("codex")), window, cx);
+                view.pick_model(5, cx);
+                for _ in 0..2 {
+                    view.picker_enter(window, cx);
+                    assert_eq!(view.seen().model.as_deref(), Some("model5-1"));
+                }
+                view.picker().unwrap().row = Row::Model;
+                view.picker_arrow((1, 0), cx);
+                view.picker_enter(window, cx);
+                assert_eq!(view.seen().model.as_deref(), Some("model6-1"));
+            });
+        });
     }
 
     /// WHEN Tab is pressed THEN it goes around agent, model and effort: what the agent may do is
