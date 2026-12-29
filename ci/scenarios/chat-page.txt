@@ -18,9 +18,12 @@ wait "Sales this year" 20s
 wait "a fifth more" 20s
 wait "Open in browser" 5s
 gone "Drawing the page" 20s
+gone "No picture" 1s
 pause 500ms
 picture page
 
 click "Open beside"
+# What the pane's address bar begins with.
+wait "File" 10s
 pause 4s
 picture beside

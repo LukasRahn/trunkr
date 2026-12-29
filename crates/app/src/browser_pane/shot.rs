@@ -2,9 +2,10 @@
 //! One is taken at a time, each by a page of its own that is gone right after.
 //!
 //! Nobody clicked for such a page, so it reaches nothing: it is served with rules that let it load
-//! only what lies beside it ([`FileServer::start_shut`]), in a store of its own whose engine has no
-//! network on Windows ([`Store::Shut`]). It downloads nothing, asks nothing and opens nothing, as
-//! nobody listens to it. A page that does not come to an end in time has no picture.
+//! only what lies beside it and open no window and no dialog ([`FileServer::start_shut`]), in a
+//! store of its own whose engine has no network on Windows ([`Store::Shut`]). It downloads nothing
+//! and asks nothing, as nobody listens to it. A page that does not come to an end in time has no
+//! picture.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -33,8 +34,9 @@ const LONGEST: f64 = 4096.0;
 const AWAY: f32 = 20_000.0;
 
 /// The page is measured once its fonts are there and what it draws as it loads is drawn; what
-/// moves in is where it ends.
+/// moves in is where it ends. It gets its whole width: no scroll bar.
 const MEASURE: &str = "(async () => {
+    document.documentElement.style.scrollbarWidth = 'none';
     await document.fonts.ready;
     await new Promise(done => setTimeout(done, 250));
     for (const one of document.getAnimations()) try { one.finish(); } catch {}
@@ -160,13 +162,18 @@ pub(super) async fn steps(
     page.mute(true);
     page.navigate(&site.server.url_of(&site.name), site.server.zone());
     until(events, |e| matches!(e, PageEvent::Loaded(Ok(())))).await?;
-    let whole: f32 = ask(page, MEASURE).await?.parse().ok()?;
+    let whole = high_of(&ask(page, MEASURE).await?)?;
     let high = whole.clamp(24.0, HIGHEST);
     place(high);
     ask(page, DRAWN).await?;
     let (done, png) = pick::answer();
     page.picture(None, LONGEST, done);
     Some(Shot { png: png.await??, high: (high * zoom).ceil(), cut: whole > HIGHEST })
+}
+
+/// How high a page says it is. A page can have its own say in that: what is no number is none.
+fn high_of(said: &str) -> Option<f32> {
+    said.parse().ok().filter(|high: &f32| high.is_finite())
 }
 
 async fn ask(page: &Page, js: &str) -> Option<String> {
@@ -213,5 +220,12 @@ pub(crate) mod tests {
             let high = fake.high;
             (high > 0.0).then(|| Shot { png: png.into_inner(), high, cut: high >= HIGHEST })
         }
+    }
+
+    /// WHEN a page says something else than how high it is THEN there is no picture of it.
+    #[test]
+    fn only_a_number_is_a_height() {
+        assert_eq!(["760", "-1"].map(high_of), [Some(760.0), Some(-1.0)]);
+        assert_eq!(["NaN", "inf", "-infinity", "", "[object]"].map(high_of), [None; 5]);
     }
 }

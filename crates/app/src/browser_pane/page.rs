@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use serde_json::{Map, Value};
-use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, request_allowed};
+use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone};
 use trunkr_core::page_asks::{Answer, AskId};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -201,9 +201,10 @@ const OWN_NETWORK_RULE: &str = "--enable-features=msWebViewAllowLocalNetworkAcce
     LocalNetworkAccessChecksWebTransport,LocalNetworkAccessForWorkers,\
     LocalNetworkAccessForSubframeNavigations";
 
-/// Beyond that for a page nobody clicked for ([`Store::Shut`]): no name leads anywhere, no proxy
-/// takes what it asks, and WebRTC sends nothing by itself. So what no rule of a page's holds, a
-/// connection made ahead, ends here too.
+/// Beyond that for a page nobody clicked for ([`Store::Shut`]): no name and no address leads
+/// anywhere but to this computer, where its own server is, no proxy takes what it asks, and WebRTC
+/// sends nothing by itself. So what no rule of a page's holds, a connection made ahead, does not
+/// leave this computer.
 const NO_NETWORK: &str = "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\" \
     --no-proxy-server --webrtc-ip-handling-policy=disable_non_proxied_udp \
     --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
@@ -262,7 +263,7 @@ impl Page {
                 }
                 Ok(())
             }));
-        if store.is_kept()
+        if (store.is_kept() || store == Store::Shut)
             && let Err(e) = load_nothing_ahead(folder, &store)
         {
             log::warn!("browser pane: its profile may load ahead: {e}");
@@ -855,9 +856,7 @@ fn request_may(
         args.cast::<ICoreWebView2WebResourceRequestedEventArgs2>()?
             .RequestedSourceKind(&mut kind)?;
         if kind != COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT {
-            // A worker belongs to no page of this pane for sure: as a public one when it says
-            // nothing of itself.
-            return Ok(request_allowed(owner.as_deref().unwrap_or_default(), &to));
+            return Ok(guard.worker(owner.as_deref(), &to));
         }
         Ok(guard.request(owner.as_deref(), &to))
     }

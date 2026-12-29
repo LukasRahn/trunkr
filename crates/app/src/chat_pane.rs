@@ -591,7 +591,8 @@ impl ChatView {
         let now: Vec<(Row, u64)> = all
             .into_iter()
             .map(|row| {
-                let mark = entry::weight(chat, thread, folds, &row, self.came);
+                let came = self.came + self.stills.came(&row);
+                let mark = entry::weight(chat, thread, folds, &row, came);
                 (row, mark)
             })
             .collect();

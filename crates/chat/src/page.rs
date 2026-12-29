@@ -15,15 +15,12 @@ use trunkr_core::chrome::{ChromeTheme, Rgba};
 
 /// So many pages of one answer show; the rest stays code.
 pub const MAX: usize = 8;
-/// The style sheet beside the pages.
-pub const LOOK: &str = "look.css";
-
-/// What a page's document may load: what it has in itself and [`LOOK`], nothing from any network.
-/// `file:` is the browser's, where a page opened from the disk has no `'self'`.
+/// What a page's document may load: what it has in itself, nothing from any network and no file. A
+/// file could lie on another computer, and Windows would sign the user in there.
 pub const RULES: &str = "default-src 'none'; script-src 'unsafe-inline'; \
-    style-src 'unsafe-inline' 'self' file:; img-src data: blob:; font-src data:; \
-    media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; \
-    object-src 'none'; form-action 'none'; base-uri 'none'";
+    style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; \
+    connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; \
+    form-action 'none'; base-uri 'none'";
 
 /// What an agent in a chat is told of all this.
 pub const NOTE: &str = "\
@@ -165,22 +162,24 @@ pub fn name_of(title: &str, html: &str) -> String {
     name.unwrap_or_else(|| "Page".to_owned())
 }
 
-/// The whole document of a page called `name`, whose body the agent wrote as `html`. A document of
-/// its own it may have written: a browser goes on from here as if it were one.
-pub fn document(name: &str, html: &str) -> String {
+/// The whole document of a page called `name`, whose body the agent wrote as `html`, with the style
+/// sheet `look`. A document of its own it may have written: a browser goes on from here as if it
+/// were one.
+pub fn document(name: &str, look: &str, html: &str) -> String {
     let name = name.replace('&', "&amp;").replace('<', "&lt;");
     format!(
         "<!doctype html>\n<meta charset=\"utf-8\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"{RULES}\">\n\
          <meta name=\"referrer\" content=\"no-referrer\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n\
-         <title>{name}</title>\n<link rel=\"stylesheet\" href=\"{LOOK}\">\n{html}\n"
+         <title>{name}</title>\n<style>\n{look}</style>\n{html}\n"
     )
 }
 
-/// The file `document` goes into: another one gets another name, the same one the same again.
-pub fn file_name(name: &str, document: &str) -> String {
-    let sum = Sha256::digest(document.as_bytes());
+/// The file the page `html` called `name` goes into: another one gets another name, the same one the
+/// same again, whatever its look.
+pub fn file_name(name: &str, html: &str) -> String {
+    let sum = Sha256::digest(format!("{name}\n{html}").as_bytes());
     let sum: String = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
     let mut slug = String::new();
     for c in name.chars().take(48) {
@@ -208,14 +207,15 @@ const SERIES: [[u32; 6]; 2] = [
     [0x257de0, 0xcf5516, 0x008f73, 0xa87000, 0xcf4a85, 0x007a14],
 ];
 
-/// [`LOOK`]: the theme's colours by name, and what of a page needs no style of its own then.
+/// The style sheet of the pages: the theme's colours by name, and what of a page needs no style of
+/// its own then.
 pub fn look(t: &ChromeTheme, ui_font: &str, mono_font: &str) -> String {
     let css = |c: Rgba| {
         // On the page's ground: a veil over another colour would be another one.
         let Rgba { r, g, b, .. } = c.over(t.bg);
         format!("#{r:02x}{g:02x}{b:02x}")
     };
-    let font = |name: &str| name.replace(['"', '\\', ';', '}', '\n'], "");
+    let font = |name: &str| name.replace(['"', '\\', ';', '}', '<', '\n'], "");
     let mut out = format!(":root{{color-scheme:{};", if t.is_light() { "light" } else { "dark" });
     for (name, colour) in [
         ("bg", t.bg),
@@ -331,11 +331,15 @@ mod tests {
     /// says.
     #[test]
     fn the_rules_come_before_the_agents_words() {
-        let page = document("</title><script>x()</script>", "<html><script>y()</script></html>");
+        let html = "<html><script>y()</script></html>";
+        let page = document("</title><script>x()</script>", "b{}\n", html);
         let rules = page.find("Content-Security-Policy").unwrap();
         assert!(!page.contains("</title><script>x()"));
         assert!(rules < page.find("<html>").unwrap() && rules < page.find("<script").unwrap());
-        assert!(!RULES.contains("http") && !RULES.contains('"') && !RULES.contains('*'));
+        assert!(page.find("<style>\nb{}\n</style>").unwrap() < page.find("<html>").unwrap());
+        for no in ["http", "\"", "*", "file:", "'self'"] {
+            assert!(!RULES.contains(no), "{no}");
+        }
         assert!(RULES.starts_with("default-src 'none'") && RULES.contains("connect-src 'none'"));
     }
 
@@ -348,12 +352,13 @@ mod tests {
         assert!(file.starts_with("umsatz-m-rz-2026-") && file.ends_with(".html"), "{file}");
         assert_ne!(file, file_name("Umsatz / März 2026", "b"));
         assert!(file_name("../..", "a").starts_with("page-"));
+        assert!(is_file_name(&file) && !is_file_name("report.html"));
     }
 
     #[test]
     fn the_look_has_every_colour_the_agents_are_told_of() {
         for t in [&ChromeTheme::GRAPHITE, &ChromeTheme::LIGHT] {
-            let css = look(t, "Segoe \"UI\"}", "Cascadia Mono");
+            let css = look(t, "Segoe \"UI\"}<", "Cascadia Mono");
             assert!(css.contains("--font:\"Segoe UI\","), "{css}");
             let names = NOTE.split("var(").skip(1).filter_map(|v| v.split(')').next());
             for name in names {

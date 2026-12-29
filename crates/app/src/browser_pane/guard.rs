@@ -548,6 +548,13 @@ impl Guard {
             && (page.is_empty() || request_allowed(&page, to))
     }
 
+    /// The same for a worker of `owner`, which belongs to no page of this pane for sure: as a public
+    /// one when it says nothing of itself.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn worker(&self, owner: Option<&str>, to: &str) -> bool {
+        !self.keeps_from(to) && request_allowed(owner.unwrap_or_default(), to)
+    }
+
     /// Whether the document at `to` may be asked for: the one the top frame goes to, or a frame's.
     /// The engine may load one ahead that no frame has gone to.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -1096,6 +1103,7 @@ mod tests {
         assert!(guard.frame(&at("b.html")) && guard.frame("about:srcdoc"));
         assert!(guard.any_frame(&at("b.html"), Redirect::No) && guard.document(&at("b.html")));
         assert!(guard.request(Some(&at("a.html")), &at("a.css")));
+        assert!(guard.worker(Some(&at("a.html")), &at("a.css")));
         for to in [
             "https://example.com/",
             "http://localhost:5173/",
@@ -1109,6 +1117,7 @@ mod tests {
             );
             assert!(!guard.frame(to) && !guard.any_frame(to, Redirect::No), "{to}");
             assert!(!guard.request(None, to) && !guard.document(to), "{to}");
+            assert!(!guard.worker(Some(&at("a.html")), to), "{to}");
             assert!(!guard.new_window(to, &click()) && !guard.download(to), "{to}");
         }
         assert!(!guard.download(&at("a.zip")) && !guard.new_window(&at("b.html"), &click()));

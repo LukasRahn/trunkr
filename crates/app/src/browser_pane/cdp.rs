@@ -569,14 +569,23 @@ mod tests {
         web.set_nonblocking(true).unwrap();
         udp.set_nonblocking(true).unwrap();
         let (to, stun) = (web.local_addr().unwrap(), udp.local_addr().unwrap());
+        // And another program on this one.
+        let near = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        near.set_nonblocking(true).unwrap();
+        let by = near.local_addr().unwrap();
         let html = format!(
             "<!doctype html><title>T</title><link rel=preconnect href='http://{to}'>\
              <body style='margin:0;background:#00f'>\
              <img style='position:absolute' src='http://{to}/a'>\
-             <div style='height:700px'></div>\
+             <div style='height:600px'></div><div style='aspect-ratio:4/1'></div>\
              <div id=last style='height:60px;background:#f00;opacity:0;animation:in 9s forwards'>\
-             </div><style>@keyframes in {{ to {{ opacity: 1 }} }}</style><script>\
-             fetch('http://{to}/b').catch(() => {{}});\
+             </div><style>@keyframes in {{ to {{ opacity: 1 }} }}</style>\
+             <link rel=preconnect href='http://{by}'><link rel=prefetch href='http://{by}/p'>\
+             <script type=speculationrules>{{\"prefetch\":[{{\"source\":\"list\",\
+             \"urls\":[\"http://{by}/s\"],\"eagerness\":\"immediate\"}}]}}</script><script>\
+             fetch('http://{to}/b').catch(() => {{}}); fetch('http://{by}/b').catch(() => {{}});\
+             navigator.serviceWorker.register('worker.js').then(() => last.remove(), () => {{}});\
+             print(); alert('a'); window.open('http://{by}/o'); location.href = 'http://{by}/l';\
              const frame = document.createElement('iframe'); document.head.append(frame);\
              for (const from of [window, frame.contentWindow]) try {{\
                 const peer = new from.RTCPeerConnection({{iceServers: [{{urls: 'stun:{stun}'}}]}});\
@@ -585,6 +594,7 @@ mod tests {
         );
         let site = tempfile::tempdir().expect("a folder");
         std::fs::write(site.path().join("a.html"), html).unwrap();
+        std::fs::write(site.path().join("worker.js"), "").unwrap();
         let site = shot::Site::of(&site.path().join("a.html")).expect("a site");
 
         let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
@@ -608,7 +618,8 @@ mod tests {
             std::fs::write(to, &shot.png).unwrap();
         }
         let picture = image::load_from_memory(&shot.png).expect("a png").into_rgb8();
-        // 760 CSS pixels high, drawn at 1.25.
+        // 760 CSS pixels high, drawn at 1.25: a part of it only at its whole width, without a
+        // scroll bar.
         let (wide, high) = picture.dimensions();
         assert!(!shot.cut && (shot.high - 950.0).abs() <= 2.0, "{}", shot.high);
         assert_eq!(wide, 500);
@@ -618,6 +629,7 @@ mod tests {
         Real::rest(1500);
         assert!(web.accept().is_err(), "it reached another computer");
         assert!(udp.recv_from(&mut [0; 64]).is_err(), "WebRTC did");
+        assert!(near.accept().is_err(), "it reached a program on this one");
     }
 
     #[test]

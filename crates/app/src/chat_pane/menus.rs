@@ -405,6 +405,7 @@ impl ChatView {
         let at = e.position;
         let place = self.shelf.places.iter().find(|(b, _)| b.contains(&at)).cloned();
         let page = self.stills.places.iter().find(|(b, _)| b.contains(&at)).cloned();
+        let page = page.filter(|(_, key)| self.has_page(key));
         let link = self.texts.borrow().link(at);
         let code = self.texts.borrow().code(at);
         let picked = self.picked().filter(|_| self.in_pick(at));

@@ -21,7 +21,7 @@ use trunkr_chat::rows::Row;
 use trunkr_chat::text::{Block, Source};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
-use trunkr_core::page_files::there_without_links;
+use trunkr_core::page_files::{Way, way_to};
 use trunkr_ui::{Button, ButtonVariant, Tip, cut_text, hsla};
 
 use super::menus::About;
@@ -43,6 +43,8 @@ const LOOKS: Duration = Duration::from_secs(2);
 /// Those on the screen always stay.
 const KEPT: usize = 32;
 const BYTES: usize = 64 << 20;
+/// One that did not come is tried once more, so long after.
+const AGAIN: Duration = Duration::from_secs(20);
 /// The size of the chat's text a page is drawn at as it is.
 const PLAIN: f32 = 14.0;
 /// How high a page's place is before its picture comes.
@@ -65,6 +67,8 @@ pub(super) enum Still {
         key: Key,
         file: Option<PathBuf>,
         shown: Shown,
+        /// The file the agent named, for the user to know what opens.
+        from: Option<String>,
     },
 }
 
@@ -76,6 +80,8 @@ pub(super) enum Shown {
     Bare,
     /// The file is not there.
     Gone,
+    /// It is not to be looked at, as a link leads to it, or it could not be written.
+    Held,
 }
 
 #[derive(Clone)]
@@ -85,6 +91,8 @@ pub(super) struct Picture {
     wide: f32,
     high: f32,
     cut: bool,
+    /// What its file was then.
+    stamp: Stamp,
 }
 
 /// What a picture was taken for.
@@ -105,12 +113,21 @@ struct Kept {
     want: Want,
     since: Instant,
     had: Option<Want>,
+    /// How often in a row it did not come, and when it was last.
+    failed: (u8, Instant),
     /// What its file was then, and when that was looked at.
     stamp: Stamp,
     looked: Instant,
     /// When it was last drawn, by the clock of [`Stills`].
     at: u64,
     work: Option<Task<()>>,
+}
+
+impl Kept {
+    /// Whether its picture did not come and is to be tried once more.
+    fn again(&self, now: Instant) -> bool {
+        self.failed.0 == 1 && now.duration_since(self.failed.1) > AGAIN
+    }
 }
 
 /// The pages of a chat.
@@ -125,6 +142,8 @@ pub(super) struct Stills {
     look: Option<(ChromeTheme, [&'static str; 2])>,
     looks: usize,
     css: Arc<str>,
+    /// How often something else came to show in the pages of an entry: its row is measured again.
+    came: HashMap<u64, u64>,
     /// Where those of the last frame lie.
     pub places: Vec<(Bounds<Pixels>, Key)>,
 }
@@ -141,14 +160,20 @@ impl Stills {
         self.frames = [self.clock, self.frames[0]];
     }
 
+    /// How often another picture came for `row`.
+    pub fn came(&self, row: &Row) -> u64 {
+        let Row::Text(id) = row else { return 0 };
+        self.came.get(id).copied().unwrap_or_default()
+    }
+
     /// Takes away what was drawn longest ago while there is too much, but nothing of the last frame
-    /// or this one: it would be made again at once.
+    /// or this one, nor what is being made: it would be made again at once.
     fn sweep(&mut self, cx: &mut App) {
         let mut bytes: usize = self.all.values().map(|kept| kept.shown.bytes()).sum();
         let mut old: Vec<(u64, Key)> = self
             .all
             .iter()
-            .filter(|(_, kept)| kept.at <= self.frames[1])
+            .filter(|(_, kept)| kept.at <= self.frames[1] && kept.work.is_none())
             .map(|(key, kept)| (kept.at, key.clone()))
             .collect();
         old.sort_unstable_by_key(|(at, _)| *at);
@@ -208,27 +233,19 @@ fn drawn(png: &[u8]) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
 }
 
-/// The file of a page of an answer in `folder`, written if it is not there, with its look beside
-/// it. Writes the disk.
+/// The file of a page of an answer in `folder`, written if it is not there or has another look.
+/// Writes the disk.
 fn written(folder: &Path, css: &str, title: &str, html: &str) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(folder)?;
-    dressed(folder, css)?;
-    let document = page::document(title, html);
-    let file = folder.join(page::file_name(title, &document));
+    let document = page::document(title, css, html);
     // The same words are the same file; it is as new as its last use.
-    let used = std::fs::File::options().write(true).open(&file);
-    if used.and_then(|file| file.set_modified(SystemTime::now())).is_err() {
+    let file = folder.join(page::file_name(title, html));
+    let is_so = std::fs::read(&file).is_ok_and(|was| was == document.as_bytes());
+    let used = || std::fs::File::options().write(true).open(&file)?.set_modified(SystemTime::now());
+    if !is_so || used().is_err() {
+        std::fs::create_dir_all(folder)?;
         trunkr_config::atomic::write_atomic(&file, document.as_bytes())?;
     }
     Ok(file)
-}
-
-fn dressed(folder: &Path, css: &str) -> std::io::Result<()> {
-    let look = folder.join(page::LOOK);
-    match std::fs::read(&look) {
-        Ok(was) if was == css.as_bytes() => Ok(()),
-        _ => trunkr_config::atomic::write_atomic(&look, css.as_bytes()),
-    }
 }
 
 /// Takes away what no chat has shown for long. Reads and writes the disk.
@@ -244,13 +261,21 @@ fn sweep(folder: &Path) {
     }
 }
 
-/// The HTML file `target` names for an agent in `folder`, and what it is now. Reads the disk.
-fn named(target: &str, folder: &Path) -> Option<(PathBuf, Stamp)> {
-    let file = super::pictures::file_of(target, folder).filter(|file| there_without_links(file))?;
-    let meta = std::fs::metadata(&file).ok().filter(|meta| meta.is_file())?;
+/// A page's file and what that is now, or what shows as there is none.
+type Found = Result<(PathBuf, Stamp), Shown>;
+
+/// The HTML file `target` names for an agent in `folder`. Reads the disk.
+fn named(target: &str, folder: &Path) -> Found {
+    let file = super::pictures::file_of(target, folder).ok_or(Shown::Held)?;
+    match way_to(&file) {
+        Way::Clear => {}
+        Way::Barred => return Err(Shown::Held),
+        Way::Missing => return Err(Shown::Gone),
+    }
+    let meta = std::fs::metadata(&file).ok().filter(|meta| meta.is_file()).ok_or(Shown::Gone)?;
     let stamp = meta.modified().ok().map(|at| (at, meta.len()));
     // As the system writes it: it is handed to a browser.
-    Some((file.components().collect(), stamp))
+    Ok((file.components().collect(), stamp))
 }
 
 impl ChatView {
@@ -287,11 +312,18 @@ impl ChatView {
             let wide = (room - super::rich::inset(*depth) - 2.0).floor().max(100.0);
             if f32::from(self.body.get().size.width) <= 0.0 {
                 // How wide the chat is comes with its first frame.
-                all.insert(n, Still::There { key, file: None, shown: Shown::Waits });
+                all.insert(n, Still::There { key, file: None, shown: Shown::Waits, from: None });
                 continue;
             }
             let (file, shown) = self.still(&key, title, what, wide, window, cx);
-            all.insert(n, Still::There { key, file, shown });
+            if matches!((what, &shown), (Source::Html(_), Shown::Held)) {
+                // It could not be written: its code says what it is.
+                continue;
+            }
+            let from = file.as_ref().filter(|_| matches!(what, Source::File(_)));
+            let from = from.map(|file| file.strip_prefix(&self.folder).unwrap_or(file));
+            let from = from.map(|file| file.display().to_string());
+            all.insert(n, Still::There { key, file, shown, from });
         }
         all
     }
@@ -319,6 +351,7 @@ impl ChatView {
                 // The first one waits for nothing.
                 since: clock.checked_sub(STEADY).unwrap_or(clock),
                 had: None,
+                failed: (0, clock),
                 stamp: None,
                 looked: clock,
                 at: 0,
@@ -335,7 +368,7 @@ impl ChatView {
             (kept.want, kept.since) = (want, clock);
         }
         let old = matches!(what, Source::File(_)) && clock.duration_since(kept.looked) > LOOKS;
-        if kept.work.is_none() && (kept.had != Some(want) || old) {
+        if kept.work.is_none() && (kept.had != Some(want) || old || kept.again(clock)) {
             let (title, what, its) = (title.to_owned(), what.clone(), key.clone());
             let work = cx.spawn_in(window, async move |this, cx| {
                 while make(&this, &its, &title, &what, cx).await == Some(true) {}
@@ -358,37 +391,65 @@ impl ChatView {
         row.is_some_and(|row| self.list.bounds_for_item(row).is_some())
     }
 
-    /// What became of a page: its file, and its picture where a new one was taken.
+    /// What became of a page: its file, and its picture where a new one was to be taken.
     fn still_is(
         &mut self,
         key: &Key,
-        found: Option<(PathBuf, Stamp)>,
+        found: Found,
         taken: Option<(Want, Option<Picture>)>,
         cx: &mut Context<Self>,
     ) {
+        self.stills.clock += 1;
+        let clock = self.stills.clock;
         let Some(kept) = self.stills.all.get_mut(key) else { return };
-        let there = found.is_some();
-        (kept.file, kept.stamp) = found.map_or((None, None), |(file, stamp)| (Some(file), stamp));
-        let now = match taken {
-            Some((want, picture)) => {
-                kept.had = Some(want);
-                picture.map_or(if there { Shown::Bare } else { Shown::Gone }, Shown::Here)
-            }
-            None => {
+        // What just came is not the first to go.
+        kept.at = clock;
+        let lost;
+        (kept.file, kept.stamp, lost) = match found {
+            Ok((file, stamp)) => (Some(file), stamp, None),
+            Err(lost) => (None, None, Some(lost)),
+        };
+        let now = match (taken, lost) {
+            (None, _) => {
                 // Its picture is another file's, or of what that was before: still to be taken, also
                 // where the row goes out of sight first.
-                kept.had = None;
-                if matches!(kept.shown, Shown::Gone) {
+                (kept.had, kept.failed.0) = (None, 0);
+                if matches!(kept.shown, Shown::Gone | Shown::Held) {
                     kept.shown = Shown::Waits;
                 }
                 return cx.notify();
+            }
+            (Some((want, _)), Some(lost)) => {
+                kept.had = Some(want);
+                lost
+            }
+            (Some((want, Some(picture))), None) => {
+                (kept.had, kept.failed.0) = (Some(want), 0);
+                Shown::Here(picture)
+            }
+            (Some((want, None)), None) => {
+                kept.had = Some(want);
+                kept.failed = (kept.failed.0.saturating_add(1), cx.background_executor().now());
+                if matches!(&kept.shown, Shown::Here(was) if was.stamp == kept.stamp) {
+                    // Better one for another width than none.
+                    return cx.notify();
+                }
+                Shown::Bare
             }
         };
         let old = std::mem::replace(&mut kept.shown, now);
         free(old.image().into_iter().collect(), cx);
         self.stills.sweep(cx);
-        // Its row may be another height now.
-        self.pictures_came(cx);
+        // Its row may be another height now, and only that is measured again: rows out of sight
+        // would be drawn for it, and have their pictures taken again where there are too many.
+        *self.stills.came.entry(key.entry).or_default() += 1;
+        self.lay_out();
+        cx.notify();
+    }
+
+    /// Whether there is anything to do with the page of `key`.
+    pub(super) fn has_page(&self, key: &Key) -> bool {
+        self.stills.all.get(key).is_some_and(|kept| kept.file.is_some())
     }
 
     pub(super) fn page_menu(&self, key: &Key, cx: &Context<Self>) -> Vec<trunkr_ui::MenuItem> {
@@ -438,23 +499,23 @@ async fn make(
             match html {
                 Source::File(target) => named(&target, &folder),
                 Source::Html(html) => {
-                    let own = own?;
+                    let own = own.ok_or(Shown::Held)?;
                     SWEEP.call_once(|| sweep(&own));
                     let file = written(&own, &css, &name, &html);
-                    let file = file.inspect_err(|e| log::warn!("a chat's page: {e}")).ok()?;
-                    Some((file, None))
+                    let file = file.inspect_err(|e| log::warn!("a chat's page: {e}"));
+                    Ok((file.map_err(|_| Shown::Held)?, None))
                 }
             }
         })
         .await;
     let (file, stamp) = match found.clone() {
-        Some(found) => found,
-        None => {
+        Ok(found) => found,
+        Err(_) => {
             this.update(cx, |v, cx| {
                 let kept = v.stills.all.get_mut(key)?;
                 kept.looked = cx.background_executor().now();
                 let want = kept.want;
-                v.still_is(key, None, Some((want, None)), cx);
+                v.still_is(key, found, Some((want, None)), cx);
                 Some(())
             })
             .ok()??;
@@ -464,12 +525,13 @@ async fn make(
     let known = this.update(cx, |v, cx| {
         let kept = v.stills.all.get_mut(key)?;
         kept.looked = cx.background_executor().now();
+        let again = kept.again(kept.looked);
         let known = kept.had == Some(kept.want) && kept.stamp == stamp && kept.file.is_some();
         if !known {
             // The ways to it work from here on.
             v.still_is(key, found.clone(), None, cx);
         }
-        Some(known)
+        Some(known && !again)
     });
     if known.ok()?? {
         return Some(false);
@@ -487,7 +549,7 @@ async fn make(
         Some(shot) => {
             let (high, cut) = (shot.high, shot.cut);
             let image = cx.background_spawn(async move { drawn(&shot.png) }).await;
-            image.map(|image| Picture { image, wide: want.wide, high, cut })
+            image.map(|image| Picture { image, wide: want.wide, high, cut, stamp })
         }
         None => None,
     };
@@ -523,8 +585,8 @@ pub(super) fn sheet(n: usize, title: &str, still: &Still, room: f32, p: &Paper<'
         .border_1()
         .border_color(hsla(if about { t.text } else { t.border }))
         .overflow_hidden();
-    let (key, file, shown) = match still {
-        Still::There { key, file, shown } => (key, file, shown),
+    let (key, file, shown, from) = match still {
+        Still::There { key, file, shown, from } => (key, file, shown, from),
         Still::Writes(bytes) => {
             let size = trunkr_core::sftp::format_size(*bytes as f64);
             let words = format!("Writing a page\u{2026} {size}");
@@ -555,6 +617,7 @@ pub(super) fn sheet(n: usize, title: &str, still: &Still, room: f32, p: &Paper<'
             // One for another width stands in until its own is there.
             let wide = (room - 2.0).max(1.0);
             let by = if (picture.wide - wide).abs() < 1.5 { 1.0 } else { wide / picture.wide };
+            let high = (picture.high * by).round().max(1.0);
             let open = go(if beside { PageWay::Beside } else { PageWay::Browser });
             let clear = hsla(t.bg.with_alpha(0.0));
             let over = div()
@@ -562,12 +625,19 @@ pub(super) fn sheet(n: usize, title: &str, still: &Still, room: f32, p: &Paper<'
                 .debug_selector(|| "chat-page-picture".into())
                 .relative()
                 .w_full()
-                .h(px((picture.high * by).round()))
+                .h(px(high))
                 .cursor_pointer()
                 // The press would begin a selection.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| open(cx))
-                .child(img(picture.image.clone()).size_full().object_fit(ObjectFit::Fill))
+                .child(
+                    img(picture.image.clone())
+                        .debug_selector(|| "chat-page-image".into())
+                        .size_full()
+                        // Else it takes its own and leaves its place.
+                        .aspect_ratio(wide / high)
+                        .object_fit(ObjectFit::Fill),
+                )
                 .when(picture.cut, |d| {
                     let down = linear_gradient(
                         180.0,
@@ -576,19 +646,21 @@ pub(super) fn sheet(n: usize, title: &str, still: &Still, room: f32, p: &Paper<'
                     );
                     d.child(div().absolute().bottom_0().left_0().w_full().h(px(72.0)).bg(down))
                 });
-            Some(Tip::new(("page-tip", n), "Open the page", over).into_any_element())
+            let opens = from.as_deref().unwrap_or("the page");
+            Some(Tip::new(("page-tip", n), format!("Open {opens}"), over).into_any_element())
         }
         Shown::Waits => {
             Some(quiet("Drawing the page\u{2026}".into()).h(px(WAITS)).into_any_element())
         }
-        Shown::Bare | Shown::Gone => None,
+        Shown::Bare | Shown::Gone | Shown::Held => None,
     };
     let way = |id: &'static str, label: &'static str, way: PageWay| {
         let go = go(way);
         Button::new((id, n), label).variant(ButtonVariant::Text).on_press(move |_, _, cx| go(cx))
     };
     let word = match shown {
-        Shown::Gone => Some("Not there any more"),
+        Shown::Gone => Some("Not there"),
+        Shown::Held => Some("Cannot be shown"),
         Shown::Bare => Some("No picture"),
         _ => None,
     };
@@ -697,6 +769,12 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// The row of what the agent said.
+    fn text_row(view: &ChatView) -> Row {
+        let rows = view.shown.iter().map(|(row, _)| row);
+        rows.clone().find(|row| matches!(row, Row::Text(_))).expect("it said something").clone()
+    }
+
     const PAGE: &str = "Look:\n\n```html page Sales\n<b>1</b>\n```\n";
 
     /// WHEN an answer has a page THEN its picture stands there under its own look, a click on it
@@ -707,14 +785,31 @@ mod tests {
         let (view, asked, cx) = chat(PAGE, false, 300.0, data.path(), cx);
         let picture = cx.debug_bounds("chat-page-picture").expect("no picture");
         assert_eq!(picture.size.height, px(300.0));
-        cx.simulate_click(picture.center(), Modifiers::none());
-        let (file, way) = asked.borrow_mut().pop().expect("a click did nothing");
-        assert_eq!(way, PageWay::Beside);
+        assert_eq!(cx.debug_bounds("chat-page-image"), Some(picture), "it keeps to its place");
+        // Without a display (a check run on Linux) no pane can hold a page.
+        let beside = Flags::this_build().browser_pane;
+        let mut click = |at: Bounds<Pixels>| {
+            cx.simulate_click(at.center(), Modifiers::none());
+            asked.borrow_mut().pop().expect("a click did nothing")
+        };
+        let (file, way) = click(picture);
+        assert_eq!(way, if beside { PageWay::Beside } else { PageWay::Browser });
         let text = std::fs::read_to_string(&file).unwrap();
-        assert!(text.contains(page::RULES) && text.contains("<b>1</b>") && text.contains("Sales"));
+        for has in [page::RULES, "<b>1</b>", "Sales", "<style>\n:root{"] {
+            assert!(text.contains(has), "{has}");
+        }
         assert!(file.starts_with(data.path().join(FOLDER)));
-        let look = std::fs::read_to_string(file.with_file_name(page::LOOK)).unwrap();
-        assert!(look.starts_with(":root{"));
+        for (button, way, there) in [
+            ("button:page-beside-1", PageWay::Beside, beside),
+            ("button:page-browser-1", PageWay::Browser, true),
+        ] {
+            let at = cx.debug_bounds(button);
+            assert_eq!(at.is_some(), there, "{button}");
+            if let Some(at) = at {
+                cx.simulate_click(at.center(), Modifiers::none());
+                assert_eq!(asked.borrow_mut().pop(), Some((file.clone(), way)), "{button}");
+            }
+        }
 
         let menu = cx.update(|_, cx| {
             let key = view.read(cx).stills.places[0].1.clone();
@@ -727,7 +822,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(labels, ["Open beside", "Open in browser", "Show in folder"]);
+        let all = ["Open beside", "Open in browser", "Show in folder"];
+        assert_eq!(labels, all[usize::from(!beside)..]);
     }
 
     /// WHEN the chat gets another width or size THEN its picture is taken once more, for that, and
@@ -753,6 +849,17 @@ mod tests {
         let all = asked(cx);
         assert_eq!(all.len(), 2);
         assert!(all[1].0 < first[0].0 && all[1].1 == first[0].1, "{all:?}");
+
+        // One that does not come leaves the one that is there, and is tried once more.
+        cx.update(|_, cx| cx.global_mut::<Fake>().high = 0.0);
+        cx.simulate_resize(gpui::size(px(600.0), px(700.0)));
+        for (tried, wait) in [(3, STEADY), (4, AGAIN * 2), (4, AGAIN * 2)] {
+            cx.executor().advance_clock(wait);
+            cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+            settle(cx);
+            assert_eq!(asked(cx).len(), tried);
+            assert!(cx.debug_bounds("chat-page-image").is_some());
+        }
     }
 
     /// WHEN the agent is still writing a page THEN no picture is taken of what is there of it.
@@ -792,6 +899,38 @@ mod tests {
             };
             assert!(of(true) && of(false));
         });
+        // There is nothing to do with the one that is gone: a right-click there has the answer's
+        // menu, not an empty one.
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                for (_, key) in view.stills.places.clone() {
+                    assert_eq!(view.has_page(&key), !view.page_menu(&key, cx).is_empty());
+                    assert_eq!(
+                        view.has_page(&key),
+                        matches!(view.stills.all[&key].shown, Shown::Bare)
+                    );
+                }
+            })
+        });
+    }
+
+    /// WHEN a page cannot be written THEN its code stands there, and a file that is not to be looked
+    /// at says so.
+    #[gpui::test]
+    fn a_page_without_a_file_says_what_it_is(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join(FOLDER), "in the way").unwrap();
+        let text = format!("{PAGE}\n![Far](//nowhere.invalid/a/b.html)");
+        let (view, _, cx) = chat(&text, false, 300.0, data.path(), cx);
+        cx.update(|window, _| window.record_painted_text(true));
+        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+        settle(cx);
+        let all: Vec<String> = cx
+            .update(|window, _| window.painted_text().iter().map(|l| l.text.to_string()).collect());
+        for words in ["Sales", "<b>1</b>", "Far", "Cannot be shown"] {
+            assert!(all.iter().any(|line| line.contains(words)), "{words}: {all:?}");
+        }
+        cx.update(|_, cx| assert!(cx.global::<Fake>().asked.is_empty()));
     }
 
     /// WHEN a file that shows is written anew, is gone or is there again THEN the chat follows, and
@@ -817,6 +956,22 @@ mod tests {
         };
         let first: Vec<String> = asked(cx);
         assert_eq!(first, ["a.html", "b.html"]);
+        let from = cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let row = text_row(view);
+                // As wide as it is, so nothing is taken anew.
+                let wide = view.stills.all.values().next().unwrap().want.wide;
+                let stills = view.stills_of(&row, wide + 2.0, window, cx);
+                let from = stills.into_values().filter_map(|still| match still {
+                    Still::There { from, .. } => from,
+                    Still::Writes(_) => None,
+                });
+                let mut from: Vec<String> = from.collect();
+                from.sort();
+                from
+            })
+        });
+        assert_eq!(from, first, "the user is told what opens");
         again(cx);
         assert_eq!(asked(cx), first, "nothing changed");
         std::fs::write(&a, "<p>another").unwrap();
@@ -866,6 +1021,7 @@ mod tests {
                     want: Want { wide: 1.0, zoom: 1.0, look: 1 },
                     since: Instant::now(),
                     had: None,
+                    failed: (0, Instant::now()),
                     stamp: None,
                     looked: Instant::now(),
                     at: 0,
@@ -886,6 +1042,47 @@ mod tests {
             assert!(stills.all.len() <= KEPT, "{}", stills.all.len());
             let there = |entry| stills.all.contains_key(&Key { place: None, entry, n: 0 });
             assert!((100..103).all(there) && !there(0) && there(many - 1));
+        });
+    }
+
+    /// WHEN a picture comes while there are too many THEN it stays, and only its own row is measured
+    /// again: else those out of sight would take each other's place for ever.
+    #[gpui::test]
+    fn a_picture_that_comes_does_not_go_at_once(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let (view, _, cx) = chat(PAGE, false, 300.0, data.path(), cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let key = view.stills.all.keys().next().unwrap().clone();
+                let was = &view.stills.all[&key];
+                let (file, want) = (was.file.clone().unwrap(), was.want);
+                for entry in 100..100 + KEPT as u64 + 5 {
+                    let new = Kept {
+                        what: Source::File(String::new()),
+                        file: None,
+                        shown: Shown::Waits,
+                        want,
+                        since: Instant::now(),
+                        had: None,
+                        failed: (0, Instant::now()),
+                        stamp: None,
+                        looked: Instant::now(),
+                        at: view.stills.clock + 1,
+                        work: None,
+                    };
+                    view.stills.all.insert(Key { place: None, entry, n: 0 }, new);
+                }
+                // It was drawn once, long ago, out of sight.
+                let its = view.stills.all.get_mut(&key).unwrap();
+                (its.at, its.shown) = (0, Shown::Waits);
+                view.stills.clock += 1;
+                view.stills.frames = [view.stills.clock; 2];
+                let came = view.stills.came(&text_row(view));
+                view.still_is(&key, Ok((file, None)), Some((want, None)), cx);
+                assert!(view.stills.all.contains_key(&key), "it was taken for nothing");
+                assert!(view.stills.all.len() <= KEPT);
+                assert_eq!((view.stills.came(&text_row(view)), view.came), (came + 1, 0));
+            });
         });
     }
 
@@ -922,18 +1119,18 @@ mod tests {
     fn a_page_is_written_once_and_old_ones_go() {
         let data = tempfile::tempdir().unwrap();
         let folder = data.path().join("pages");
-        let first = written(&folder, "a{}", "One", "<p>1").unwrap();
-        assert_eq!(written(&folder, "b{}", "One", "<p>1").unwrap(), first);
-        assert_eq!(std::fs::read_to_string(folder.join(page::LOOK)).unwrap(), "b{}");
-        let old = written(&folder, "b{}", "One", "<p>2").unwrap();
+        let first = written(&folder, "a{}\n", "One", "<p>1").unwrap();
+        assert_eq!(written(&folder, "b{}\n", "One", "<p>1").unwrap(), first);
+        let text = std::fs::read_to_string(&first).unwrap();
+        assert!(text.contains("b{}") && !text.contains("a{}"), "another theme's look");
+        let old = written(&folder, "b{}\n", "One", "<p>2").unwrap();
         let ago = SystemTime::now() - OLD - Duration::from_secs(60);
         let users = folder.join("report.html");
         std::fs::write(&users, "the user's").unwrap();
-        for file in [&old, &users, &folder.join(page::LOOK)] {
+        for file in [&old, &users] {
             std::fs::File::options().write(true).open(file).unwrap().set_modified(ago).unwrap();
         }
         sweep(&folder);
-        assert!(first.is_file() && !old.exists() && folder.join(page::LOOK).is_file());
-        assert!(users.is_file());
+        assert!(first.is_file() && !old.exists() && users.is_file());
     }
 }
