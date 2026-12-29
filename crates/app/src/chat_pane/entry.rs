@@ -1034,36 +1034,6 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// The way back to the newest message.
-    pub(super) fn render_down(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .absolute()
-            .bottom(px(tokens::SPACE_SM))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id("chat-down")
-                    .debug_selector(|| "chat-down".into())
-                    .occlude()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(hsla(t.border))
-                    .bg(hsla(t.bg_elev))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hsla(t.bg_active)))
-                    .child(icons::icon(icons::DOWN, 15.0).text_color(hsla(t.text)))
-                    .on_click(cx.listener(|this, _, _, cx| this.go_to_end(cx))),
-            )
-            .into_any_element()
-    }
-
     /// Over a subagent's or a command's page: the way back, what it is, and its stop.
     pub(super) fn render_head(
         &self,

@@ -25,6 +25,8 @@ hover 1258,400
 wait "All 212 pass." 5s
 pause 800ms
 picture rail-pointer
+# Prompts only: no command among them.
+gone "/model opus" 2s
 keys up, up, up
 pause 800ms
 picture rail-up
@@ -43,6 +45,32 @@ pause 120ms
 picture rail-flies
 pause 2s
 picture rail-went
+# Above the end the way back down shows, and goes there.
+hover 640,620
+pause 400ms
+picture down
+hover 788,655
+wait "Newest (End)" 5s
+picture down-tip
+click 788,655
+pause 120ms
+picture down-goes
+pause 1500ms
+see "All 212 pass."
+picture down-there
+# The keys: from prompt to prompt, a page, and End.
+keys ctrl-up, ctrl-up
+gone "All 212 pass." 5s
+keys end
+wait "All 212 pass." 5s
+pause 800ms
+keys pageup
+gone "All 212 pass." 5s
+hover 788,655
+wait "Newest (End)" 5s
+keys end
+wait "All 212 pass." 5s
+gone "Newest (End)" 5s
 # Ctrl+F begins with the field, and a click beside it closes it.
 keys ctrl-f
 wait "Find in this chat" 5s

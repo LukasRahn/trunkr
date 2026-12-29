@@ -9,6 +9,7 @@
 
 mod ask;
 mod composer;
+mod down;
 mod end;
 mod entry;
 mod files;
@@ -37,7 +38,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter,
     FocusHandle, Focusable, FollowMode, InteractiveElement, IntoElement, ListAlignment, ListState,
@@ -51,6 +51,7 @@ use trunkr_chat::offer::{Choice, Offer};
 use trunkr_chat::rows::{self, Folds, Row};
 use trunkr_chat::talk::Talk;
 use trunkr_chat::text::Block;
+use trunkr_chat::trail::is_command;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
@@ -66,6 +67,8 @@ use rich::{At, Paper, Span, Texts};
 
 /// The most a line of the conversation is wide: longer ones are hard to read.
 const COLUMN: f32 = 780.0;
+/// How far above and below what is in view the list knows its rows.
+const OVERDRAW: f32 = 600.0;
 /// The agent's lines are taken in at most this often: a frame each is enough to look alive.
 const BEAT: Duration = Duration::from_millis(30);
 /// Lines taken in one go.
@@ -259,7 +262,7 @@ impl ChatView {
         });
         let typed = cx.subscribe(&composer, |this, _, _: &TextFieldEvent, cx| this.typed(cx));
         cx.on_release(|this, cx| this.stills.clear(cx)).detach();
-        let list = ListState::new(0, ListAlignment::Top, px(600.0));
+        let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
         list.set_follow_mode(FollowMode::Tail);
         let this = cx.weak_entity();
         list.set_scroll_handler(move |_, _, cx| {
@@ -433,6 +436,7 @@ impl ChatView {
         self.talk.adopt(started.engine);
         // It counts its questions and its entries anew.
         self.asked = None;
+        self.rail.down.anew();
         self.shelf.clear();
         self.stills.clear(cx);
         self.said = self
@@ -623,6 +627,7 @@ impl ChatView {
     /// Shows the page of `place` (`None`: the conversation itself).
     fn go_to(&mut self, place: Option<String>, cx: &mut Context<Self>) {
         self.place = place;
+        self.rail.down = down::Down::default();
         self.pick = None;
         self.tasks_open = false;
         self.shown.clear();
@@ -634,6 +639,7 @@ impl ChatView {
     }
 
     fn go_to_end(&mut self, cx: &mut Context<Self>) {
+        self.scrolled_by_hand();
         self.list.set_follow_mode(FollowMode::Tail);
         self.list.scroll_to_end();
         cx.notify();
@@ -812,10 +818,16 @@ impl ChatView {
         Some(index)
     }
 
-    /// The user's own message before the first row in view, or after it.
+    /// The user's own prompt before the first row in view, or after it.
     fn jump(&mut self, back: bool, cx: &mut Context<Self>) {
+        self.scrolled_by_hand();
         let top = self.list.logical_scroll_top().item_ix;
-        let mine = |(i, (row, _)): (usize, &(Row, u64))| matches!(row, Row::User(_)).then_some(i);
+        let thread = self.chat().thread_of(self.place.as_deref());
+        let mine = |(i, (row, _)): (usize, &(Row, u64))| {
+            let Row::User(id) = row else { return None };
+            let command = thread.and_then(|t| t.entry(*id)).is_some_and(|e| is_command(&e.kind));
+            (!command).then_some(i)
+        };
         let mut all = self.shown.iter().enumerate().filter_map(mine);
         let to = match back {
             true => all.rfind(|i| *i < top),
@@ -827,7 +839,7 @@ impl ChatView {
                 self.list.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(0.0) });
                 cx.notify();
             }
-            None if !back => self.go_to_end(cx),
+            None if !back => self.glide_to_end(cx),
             None => {}
         }
     }
@@ -956,10 +968,9 @@ impl ChatView {
         if self.shown.is_empty() {
             return area.child(self.render_empty(t, cx)).into_any_element();
         }
-        let behind =
-            self.list.is_scrolled_to_end() == Some(false) && !self.list.is_following_tail();
         // It may scroll the list, which is laid out after.
         let rail = self.render_rail(t, window, cx);
+        let down = self.render_down(t, window, cx);
         let list = list(self.list.clone(), cx.processor(Self::row)).size_full();
         area.on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_move(cx.listener(Self::drag))
@@ -969,7 +980,7 @@ impl ChatView {
             .child(div().size_full().opacity(self.dip()).child(list))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_press))
             .child(rail)
-            .when(behind, |d| d.child(self.render_down(t, cx)))
+            .children(down)
             .into_any_element()
     }
 }
@@ -1045,11 +1056,14 @@ impl Render for ChatView {
             .capture_action(cx.listener(|this, _: &text::Backspace, window, cx| {
                 this.rail_takes("backspace", window, cx)
             }))
+            .capture_action(cx.listener(|this, _: &text::End, window, cx| this.end_key(window, cx)))
             .capture_action(cx.listener(|this, _: &text::PageUp, window, cx| {
-                this.rail_takes("pageup", window, cx)
+                this.rail_takes("pageup", window, cx);
+                this.pages("pageup", window, cx);
             }))
             .capture_action(cx.listener(|this, _: &text::PageDown, window, cx| {
-                this.rail_takes("pagedown", window, cx)
+                this.rail_takes("pagedown", window, cx);
+                this.pages("pagedown", window, cx);
             }))
             .capture_key_down(cx.listener(Self::key))
             .children(head)
