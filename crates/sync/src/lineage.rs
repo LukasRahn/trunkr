@@ -72,7 +72,7 @@ impl Lineage {
 
     /// A push of `device` at `now`.
     pub fn pushed(&mut self, device: &str, now: u64) {
-        let last = self.devices.get(device).map_or(0, |at| at + 1);
+        let last = self.devices.get(device).map_or(0, |at| at.saturating_add(1));
         self.devices.insert(device.to_owned(), now.max(last));
         while self.devices.len() > DEVICES
             && let Some(oldest) = self.devices.iter().min_by_key(|(_, at)| **at)
@@ -145,6 +145,14 @@ mod tests {
     fn made_from(mut vault: Revision, id: Option<&str>, rev: u64) -> Revision {
         vault.lineage.from = Some((id.map(Into::into), rev));
         vault
+    }
+
+    /// A vault can say any number.
+    #[test]
+    fn a_push_after_the_last_number_there_is_does_not_overflow() {
+        let mut lineage = revision(None, 1, &[("d", u64::MAX)]).lineage;
+        lineage.pushed("d", 5);
+        assert_eq!(lineage.devices["d"], u64::MAX);
     }
 
     #[test]

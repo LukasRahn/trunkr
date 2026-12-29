@@ -1851,7 +1851,8 @@ impl SyncManager {
         let kept = copy.filter(|_| union && lost_some);
         let kept = kept.map(|copy| payload::hold_off(&copy, &remote, &held_off));
         let kept = match &kept {
-            Some(copy) => Some(payload::merge_union(copy, &remote, stamp).ok_or(Internal)?),
+            // Both were a vault once: their stamps count as they are, however this clock runs.
+            Some(copy) => Some(payload::merge_union(copy, &remote, u64::MAX).ok_or(Internal)?),
             None => None,
         };
         let merged = if union {
