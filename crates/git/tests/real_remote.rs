@@ -760,10 +760,12 @@ fn a_stash_goes_back_through_a_junction() {
     let tmp = tempfile::tempdir().unwrap();
     let here = &Checkout::new(tmp.path());
     here.write("lib/a.txt", "a\n");
+    here.write("r.txt", "r\n");
     here.commit("lib");
     let outside = tmp.path().join("outside");
     fs::rename(here.dir.join("lib"), &outside).unwrap();
     junction(&here.dir, "lib", &outside);
+    here.write("r.txt", "changed\n");
     here.write("lib/a.txt", "changed\n");
     here.write("lib/new.txt", "new\n");
     let put = here.git.stash(&here.at, &here.changes()).unwrap().unwrap();
@@ -773,6 +775,12 @@ fn a_stash_goes_back_through_a_junction() {
     let no = Err("lib/new.txt is in the way. Your changes are still put aside".to_owned());
     assert_eq!(here.git.unstash(&here.at, &put), no);
     fs::remove_file(outside.join("new.txt")).unwrap();
+    // So is the junction itself while its folder is gone, and nothing comes back halfway.
+    let gone = tmp.path().join("gone");
+    fs::rename(&outside, &gone).unwrap();
+    let no = Err("lib is in the way. Your changes are still put aside".to_owned());
+    assert_eq!((here.git.unstash(&here.at, &put), here.read("r.txt")), (no, "r\n".into()));
+    fs::rename(&gone, &outside).unwrap();
     assert_eq!(here.git.unstash(&here.at, &put), Ok(Back::Done));
     let text = |name: &str| fs::read_to_string(outside.join(name)).unwrap();
     assert_eq!((text("a.txt"), text("new.txt")), ("changed\n".into(), "new\n".into()));

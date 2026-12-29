@@ -200,13 +200,15 @@ fn parse(stdout: &str) -> Vec<Stash> {
 }
 
 /// The file or link at `path` below `root`, or the folder, or whichever of them is in place of a folder
-/// on the way there. `None`: a file has room. A junction on the way is a folder, as it is to git.
+/// on the way there. `None`: a file has room. A junction on the way is a folder, as it is to git, but
+/// only where it leads to one.
 fn stands_at(root: &Path, path: &str) -> Option<String> {
     let ends = path.match_indices('/').map(|(end, _)| end).chain([path.len()]);
+    let leads_on = |at: &Path| is_junction(at) && fs::metadata(at).is_ok_and(|it| it.is_dir());
     for end in ends.filter(|_| is_plain_path(path)) {
         let at = root.join(&path[..end]);
         match fs::symlink_metadata(&at) {
-            Ok(meta) if end < path.len() && (meta.is_dir() || is_junction(&at)) => {}
+            Ok(meta) if end < path.len() && (meta.is_dir() || leads_on(&at)) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => return None,
             _ => return Some(path[..end].to_owned()),
         }

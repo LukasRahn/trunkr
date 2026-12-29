@@ -2,7 +2,9 @@
 //! part file beside it, reach the disk and only then take its place, with the permissions, the
 //! attributes and the creation time the file had. Where a new file would not be the same one to the
 //! user ([`can_be_replaced`]), or the system refuses one there ([`is_refusal`]), the file itself is
-//! written; only such a save can break off halfway, and it says so ([`Unsaved::Cut`]).
+//! written; only such a save can break off halfway, and it says so ([`Unsaved::Cut`]). On Windows a
+//! file with extended attributes is written itself too, as no swap keeps them: WSL and Docker have its
+//! Linux mode and owner there.
 
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Write};
@@ -46,7 +48,10 @@ fn save_by(path: &Path, fill: Fill, still: &dyn Fn() -> bool) -> Result<Metadata
 /// and nothing attached that would stay behind. And whether they may write it: a rename asks for no
 /// leave (a `0444` file in their own folder), so the write in place refuses that one as ever.
 fn can_be_replaced(path: &Path, old: &Metadata) -> bool {
-    old.is_file() && OpenOptions::new().write(true).open(path).is_ok_and(|file| is_plain(&file))
+    let mut open = OpenOptions::new();
+    // Windows tells what is attached to a file only to one who reads it too.
+    open.read(cfg!(windows)).write(true);
+    old.is_file() && open.open(path).is_ok_and(|file| is_plain(&file))
 }
 
 /// The new text in a file of its own, then in `path`'s place. `None`: that is refused, and nothing
@@ -246,8 +251,8 @@ fn is_refusal(e: &io::Error) -> bool {
     )
 }
 
-/// Whether the file has one name only: a new one would part it from its other names. What else is
-/// attached to it goes along ([`swap`]).
+/// Whether the file has one name only, as a new one would part it from its other names, and no
+/// extended attribute that would stay behind. What else is attached to it goes along ([`swap`]).
 #[cfg(windows)]
 fn is_plain(file: &File) -> bool {
     use std::os::windows::io::AsRawHandle;
@@ -257,7 +262,52 @@ fn is_plain(file: &File) -> bool {
     // SAFETY: a plain-data struct the call fills, and a handle that lives through the call.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     let asked = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0;
-    asked && info.nNumberOfLinks <= 1
+    asked && info.nNumberOfLinks <= 1 && extended(file).is_some_and(|list| !holds_more(&list))
+}
+
+/// The extended attributes of `file` as Windows lists them, one behind the other: 4 bytes for where
+/// the next one starts (0: the last), one of flags, one for the length of the name, two for that of the
+/// value, the name, a NUL, the value. Empty on a disk that keeps none; `None`: more than fit.
+#[cfg(windows)]
+fn extended(file: &File) -> Option<Vec<u8>> {
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::null;
+    use windows_sys::Wdk::Storage::FileSystem::NtQueryEaFile;
+    use windows_sys::Win32::Foundation::{
+        STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL, STATUS_SUCCESS,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    const ROOM: usize = 1 << 16;
+    #[repr(align(4))]
+    struct List([u8; ROOM]);
+    let mut list = List([0; ROOM]);
+    let (handle, to) = (file.as_raw_handle(), list.0.as_mut_ptr().cast());
+    // SAFETY: a plain-data struct the call fills.
+    let mut told: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    // SAFETY: an open file, and a buffer of the size given; all of them are asked for, from the first.
+    let status =
+        unsafe { NtQueryEaFile(handle, &mut told, to, ROOM as u32, 0, null(), 0, null(), 1) };
+    match status {
+        STATUS_SUCCESS => list.0.get(..told.Information).map(<[u8]>::to_vec),
+        STATUS_BUFFER_OVERFLOW | STATUS_BUFFER_TOO_SMALL => None,
+        _ => Some(Vec::new()),
+    }
+}
+
+/// Whether the `list` of [`extended`] names one that a write in place would keep. What Windows found in
+/// a file (its virus and signature checks) goes with every change of the text, and is on many a file.
+#[cfg(windows)]
+fn holds_more(mut list: &[u8]) -> bool {
+    while let [a, b, c, d, _, length, _, _, rest @ ..] = list {
+        if !rest[..rest.len().min(usize::from(*length))].starts_with(b"$KERNEL.PURGE.") {
+            return true;
+        }
+        match u32::from_ne_bytes([*a, *b, *c, *d]) {
+            0 => return false,
+            next => list = list.get(next as usize..).unwrap_or_default(),
+        }
+    }
+    false
 }
 
 /// Whether the file has one name only and nothing attached that a new one would not have: Finder's
@@ -436,6 +486,57 @@ mod tests {
         assert_eq!(text(&stream), "from the web");
         assert_eq!(meta.modified().unwrap(), now.modified().unwrap(), "the next save's version");
         assert_eq!(names(&dir), ["notes.txt"]);
+    }
+
+    /// Extended attributes of these names as Windows lists them, with "mode" in each.
+    #[cfg(windows)]
+    fn list_of(names: &[&str]) -> Vec<u8> {
+        let mut list = Vec::new();
+        for (at, name) in names.iter().enumerate() {
+            let mut one = [&[0, name.len() as u8, 4, 0], name.as_bytes(), b"\0mode"].concat();
+            one.resize(one.len().next_multiple_of(4), 0);
+            let next = if at + 1 < names.len() { one.len() as u32 + 4 } else { 0 };
+            list.extend(next.to_ne_bytes().into_iter().chain(one));
+        }
+        list
+    }
+
+    /// WSL and Docker keep a file's Linux mode and owner there.
+    #[cfg(windows)]
+    #[test]
+    fn a_saved_file_keeps_its_linux_mode() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Wdk::Storage::FileSystem::NtSetEaFile;
+        let (dir, path) = notes();
+        let kept = || extended(&File::open(&path).unwrap()).unwrap();
+        assert_eq!(kept(), b"");
+        let (list, file) = (list_of(&["$LXMOD"]), OpenOptions::new().write(true).open(&path));
+        // SAFETY: a plain-data struct, an open file, and a list of the length given.
+        let set = unsafe {
+            let (mut told, handle) = (std::mem::zeroed(), file.as_ref().unwrap().as_raw_handle());
+            NtSetEaFile(handle, &mut told, list.as_ptr().cast(), list.len() as u32)
+        };
+        drop(file);
+        let had = kept();
+        if set != 0 {
+            return; // A disk that keeps no such thing.
+        }
+        assert!(had.ends_with(b"$LXMOD\0mode"), "{had:?}");
+        save(&path, b"new", || true).unwrap();
+        assert_eq!((text(&path), kept()), ("new".into(), had));
+        assert_eq!(names(&dir), ["notes.txt"]);
+    }
+
+    /// Windows' own are on many a file a download or git made: no reason to write over it.
+    #[cfg(windows)]
+    #[test]
+    fn what_windows_notes_on_a_file_does_not_count_as_attached() {
+        let of_windows = ["$KERNEL.PURGE.NLLAV", "$KERNEL.PURGE.ESBCACHE"];
+        assert!(!holds_more(&list_of(&[])) && !holds_more(&list_of(&of_windows)));
+        for one in ["$LXMOD", "$LXUID", "USER.TAG", "$KERNEL.SMARTLOCKER.ORIGINCLAIM"] {
+            assert!(holds_more(&list_of(&[one])), "{one}");
+            assert!(holds_more(&list_of(&[of_windows[0], one, of_windows[1]])), "{one} among them");
+        }
     }
 
     /// Nothing may take the name of a file another program holds, but its text may be written.
