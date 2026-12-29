@@ -29,6 +29,8 @@ pub enum FieldLook {
     Control,
     /// A find bar's field: on the window's ground, 13 px, padding 6 px 8 px, radius 6.
     Find,
+    /// Only the words and the caret, at the size of the text around: what it stands in draws the rest.
+    Bare,
 }
 
 pub struct TextField {
@@ -235,6 +237,14 @@ impl Render for TextField {
         };
         let focused = self.input.read(cx).is_focused(window);
         let invalid = self.invalid || self.refused.why.is_set();
+        if self.look == FieldLook::Bare {
+            return div()
+                .w_full()
+                .text_color(hsla(t.text))
+                .font_family(ui_font())
+                .child(self.input.clone())
+                .into_any_element();
+        }
         if self.look == FieldLook::Find {
             return div()
                 .flex()

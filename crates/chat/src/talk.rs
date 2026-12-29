@@ -4,6 +4,10 @@
 
 use crate::engine::{Engine, Message, Starting};
 use crate::model::{Answer, Chat, Kind, Outcome, Phase, Sent};
+use crate::offer::Choice;
+
+/// How long an agent that is up may take to name its models, in milliseconds.
+const NAMES: u64 = 5000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
@@ -21,6 +25,9 @@ pub struct Talk {
     halt: Option<Outcome>,
     /// What the agent hears first once it is up, whatever else waits.
     opening: Option<Message>,
+    /// What was chosen for it before it started, and since when that waits for its models.
+    choice: Option<(Choice, Option<u64>)>,
+    now: u64,
     /// The last turn whose end was seen.
     ended: u64,
     /// What went out last.
@@ -40,6 +47,8 @@ impl Talk {
             held: None,
             halt: None,
             opening: None,
+            choice: None,
+            now: 0,
             ended,
             last: None,
             asked: None,
@@ -73,9 +82,15 @@ impl Talk {
         }
     }
 
+    /// The agent takes `choice` before it hears anything.
+    pub fn begin_with(&mut self, choice: Choice) {
+        self.choice = Some((choice, None));
+    }
+
     /// `message` is the first the agent hears once it is up.
     pub fn open_with(&mut self, message: Message, time: u64) {
         self.opening = Some(message);
+        self.now = time;
         self.engine.set_now(time);
         self.look();
     }
@@ -87,7 +102,7 @@ impl Talk {
         if chat.limit.is_some() && self.held == Some(Outcome::Failed) {
             self.held = None;
         }
-        (self.halt, self.opening) = (None, None);
+        (self.halt, self.opening, self.choice) = (None, None, None);
         self.engine = Box::new(Starting::over(chat));
     }
 
@@ -105,6 +120,7 @@ impl Talk {
 
     /// Reads one line and lets the queue go on where a turn ended with it.
     pub fn receive(&mut self, line: &str, now: u64) {
+        self.now = now;
         self.engine.set_now(now);
         self.engine.receive(line);
         self.note_wait(now);
@@ -116,7 +132,10 @@ impl Talk {
         self.engine.set_now(time);
         let phase = &self.chat().phase;
         // Signed out nobody would read it: it waits for the sign-in.
-        let free = *phase == Phase::Ready && self.chat().asks.is_empty() && !self.chat().signed_out;
+        let free = *phase == Phase::Ready
+            && self.chat().asks.is_empty()
+            && !self.chat().signed_out
+            && !self.begins();
         if free || (now && *phase == Phase::Working && self.engine.steers()) {
             // What the user writes now goes before what waits; that goes on behind it.
             (self.held, self.halt) = (None, None);
@@ -142,8 +161,13 @@ impl Talk {
             && chat.limit.is_none()
             && !chat.signed_out
             && self.halt.is_none()
-            && self.opening.is_none()
+            && !self.begins()
             && self.queue.is_empty()
+    }
+
+    /// What was chosen or meant for its start still comes first.
+    fn begins(&self) -> bool {
+        self.choice.is_some() || self.opening.is_some()
     }
 
     /// A text that is not the user's own: it goes at once, or waits like the rest.
@@ -177,6 +201,11 @@ impl Talk {
 
     /// The time goes on: past the plan's limit, what waited for that goes out.
     pub fn tick(&mut self, now: u64) -> bool {
+        if self.waits_for_models() {
+            self.now = now;
+            self.look();
+            return !self.waits_for_models();
+        }
         let over = self.chat().limit.as_ref().and_then(|l| l.until).is_some_and(|at| at <= now);
         if over {
             if self.held == Some(Outcome::Failed) {
@@ -267,11 +296,13 @@ impl Talk {
             }
         }
         let chat = self.chat();
-        if chat.phase == Phase::Ready
-            && chat.asks.is_empty()
-            && let Some(first) = self.opening.take()
-        {
-            return self.send(first);
+        if chat.phase == Phase::Ready && chat.asks.is_empty() {
+            if !self.chooses() {
+                return;
+            }
+            if let Some(first) = self.opening.take() {
+                return self.send(first);
+            }
         }
         let chat = self.chat();
         if chat.phase == Phase::Ready
@@ -284,6 +315,30 @@ impl Talk {
             let next = self.queue.remove(0);
             self.send(next.message);
         }
+    }
+
+    /// The agent is up, and what was chosen for it waits for the names of its models.
+    pub fn waits_for_models(&self) -> bool {
+        matches!(self.choice, Some((_, Some(_))))
+    }
+
+    /// Takes what was chosen before the start. `false`: the agent has not named its models yet.
+    fn chooses(&mut self) -> bool {
+        let Some((choice, since)) = self.choice.take() else { return true };
+        if self.chat().models.is_empty() {
+            let since = since.unwrap_or(self.now);
+            let waits = self.now.saturating_sub(since) < NAMES;
+            self.choice = waits.then_some((choice, Some(since)));
+            return !waits;
+        }
+        let used = self.chat().model_now().map(|m| m.id.clone());
+        if let Some(model) = choice.model.filter(|model| used.as_ref() != Some(model)) {
+            self.engine.set_model(&model);
+        }
+        if let Some(effort) = choice.effort.filter(|e| self.chat().effort.as_ref() != Some(e)) {
+            self.engine.set_effort(&effort);
+        }
+        true
     }
 
     /// The first message was meant for the turn that just ended.
@@ -340,7 +395,13 @@ mod tests {
         fn answer(&mut self, _: u64, _: Answer) {
             self.chat.asks.clear();
         }
-        fn set_model(&mut self, _: &str) {}
+        fn set_model(&mut self, id: &str) {
+            self.chat.model = Some(id.to_owned());
+            self.got.push(format!("model {id}"));
+        }
+        fn set_effort(&mut self, effort: &str) {
+            self.got.push(format!("effort {effort}"));
+        }
         fn set_mode(&mut self, _: &str) {}
         fn exited(&mut self, why: &str) {
             self.chat.over(None, why);
@@ -375,6 +436,41 @@ mod tests {
         talk.engine.chat_mut().signed_out = true;
         talk.receive("failed", 6);
         assert_eq!(waits(&talk), ["unread"]);
+    }
+
+    /// WHEN a model was chosen for an agent before it started THEN it takes that first, and only
+    /// then hears what it is told; one that names no models hears it all the same.
+    #[test]
+    fn what_was_chosen_before_the_start_comes_first() {
+        let begins = || {
+            let mut talk = Talk::new(up());
+            let some = |text: &str| Some(text.to_owned());
+            talk.begin_with(Choice { model: some("b"), effort: some("high") });
+            talk.open_with(says("go on"), 1_000);
+            assert_eq!(talk.engine.take_out(), Vec::<String>::new());
+            assert!(talk.waits_for_models());
+            talk
+        };
+        let mut talk = begins();
+        let model = |id: &str| crate::model::Model {
+            id: id.into(),
+            resolved: id.into(),
+            name: id.into(),
+            about: String::new(),
+            efforts: vec!["high".into()],
+        };
+        // What the user writes meanwhile waits behind it.
+        talk.submit(says("and this"), false, 1_500);
+        assert!(!talk.free() && talk.engine.take_out().is_empty());
+        talk.engine.chat_mut().models = vec![model("a"), model("b")];
+        assert!(talk.tick(2_000));
+        assert_eq!(talk.engine.take_out(), ["model b", "effort high", "go on"]);
+        talk.receive("done", 3_000);
+        assert_eq!(talk.engine.take_out(), ["and this"]);
+        let mut talk = begins();
+        assert!(!talk.tick(5_999));
+        assert!(talk.tick(6_000));
+        assert_eq!(talk.engine.take_out(), ["go on"]);
     }
 
     fn says(text: &str) -> Message {

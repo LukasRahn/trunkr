@@ -2,15 +2,39 @@
 //! where the workspace's own look at git says something new and when a turn is over, never on a
 //! clock of its own.
 
+use std::rc::Rc;
+
 use gpui::{AppContext as _, Context};
 use trunkr_core::layout::PaneId;
 use trunkr_git::run::Watch;
 use trunkr_git::status::GitStatus;
 
 use super::Workspace;
-use crate::chat_pane::{Checkout, Ground};
+use crate::chat_pane::{Accounts, Checkout, Ground};
 
 impl Workspace {
+    /// Tells the chat in pane `id` which other accounts its agent has here.
+    pub(super) fn tell_accounts(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat_in(id, cx) else { return };
+        let this = cx.weak_entity();
+        let accounts = self.account_value(id, cx).map(|own| Accounts {
+            own: own.into(),
+            list: Rc::new(move |cx| {
+                let list = this.update(cx, |ws, cx| {
+                    ws.look_at_plans(cx);
+                    ws.account_list(id, cx)
+                });
+                list.unwrap_or_default()
+            }),
+        });
+        chat.update(cx, |chat, cx| chat.has_accounts(accounts, cx));
+    }
+
+    pub(super) fn tell_all_accounts(&mut self, cx: &mut Context<Self>) {
+        let chats: Vec<PaneId> = self.chats.keys().copied().collect();
+        chats.into_iter().for_each(|id| self.tell_accounts(id, cx));
+    }
+
     /// Tells the chat in pane `id` where it is; the lines changed follow once git counted them.
     pub(super) fn tell_ground(&mut self, id: PaneId, cx: &mut Context<Self>) {
         let Some((chat, pane)) = self.chat_in(id, cx).zip(self.panes.get(&id)) else { return };

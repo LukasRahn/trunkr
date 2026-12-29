@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{AppContext as _, Context, Window};
+use gpui::{AppContext as _, Context, Task, Window};
+use trunkr_chat::offer::Choice;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::layout::Dir;
 use trunkr_core::layout::PaneId;
@@ -16,6 +17,7 @@ use trunkr_core::workspace_files::terminal_path_resolver;
 
 use super::Workspace;
 use crate::pane::{FileWay, WebWay};
+use crate::show_in_folder::{self, as_the_system_writes};
 
 /// What the system opens and never runs. Whatever is not here may be a program or a script on one
 /// of the systems (`.js` and `.py` are on Windows), so it only shows in its folder.
@@ -49,7 +51,7 @@ pub(crate) fn there_without_links(path: &Path) -> bool {
 pub(crate) fn on_disk(path: &str, root: &Path, base: &Path) -> Option<PathBuf> {
     let home = trunkr_config::paths::home_dir().unwrap_or_default();
     if let Some(rel) = terminal_path_resolver(root, Some(base), &home)(path) {
-        return Some(root.join(rel));
+        return Some(as_the_system_writes(&root.join(rel)));
     }
     // One outside the project, or a folder.
     if is_network_path(path) || path.contains(char::is_control) {
@@ -63,7 +65,7 @@ pub(crate) fn on_disk(path: &str, root: &Path, base: &Path) -> Option<PathBuf> {
     if up || !path.is_absolute() || is_network_path(&path.to_string_lossy()) {
         return None;
     }
-    there_without_links(&path).then_some(path)
+    there_without_links(&path).then(|| as_the_system_writes(&path))
 }
 
 impl Workspace {
@@ -82,14 +84,21 @@ impl Workspace {
         let found = cx.background_spawn(async move { on_disk(&path, &root, &base) });
         cx.spawn(async move |this, cx| {
             let found = found.await;
-            let _ = this.update(cx, |ws, cx| match (found, way) {
-                (None, _) => ws.hint(id, "It is not there", true, cx),
-                (Some(file), FileWay::Show) => cx.reveal_path(&file),
-                (Some(file), FileWay::System) => match opens(&file.to_string_lossy()) {
-                    true => cx.open_with_system(&file),
-                    false => cx.reveal_path(&file),
-                },
+            let shown = this.update(cx, |ws, cx| {
+                let Some(file) = found else {
+                    ws.hint(id, "It is not there", true, cx);
+                    return Task::ready(true);
+                };
+                if way == FileWay::System && opens(&file.to_string_lossy()) {
+                    cx.open_with_system(&file);
+                    return Task::ready(true);
+                }
+                show_in_folder::show(&file, cx)
             });
+            let Ok(shown) = shown else { return };
+            if !shown.await {
+                let _ = this.update(cx, |ws, cx| ws.hint(id, "It could not be shown", true, cx));
+            }
         })
         .detach();
     }
@@ -177,6 +186,7 @@ impl Workspace {
         &mut self,
         id: PaneId,
         def: &'static AgentDef,
+        choice: Option<Choice>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -186,6 +196,9 @@ impl Workspace {
         launch.chat = trunkr_chat::command::protocol(def).is_some();
         let text = trunkr_chat::trail::hand_over(chat.read(cx).chat(), chat.read(cx).agent().name);
         let Some(new) = self.open_beside(id, launch, window, cx) else { return };
+        if let Some((new, choice)) = self.chat_in(new, cx).zip(choice) {
+            new.update(cx, |new, _| new.begins_with(choice));
+        }
         match (self.chat_in(new, cx), text) {
             (Some(new), Some(text)) => new.update(cx, |new, _| new.hears_first(text)),
             // In its terminal the user says it themselves.

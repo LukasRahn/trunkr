@@ -203,6 +203,7 @@ impl Workspace {
         };
         self.chats.insert(id, view.clone());
         self.tell_ground(id, cx);
+        self.tell_accounts(id, cx);
         let Some(pane) = self.panes.get(&id) else { return };
         let terminal = pane.view.clone();
         if terminal.read(cx).chat() != Some(&view) {
@@ -276,7 +277,7 @@ impl Workspace {
                 self.activate(id, window, cx);
                 self.split(*dir, window, cx);
             }
-            ChatAsks::HandTo(def) => self.hand_chat_to(id, def, window, cx),
+            ChatAsks::HandTo(def, choice) => self.hand_chat_to(id, def, choice.clone(), window, cx),
             ChatAsks::Step { flow, id: step } => self.read_step(id, flow, step, window, cx),
             ChatAsks::Restart => self.restart_chat(id, window, cx),
             ChatAsks::AsTerminal => self.ask_view(id, false, window, cx),
@@ -556,6 +557,41 @@ mod tests {
             assert!(matches!(shown.read(cx).chat().phase, Phase::Ended(_)));
             assert!(view.read(cx).trusted.is_empty());
         });
+    }
+
+    /// WHEN its agent has another account here THEN the chat can hand the whole conversation to it.
+    #[gpui::test]
+    fn a_conversation_can_go_to_another_account(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (view, cx) = window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.start_pane(1, chat("claude", folder.path()), window, cx));
+        });
+        cx.run_until_parked();
+        let shown = cx.update(|_, cx| view.read(cx).chat_in(1, cx)).expect("no chat");
+        cx.update(|_, cx| assert!(shown.read(cx).accounts().is_none(), "there is only one"));
+        let accounts = serde_json::json!({
+            "claudeAccounts": [{"id": "second", "name": "Second", "kind": "login"}]
+        });
+        let accounts = accounts.as_object().expect("settings").clone();
+        let none = cx.update(|_, cx| cx.global::<AppConfig>().0.config.clone());
+        cx.update(|_, cx| crate::config::update(cx, |_| accounts));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let rows = view.update(cx, |ws, cx| ws.account_list(1, cx));
+            let own = shown.read(cx).accounts().expect("no word of the other").own;
+            let choices = rows.iter().filter_map(|row| match row {
+                trunkr_ui::MenuItem::Item { label, current: Some(on), .. } => {
+                    Some((label.to_string(), *on))
+                }
+                _ => None,
+            });
+            let own = (own.to_string(), true);
+            assert_eq!(choices.collect::<Vec<_>>(), [own, ("Second".to_owned(), false)]);
+        });
+        cx.update(|_, cx| crate::config::update(cx, |_| none));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(shown.read(cx).accounts().is_none(), "it is the only one again"));
     }
 
     /// WHEN a pane shows as a terminal again THEN its chat is gone and its layout says so.

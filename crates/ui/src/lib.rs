@@ -87,8 +87,8 @@ pub mod select_actions {
 /// Backspace, Home's arrows and paste, the browser pane's Delete, the Enter of a message).
 pub mod text_input_actions {
     pub use crate::text_input::{
-        Backspace, Copy, Cut, Delete, Down, Enter, Left, Newline, Paste, Redo, Right, SelectAll,
-        Undo, Up,
+        Backspace, Copy, Cut, Delete, Down, Enter, Left, Newline, PageDown, PageUp, Paste, Redo,
+        Right, SelectAll, Undo, Up,
     };
 }
 pub use style::{

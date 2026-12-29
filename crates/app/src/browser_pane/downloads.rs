@@ -253,7 +253,7 @@ impl BrowserPane {
             move |_: &mut BrowserPane, window: &mut Window, cx: &mut Context<Self>| match path
                 .exists()
             {
-                true => cx.reveal_path(&path),
+                true => crate::show_in_folder::show(&path, cx).detach(),
                 false => trunkr_ui::flash_refused(window, cx, GONE),
             };
         let show = show.then(|| match width >= ROOMY {
