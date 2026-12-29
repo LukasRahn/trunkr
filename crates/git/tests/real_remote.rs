@@ -603,6 +603,56 @@ fn branches_are_switched_made_and_deleted() {
     assert_eq!(here.git.is_adrift(&here.at), Ok(true));
 }
 
+/// Where a link to another folder took the place of one git knows, git would go into that one: no step
+/// to another commit deletes, writes or replaces anything there.
+#[cfg(windows)]
+#[test]
+fn a_step_to_another_commit_goes_through_no_link() {
+    let pair = Pair::new();
+    let here = &pair.here;
+    here.write("lib/deep/x.txt", "x\n");
+    here.write("other/y.txt", "y\n");
+    here.commit("files");
+    plain(&here.dir, &["push", "-q"]);
+    plain(&here.dir, &["checkout", "-q", "-b", "feat"]);
+    plain(&here.dir, &["rm", "-q", "-r", "lib"]);
+    here.write("other/y.txt", "changed\n");
+    here.commit("without lib");
+    plain(&here.dir, &["push", "-q", "-u", "origin", "feat"]);
+    plain(&here.dir, &["checkout", "-q", "main"]);
+    plain(&here.dir, &["branch", "-q", "elsewhere"]);
+    // The same files as git has them: to git nothing changed.
+    let outside = pair.tmp.path().join("outside");
+    fs::rename(here.dir.join("lib"), &outside).unwrap();
+    let link = |name: &str| {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", name, path(&outside)])
+            .current_dir(&here.dir)
+            .output();
+        assert!(out.unwrap().status.success());
+    };
+    link("lib");
+    assert_eq!(here.states(), Vec::<String>::new());
+    let find = |full: &str| {
+        let all = here.git.branches(&here.at.root).unwrap().all;
+        all.into_iter().find(|branch| branch.full == full).unwrap()
+    };
+    let no = "lib leads to another folder. Remove that link first".to_owned();
+    let (at, git, feat) = (&here.at, &here.git, "refs/remotes/origin/feat");
+    assert_eq!(git.switch(at, &find("refs/heads/feat")), Err(no.clone()));
+    assert_eq!(git.pull(at, "main", feat), Err(no.clone()));
+    assert_eq!(git.merge(at, "main", feat), Err(no.clone()));
+    assert_eq!(git.rebase(at, "main", feat), Err(no));
+    assert_eq!(fs::read_to_string(outside.join("deep/x.txt")).unwrap(), "x\n");
+    // A step that changes nothing below the link goes on.
+    git.switch(at, &find("refs/heads/elsewhere")).unwrap();
+    git.switch(at, &find("refs/heads/main")).unwrap();
+    fs::remove_dir(here.dir.join("lib")).unwrap();
+    git.switch(at, &find("refs/heads/feat")).unwrap();
+    assert_eq!(here.read("other/y.txt"), "changed\n");
+    assert_eq!(fs::read_to_string(outside.join("deep/x.txt")).unwrap(), "x\n");
+}
+
 #[test]
 fn a_stash_comes_back_as_it_was_and_a_dropped_one_too() {
     let tmp = tempfile::tempdir().unwrap();

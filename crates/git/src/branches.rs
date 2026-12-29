@@ -98,23 +98,30 @@ impl Git {
     /// file, and `git checkout README.md` silently reverts it.
     pub fn switch(&self, at: &RepoAt, to: &Branch) -> Result<(), String> {
         let name = to.name.as_str();
-        match to.remote {
-            None => self.check_out(at, &["checkout", name, "--"], name),
-            Some(_) => {
-                self.check_out(at, &["checkout", "--track", "-b", name, &to.full, "--"], name)
-            }
-        }
+        let track = ["checkout", "--track", "-b", name, &to.full, "--"];
+        let args = if to.remote.is_some() { &track[..] } else { &["checkout", name, "--"] };
+        self.check_out(at, args, name, Some(&to.full))
     }
 
     /// Makes the branch `name` at the commit checked out, and switches to it.
     pub fn new_branch(&self, at: &RepoAt, name: &str) -> Result<(), String> {
-        self.check_out(at, &["checkout", "-b", name, "--"], name)
+        self.check_out(at, &["checkout", "-b", name, "--"], name, None)
     }
 
-    fn check_out(&self, at: &RepoAt, args: &[&str], name: &str) -> Result<(), String> {
+    /// `to`: where that is another commit.
+    fn check_out(
+        &self,
+        at: &RepoAt,
+        args: &[&str],
+        name: &str,
+        to: Option<&str>,
+    ) -> Result<(), String> {
         self.gate(&at.root)?;
         if let Some(invalid) = validate_branch_name(name) {
             return Err(invalid.into());
+        }
+        if let Some(to) = to {
+            self.past_no_link(at, &format!("HEAD..{to}"))?;
         }
         let out = self.write(&Call::new(args, &at.root, &HOOKS)).map_err(not_run)?;
         if out.code != 0 {
