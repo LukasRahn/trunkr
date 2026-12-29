@@ -33,7 +33,7 @@ struct RemovedProject {
     whose: Whose,
     kept: Kept,
     /// Its open saved tabs, which run on as plain ones: the entry and the root each was opened with.
-    tabs: Vec<(TabKey, String, String)>,
+    tabs: Vec<(TabKey, String, Option<String>)>,
     /// Where the user was, if that was in it.
     was_in: Option<Place>,
 }
@@ -507,7 +507,7 @@ impl Workspace {
         let tabs = (0..self.tabs.count()).filter_map(|index| {
             let tab = self.tabs.tab(index)?;
             let id = tab.workspace_id.clone().filter(|id| entries.contains(id))?;
-            Some((self.tabs.tab_key(index)?, id, tab.open_root.clone()?))
+            Some((self.tabs.tab_key(index)?, id, tab.open_root.clone()))
         });
         // One that is in a tab stays there: it runs on.
         let next_place = self.on_empty_place().then(|| self.after_leaving(&project)).flatten();
@@ -540,7 +540,8 @@ impl Workspace {
             let index = (0..self.tabs.count()).find(|&i| self.tabs.tab_key(i) == Some(*key));
             let plain = |&i: &usize| self.tabs.tab(i).is_some_and(|t| t.workspace_id.is_none());
             if let Some(index) = index.filter(plain) {
-                self.tabs.set_workspace(index, Some((id.clone(), root.clone())));
+                let root = root.clone().or_else(|| self.workspace_root(id, cx));
+                self.tabs.set_workspace(index, Some((id.clone(), root.unwrap_or_default())));
             }
         }
         let folders: Vec<&str> = back.project.checkouts.iter().map(|c| c.folder.as_str()).collect();

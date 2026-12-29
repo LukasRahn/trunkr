@@ -36,7 +36,7 @@ pub(crate) use called::PROJECT_NAME;
 pub use called::{
     folder_name, leads_new, named_by_folder, names, project_name, rename_project, rename_tab,
 };
-pub use server::{KEPT as KEPT_WORKTREES, last_listings, move_to_server, to_keep};
+pub use server::{KEPT as KEPT_WORKTREES, commit_there, last_listings, move_to_server, to_keep};
 
 type Config = Map<String, Value>;
 

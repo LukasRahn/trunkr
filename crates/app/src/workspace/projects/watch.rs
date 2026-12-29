@@ -16,7 +16,6 @@ use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::{Checkout, GitState, Listing, Project, listing_key};
-use trunkr_core::server_place::ServerPlace;
 use trunkr_git::preflight;
 use trunkr_git::service::{Disk, Git, NoRoot};
 use trunkr_git::worktrees::Row;
@@ -391,21 +390,24 @@ impl Workspace {
             let task = cx.background_executor().spawn(async move { look(&git, &ask) });
             cx.spawn(async move |this, cx| {
                 let answer = task.await;
-                let _ = this.update(cx, |ws, cx| ws.looked(&key, generation, answer, cx));
+                let _ = this.update(cx, |ws, cx| ws.looked(&key, &disk, generation, answer, cx));
             })
             .detach();
         }
     }
 
+    /// The look at `key` on `disk` is over. The key does not tell the disk: that of a server's root
+    /// folder has lost its `/`.
     fn looked(
         &mut self,
         key: &str,
+        disk: &Disk,
         generation: u64,
         answer: Option<(Listing, Last)>,
         cx: &mut Context<Self>,
     ) {
         let watch = &mut self.projects.watch;
-        watch.running -= usize::from(ServerPlace::of_text(key).is_none());
+        watch.running -= usize::from(*disk == Disk::Here);
         if let Some(watched) = watch.by.get_mut(key) {
             watched.running = false;
             let current = watched.generation == generation;
@@ -418,7 +420,7 @@ impl Workspace {
                 let was = watched.last.as_ref().map(Last::folder_there);
                 let root = last.root.clone();
                 watched.last = Some(last);
-                self.take_listing(key, listing, root, cx);
+                self.take_listing(key, disk, listing, root, cx);
                 // Its drive came or went.
                 if was.is_some_and(|was| was != there) {
                     self.refresh_missing(cx);
@@ -442,6 +444,7 @@ impl Workspace {
     fn take_listing(
         &mut self,
         key: &str,
+        disk: &Disk,
         mut listing: Listing,
         root: Option<String>,
         cx: &mut Context<Self>,
@@ -449,7 +452,7 @@ impl Workspace {
         // git lists a new worktree before it is done with it: until then it has its own row.
         listing.rows.retain(|row| !self.is_pending(&row.folder));
         if let Some(root) = root.filter(|_| listing.state == GitState::Repo) {
-            self.adopt_worktrees(&on_disk(key).0, root, &listing, cx);
+            self.adopt_worktrees(disk, root, &listing, cx);
         }
         if self.projects.listings.get(key) != Some(&listing) {
             let was = self.projects.listings.insert(key.to_owned(), listing);
