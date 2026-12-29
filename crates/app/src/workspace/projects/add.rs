@@ -49,7 +49,7 @@ const WIDTH: f32 = 560.0;
 /// How many of the folders agents worked in are offered at most.
 const WORKED: usize = 40;
 const GONE: &str = "This folder does not exist";
-const HOME: &str = "Your home folder cannot be a project";
+pub(super) const HOME: &str = "Your home folder cannot be a project";
 /// The longest name a button has room for.
 const ON_BUTTON: usize = 24;
 

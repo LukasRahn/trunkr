@@ -640,6 +640,7 @@ impl Workspace {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::add::HOME;
     use super::*;
     use crate::pane::Shell;
     use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -719,7 +720,7 @@ pub(super) mod tests {
     }
 
     /// The lines the window shows.
-    pub(super) fn shown(cx: &mut VisualTestContext) -> Vec<String> {
+    pub(in crate::workspace) fn shown(cx: &mut VisualTestContext) -> Vec<String> {
         cx.update(|window, _| window.record_painted_text(true));
         super::clone::tests::draw(cx);
         cx.update(|window, _| {
@@ -1153,6 +1154,63 @@ pub(super) mod tests {
         assert_eq!(asked(cx), 0, "none of its saved tabs is open");
         change(&view, cx, |ws, window, cx| ws.move_project_folder("docs", other, window, cx));
         assert_eq!(asked(cx), 1);
+    }
+
+    /// Two projects in one folder are one, which nothing parts again: a folder that is another
+    /// project's is refused, and so is the home folder.
+    #[gpui::test]
+    fn a_projects_folder_is_no_other_projects(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop, docs, home] = &folders(&root, ["shop", "docs", "home"]);
+        let entries = json!([
+            {"id": "shop", "name": "Shop", "rootCwd": shop, "grid": {"rows": 1, "cols": 1}},
+            {"id": "docs", "name": "Docs", "rootCwd": docs, "grid": {"rows": 1, "cols": 1}},
+        ]);
+        let (view, cx) = window(entries, vec![tab(1, "1", shop, None)], cx);
+        change(&view, cx, |ws, _, _| ws.projects.home.clone_from(home));
+        for (folder, line) in
+            [(shop, "That folder is in \u{201c}Shop\u{201d} already"), (home, HOME)]
+        {
+            change(&view, cx, |ws, window, cx| ws.move_project_folder("docs", folder, window, cx));
+            let lines = shown(cx);
+            assert!(lines.iter().any(|l| l == line), "{lines:?}");
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                assert_eq!(ws.overlay.read(cx).dialog_count(), 0);
+                let folders: Vec<&str> =
+                    ws.projects.built.iter().map(|project| project.folder.as_str()).collect();
+                assert_eq!(folders, [shop, docs]);
+            });
+        }
+    }
+
+    /// One that is not found here may be another device's name for a project that is here already:
+    /// it joins that one, once the user said so.
+    #[gpui::test]
+    fn a_project_found_again_joins_the_one_there_once_agreed(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        let gone = root.path().join("gone").to_string_lossy().into_owned();
+        let entries = json!([
+            {"id": "shop", "name": "Shop", "rootCwd": shop, "grid": {"rows": 1, "cols": 1}},
+            {"id": "docs", "name": "Docs", "rootCwd": gone, "grid": {"rows": 1, "cols": 1}},
+        ]);
+        let (view, cx) = window(entries, vec![tab(1, "1", shop, None)], cx);
+        for (keys, projects) in [("escape", 2), ("tab enter", 1)] {
+            change(&view, cx, |ws, window, cx| ws.move_project_folder("docs", shop, window, cx));
+            let asked = cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_title(cx));
+            let title = "Join \u{201c}Docs\u{201d} with \u{201c}Shop\u{201d}?";
+            assert_eq!(asked.as_deref(), Some(title));
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert_eq!(view.read(cx).projects.built.len(), projects, "{keys}");
+            });
+        }
+        cx.update(|_, cx| {
+            let entries = &view.read(cx).projects.built[0].entries;
+            assert_eq!(entries, &["shop", "docs"]);
+        });
     }
 
     /// The entry a tab shows goes (removed here, or by a sync): the tab stays in the project
