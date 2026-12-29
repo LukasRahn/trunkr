@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, InteractiveElement, IntoElement, ListOffset,
+    AnyElement, App, AppContext as _, Bounds, Context, InteractiveElement, IntoElement,
     MouseButton, ObjectFit, ParentElement, Pixels, RenderImage, StatefulInteractiveElement, Styled,
     StyledImage, Task, Window, div, img, linear_color_stop, linear_gradient, px,
 };
@@ -150,6 +150,8 @@ pub(super) struct Stills {
     /// The width and the height of each picture there was: a page keeps its place without it, or
     /// what the user reads would move.
     sizes: HashMap<Key, [f32; 2]>,
+    /// By how much the pages of an entry above what is read have grown since the last frame.
+    grown: Option<(u64, f32)>,
     /// Where those of the last frame lie.
     pub places: Vec<(Bounds<Pixels>, Key)>,
 }
@@ -448,15 +450,14 @@ impl ChatView {
                 // Its picture is another file's, or of what that was before: still to be taken, also
                 // where the row goes out of sight first.
                 (kept.had, kept.failed.0) = (None, 0);
-                let back = matches!(kept.shown, Shown::Gone | Shown::Held);
-                if back {
-                    kept.shown = waits;
+                if !matches!(kept.shown, Shown::Gone | Shown::Held) {
+                    // Only for what is another now: the next frame asks for the picture again.
+                    if kept.file != before {
+                        cx.notify();
+                    }
+                    return;
                 }
-                // Only for what is another now: the next frame asks for the picture again.
-                if back || kept.file != before {
-                    cx.notify();
-                }
-                return;
+                waits
             }
             (Some((want, _)), Some(lost)) => {
                 kept.had = Some(want);
@@ -484,27 +485,44 @@ impl ChatView {
         }
         free(old.image().into_iter().collect(), cx);
         self.stills.sweep(cx);
-        let read = self.reads_below(key);
+        if self.reads_below(key) {
+            let was = self.stills.grown.filter(|(entry, _)| *entry == key.entry);
+            self.stills.grown = Some((key.entry, was.map_or(0.0, |(_, more)| more) + more));
+        }
         // Its row may be another height now, and only that is measured again: rows out of sight
         // would be drawn for it, and have their pictures taken again where there are too many.
         *self.stills.came.entry(key.entry).or_default() += 1;
         self.lay_out();
-        if let Some(mut top) = read {
-            top.offset_in_item = (top.offset_in_item + px(more)).max(px(0.0));
-            self.list.scroll_to(top);
-        }
         cx.notify();
     }
 
-    /// Where the chat stands, if the page of `key` begins above what shows of its row: what the user
-    /// reads is below it, and stays where it is as the page gets another height.
-    fn reads_below(&self, key: &Key) -> Option<ListOffset> {
-        let (lies, _) = self.stills.places.iter().find(|(_, its)| its == key)?;
-        let above = lies.top() < self.list.viewport_bounds().top();
-        let top = self.list.logical_scroll_top();
-        let its = |(row, _): &(Row, u64)| matches!(row, Row::Text(id) if *id == key.entry);
-        let first = self.shown.get(top.item_ix).is_some_and(its) && self.place == key.place;
-        (above && first && !self.list.is_following_tail()).then_some(top)
+    /// Whether the page of `key` begins above what shows of its row and ends before that does: what
+    /// the user reads is below it.
+    fn reads_below(&self, key: &Key) -> bool {
+        let shows = self.list.viewport_bounds();
+        let lies = self.stills.places.iter().find(|(_, its)| its == key);
+        let above =
+            lies.is_some_and(|(at, _)| at.top() < shows.top() && at.bottom() < shows.bottom());
+        above && self.place == key.place && self.is_first(key.entry)
+    }
+
+    /// Whether the row of `entry` is the first that shows. While the end is followed, none is.
+    fn is_first(&self, entry: u64) -> bool {
+        let first = self.shown.get(self.list.logical_scroll_top().item_ix);
+        let is = first.is_some_and(|(row, _)| matches!(row, Row::Text(id) if *id == entry));
+        is && !self.list.is_following_tail()
+    }
+
+    /// Before the rows are laid out: what the user reads stays where it is though a page above it
+    /// has another height now. Not as that comes: a turn of the wheel before the next frame goes by
+    /// the heights of the last one, and would undo it.
+    pub(super) fn keep_place(&mut self) {
+        let Some((entry, more)) = self.stills.grown.take() else { return };
+        if self.is_first(entry) {
+            let mut top = self.list.logical_scroll_top();
+            top.offset_in_item = (top.offset_in_item + px(more)).max(px(0.0));
+            self.list.scroll_to(top);
+        }
     }
 
     /// Whether there is anything to do with the page of `key`.
@@ -604,8 +622,10 @@ async fn make(
         // Its file is all there is to it here.
         let done = this.update(cx, |v, _| {
             let kept = v.stills.all.get_mut(key)?;
-            kept.had = Some(kept.want);
-            Some(false)
+            let other = kept.want.look != look;
+            kept.had = (!other).then_some(kept.want);
+            // Written again where the theme is another one since.
+            Some(other)
         });
         return done.ok()?;
     }
@@ -779,7 +799,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Entity, FollowMode, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Entity, FollowMode, ListOffset, Modifiers, TestAppContext, VisualTestContext};
     use trunkr_chat::engine::{Engine, Starting};
     use trunkr_chat::model::{Ask, AskKind, Outcome};
 
@@ -1304,6 +1324,65 @@ mod tests {
         assert_eq!(clock(cx), rests, "it is drawn again and again");
     }
 
+    /// WHEN a page fills all that shows of the chat THEN another height of it moves nothing.
+    #[gpui::test]
+    fn a_page_that_is_read_stays_where_it_is(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let text = format!("{PAGE}\n{}", "A line.\n\n".repeat(200));
+        let (view, _, cx) = chat(&text, false, 1500.0, data.as_path(), cx);
+        cx.simulate_resize(gpui::size(px(900.0), px(700.0)));
+        scroll(&view, |_| px(300.0), cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<Fake>().high = 1200.0;
+            view.update(cx, |view, cx| {
+                view.stills.all.values_mut().for_each(|kept| kept.had = None);
+                cx.notify();
+            })
+        });
+        settle(cx);
+        assert_eq!(cx.debug_bounds("chat-page-picture").unwrap().size.height, px(1200.0));
+        let top = cx.update(|_, cx| view.read(cx).list.logical_scroll_top());
+        assert_eq!(top.offset_in_item, px(300.0));
+    }
+
+    /// WHEN the chat gets narrower THEN a page just above what shows is as high as it is drawn, and
+    /// a turn of the wheel leads to its end.
+    #[gpui::test]
+    fn the_way_back_up_goes_by_the_width_of_now(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let long = "A line.\n\n".repeat(200);
+        let (view, cx) = two([PAGE, &long], 500.0, data.as_path(), cx);
+        cx.simulate_resize(gpui::size(px(900.0), px(700.0)));
+        scroll(&view, |high| high - px(100.0), cx);
+        // Past its end, so it lies just above.
+        let row = cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let row = view.list.logical_scroll_top().item_ix;
+                let next = ListOffset { item_ix: row + 1, offset_in_item: px(10.0) };
+                view.list.scroll_to(next);
+                cx.notify();
+                row
+            })
+        });
+        settle(cx);
+        cx.simulate_resize(gpui::size(px(460.0), px(700.0)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.list.scroll_by(px(-50.0));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let ends = cx.update(|_, cx| {
+            let list = &view.read(cx).list;
+            list.bounds_for_item(row).unwrap().bottom() - list.viewport_bounds().top()
+        });
+        assert_eq!(ends, px(40.0));
+    }
+
     /// WHEN a page's picture was put away THEN its place stays as high as it was until it is there
     /// again.
     #[gpui::test]
@@ -1349,6 +1428,27 @@ mod tests {
         assert_eq!(asked(cx), before + 1);
         let top = cx.update(|_, cx| view.read(cx).list.logical_scroll_top());
         assert_eq!(top.offset_in_item, px(1000.0 + 700.0 - WAITS));
+
+        // The wheel is turned before the frame that has the new height.
+        let now = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).list.logical_scroll_top().offset_in_item)
+        };
+        cx.update(|window, cx| {
+            let over = view.update(cx, |view, cx| {
+                let key = view.stills.all.keys().next().unwrap().clone();
+                let want = view.stills.all[&key].want;
+                view.still_is(&key, Err(Shown::Gone), Some((want, None)), cx);
+                view.list.viewport_bounds().center()
+            });
+            let up = gpui::ScrollWheelEvent {
+                position: over,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(30.0))),
+                ..Default::default()
+            };
+            window.dispatch_event(gpui::PlatformInput::ScrollWheel(up), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(now(cx), px(1000.0 - WAITS - 30.0), "its place is gone");
     }
 
     /// WHEN a plan has a page in it THEN its card shows all of it as it is written: a yes is one to

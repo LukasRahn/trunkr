@@ -57,20 +57,19 @@ use trunkr_core::page_asks::{
 use trunkr_core::page_downloads::State;
 use trunkr_core::page_keys::spelled;
 use webkit2gtk::{
-    AuthenticationRequestExt, AuthenticationScheme, AutoplayPolicy, ColorChooserRequestExt,
-    ContextMenu, ContextMenuAction, ContextMenuExt, ContextMenuItem, ContextMenuItemExt,
-    Credential, CredentialPersistence, Download, DownloadError, DownloadExt, FileChooserRequestExt,
-    FindControllerExt, FindOptions, GeolocationPermissionRequest, HitTestResult, HitTestResultExt,
-    LoadEvent, NavigationAction, NavigationPolicyDecision, NavigationPolicyDecisionExt,
-    NavigationType, NetworkError, NetworkProxyMode, NetworkProxySettings, PermissionRequest,
-    PermissionRequestExt, PolicyDecision, PolicyDecisionExt, PolicyDecisionType, PolicyError,
-    ResponsePolicyDecision, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt,
-    SnapshotOptions, SnapshotRegion, URIRequestExt, URIResponseExt, UserContentInjectedFrames,
-    UserContentManager, UserContentManagerExt, UserMediaPermissionRequest,
-    UserMediaPermissionRequestExt, UserScript, UserScriptInjectionTime, WebContext, WebContextExt,
-    WebInspectorExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
-    WebsiteDataManagerExtManual, WebsiteDataTypes, WebsitePolicies, WindowPropertiesExt,
-    ffi as webkit,
+    AuthenticationRequestExt, AuthenticationScheme, AutoplayPolicy, ContextMenu, ContextMenuAction,
+    ContextMenuExt, ContextMenuItem, ContextMenuItemExt, Credential, CredentialPersistence,
+    Download, DownloadError, DownloadExt, FindControllerExt, FindOptions,
+    GeolocationPermissionRequest, HitTestResult, HitTestResultExt, LoadEvent, NavigationAction,
+    NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError,
+    PermissionRequest, PermissionRequestExt, PolicyDecision, PolicyDecisionExt, PolicyDecisionType,
+    PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType,
+    SettingsExt, SnapshotOptions, SnapshotRegion, URIRequestExt, URIResponseExt,
+    UserContentInjectedFrames, UserContentManager, UserContentManagerExt,
+    UserMediaPermissionRequest, UserMediaPermissionRequestExt, UserScript, UserScriptInjectionTime,
+    WebContext, WebContextExt, WebInspectorExt, WebView, WebViewExt, WebsiteDataManager,
+    WebsiteDataManagerExt, WebsiteDataManagerExtManual, WebsiteDataTypes, WebsitePolicies,
+    WindowPropertiesExt, ffi as webkit,
 };
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
@@ -81,7 +80,6 @@ use super::guard::{
     Chords, Done, Guard, Known, Loads, NO_RULES, PageAct, PageEvent, PageState, Redirect, Run,
     Wish, is_blank,
 };
-use super::shot;
 use super::trust;
 use super::webkit::{self as shared, Matches, Row};
 
@@ -308,18 +306,6 @@ fn lock_context(ctx: &WebContext) -> Result<(), String> {
     Ok(())
 }
 
-/// Leaves the page of `view` nothing of the network but the server `url` is on: all else goes to a
-/// proxy that is not there, a connection made ahead too, which no rule of a page's holds.
-fn only_from(url: &str, view: &WebView) -> Result<(), String> {
-    // Only the system itself could listen there.
-    const NOBODY: &str = "http://127.0.0.1:1";
-    let data = view.website_data_manager().ok_or("WebKit has no switch for the network")?;
-    let own = origin_of(url);
-    let mut nowhere = NetworkProxySettings::new(Some(NOBODY), &[own.trim_start_matches("http://")]);
-    data.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut nowhere));
-    Ok(())
-}
-
 /// WebKit's own inspector, docked to the page until the user takes it out.
 pub const DEV_TOOLS: bool = true;
 /// A failed load leaves the page before it as it was.
@@ -441,6 +427,9 @@ impl Page {
         events: Sender<PageEvent>,
         cx: &mut App,
     ) -> Result<Page, String> {
+        if store == Store::Shut {
+            return Err("Linux takes no picture of a page yet".into());
+        }
         start_gtk(cx)?;
         let x11 = x11()?;
         let context = match store.linux_folder() {
@@ -472,17 +461,13 @@ impl Page {
             &[],
             &[],
         ));
-        let guard = Guard::new(known, loads, events);
-        if store == Store::Shut {
-            guard.shut();
-            tells(&rules, &guard)?;
-        }
         let view = WebView::builder()
             .web_context(&context)
             .user_content_manager(&rules)
             .settings(&settings)
             .website_policies(&policies)
             .build();
+        let guard = Guard::new(known, loads, events);
         let kit = Kit { parent, x11, store, chords, rules: rules.clone(), settings, policies };
         let page = Page::make(kit, view, guard.clone(), None)?;
         // Nothing is loaded before: a rule must not be missing.
@@ -613,11 +598,6 @@ impl Page {
     /// Loads `url`, which the user typed or picked and the caller has judged
     /// ([`trunkr_core::browser_pane`]); the guard judges every navigation again.
     pub fn navigate(&self, url: &str, zone: Zone) {
-        if self.kit.store == Store::Shut
-            && let Err(e) = only_from(url, &self.view)
-        {
-            return self.guard.send(PageEvent::Failed(e));
-        }
         self.guard.ask(url, zone);
         self.view.load_uri(url);
     }
@@ -700,12 +680,8 @@ impl Page {
 
     /// The value of `js`, a text or the promise of one, in the app's own world of the page: it
     /// shares the page's elements, not its variables. `None` where it has none, and once the page
-    /// went, or where nobody clicked for the page: WebKit takes the app's script for a click of the
-    /// user's, which that page has none of ([`tells`]).
+    /// went.
     pub fn run(&self, js: &str, done: Done<Option<String>>) {
-        if self.kit.store == Store::Shut {
-            return done(None);
-        }
         let world = Some(shared::WORLD);
         let answer = move |value: Result<_, glib::Error>| done(value.ok().map(text_of));
         self.view.call_async_javascript_function(
@@ -919,29 +895,6 @@ fn address(uri: Option<glib::GString>) -> String {
 
 fn text_of(value: impl std::fmt::Display) -> String {
     value.to_string()
-}
-
-/// Has a page nobody clicked for say by itself what its picture needs ([`shot::tells`]), out of the
-/// app's own world, where the page's scripts cannot speak for it.
-fn tells(rules: &UserContentManager, guard: &Rc<Guard>) -> Result<(), String> {
-    let hears = guard.clone();
-    rules.connect_script_message_received(Some(shared::WORLD), move |_, said| {
-        if let Some(said) = said.js_value() {
-            hears.send(PageEvent::Said(text_of(said)));
-        }
-    });
-    if !rules.register_script_message_handler_in_world(shared::WORLD, shared::WORLD) {
-        return Err("WebKit does not hear the page".into());
-    }
-    rules.add_script(&UserScript::for_world(
-        &shot::tells(shared::WORLD),
-        UserContentInjectedFrames::TopFrame,
-        UserScriptInjectionTime::Start,
-        shared::WORLD,
-        &[],
-        &[],
-    ));
-    Ok(())
 }
 
 /// How the user asked for what `action` opens.
@@ -1401,17 +1354,6 @@ fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>, is
     view.connect_print(|_, _| true);
     view.connect_show_notification(|_, _| true);
     view.connect_enter_fullscreen(|_| true);
-    if kit.store == Store::Shut {
-        view.connect_run_file_chooser(|_, asks| {
-            asks.cancel();
-            true
-        });
-        view.connect_run_color_chooser(|_, asks| {
-            asks.cancel();
-            true
-        });
-        view.connect_show_option_menu(|_, _, _, _| true);
-    }
     if let Some(finder) = view.find_controller() {
         let (tell, seen) = (guard.clone(), notes.clone());
         finder.connect_found_text(move |_, of| {

@@ -980,6 +980,7 @@ impl Render for ChatView {
         self.texts.borrow_mut().begin();
         self.shelf.places.clear();
         self.stills.begin_frame();
+        self.keep_place();
         // A question comes first: nothing may lie over it.
         let asked = self.chat().asks.iter().map(|ask| ask.number).max();
         if asked > self.asked {
@@ -1015,7 +1016,13 @@ impl Render for ChatView {
         let look = move |now: Bounds<Pixels>, window: &mut Window, _: &mut App| {
             // Drawn in another width than last time, the rows may be laid out otherwise.
             if area.replace(now).size.width != now.size.width {
-                window.on_next_frame(move |_, cx| this.update(cx, |_, cx| cx.notify()));
+                window.on_next_frame(move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        // Also those just above what shows, which only this frame would measure.
+                        this.list.remeasure_items(0..this.shown.len());
+                        cx.notify();
+                    });
+                });
             }
         };
         div()

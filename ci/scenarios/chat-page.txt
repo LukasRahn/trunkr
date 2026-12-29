@@ -1,5 +1,6 @@
-# A page in an answer: its picture stands in the chat, and it opens beside it (the home is chat.sh's).
-# A picture needs a build with browser panes and a machine where their sandbox can run (ci/linux/README.md).
+# A page in an answer: it stands in the chat, with its picture where the app takes one, and opens beside it (the
+# home is chat.sh's). Beside it needs a build with browser panes and a machine where their sandbox can run
+# (ci/linux/README.md).
 
 wait "Shop" 30s
 # The first start opens a terminal by itself: not while that comes up.

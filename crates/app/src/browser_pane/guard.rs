@@ -36,9 +36,6 @@ pub enum PageEvent {
     Ready,
     /// It could not be made, and why.
     Failed(String),
-    /// What the app's own script in a page nobody clicked for says ([`Guard::shut`]).
-    #[cfg(target_os = "linux")]
-    Said(String),
     /// Its address, title or history changed: read them again.
     Changed,
     /// A top-frame load of this address started, or was redirected to it.
@@ -393,7 +390,7 @@ impl Guard {
 
     /// Nobody clicked for its page: neither that nor a frame of it goes anywhere or asks for
     /// anything but below its folder's address, and all it wants of the user is a no at once.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn shut(&self) {
         self.shut.set(true);
     }

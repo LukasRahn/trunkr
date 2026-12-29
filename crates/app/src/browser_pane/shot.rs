@@ -5,7 +5,7 @@
 //! only what lies beside it and open no window and no dialog ([`FileServer::start_shut`]), in a
 //! store of its own whose engine has no network besides ([`Store::Shut`]). It downloads nothing
 //! and asks nothing, as nobody listens to it. A page that does not come to an end in time has no
-//! picture. macOS takes none yet ([`TAKES`]).
+//! picture. Only Windows takes one so far ([`TAKES`]).
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -19,9 +19,8 @@ use super::guard::PageEvent;
 use super::page::Page;
 use super::*;
 
-/// Whether pictures are taken here. What such a page can do in macOS' engine has not been tried on a
-/// Mac.
-pub const TAKES: bool = cfg!(any(test, not(target_os = "macos")));
+/// Whether pictures are taken here: only where the engine is known to give such a page nothing.
+pub const TAKES: bool = cfg!(any(test, windows));
 
 /// The folder of the pages' engine, below the data folder: another than the panes' ([`FOLDER`]), as
 /// one engine has one network.
@@ -34,7 +33,8 @@ const FIRST: f32 = 360.0;
 pub const HIGHEST: f32 = 1600.0;
 /// No side of a picture is longer, in its own pixels.
 const LONGEST: f64 = 4096.0;
-/// So far from the window's corner nothing of it shows on any screen.
+/// So far from the window's corner nothing of it shows on any screen, in the screen's own pixels: a
+/// place beyond 32767 of them is none everywhere.
 const AWAY: f32 = 20_000.0;
 
 /// The page is measured once its fonts are there and what it draws as it loads is drawn; what
@@ -54,23 +54,6 @@ const DRAWN: &str = "new Promise(done => {
     requestAnimationFrame(() => requestAnimationFrame(() => done('')));
     setTimeout(() => done(''), 400);
 })";
-
-/// The script with which a page tells both by itself, to `hears`: how high it is, and once it got
-/// that height that it is drawn.
-#[cfg(target_os = "linux")]
-pub(super) fn tells(hears: &str) -> String {
-    format!(
-        "addEventListener('load', async () => {{
-            const tell = words => webkit.messageHandlers.{hears}.postMessage(words);
-            tell(await {MEASURE});
-            await new Promise(done => {{
-                addEventListener('resize', done, {{ once: true }});
-                setTimeout(done, 400);
-            }});
-            tell(await {DRAWN});
-        }}, {{ once: true }});"
-    )
-}
 
 /// The picture of a page.
 pub struct Shot {
@@ -173,19 +156,20 @@ pub(super) async fn steps(
     site: &Site,
     (wide, zoom, scale): (f32, f32, f32),
 ) -> Option<Shot> {
-    until(events, |e| matches!(e, PageEvent::Ready).then_some(())).await?;
+    until(events, |e| matches!(e, PageEvent::Ready)).await?;
     let place = |high: f32| {
         let at: Bounds<Pixels> =
-            Bounds::new(point(px(AWAY), px(0.0)), size(px(wide), px((high * zoom).ceil())));
+            Bounds::new(point(px(AWAY / scale), px(0.0)), size(px(wide), px((high * zoom).ceil())));
         page.place(Some((physical(at, scale), f64::from(zoom))), true, &[]);
     };
     place(FIRST);
     page.mute(true);
     page.navigate(&site.server.url_of(&site.name), site.server.zone());
-    let whole = high_of(&measured(page, events).await?)?;
+    until(events, |e| matches!(e, PageEvent::Loaded(Ok(())))).await?;
+    let whole = high_of(&ask(page, MEASURE).await?)?;
     let high = whole.clamp(24.0, HIGHEST);
     place(high);
-    drawn(page, events).await?;
+    ask(page, DRAWN).await?;
     let (done, png) = pick::answer();
     page.picture(None, LONGEST, done);
     Some(Shot { png: png.await??, high: (high * zoom).ceil(), cut: whole > HIGHEST })
@@ -196,33 +180,6 @@ fn high_of(said: &str) -> Option<f32> {
     said.parse().ok().filter(|high: &f32| high.is_finite())
 }
 
-/// How high the page says it is, once it is loaded.
-#[cfg(not(target_os = "linux"))]
-async fn measured(page: &Page, events: &Receiver<PageEvent>) -> Option<String> {
-    until(events, |e| matches!(e, PageEvent::Loaded(Ok(()))).then_some(())).await?;
-    ask(page, MEASURE).await
-}
-
-/// Waits until the page is drawn at the height it got.
-#[cfg(not(target_os = "linux"))]
-async fn drawn(page: &Page, _: &Receiver<PageEvent>) -> Option<String> {
-    ask(page, DRAWN).await
-}
-
-#[cfg(target_os = "linux")]
-use {said as drawn, said as measured};
-
-/// What the page says next ([`tells`]).
-#[cfg(target_os = "linux")]
-async fn said(_: &Page, events: &Receiver<PageEvent>) -> Option<String> {
-    until(events, |e| match e {
-        PageEvent::Said(words) => Some(words.clone()),
-        _ => None,
-    })
-    .await
-}
-
-#[cfg(not(target_os = "linux"))]
 async fn ask(page: &Page, js: &str) -> Option<String> {
     let (done, answer) = pick::answer();
     page.run(js, done);
@@ -230,13 +187,10 @@ async fn ask(page: &Page, js: &str) -> Option<String> {
 }
 
 /// Waits for one of the page's events; `None` where it will not come any more.
-async fn until<T>(events: &Receiver<PageEvent>, is: impl Fn(&PageEvent) -> Option<T>) -> Option<T> {
+async fn until(events: &Receiver<PageEvent>, is: impl Fn(&PageEvent) -> bool) -> Option<()> {
     loop {
-        let event = events.recv().await.ok()?;
-        if let Some(it) = is(&event) {
-            return Some(it);
-        }
-        match event {
+        match events.recv().await.ok()? {
+            event if is(&event) => return Some(()),
             PageEvent::Failed(e) => {
                 log::warn!("a page's picture: {e}");
                 return None;
