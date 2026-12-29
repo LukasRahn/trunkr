@@ -452,13 +452,18 @@ impl ChatView {
 
     // ---- drawing -------------------------------------------------------------------------------
 
-    pub(super) fn render_dock(&mut self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_dock(
+        &mut self,
+        window: &mut Window,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let ask = self.render_ask(cx);
         let state = self.render_state(t, cx);
         let queue = self.render_queue(t, cx);
         let chips = self.render_chips(t, cx);
         let popup = self.render_popup(t, cx);
-        let field = self.render_field(t, cx);
+        let field = self.render_field(window, t, cx);
         let above = div()
             .id("chat-above")
             .min_h(px(0.0))
@@ -804,7 +809,12 @@ impl ChatView {
         )
     }
 
-    fn render_field(&mut self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_field(
+        &mut self,
+        window: &mut Window,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.composer.update(cx, |area, _| area.set_foot(FOOT, 1));
         let working = self.chat().working();
         let empty = self.shots.is_empty() && self.composer.read(cx).text(cx).trim().is_empty();
@@ -824,7 +834,7 @@ impl ChatView {
                 IconButton::svg("chat-attach", IconKind::Nav, icons::PLUS)
                     .on_press(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
             ))
-            .child(self.render_pick(t, cx))
+            .child(self.render_pick(window, t, cx))
             .child(div().flex_1())
             .children(self.render_ring(t, cx))
             .when(working, |d| {

@@ -16,12 +16,15 @@ mod flow;
 mod foot;
 mod marks;
 pub(crate) mod menus;
+mod offers;
 mod picker;
 pub(crate) mod pictures;
 mod pins;
 mod rail;
+mod reel;
 mod rich;
 mod sign_in;
+mod stage;
 mod tasks;
 mod viewer;
 
@@ -43,6 +46,7 @@ use gpui::{
 };
 use trunkr_chat::engine::{Engine, Message, Starting};
 use trunkr_chat::model::{Answer, Chat, Kind, Phase};
+use trunkr_chat::offer::Choice;
 use trunkr_chat::rows::{self, Folds, Row};
 use trunkr_chat::talk::Talk;
 use trunkr_chat::text::Block;
@@ -97,6 +101,8 @@ pub(crate) struct Ground {
     pub checkout: Option<Checkout>,
 }
 
+type Rows = Rc<dyn Fn(&mut App) -> Vec<MenuItem>>;
+
 /// The accounts a chat's agent has beside the one it is on.
 #[derive(Clone)]
 pub(crate) struct Accounts {
@@ -104,7 +110,7 @@ pub(crate) struct Accounts {
     pub own: SharedString,
     /// All of them to pick from, each with what is left of its plan. A pick takes the conversation
     /// there, after a question.
-    pub list: Rc<dyn Fn(&mut App) -> Vec<MenuItem>>,
+    pub list: Rows,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +152,8 @@ pub(crate) struct ChatView {
     starts: Arc<AtomicU64>,
     /// What it is told first.
     first: Option<String>,
+    /// What was chosen for it before it starts.
+    choice: Option<Choice>,
     /// The folder it works in.
     folder: PathBuf,
     ground: Ground,
@@ -195,6 +203,7 @@ pub(crate) struct ChatView {
     body: Rc<Cell<Bounds<Pixels>>>,
     field_at: Rc<Cell<Bounds<Pixels>>>,
     chip_at: Rc<Cell<Bounds<Pixels>>>,
+    chip: picker::Chip,
     ring_at: Rc<Cell<Bounds<Pixels>>>,
     /// The last word about its state.
     last: Option<PulseInfo>,
@@ -211,7 +220,7 @@ enum Card {
     /// Where a link or a file goes.
     Way(menus::Way),
     /// Who answers, and how.
-    Picker(picker::Picker),
+    Picker(Box<picker::Picker>),
     /// How full the context is.
     Context,
 }
@@ -252,7 +261,10 @@ impl ChatView {
             // The bar and the way back to the end are drawn by the view.
             let this = this.clone();
             cx.defer(move |cx| {
-                let _ = this.update(cx, |_, cx| cx.notify());
+                let _ = this.update(cx, |this, cx| {
+                    this.scrolled_by_hand();
+                    cx.notify();
+                });
             });
         });
         ChatView {
@@ -263,6 +275,7 @@ impl ChatView {
             leaves: None,
             starts: Arc::default(),
             first,
+            choice: None,
             files: files::Files::of(folder.clone()),
             ground: Ground { folder: folder.clone(), checkout: None },
             accounts: None,
@@ -300,6 +313,7 @@ impl ChatView {
             body: Rc::default(),
             field_at: Rc::default(),
             chip_at: Rc::default(),
+            chip: picker::Chip::default(),
             ring_at: Rc::default(),
             last: None,
             face: Rc::default(),
@@ -358,6 +372,11 @@ impl ChatView {
         }
     }
 
+    /// The agent takes `choice` before it hears anything.
+    pub(crate) fn begins_with(&mut self, choice: Choice) {
+        self.choice = Some(choice);
+    }
+
     /// `text` is the first the agent hears, once it is up.
     pub(crate) fn hears_first(&mut self, text: String) {
         self.first = Some(text);
@@ -368,6 +387,11 @@ impl ChatView {
             self.ground = ground;
             cx.notify();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn accounts(&self) -> Option<Accounts> {
+        self.accounts.clone()
     }
 
     pub(crate) fn has_accounts(&mut self, accounts: Option<Accounts>, cx: &mut Context<Self>) {
@@ -413,6 +437,9 @@ impl ChatView {
                 _ => None,
             })
             .collect();
+        if let Some(choice) = self.choice.take() {
+            self.talk.begin_with(choice);
+        }
         if let Some(text) = self.first.take() {
             self.talk.open_with(Message { text, images: Vec::new() }, epoch_now_ms());
         }
@@ -472,6 +499,7 @@ impl ChatView {
             self.place = None;
         }
         self.ask.follow(self.talk.chat());
+        offers::learn(self.agent.id, self.talk.chat(), cx);
         self.away.changed(epoch_now_ms());
         let folder = crate::config::data_dir(cx);
         self.pins.follow(self.talk.chat().session.as_deref(), folder.as_deref());
@@ -498,7 +526,8 @@ impl ChatView {
         let chat = self.chat();
         let runs = chat.working()
             || chat.tasks.iter().any(|t| t.status.runs())
-            || chat.limit.as_ref().is_some_and(|l| l.until.is_some());
+            || chat.limit.as_ref().is_some_and(|l| l.until.is_some())
+            || self.talk.waits_for_models();
         if !runs {
             self.tick = None;
         } else if self.tick.is_none() {
@@ -737,14 +766,10 @@ impl ChatView {
         }
     }
 
-    /// Opens what entry `id` is folded into and brings it into view.
-    fn reveal(&mut self, id: u64) {
+    /// Opens what entry `id` is folded into and brings it into view. Which row it is.
+    fn reveal(&mut self, id: u64) -> Option<usize> {
         let place = self.place.clone();
-        let Some(turn) =
-            self.chat().thread_of(place.as_deref()).and_then(|t| t.entry(id)).map(|e| e.turn)
-        else {
-            return;
-        };
+        let turn = self.chat().thread_of(place.as_deref())?.entry(id)?.turn;
         let row_of = |this: &Self| {
             this.shown.iter().position(|(row, _)| match row {
                 Row::User(e) | Row::Text(e) | Row::Notice(e) | Row::Compacted(e) => *e == id,
@@ -766,13 +791,10 @@ impl ChatView {
                 self.lay_out();
             }
         }
-        if let Some(index) = row_of(self) {
-            self.list.pause_following_tail();
-            self.list.scroll_to(gpui::ListOffset {
-                item_ix: index.saturating_sub(1),
-                offset_in_item: px(0.0),
-            });
-        }
+        let index = row_of(self)?;
+        self.list.pause_following_tail();
+        self.list.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(0.0) });
+        Some(index)
     }
 
     /// The user's own message before the first row in view, or after it.
@@ -902,7 +924,12 @@ impl ChatView {
         self.chat().thread_of(self.place.as_deref())?.entry(*id).map(|e| e.turn)
     }
 
-    fn render_body(&mut self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_body(
+        &mut self,
+        t: &ChromeTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let area = div().id("chat-body").relative().flex_1().min_h(px(0.0)).w_full();
         if let Some(task) = self.place.as_deref().and_then(|id| self.chat().task(id))
             && task.kind == trunkr_chat::model::TaskKind::Command
@@ -914,14 +941,17 @@ impl ChatView {
         }
         let behind =
             self.list.is_scrolled_to_end() == Some(false) && !self.list.is_following_tail();
+        // It may scroll the list, which is laid out after.
+        let rail = self.render_rail(t, window, cx);
+        let list = list(self.list.clone(), cx.processor(Self::row)).size_full();
         area.on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
             .cursor_text()
-            .child(list(self.list.clone(), cx.processor(Self::row)).size_full())
+            .child(div().size_full().opacity(self.dip()).child(list))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_press))
-            .children(self.render_rail(t, cx))
+            .child(rail)
             .when(behind, |d| d.child(self.render_down(t, cx)))
             .into_any_element()
     }
@@ -936,7 +966,11 @@ impl Render for ChatView {
         let asked = self.chat().asks.iter().map(|ask| ask.number).max();
         if asked > self.asked {
             self.close_card(window, cx);
+            self.chip.leaves = None;
             self.close_viewer(window, cx);
+            self.close_rail(window, cx);
+        }
+        if self.rail_in_the_way() {
             self.close_rail(window, cx);
         }
         self.asked = asked.max(self.asked);
@@ -950,14 +984,14 @@ impl Render for ChatView {
             self.about = None;
         }
         let head = self.render_head(&t, cx);
-        let body = self.render_body(&t, cx);
-        let dock = self.render_dock(&t, cx);
+        let body = self.render_body(&t, window, cx);
+        let dock = self.render_dock(window, &t, cx);
         let viewer = self.render_viewer(&t, cx);
+        let picker = self.render_picker(window, &t, cx);
         let card = match &self.card {
             Some(Card::Way(way)) => Some(self.render_way(way, &t, cx)),
-            Some(Card::Picker(picker)) => Some(self.render_picker(picker, &t, cx)),
             Some(Card::Context) => Some(self.render_context(&t, cx)),
-            None => None,
+            Some(Card::Picker(_)) | None => picker,
         };
         let (area, this) = (self.body.clone(), cx.entity());
         let look = move |now: Bounds<Pixels>, window: &mut Window, _: &mut App| {
@@ -983,6 +1017,15 @@ impl Render for ChatView {
             .capture_action(cx.listener(Self::up))
             .capture_action(cx.listener(Self::down))
             .capture_action(cx.listener(Self::paste))
+            .capture_action(cx.listener(|this, _: &text::Backspace, window, cx| {
+                this.rail_takes("backspace", window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &text::PageUp, window, cx| {
+                this.rail_takes("pageup", window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &text::PageDown, window, cx| {
+                this.rail_takes("pagedown", window, cx)
+            }))
             .capture_key_down(cx.listener(Self::key))
             .children(head)
             .child(

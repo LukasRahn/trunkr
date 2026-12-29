@@ -54,6 +54,11 @@ pub const AGAIN: &[u8] =
     line_icon!(r#"<path d="M4 5v4.500h4.500"/>"#, r#"<path d="M4.700 9.500a8 8 0 1 1-.7 4.500"/>"#);
 pub const PIN: &[u8] =
     line_icon!(r#"<path d="M9 4h6l-1 6 3 3.500H7L10 10Z"/>"#, r#"<path d="M12 13.500V20"/>"#);
+/// The same, for one that is pinned.
+pub const PINNED: &[u8] = line_icon!(
+    r#"<path fill="black" d="M9 4h6l-1 6 3 3.500H7L10 10Z"/>"#,
+    r#"<path d="M12 13.500V20"/>"#
+);
 pub const HAND_OVER: &[u8] = line_icon!(
     r#"<path d="M4 12h11"/>"#,
     r#"<path d="m11 7 5 5-5 5"/>"#,
@@ -106,7 +111,7 @@ pub const GOOSE: &[u8] = brand_icon!(
 );
 
 /// The drawn mark of the agent `id` (`trunkr_core::agents`); the others show letters.
-fn drawn_mark(id: &str) -> Option<&'static [u8]> {
+pub fn drawn_mark(id: &str) -> Option<&'static [u8]> {
     Some(match id {
         "claude" => CLAUDE,
         "codex" => CODEX,

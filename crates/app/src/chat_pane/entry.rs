@@ -3,8 +3,9 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    AnyElement, App, Bounds, ClipboardItem, Context, Div, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, px, relative,
 };
 use trunkr_chat::model::{
     Chat, FileChange, Kind, Level, Live, Outcome, Sent, TaskStatus, Thread, Tool, ToolKind,
@@ -20,6 +21,7 @@ use trunkr_ui::{IconButton, IconKind, Pressed, Tip, cut_text, hsla, mono_font};
 use super::ChatView;
 use super::pictures::{Tile, gallery};
 use super::rich::Paper;
+use super::stage::smooth;
 use crate::icons;
 
 /// The lines of a change that show before it is opened.
@@ -269,6 +271,17 @@ impl ChatView {
         let tiles = if images.is_empty() { Vec::new() } else { self.tiles_of(id, cx) };
         // The time beside it takes its room in a narrow pane.
         let at_side = time.is_some() && p.room < 400.0;
+        // The way to a message ends in it: until then it is not there, then it lights up.
+        let coming = self.rail.reel.flies_to() == Some(id);
+        let lit = self.rail.reel.lit.filter(|(entry, ..)| *entry == id);
+        let there = match lit {
+            _ if coming => 0.0,
+            Some((_, secs, true)) => smooth(0.0, 0.14, secs),
+            _ => 1.0,
+        };
+        let glow =
+            lit.map(|(_, secs, _)| smooth(0.0, 0.09, secs) * (1.0 - smooth(0.35, 1.35, secs)));
+        let bubble = self.rail_place(id, tiles.is_empty(), coming);
         div()
             .w_full()
             .flex()
@@ -285,7 +298,9 @@ impl ChatView {
                         .items_end()
                         .justify_end()
                         .gap(px(10.0))
-                        .children(time.map(|(words, tip)| time_beside(id, words, tip, pinned, t)))
+                        .children(time.map(|(words, tip)| {
+                            div().opacity(there).child(time_beside(id, words, tip, pinned, t))
+                        }))
                         .child(
                             div()
                                 .min_w(px(0.0))
@@ -296,6 +311,10 @@ impl ChatView {
                                 .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
                                 .bg(hsla(t.bg_active))
                                 .when(sent != Sent::Read, |d| d.opacity(0.7))
+                                .when(coming, |d| d.opacity(0.0))
+                                .when_some(glow, |d, glow| d.shadow(lit_by(t, glow)))
+                                .relative()
+                                .child(bubble)
                                 .child(p.rich(&trunkr_chat::text::plain(&shown), false, t.text))
                                 .when(long, |d| {
                                     let words = if open { "Show less" } else { "Show all" };
@@ -313,6 +332,15 @@ impl ChatView {
                 )
             })
             .into_any_element()
+    }
+
+    /// Tells the rail where message `id` stands, whenever it is drawn.
+    fn rail_place(&self, id: u64, bare: bool, coming: bool) -> impl IntoElement + use<> {
+        let (bubbles, left) = (self.rail.bubbles.clone(), self.rail.left.clone());
+        let stands = move |at: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+            bubbles.borrow_mut().stands(id, at, bare, coming.then(|| left.get()));
+        };
+        canvas(stands, |_, _, _, _| {}).absolute().inset_0()
     }
 
     fn render_text(
@@ -857,6 +885,13 @@ pub(super) fn about_line(t: &ChromeTheme) -> Div {
 }
 
 /// A message's time left of it, with the square of a pinned one.
+/// The light around a message that was come to.
+fn lit_by(t: &ChromeTheme, strong: f32) -> Vec<gpui::BoxShadow> {
+    let colour = hsla(t.accent.visible_on(t.bg));
+    let light = |alpha: f32| gpui::BoxShadow::new(px(0.0), px(0.0), colour.opacity(alpha * strong));
+    vec![light(0.45).blur_radius(px(22.0)), light(1.0).spread_radius(px(1.5))]
+}
+
 fn time_beside(
     id: u64,
     words: String,

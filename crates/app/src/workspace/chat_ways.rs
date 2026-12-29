@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Task, Window};
+use trunkr_chat::offer::Choice;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::layout::Dir;
 use trunkr_core::layout::PaneId;
@@ -185,6 +186,7 @@ impl Workspace {
         &mut self,
         id: PaneId,
         def: &'static AgentDef,
+        choice: Option<Choice>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -194,6 +196,9 @@ impl Workspace {
         launch.chat = trunkr_chat::command::protocol(def).is_some();
         let text = trunkr_chat::trail::hand_over(chat.read(cx).chat(), chat.read(cx).agent().name);
         let Some(new) = self.open_beside(id, launch, window, cx) else { return };
+        if let Some((new, choice)) = self.chat_in(new, cx).zip(choice) {
+            new.update(cx, |new, _| new.begins_with(choice));
+        }
         match (self.chat_in(new, cx), text) {
             (Some(new), Some(text)) => new.update(cx, |new, _| new.hears_first(text)),
             // In its terminal the user says it themselves.

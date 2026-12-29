@@ -26,6 +26,8 @@ pub(super) struct Pins {
     /// The conversation they are of.
     talk: Option<String>,
     all: Vec<Pin>,
+    /// How often they changed.
+    pub turned: u64,
 }
 
 fn hash(text: &str) -> String {
@@ -80,6 +82,7 @@ impl Pins {
         self.all = known.unwrap_or_default();
         let new = early.into_iter().filter(|p| !self.all.contains(p)).collect::<Vec<_>>();
         self.talk = Some(talk.to_owned());
+        self.turned += 1;
         if !new.is_empty() {
             self.all.extend(new);
             self.save();
@@ -105,6 +108,7 @@ impl Pins {
         if self.all.len() == before && before < EACH {
             self.all.push(Pin { hash, at: e.at });
         }
+        self.turned += 1;
         self.save();
     }
 
