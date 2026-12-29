@@ -1,8 +1,8 @@
 ; An update that is cut short. It takes the last version's files away before the new ones come, and where
 ; Windows shuts down in between, or the power goes, no app is left, and none that would try again. So an
 ; update has Windows start this setup once more at the next sign-in, and takes that back at its end.
-; What such a start finds is a folder with some of the app's files or none, which a setup goes into
-; (strangerInFolder).
+; What such a start finds is the app's folder with some of its files or none, and with what the user has
+; put there.
 ;
 ; Only in an install for this user alone: any program of the user can write what Windows starts at the
 ; sign-in, so it must not lead to a setup that asks for an administrator's rights.
@@ -28,6 +28,18 @@
 ; The app is whole: the new version, or the last one as it was.
 !macro nothingToFinish
   DeleteRegValue HKCU "${SIGN_IN_KEY}" "${PRODUCT_NAME} update"
+  ClearErrors
+!macroend
+
+; At the sign-in: the folder is the one the last version was in, even where only the user's files are left
+; there to tell. So what is not ours in it ($R1, strangerInFolder) does not keep this setup out.
+!macro finishBesideOthers
+  ClearErrors
+  ${GetParameters} $R2
+  ${GetOptions} $R2 "${FINISH_SWITCH}" $R3
+  ${IfNot} ${Errors}
+    StrCpy $R1 ""
+  ${EndIf}
   ClearErrors
 !macroend
 
