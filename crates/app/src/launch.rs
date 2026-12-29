@@ -99,8 +99,9 @@ pub struct Launch {
 /// What a start does by what it finds on another computer.
 #[derive(Default)]
 pub struct Far {
-    /// Where the pane belongs once its folder is gone ([`Launch::comes_from`]).
-    back: Option<PathBuf>,
+    /// The worktree its tab is in, and where the pane belongs once that is gone
+    /// ([`Launch::comes_from`]).
+    back: Option<(PathBuf, PathBuf)>,
     /// The conversation its agent may find there.
     pub resume: Option<LateResume>,
 }
@@ -115,7 +116,8 @@ pub struct LateResume {
 /// A launch that does not start, as its folder is not there ([`NOT_HERE`]).
 #[derive(Debug, PartialEq)]
 pub struct Gone {
-    /// The folder where the pane belongs then is there ([`Launch::comes_from`]).
+    /// Its tab's worktree is gone, and the folder where the pane belongs then is there
+    /// ([`Launch::comes_from`]).
     pub goes_back: bool,
 }
 
@@ -126,12 +128,15 @@ pub struct Ready {
 }
 
 impl Launch {
-    /// The pane is in a tab on `place`: where its folder is gone, it belongs where that tab came from
+    /// The pane is in a tab on `place`: where that worktree is gone, it belongs where the tab came from
     /// with its agent.
     pub fn comes_from(&mut self, place: Option<&Place>) {
         if let Some(far) = &mut self.far {
-            let back = place.and_then(|place| place.back_from(&self.spec.cwd.to_string_lossy()));
-            far.back = back.map(PathBuf::from);
+            let back = |place: &Place| {
+                let from = place.back_from(&self.spec.cwd.to_string_lossy())?;
+                Some((PathBuf::from(&place.folder), PathBuf::from(from)))
+            };
+            far.back = place.and_then(back);
         }
     }
 
@@ -174,8 +179,8 @@ impl Launch {
             self.spec.cwd = home_dir().unwrap_or_default();
             return Ok(());
         }
-        let goes_back = far.back.is_some_and(|back| {
-            answers(cwd, &self.start, is_gone) && answers(&back, &self.start, Path::is_dir)
+        let goes_back = far.back.is_some_and(|(worktree, back)| {
+            answers(&worktree, &self.start, is_gone) && answers(&back, &self.start, Path::is_dir)
         });
         Err(Gone { goes_back })
     }
@@ -1652,6 +1657,22 @@ mod tests {
         assert!(!goes_back(Some(from("shop")), at("docs")), "it was in another one");
         assert!(!goes_back(Some(Place::here(&at("shop"), &at("fix"))), at("fix")), "opened there");
         assert!(!goes_back(None, at("fix")));
+    }
+
+    /// WHEN only a folder in the worktree on a server is gone THEN the pane says so and its tab stays in
+    /// the worktree, as on this computer.
+    #[test]
+    fn a_pane_stays_in_a_worktree_that_is_there_on_a_server() {
+        let l = launcher(json!({}), None);
+        let here = tempfile::tempdir().unwrap();
+        let at = |name: &str| here.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir(at("shop")).unwrap();
+        std::fs::create_dir(at("fix")).unwrap();
+        let place = Place { from: Some(at("shop")), ..Place::here(&at("shop"), &at("fix")) };
+        let mut launch = l.launch(1, &PaneLaunch::default());
+        (launch.far, launch.spec.cwd) = (Some(Far::default()), at("fix/dist").into());
+        launch.comes_from(Some(&place));
+        assert_eq!(launch.make_ready(), Err(Gone { goes_back: false }));
     }
 
     /// A server that does not answer has removed nothing: its tabs stay where they are.

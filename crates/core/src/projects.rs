@@ -155,8 +155,8 @@ impl Place {
         ServerPlace::of_text(&self.folder)
     }
 
-    /// Where what starts in `folder` belongs once that is gone: where the tab came from with its agent,
-    /// if `folder` is in the worktree it was taken to.
+    /// Where what starts in `folder` belongs once the worktree is gone: where the tab came from with its
+    /// agent, if `folder` is in the worktree it was taken to.
     pub fn back_from(&self, folder: &str) -> Option<&str> {
         self.from.as_deref().filter(|_| is_under(folder, &self.folder))
     }
