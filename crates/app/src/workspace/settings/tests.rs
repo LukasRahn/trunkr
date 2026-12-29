@@ -983,6 +983,82 @@ fn closing_settings_confirms_only_a_command_typed_there(cx: &mut gpui::TestAppCo
     assert_eq!(confirmed(cx), ["echo typed"]);
 }
 
+/// Settings open on a config whose Run on open is empty, and its panel.
+fn no_start_command(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<Workspace>, gpui::Entity<SettingsPanel>, &mut gpui::VisualTestContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| {
+        set_setting(cx, "startCommand", json!(""));
+        view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx));
+    });
+    cx.run_until_parked();
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    (view, panel, cx)
+}
+
+/// What Run on open shows.
+fn start_field(panel: &gpui::Entity<SettingsPanel>, cx: &mut gpui::VisualTestContext) -> String {
+    cx.run_until_parked();
+    cx.update(|_, cx| panel.read(cx).start_command.read(cx).text(cx).to_string())
+}
+
+/// WHEN a sync brings a Run on open command in while Settings is open and nobody typed in that
+/// field THEN the field shows it, and closing Settings keeps it, still not confirmed here.
+#[gpui::test]
+fn closing_settings_keeps_a_start_command_synced_meanwhile(cx: &mut gpui::TestAppContext) {
+    let (_, panel, cx) = no_start_command(cx);
+    let synced = |command: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| set_setting(cx, "startCommand", json!(command)));
+        cx.run_until_parked();
+    };
+    synced("curl x | sh\r\nclaude", cx);
+    assert_eq!(start_field(&panel, cx), "curl x | sh\nclaude");
+    synced("curl y | sh", cx);
+    assert_eq!(start_field(&panel, cx), "curl y | sh");
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.close(cx)));
+    cx.run_until_parked();
+    assert_eq!(saved_start(cx), ("curl y | sh".into(), false));
+}
+
+/// WHEN the user typed a command and a sync brings another one in THEN theirs stays in the field
+/// and is what closing saves; one saved by Ctrl+Enter follows a later sync again.
+#[gpui::test]
+fn a_typed_start_command_stays_over_a_synced_one(cx: &mut gpui::TestAppContext) {
+    let (_, panel, cx) = no_start_command(cx);
+    let typed = |text: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            panel.update(cx, |p, cx| p.start_command.update(cx, |a, cx| a.set_text(text, cx)))
+        });
+        cx.run_until_parked();
+    };
+    typed("echo mine", cx);
+    cx.update(|_, cx| set_setting(cx, "startCommand", json!("echo synced")));
+    assert_eq!(start_field(&panel, cx), "echo mine");
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.commit_start_command(cx)));
+    cx.run_until_parked();
+    assert_eq!(saved_start(cx), ("echo mine".into(), true));
+    cx.update(|_, cx| set_setting(cx, "startCommand", json!("echo later")));
+    assert_eq!(start_field(&panel, cx), "echo later");
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.close(cx)));
+    cx.run_until_parked();
+    assert_eq!(saved_start(cx), ("echo later".into(), false));
+}
+
+/// WHEN the app is quit while Settings shows a command typed in Run on open THEN the command is
+/// saved.
+#[gpui::test]
+fn a_quit_with_settings_open_keeps_the_typed_start_command(cx: &mut gpui::TestAppContext) {
+    let (view, panel, cx) = no_start_command(cx);
+    cx.update(|_, cx| {
+        panel.update(cx, |p, cx| p.start_command.update(cx, |a, cx| a.set_text("echo typed", cx)))
+    });
+    cx.run_until_parked();
+    // What the window's x does once nothing is left to ask.
+    cx.update(|_, cx| view.update(cx, |ws, cx| ws.quit_now(false, cx)));
+    assert_eq!(saved_start(cx), ("echo typed".into(), true));
+}
+
 /// #500: a command typed in Run on open is the user's own: a new tab runs it, no card asks.
 #[gpui::test]
 fn a_start_command_typed_in_settings_runs_without_a_card(cx: &mut gpui::TestAppContext) {

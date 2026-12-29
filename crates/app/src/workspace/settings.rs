@@ -393,6 +393,7 @@ impl SettingsPanel {
             }),
             // Every save shows at once: this panel's, a sync's, the zoom's.
             cx.observe_global::<AppConfig>(|this, cx| {
+                this.follow_start_command(cx);
                 if this.theme_from != theme_rows(cx) {
                     this.themes_changed(cx);
                 }
