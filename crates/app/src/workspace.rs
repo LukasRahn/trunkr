@@ -1073,6 +1073,7 @@ impl Workspace {
         cx.observe_global::<AppConfig>(|this, cx| {
             this.refresh_missing(cx);
             this.refresh_projects(cx);
+            this.tell_all_accounts(cx);
             cx.notify();
         })
         .detach();

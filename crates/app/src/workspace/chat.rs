@@ -203,6 +203,7 @@ impl Workspace {
         };
         self.chats.insert(id, view.clone());
         self.tell_ground(id, cx);
+        self.tell_accounts(id, cx);
         let Some(pane) = self.panes.get(&id) else { return };
         let terminal = pane.view.clone();
         if terminal.read(cx).chat() != Some(&view) {

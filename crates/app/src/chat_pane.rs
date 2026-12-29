@@ -55,7 +55,7 @@ use trunkr_pulse::{Agent, PulseInfo};
 use trunkr_ui::text_input_actions as text;
 
 use crate::pane::{ChatAsks, Face};
-use trunkr_ui::{TextArea, TextFieldEvent, chrome, hsla, ui_font};
+use trunkr_ui::{MenuItem, TextArea, TextFieldEvent, chrome, hsla, ui_font};
 
 use rich::{At, Paper, Span, Texts};
 
@@ -95,6 +95,16 @@ pub(crate) struct Ground {
     pub folder: PathBuf,
     /// `None`: no repository, or one git may not be asked about yet.
     pub checkout: Option<Checkout>,
+}
+
+/// The accounts a chat's agent has beside the one it is on.
+#[derive(Clone)]
+pub(crate) struct Accounts {
+    /// What the one it is on is called.
+    pub own: SharedString,
+    /// All of them to pick from, each with what is left of its plan. A pick takes the conversation
+    /// there, after a question.
+    pub list: Rc<dyn Fn(&mut App) -> Vec<MenuItem>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +149,7 @@ pub(crate) struct ChatView {
     /// The folder it works in.
     folder: PathBuf,
     ground: Ground,
+    accounts: Option<Accounts>,
     composer: Entity<TextArea>,
     shots: Vec<composer::Shot>,
     /// The messages sent from here, for Up in the empty field; how far back it is.
@@ -254,6 +265,7 @@ impl ChatView {
             first,
             files: files::Files::of(folder.clone()),
             ground: Ground { folder: folder.clone(), checkout: None },
+            accounts: None,
             folder,
             composer,
             shots: Vec::new(),
@@ -356,6 +368,14 @@ impl ChatView {
             self.ground = ground;
             cx.notify();
         }
+    }
+
+    pub(crate) fn has_accounts(&mut self, accounts: Option<Accounts>, cx: &mut Context<Self>) {
+        let own = |a: &Option<Accounts>| a.as_ref().map(|a| a.own.clone());
+        if own(&self.accounts) != own(&accounts) {
+            cx.notify();
+        }
+        self.accounts = accounts;
     }
 
     /// Whether the agent may work in its folder is asked first: nothing runs before the yes.
