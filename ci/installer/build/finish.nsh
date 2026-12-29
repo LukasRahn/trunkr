@@ -6,6 +6,8 @@
 ;
 ; Only in an install for this user alone: any program of the user can write what Windows starts at the
 ; sign-in, so it must not lead to a setup that asks for an administrator's rights.
+!include FileFunc.nsh
+
 !define SIGN_IN_KEY "Software\Microsoft\Windows\CurrentVersion\RunOnce"
 !define FINISH_SWITCH "--finish-update"
 
