@@ -2470,6 +2470,42 @@ fn what_a_device_without_a_keystore_changes_counts_after_any_number_of_runs() {
     assert_eq!((a.status(), a.mgr.state().conflicts), (Status::Synced, vec![]));
 }
 
+/// A port forward is an entry like any other there: one changed or deleted here and not synced
+/// yet stays so, and one changed on both sides is a clash.
+#[test]
+fn a_forward_changed_here_stands_against_a_vault_made_anew() {
+    let forward = |id: &str, port: u64| json!({"id": id, "name": id, "localPort": port});
+    let set = |d: &Device, of: &[(&str, u64)]| {
+        let of: Value = of.iter().map(|(id, port)| forward(id, *port)).collect();
+        d.edit(|c| c["settings"]["portForwards"] = of);
+    };
+    let (s, c) = (Arc::new(Server::default()), clock());
+    let a = device(&s, &c, "ocean");
+    set(&a, &[("changed", 1), ("deleted", 1), ("both", 1), ("kept", 1)]);
+    let key = setup(&a, PASS);
+    let b = device(&s, &c, "ocean");
+    assert!(b.mgr.unlock(&key, Secret::Recovery));
+    b.mgr.sync_now();
+    a.add_ssh("w");
+    a.mgr.sync_now();
+    s.lose();
+    set(&b, &[("changed", 1), ("deleted", 1), ("both", 3), ("kept", 1), ("new", 1)]);
+    b.mgr.sync_now();
+    set(&a, &[("changed", 2), ("both", 2), ("kept", 1)]);
+    a.mgr.sync_now();
+    let expected =
+        json!([forward("changed", 2), forward("both", 2), forward("kept", 1), forward("new", 1)]);
+    assert_eq!(a.config()["settings"]["portForwards"], expected);
+    let clash = Conflict {
+        field: "portForwards".into(),
+        id: Some("both".into()),
+        kept_from: payload::Side::Mine,
+    };
+    assert_eq!((a.status(), a.mgr.state().conflicts), (Status::Conflict, vec![clash]));
+    b.mgr.sync_now();
+    assert_eq!(b.config()["settings"]["portForwards"], expected);
+}
+
 // --- A config that fell back to defaults (#1334) ---
 
 #[test]

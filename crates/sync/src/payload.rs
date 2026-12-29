@@ -105,7 +105,8 @@ pub const KNOWN: [&str; 11] = [
     ABOUT,
     "updatedAt",
 ];
-/// The port forwards (#387): the one synced setting that is a list of entries.
+/// The port forwards (#387): the one synced setting that is a list of entries, and merged by them
+/// where both sides changed it.
 const FORWARDS: &str = "portForwards";
 /// Each secret: the list, its field on the wire, its field in the config.
 const SECRETS: [(&str, &str, &str); 2] = [
@@ -658,6 +659,21 @@ fn merge_sessions(
     (!out.is_empty()).then_some(Value::Object(out))
 }
 
+/// The port forwards of `[base, mine, theirs]` as [`merge_list`] merges them; `None` where one of
+/// them is no list of entries.
+fn merge_forwards(
+    sides: [Option<&Value>; 3],
+    mine_newer: bool,
+    conflicts: &mut Vec<Conflict>,
+) -> Option<Value> {
+    fn entries(v: Option<&Value>) -> Option<&[Value]> {
+        v.map_or(Some(&[]), |v| v.as_array().map(Vec::as_slice))
+    }
+    let [base, mine, theirs] = sides;
+    let sides = [entries(base)?, entries(mine)?, entries(theirs)?];
+    merge_list(FORWARDS, sides, mine_newer, conflicts).map(Value::Array)
+}
+
 /// `mine` and `theirs` against `base`, their last common payload (`None`: none yet). Changes from
 /// both sides survive; a two-sided clash goes to `mine` when its `updatedAt` is not older than
 /// theirs, which in practice is always: `mine` is picked now, so the device that syncs last wins
@@ -683,6 +699,12 @@ pub fn merge(base: Option<&Value>, mine: &Value, theirs: &Value, now: u64) -> Op
             mv
         } else if js(mv) == js(bv) {
             tv
+        } else if key == FORWARDS
+            && let Some(both) = merge_forwards([bv, mv, tv], mine_newer, &mut conflicts)
+        {
+            // Changed on both sides: entry by entry, as the lists.
+            settings.insert(key.clone(), both);
+            continue;
         } else {
             let kept_from = if mine_newer { Side::Mine } else { Side::Theirs };
             conflicts.push(Conflict { field: key.clone(), id: None, kept_from });
@@ -752,15 +774,11 @@ pub fn merge_union(mine: &Value, theirs: &Value, now: u64) -> Option<Merged> {
 
 /// [`merge`] for a round against `base`, except that settings whose base is empty (Settings kept
 /// off before they ever merged here, [`freeze_off`]) have no ancestor: they merge as in
-/// [`merge_union`]. Against `{}` every difference would clash and go to this device, its port
-/// forwards replacing everyone else's. Those of a [`shared_base`] join as well.
+/// [`merge_union`]. Against `{}` every difference would clash and go to this device.
 pub fn merge_round(base: Option<&Value>, mine: &Value, theirs: &Value, now: u64) -> Option<Merged> {
     let mut merged = merge(base, mine, theirs, now)?;
     if base.is_some_and(|b| b["settings"].as_object().is_some_and(|s| s.is_empty())) {
         union_settings(&mut merged, mine, theirs);
-    } else if base.is_some_and(|b| b["settings"].get(FORWARDS).is_some_and(Value::is_null)) {
-        join_forwards(&mut merged, mine, theirs);
-        merged.conflicts.retain(|c| c.id.is_some() || c.field != FORWARDS);
     }
     Some(merged)
 }
@@ -770,18 +788,21 @@ pub fn merge_round(base: Option<&Value>, mine: &Value, theirs: &Value, now: u64)
 /// it stays, and the push brings it back. The price: one that was deleted elsewhere since comes
 /// back too, and an entry both changed is a clash. A setting that vault has is followed as ever.
 pub fn shared_base(base: &Value, theirs: &Value) -> Value {
+    let shared = |base: &Value, theirs: &Value, field: &str| -> Value {
+        let there = |b: &&Value| list(theirs, field).iter().any(|t| same(t, b));
+        list(base, field).iter().filter(there).cloned().collect()
+    };
     let mut out = base.clone();
-    for field in LISTS {
-        if let Some(entries) = out.get_mut(field).and_then(Value::as_array_mut) {
-            entries.retain(|b| list(theirs, field).iter().any(|t| same(t, b)));
-        }
+    for field in LISTS.into_iter().filter(|&f| base.get(f).is_some()) {
+        out[field] = shared(base, theirs, field);
     }
+    let (ours, there) = (&base["settings"], &theirs["settings"]);
     if let Some(settings) = out.get_mut("settings").and_then(Value::as_object_mut)
         && !settings.is_empty()
     {
-        settings.retain(|key, _| theirs["settings"].get(key).is_some());
-        // No ancestor: [`merge_round`] joins them.
-        settings.insert(FORWARDS.into(), Value::Null);
+        settings.retain(|key, _| there.get(key).is_some());
+        // Always there: settings with nothing in common are not the empty ones of [`merge_round`].
+        settings.insert(FORWARDS.into(), shared(ours, there, FORWARDS));
     }
     out
 }
@@ -790,18 +811,11 @@ pub fn shared_base(base: &Value, theirs: &Value) -> Value {
 /// and no setting reported as a clash.
 fn union_settings(merged: &mut Merged, mine: &Value, theirs: &Value) {
     merged.payload["settings"] = theirs["settings"].clone();
-    join_forwards(merged, mine, theirs);
-    merged.conflicts.retain(|c| c.id.is_some());
-}
-
-/// `merged` with the port forwards of both sides, `theirs` first.
-fn join_forwards(merged: &mut Merged, mine: &Value, theirs: &Value) {
-    let there = &theirs["settings"][FORWARDS];
-    match union_by_id(&mine["settings"][FORWARDS], there) {
-        Some(all) => merged.payload["settings"][FORWARDS] = all,
-        None if there.is_array() => merged.payload["settings"][FORWARDS] = there.clone(),
-        None => {}
+    let forwards = |p: &Value| p["settings"][FORWARDS].clone();
+    if let Some(all) = union_by_id(&forwards(mine), &forwards(theirs)) {
+        merged.payload["settings"][FORWARDS] = all;
     }
+    merged.conflicts.retain(|c| c.id.is_some() && c.field != FORWARDS);
 }
 
 /// `theirs` with each entry of `mine` whose `id` it lacks appended; `None` when `mine` adds
@@ -1816,7 +1830,7 @@ mod tests {
         let settings = &m.payload["settings"];
         assert_eq!((&settings["theme"], &settings["fontSize"]), (&json!("ocean"), &json!(20)));
         assert_eq!(settings["sounds"], json!(false));
-        assert_eq!(settings["portForwards"], forwards(&["g", "f"]));
+        assert_eq!(settings["portForwards"], forwards(&["f", "g"]));
         assert_eq!(
             conflicts(&m).to_string(),
             r#"[{"kind":"list","field":"workspaces","id":"both","keptFrom":"theirs"}]"#
@@ -1830,6 +1844,37 @@ mod tests {
             let m = merge_round(Some(&shared), a, b, 10).unwrap();
             assert_eq!(m.payload["settings"]["portForwards"].as_array().map(Vec::len), Some(1));
             assert!(m.conflicts.iter().all(|c| c.field != FORWARDS), "{m:?}");
+        }
+        // Settings with nothing in common are not those that never merged here.
+        let mut bare = payload(json!({}), 9);
+        bare["settings"] = json!({});
+        let m = merge_round(Some(&shared_base(&shared, &bare)), &mine, &bare, 10).unwrap();
+        assert_eq!(m.payload["settings"], mine["settings"]);
+    }
+
+    /// Port forwards changed on both sides merge by entry; a value that is no list of entries
+    /// clashes whole, as any setting.
+    #[test]
+    fn forwards_changed_on_both_sides_merge_by_entry() {
+        let f = |id: &str, port: u64| json!({"id": id, "localPort": port});
+        let with = |of: Value, at| with_settings(json!({ "portForwards": of }), at);
+        let base = with(json!([f("mine", 1), f("theirs", 1), f("both", 1), f("gone", 1)]), 1);
+        let mine = with(json!([f("mine", 2), f("theirs", 1), f("both", 2), f("a", 1)]), 10);
+        let theirs = with(json!([f("theirs", 3), f("both", 3), f("b", 1), f("gone", 1)]), 5);
+        let m = merge(Some(&base), &mine, &theirs, 10).unwrap();
+        let expected = json!([f("theirs", 3), f("both", 2), f("a", 1), f("b", 1)]);
+        assert_eq!(m.payload["settings"]["portForwards"], expected);
+        assert_eq!(
+            conflicts(&m).to_string(),
+            r#"[{"kind":"list","field":"portForwards","id":"both","keptFrom":"mine"}]"#
+        );
+        for odd in [json!({"list": []}), json!([null])] {
+            let m = merge(Some(&base), &mine, &with(odd, 5), 10).unwrap();
+            assert_eq!(m.payload["settings"], mine["settings"]);
+            assert_eq!(
+                conflicts(&m).to_string(),
+                r#"[{"kind":"scalar","field":"portForwards","keptFrom":"mine"}]"#
+            );
         }
     }
 
