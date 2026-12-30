@@ -1509,11 +1509,11 @@ mod tests {
         f.panes = vec![pane(1, "Quiet", ""), pane(2, "Agent", NEEDS_YOU)];
         let shown = shape(&rows(&f.entries(), "", &mru(&["ws:w1"])));
         assert_eq!(shown[..4], ["# Needs you", "pane:Agent", "# Recent", "project:Backend"]);
-        assert_eq!(shown[shown.len() - 3..shown.len() - 1], ["# Panes", "pane:Quiet"]);
+        assert_eq!(shown[shown.len() - 4..shown.len() - 2], ["# Panes", "pane:Quiet"]);
         f.panes.remove(1);
         let shown = shape(&rows(&f.entries(), "", &mru(&["ws:w1"])));
         assert_eq!(shown[0], "# Recent");
-        assert_eq!(shown[shown.len() - 3..shown.len() - 1], ["# Panes", "pane:Quiet"]);
+        assert_eq!(shown[shown.len() - 4..shown.len() - 2], ["# Panes", "pane:Quiet"]);
     }
 
     #[test]

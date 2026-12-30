@@ -481,8 +481,9 @@ impl Workspace {
     ) {
         let name = Path::new(&folder).file_name().unwrap_or_default().to_string_lossy();
         let name = name.into_owned();
-        if let Err(why) = self.add_entry(&folder, cx) {
-            return self.say(Message::failed(name, why), cx);
+        match self.add_entry(&folder, cx) {
+            Ok(id) => self.arrives(&id, None, cx),
+            Err(why) => return self.say(Message::failed(name, why), cx),
         }
         let place = Place::here(&folder, &folder);
         if self.stayed(stand) {
@@ -650,11 +651,17 @@ pub(super) mod tests {
         assert_eq!(title(&view, cx), None, "the dialog stays while it clones");
         assert_eq!(says(&view, cx), ["Cloning\u{2026}"]);
         draw(cx);
-        assert!(cx.debug_bounds("pending-1").is_some(), "it has no row");
+        let row = cx.debug_bounds("pending-1").expect("it has no row");
         cx.update(|_, cx| assert!(view.read(cx).projects.built.is_empty()));
 
         end.send(None).unwrap();
         until(&view, cx, |ws| ws.projects.pending.is_empty());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let comes = cx.debug_bounds("arriving").expect("its box does not come into the list");
+        assert!((comes.top() - row.top()).abs() < px(12.0), "{comes:?} comes from {row:?}");
         let shop = Path::new(code).join("shop").to_string_lossy().into_owned();
         cx.update(|_, cx| {
             let ws = view.read(cx);

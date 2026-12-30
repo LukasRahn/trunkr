@@ -79,6 +79,8 @@ impl Workspace {
             let none = self.no_projects(&rail.t, cx).relative();
             let drawn = rail.keys.then(|| onboarding::probe(&self.sidebar.arrivals.none));
             boxes.push(none.children(drawn).into_any_element());
+        } else if rail.keys {
+            self.sidebar.arrivals.none.take();
         }
         let open = self.open_panes_by_checkout(tabs);
         let shown = self.projects.built.iter().enumerate().filter(|(_, p)| !p.hidden);

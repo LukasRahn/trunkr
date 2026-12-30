@@ -134,8 +134,11 @@ fn the_project_list_works_by_key(cx: &mut TestAppContext) {
     keys("escape", cx);
     assert!(cx.debug_bounds("menu").is_none() && in_list(cx));
 
-    // Down to the other project and in.
-    keys("end enter", cx);
+    // Down to "Just start", which stands last, and in the project over it.
+    keys("end", cx);
+    let last = cx.debug_bounds("just-start").expect("nothing starts without a project");
+    assert!(last.contains(&cx.debug_bounds("row-keys").unwrap().center()));
+    keys("up enter", cx);
     let shown = read(&view, cx, |ws, _, _| (ws.active, ws.on_empty_place()));
     assert_eq!(shown, (2, false));
     assert!(in_pane(&view, cx), "an opened row leaves the keyboard in the list");

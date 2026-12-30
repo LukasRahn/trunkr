@@ -84,7 +84,11 @@ impl Keys {
 
     /// Where the row was drawn last.
     pub(super) fn place_of(&self, is: &RowIs) -> Option<Bounds<Pixels>> {
-        self.rows().into_iter().find(|row| row.is == *is).map(|row| row.at.get())
+        self.place_where(|row| row == is)
+    }
+
+    pub(super) fn place_where(&self, is: impl Fn(&RowIs) -> bool) -> Option<Bounds<Pixels>> {
+        self.rows().into_iter().find(|row| is(&row.is)).map(|row| row.at.get())
     }
 }
 

@@ -146,6 +146,8 @@ struct Arrival {
     whole: bool,
     /// The first project there is: what stood there without one goes.
     first: bool,
+    /// It was being cloned until now: its box takes the place of the one that said so.
+    was_cloned: bool,
     /// Where in the list the box goes, and how tall what stood there was, less than nothing where
     /// nothing did: the gap between two boxes comes with it.
     top: f32,
@@ -173,7 +175,7 @@ impl Arrival {
         if self.from.is_none() || self.time >= LEAVES {
             (self.flies.to, self.opens.to, self.room.to) = (1.0, 1.0, 1.0);
         }
-        if self.time >= POPS {
+        if self.was_cloned || self.time >= POPS {
             self.pop.to = 1.0;
         }
         if self.flies.now > 0.75 {
@@ -302,6 +304,7 @@ impl Workspace {
         if !seen {
             return drop(drawn.now.take());
         }
+        let cloned = self.cloned_row().filter(|_| from.is_none());
         let first = none.size.height > px(0.0);
         let loose = (0..self.tabs.count()).any(|index| self.spot_of_tab(index).is_none());
         let whole = !loose && self.resting_drafts().is_empty();
@@ -311,7 +314,7 @@ impl Workspace {
             Some(from) if whole => from.others.end() - top - HEAD_H - BETWEEN,
             Some(from) => from.others.y - top - BETWEEN,
             None if first => none.size.height.into(),
-            None => -BETWEEN,
+            None => cloned.map_or(-BETWEEN, |row| f32::from(row.size.height) + 2.0 * EDGE),
         };
         let mut lift = Spring::new(0.0, LIFT);
         lift.to = f32::from(u8::from(from.is_some()));
@@ -324,6 +327,7 @@ impl Workspace {
             from,
             whole,
             first,
+            was_cloned: cloned.is_some(),
             top,
             before,
             room_at: Rc::default(),
@@ -337,6 +341,12 @@ impl Workspace {
             time: 0.0,
         });
         cx.notify();
+    }
+
+    /// The row of a clone that just ended, where it was drawn last.
+    fn cloned_row(&self) -> Option<Bounds<Pixels>> {
+        let going = |key: &u64| self.projects.pending.iter().any(|pending| pending.key == *key);
+        self.sidebar.keys.place_where(|row| matches!(row, RowIs::Pending(key) if !going(key)))
     }
 
     /// The list is drawn in this frame.
@@ -509,7 +519,9 @@ impl Workspace {
             .border_color(line)
             .bg(hsla(ground))
             .shadow(vec![shadow])
-            .when(arrival.from.is_none(), |d| d.opacity(smooth(0.0, 0.5, p)))
+            .when(arrival.from.is_none() && !arrival.was_cloned, |d| {
+                d.opacity(smooth(0.0, 0.5, p))
+            })
             .child(
                 light::in_card(arrival, (at.w, at.h), t)
                     .absolute()
