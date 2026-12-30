@@ -69,6 +69,11 @@ impl InlineEdit {
         self.finish(true, cx);
     }
 
+    /// It is left as it was, as with Esc.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.finish(false, cx);
+    }
+
     pub fn text(&self, cx: &App) -> SharedString {
         self.input.read(cx).text()
     }

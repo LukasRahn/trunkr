@@ -412,9 +412,8 @@ impl Workspace {
             RowIs::Pane(id) => self.row_menu_items(*id, at.bottom_left(), cx),
             RowIs::Tab(first) => self.tab_menu(*first, cx),
             RowIs::Draft(folder) => self.draft_menu(folder, cx),
-            RowIs::Hidden | RowIs::Others | RowIs::More(_) | RowIs::Begin | RowIs::Offer(_) => {
-                return;
-            }
+            RowIs::Offer(first) => self.offer_menu(*first, cx),
+            RowIs::Hidden | RowIs::Others | RowIs::More(_) | RowIs::Begin => return,
         };
         open_menu(window, cx, MenuFamily::Context, at, items);
     }

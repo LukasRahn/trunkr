@@ -259,7 +259,9 @@ fn flood(
     sheet.clip = Some((x + whole, y, w - whole, h));
     let end = at(whole);
     let none = Hsla { a: 0.0, ..end };
-    sheet.shape(shape((x + whole, y, front - whole, h)).along(end, none).z(z));
+    // At its beginning it has the corners of the box.
+    let round = if whole < 1.0 { round.min(front / 2.0) } else { 0.0 };
+    sheet.shape(shape((x + whole, y, front - whole, h)).round(round).along(end, none).z(z));
     sheet.clip = clip;
 }
 
@@ -277,7 +279,8 @@ pub(super) fn in_card(arrival: &Arrival, (w, h): (f32, f32), t: &ChromeTheme) ->
     flood(&mut sheet, (0.0, 0.0, w, h), tokens::RADIUS_MD, front, at, 2);
     for (i, stroke) in arrival.strokes.0.iter().enumerate() {
         let along = i as f32 * PITCH;
-        let high = stroke.high.now;
+        // In the row they keep under the name.
+        let high = stroke.high.now * lerp(0.6, 1.0, part(arrival.opens.now));
         if high < 0.4 {
             continue;
         }

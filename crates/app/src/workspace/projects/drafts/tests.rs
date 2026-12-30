@@ -206,6 +206,9 @@ fn it_offers_itself_once(cx: &mut TestAppContext) {
     assert!(!look(cx), "an empty one is no project");
     std::fs::write(Path::new(&folder).join("package.json"), "{}").unwrap();
     assert!(look(cx));
+    // Its button is there while the mouse is on it.
+    let at = cx.debug_bounds(offer).unwrap().center();
+    cx.simulate_mouse_move(at, None, Modifiers::none());
     click("offer-close", cx);
     assert!(!look(cx), "it asks again");
     let kept = change(&view, cx, |ws, _, _| ws.projects.to_save().unwrap_or(Value::Null));
@@ -231,7 +234,6 @@ fn its_way_into_the_list_ends(cx: &mut TestAppContext) {
         window.draw(cx).clear(cx);
     });
     let on_its_way = cx.debug_bounds("arriving").expect("nothing comes into the list");
-    assert!((on_its_way.top() - row.top()).abs() < gpui::px(6.0), "{on_its_way:?} from {row:?}");
     let begun = Instant::now();
     let mut seconds = 0.0;
     while cx.debug_bounds("arriving").is_some() {
@@ -246,6 +248,9 @@ fn its_way_into_the_list_ends(cx: &mut TestAppContext) {
     println!("it took {seconds} s");
     let pane_row: &'static str = format!("pane-row-{pane}").leak();
     let at = cx.debug_bounds(pane_row).expect("its pane is not listed");
+    // It is seen between the row it was and the place of its box, whose head is over that row.
+    let way = at.top() - gpui::px(50.0)..=row.top() + gpui::px(8.0);
+    assert!(way.contains(&on_its_way.top()), "{on_its_way:?} from {row:?} to {at:?}");
     // Another frame moves nothing.
     draw(cx);
     assert_eq!(cx.debug_bounds(pane_row), Some(at));

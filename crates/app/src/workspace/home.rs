@@ -885,8 +885,8 @@ impl Home {
                 cx.listener(move |this, _, window, cx| this.go_on(folder.clone(), window, cx)),
             )
         });
-        let just = format!("{} in a new folder", what_starts(cx));
-        let just = action_row("just-start", icons::BOLT, "Just start", just, false, t);
+        let just =
+            action_row("just-start", icons::BOLT, "Just start", "Without a project", false, t);
         let actions = actions
             .child(
                 hovering("just-start", just, action_look(t))

@@ -173,8 +173,11 @@ pub fn drafts_folder(
         let mut checkouts = projects.iter().flat_map(|p| &p.checkouts);
         checkouts.any(|c| inside(folder, &c.folder, windows))
     };
+    // There macOS asks the user whether the app may be in it.
+    let asks = |folder: &str| cfg!(target_os = "macos") && Path::new(folder).ends_with("Documents");
     let fits = |folder: &String| {
         !same_path(folder, home, windows)
+            && !asks(folder)
             && !is_network_path(folder)
             && !of_project(folder)
             && !in_repository(folder, home, windows)
@@ -411,7 +414,8 @@ mod tests {
         };
         let none = Config::new();
         assert_eq!(place(&none, &[]), home.join("code"), "not the home folder itself");
-        let documents = made("Documents");
+        let mac = cfg!(target_os = "macos");
+        let documents = made(if mac { "code" } else { "Documents" });
         assert_eq!(place(&none, &[]), documents);
         // Beside the project added last.
         let work = made("work/shop");
@@ -422,7 +426,9 @@ mod tests {
         let part = made("mono/part");
         std::fs::create_dir(home.join("mono/.git")).unwrap();
         assert_eq!(place(&config(&part), &[project(&part)]), documents);
-        assert_eq!(place(&none, &[project(&documents)]), home.join("code"));
+        if !mac {
+            assert_eq!(place(&none, &[project(&documents)]), home.join("code"));
+        }
         // A home folder that is a repository holds no draft as a part of it.
         std::fs::create_dir(home.join(".git")).unwrap();
         assert_eq!(place(&none, &[]), documents);

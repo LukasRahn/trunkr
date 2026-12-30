@@ -5,7 +5,7 @@
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::projects::{Draft, OTHER_TABS};
 use trunkr_core::sftp::visible_name;
-use trunkr_ui::{MenuItem, motion, open_dropdown};
+use trunkr_ui::{MenuItem, motion, open_dropdown, open_menu};
 
 use super::menus::own_folder;
 use super::*;
@@ -91,6 +91,7 @@ impl Workspace {
     pub(super) fn named_as_project(&self, first: PaneId, rail: &Rail) -> Option<AnyElement> {
         let field = self.renamed_in_row(Renamed::Project(first))?;
         let input = self.renaming.as_ref()?.field.clone();
+        let left = input.clone();
         let make = row_button("make-project", icons::CHECK, &rail.t)
             .debug_selector(|| "make-project".into())
             // The press would take the keyboard from the field, which that ends.
@@ -102,6 +103,8 @@ impl Workspace {
         let make = rail.hint("make-project-tip", "Make it a project", make);
         let field = div().flex_1().min_w(px(0.0)).child(field);
         let both = div().flex().flex_1().min_w(px(0.0)).items_center().gap(px(tokens::SPACE_XS));
+        // A press elsewhere leaves it, also where nothing takes the keyboard.
+        let both = both.on_mouse_down_out(move |_, _, cx| left.update(cx, |f, cx| f.cancel(cx)));
         Some(both.child(field).child(make).into_any_element())
     }
 
@@ -118,13 +121,12 @@ impl Workspace {
         if named || !self.offers_project(index) {
             return None;
         }
-        let folder = self.draft_of_tab(index)?.folder.clone();
         let t = &rail.t;
         let close = row_button("offer-close", icons::CLOSE, t)
             .debug_selector(|| "offer-close".into())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.decline_project(&folder, cx);
+                this.decline_offer(first, cx);
             }));
         let close = rail.hint("offer-close-tip", "Not now", close);
         let inset = Inset::PANE.past_icon();
@@ -142,9 +144,35 @@ impl Workspace {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.ask_to_make(first, window, cx)
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let items = this.offer_menu(first, cx);
+                    open_menu(window, cx, MenuFamily::Context, e.position, items);
+                }),
+            )
             .children(self.keyed(RowIs::Offer(first), None, inset, rail))
             .child(body(label, false, None, Some(close), None));
         Some(motion::fade_in(row, ("offer-in", first), cx).into_any_element())
+    }
+
+    fn decline_offer(&mut self, first: PaneId, cx: &mut Context<Self>) {
+        let index = self.tab_index_of_pane(first);
+        let folder = index.and_then(|index| Some(self.draft_of_tab(index)?.folder.clone()));
+        if let Some(folder) = folder {
+            self.decline_project(&folder, cx);
+        }
+    }
+
+    /// What the offer under the tab with the first pane `first` can be answered with.
+    pub(super) fn offer_menu(&self, first: PaneId, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let no = Box::new(move |ws: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            ws.decline_offer(first, cx)
+        });
+        let mut items: Vec<_> = self.make_project_item(first, cx).into_iter().collect();
+        items.push(item("Not now", no, cx).icon(icons::CLOSE));
+        items
     }
 
     /// The drafts that were closed with something in them: a click goes on with one.

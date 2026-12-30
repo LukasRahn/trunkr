@@ -11,7 +11,7 @@ use trunkr_core::projects::{
 };
 use trunkr_core::sftp::visible_name;
 use trunkr_core::sidebar::NAME_MIN;
-use trunkr_ui::{Button, ButtonVariant, open_dropdown};
+use trunkr_ui::{Button, open_dropdown};
 
 use super::chips::{BEFORE, Chips, text_width};
 use super::*;
@@ -175,7 +175,6 @@ impl Workspace {
 
     pub(super) fn no_projects(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let start = Button::new("just-start-first", "Just start")
-            .variant(ButtonVariant::Primary)
             .size(trunkr_ui::Size::Compact)
             .on_press(cx.listener(|this, _, window, cx| {
                 this.just_start(&JustStart::default(), window, cx);
