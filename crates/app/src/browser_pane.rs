@@ -1256,6 +1256,18 @@ impl BrowserPane {
         rests.then_some(self.shown.url.as_str())
     }
 
+    /// It shows that its page did not come.
+    pub(crate) fn has_failed(&self) -> bool {
+        self.shown.error.is_some()
+    }
+
+    /// The load asked for finds no server.
+    #[cfg(test)]
+    pub(crate) fn refuse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.under_way = self.asked.take().map(|asked| asked.url);
+        self.failed(Why::Load(LoadError::Refused), window, cx);
+    }
+
     /// Whether the page is on exactly `url`, or on its way there.
     pub(crate) fn is_on(&self, url: &str) -> bool {
         self.bar_url() == url

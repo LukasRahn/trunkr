@@ -87,7 +87,13 @@ impl Workspace {
         }
         if here {
             let ours = |p: &&PaneId| origin_of(&self.page_address(**p, cx)) == origin_of(url);
-            let known = beside.iter().find(ours).copied();
+            // Else the page of a server that ended: this may be the same one on another port.
+            let ended = |p: &&PaneId| {
+                let failed =
+                    self.browser_view_of(**p).is_some_and(|view| view.read(cx).has_failed());
+                failed && is_here(&self.page_address(**p, cx))
+            };
+            let known = beside.iter().find(ours).or_else(|| beside.iter().find(ended)).copied();
             if let Some(view) = known.and_then(|known| self.browser_view_of(known)) {
                 self.unmaximize_tab_of(id);
                 view.update(cx, |view, cx| view.come_to(url, window, cx));
@@ -168,7 +174,7 @@ impl Workspace {
     /// Says in pane `id` that the way to the server is being made, or no more of it.
     pub(crate) fn page_on_its_way(&mut self, id: PaneId, on: bool, cx: &mut Context<Self>) {
         match on {
-            true => self.hint_while(id, "Opening its page\u{2026}", cx),
+            true => self.hint_while(id, "Opening the page\u{2026}", cx),
             false => self.drop_hint(id, cx),
         }
     }
@@ -236,6 +242,16 @@ mod tests {
         let forwarded =
             |ws: &Workspace, cx: &App| (ws.page_lives(&[], 3000, cx), ws.page_lives(&[], 3001, cx));
         cx.update(|_, cx| assert_eq!(forwarded(view.read(cx), cx), (true, false)));
+        // That server ended, and the next one listens elsewhere: its page takes the failed one's place.
+        cx.update(|window, cx| {
+            let failed = view.read(cx).browser_view_of(other).unwrap();
+            failed.update(cx, |p, cx| p.refuse(window, cx));
+        });
+        assert_eq!(follow(&view, (1, "http://localhost:3001/"), cx), (other, 2), "its next port");
+        assert!(
+            follow(&view, (1, "http://localhost:3002/"), cx).0 != other,
+            "a page that came stays"
+        );
     }
 
     #[gpui::test]
