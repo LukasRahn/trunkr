@@ -33,12 +33,13 @@ impl TerminalText {
     pub(super) fn new(cx: &mut Context<SettingsPanel>) -> Self {
         let font = font_list(cx);
         if trunkr_ui::mono_fonts::mono_fonts().is_empty() {
-            let look = trunkr_ui::mono_fonts::find(cx);
-            cx.spawn(async move |panel, cx| {
+            // The list may be open by then, and searched: it fills up as it is.
+            let (look, list) = (trunkr_ui::mono_fonts::find(cx), font.downgrade());
+            cx.spawn(async move |_, cx| {
                 look.await;
-                let _ = panel.update(cx, |panel: &mut SettingsPanel, cx| {
-                    panel.terminal_text.font = font_list(cx);
-                    cx.notify();
+                let _ = cx.update(|cx| {
+                    let (names, faces, at) = fonts(cx);
+                    list.update(cx, |list, cx| list.set_options(names, faces, at, cx))
                 });
             })
             .detach();
@@ -72,23 +73,30 @@ impl TerminalText {
     }
 }
 
+/// The entries of the list, the font each is written in, and which of them is picked. Before the
+/// fonts are known there is the picked one alone.
+fn fonts(cx: &App) -> (Vec<SharedString>, Vec<Option<SharedString>>, usize) {
+    let picked = terminal_look::font(crate::config::settings(cx));
+    let known = trunkr_ui::mono_fonts::mono_fonts();
+    let alone = || picked.and_then(trunkr_ui::installed_font).into_iter().collect();
+    let all: Vec<&str> = if known.is_empty() { alone() } else { known.to_vec() };
+    let at = picked.and_then(|name| all.iter().position(|f| f.eq_ignore_ascii_case(name)));
+    let names = [DEFAULT].into_iter().chain(all.iter().copied()).map(SharedString::from);
+    let faces = [None].into_iter().chain(all.iter().map(|f| Some((*f).into())));
+    (names.collect(), faces.collect(), at.map_or(0, |at| at + 1))
+}
+
 /// The list of the fonts, each in itself.
 fn font_list(cx: &mut Context<SettingsPanel>) -> Entity<Select> {
-    let fonts = trunkr_ui::mono_fonts::mono_fonts();
-    let picked = terminal_look::font(crate::config::settings(cx)).map(str::to_owned);
-    let at = picked.and_then(|name| fonts.iter().position(|f| f.eq_ignore_ascii_case(&name)));
-    let names = [DEFAULT].into_iter().chain(fonts.iter().copied()).map(SharedString::from);
+    let (names, faces, at) = fonts(cx);
     let own = Some(SharedString::from(trunkr_ui::own_term_font()));
-    let ends = [own].into_iter().chain(fonts.iter().map(|_| None)).collect();
-    let faces = [None].into_iter().chain(fonts.iter().map(|f| Some((*f).into()))).collect();
-    let names = names.collect();
     let list = cx.new(|cx| {
-        let list = Select::new(Size::Compact, names, at.map_or(0, |at| at + 1), cx);
-        list.with_ends(ends).with_fonts(faces).with_search("Search fonts", cx)
+        let list = Select::new(Size::Compact, names, at, cx);
+        list.with_ends(vec![own]).with_fonts(faces).with_search("Search fonts", cx)
     });
-    cx.subscribe(&list, move |_, _, SelectEvent::Changed(i), cx| {
-        let name = i.checked_sub(1).and_then(|i| fonts.get(i));
-        set_setting(cx, FONT_KEY, name.map_or(Value::Null, |name| json!(name)));
+    cx.subscribe(&list, |_, list, SelectEvent::Changed(i), cx| {
+        let name = list.read(cx).option(*i).filter(|_| *i > 0).cloned();
+        set_setting(cx, FONT_KEY, name.map_or(Value::Null, |name| json!(name.as_ref())));
     })
     .detach();
     list

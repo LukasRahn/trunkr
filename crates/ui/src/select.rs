@@ -211,6 +211,29 @@ impl Select {
         field.is_some_and(|field| field.is_focused(window))
     }
 
+    /// The entry `i`.
+    pub fn option(&self, i: usize) -> Option<&SharedString> {
+        self.options.get(i)
+    }
+
+    /// Other entries, each in its font ([`Self::with_fonts`]), `selected` being the one it has: for a
+    /// list that takes a while to know. One that is open stays so, with what is typed over it.
+    pub fn set_options(
+        &mut self,
+        options: Vec<SharedString>,
+        fonts: Vec<Option<SharedString>>,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let under = self.options.get(self.highlighted).cloned();
+        (self.options, self.fonts) = (options, fonts);
+        self.selected = selected.min(self.options.len().saturating_sub(1));
+        let shown = self.shown(cx);
+        let same = shown.iter().find(|i| self.options.get(**i) == under.as_ref());
+        let at = same.or(shown.first()).copied().unwrap_or(self.selected);
+        self.highlight(at, cx);
+    }
+
     /// Something new stands behind the names ([`Self::with_ends`]).
     pub fn set_ends(&mut self, ends: Vec<Option<SharedString>>, cx: &mut Context<Self>) {
         if ends != self.ends {
@@ -783,6 +806,15 @@ mod tests {
         assert!(!state(cx).0);
         cx.simulate_keystrokes("o");
         assert_eq!(state(cx), (true, 3, vec![1, 2]), "a letter begins the search");
+
+        // Its entries come while it is open: what is typed stays, and finds the new ones.
+        select.update(cx, |s, cx| {
+            let options = ["main", "old", "new"].map(Into::into);
+            s.set_options(options.into(), Vec::new(), 2, cx)
+        });
+        assert_eq!(state(cx), (true, 2, vec![1]));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(cx).1, 1);
     }
 
     #[test]
