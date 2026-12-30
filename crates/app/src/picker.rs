@@ -46,8 +46,8 @@ use crate::workspace::{
     AddProject, AddServer, AddServerProject, ClearTerminal, CloneRepository, ConnectServer,
     FindInPane, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent,
     NewSavedTab, OpenFolder, OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane,
-    RenameProject, RenameTab, ShowPane, ShowSetting, ShowSideTab, SplitBrowser, StartAgain,
-    SwitchBranch, SwitchPaneSsh, WriteCommit, row_button,
+    RenameProject, RenameTab, SelectTerminal, ShowPane, ShowSetting, ShowSideTab, SplitBrowser,
+    StartAgain, SwitchBranch, SwitchPaneSsh, WriteCommit, row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -611,6 +611,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         // Its shortcut is the terminal's alone.
         "find" => Box::new(FindInPane),
         "clear-terminal" => Box::new(ClearTerminal),
+        "select-terminal" => Box::new(SelectTerminal),
         "git" => Box::new(ShowSideTab { tab: "git".into() }),
         "commit" => Box::new(WriteCommit),
         "git-pull" => Box::new(GitPull),
@@ -658,6 +659,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "browser-pane" => icons::GLOBE,
         "find" => icons::SEARCH,
         "clear-terminal" => icons::CLEAR,
+        "select-terminal" => icons::SELECT_ALL,
         "sidebar" => icons::PANEL_LEFT,
         "side-panel" | "panel-keys" => icons::PANEL_RIGHT,
         "commit" => icons::CHECK,
@@ -805,6 +807,7 @@ mod tests {
             restarts: true,
             reconnects: true,
             clears: true,
+            terminal: true,
         };
         let offered: Vec<&str> = available_actions(&state).iter().map(|a| a.id).collect();
         assert!(offered.contains(&"sftp"), "{offered:?}");

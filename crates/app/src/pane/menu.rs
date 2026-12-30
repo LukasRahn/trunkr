@@ -92,6 +92,21 @@ impl TerminalView {
         });
     }
 
+    /// The menu key over marked text: its menu, where the text ends. `false`: none is marked.
+    pub(crate) fn open_menu_of_marked(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let marked = self.terminal.selection_text().is_some_and(|text| !text.trim().is_empty());
+        let Some((col, row)) = self.terminal.selection_end().filter(|_| marked) else {
+            return false;
+        };
+        let below = gpui::point(self.cell.width * col as f32, self.cell.height * (row + 1) as f32);
+        self.open_menu(self.placement.get().origin + below, window, cx);
+        true
+    }
+
     fn menu_of(
         &mut self,
         at: Point<Pixels>,
@@ -249,10 +264,7 @@ impl TerminalView {
             this.open_find(&Find, window, cx);
         });
         items.push(keyed(find, Action::Find, cx));
-        items.push(entry("Select all", icons::SELECT_ALL, |this, _, cx| {
-            this.terminal.select_all();
-            cx.notify();
-        }));
+        items.push(entry("Select all", icons::SELECT_ALL, |this, _, cx| this.select_all(cx)));
         let clear = entry("Clear", icons::CLEAR, |this, _, cx| this.clear(cx));
         items.push(match self.clear_now() {
             Some(_) => clear.tip("The text stays above, out of sight"),
@@ -288,6 +300,12 @@ impl TerminalView {
             }
         });
         items
+    }
+
+    /// All of the text is marked.
+    pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.terminal.select_all();
+        cx.notify();
     }
 
     /// How the screen is cleared now, `None` where it is not: an agent draws its own.
@@ -388,9 +406,16 @@ mod tests {
         pane.update(cx, |pane, _| pane.set_agent_source(source));
         assert!(right_click(&pane, gpui::Modifiers::none(), cx));
         assert_eq!(asked.get(), 0, "nothing is marked");
+        let by_key = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| pane.update(cx, |pane, cx| pane.open_menu_of_marked(window, cx)))
+        };
+        assert!(!by_key(cx), "the menu key is the pane's");
         cx.update(|_, cx| pane.read(cx).terminal.select_all());
         assert!(right_click(&pane, gpui::Modifiers::none(), cx));
         assert_eq!(asked.get(), 1);
+        assert!(by_key(cx));
+        cx.run_until_parked();
+        assert_eq!(asked.get(), 2, "the menu key is the marked text's");
     }
 
     /// Ctrl+C copies what is marked and marks it no more; without that it is the program's.
@@ -407,5 +432,13 @@ mod tests {
         assert_eq!(cx.update(|_, cx| pane.read(cx).terminal.selection_text()), None);
         cx.simulate_keystrokes("ctrl-c");
         assert_eq!(cx.update(|_, cx| pane.read(cx).take_sent()), "\x03");
+        // Who types on is done with what was marked: Ctrl+C stops the program again.
+        for typed in ["enter", "a"] {
+            cx.update(|_, cx| pane.read(cx).terminal.select_all());
+            cx.simulate_keystrokes(typed);
+            cx.update(|_, cx| pane.read(cx).take_sent());
+            cx.simulate_keystrokes("ctrl-c");
+            assert_eq!(cx.update(|_, cx| pane.read(cx).take_sent()), "\x03", "after {typed}");
+        }
     }
 }

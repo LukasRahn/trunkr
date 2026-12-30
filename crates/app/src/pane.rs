@@ -2150,7 +2150,10 @@ impl TerminalView {
             // later (#778).
             let prompted = bytes == b"\r" && self.writes_to_claude();
             self.note_typed(&bytes);
+            // Typing goes on: what was marked is let go, so that Ctrl+C is the program's again.
+            self.terminal.clear_selection();
             self.terminal.input(&sent);
+            cx.notify();
             // Only a key that reaches the program makes the pane the user's (#860).
             cx.emit(PaneEvent::Typed);
             if prompted {
@@ -3281,6 +3284,7 @@ impl EntityInputHandler for TerminalView {
             trunkr_ui::typed_now(cx);
             self.restart_blink();
             self.note_typed(text.as_bytes());
+            self.terminal.clear_selection();
             self.terminal.input(text.as_bytes());
             // Again after the write: Windows sends the key's text after its key_down, and only
             // now does an SSH login's guard know whether it answered the login (#556).

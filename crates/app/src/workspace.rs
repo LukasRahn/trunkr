@@ -272,6 +272,8 @@ pub struct OpenFolder {
 actions!(workspace, [FindInPane]);
 // The picker's "Clear terminal": as the terminal's own menu does it.
 actions!(workspace, [ClearTerminal]);
+// The picker's "Select all text", likewise.
+actions!(workspace, [SelectTerminal]);
 
 /// A new tab with one SSH pane on `target` (a leaf's `ssh`), titled `name`: the picker's SSH rows.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
@@ -2393,6 +2395,12 @@ impl Workspace {
         }
     }
 
+    fn select_terminal(&mut self, _: &SelectTerminal, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.active_docked().and_then(|id| self.panes.get(&id)) {
+            pane.view.update(cx, |view, cx| view.select_all(cx));
+        }
+    }
+
     fn set_theme(&mut self, action: &SetTheme, _: &mut Window, cx: &mut Context<Self>) {
         let Some(theme) = ThemeId::from_id(&action.id) else {
             log::error!("workspace::SetTheme: there is no theme {:?}", action.id);
@@ -2927,6 +2935,8 @@ impl Workspace {
             has_worktree: self.page.is_none() && self.chosen_worktree().is_some(),
             restarts: ended == Some(false),
             reconnects: ended == Some(true),
+            terminal: has_tab
+                && self.panes.get(&self.active).is_some_and(|p| p.view.read(cx).chat().is_none()),
             clears: has_tab
                 && ended.is_none()
                 && self.panes.get(&self.active).is_some_and(|pane| pane.view.read(cx).clears()),
@@ -3418,6 +3428,7 @@ impl Workspace {
             .on_action(cx.listener(Self::switch_pane_ssh))
             .on_action(cx.listener(Self::find_in_pane))
             .on_action(cx.listener(Self::clear_terminal))
+            .on_action(cx.listener(Self::select_terminal))
             .on_action(cx.listener(Self::split_browser))
             .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::set_frame_size))

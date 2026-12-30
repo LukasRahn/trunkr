@@ -827,6 +827,8 @@ enum Needs {
     Lost,
     /// An active pane whose screen can be cleared.
     Clears,
+    /// An active pane that is a terminal.
+    Terminal,
 }
 
 /// An action a user can run by name. The ids are those of the keybinding registry where both
@@ -853,7 +855,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 69] = [
+pub static ACTIONS: [ActionDef; 70] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
@@ -895,6 +897,7 @@ pub static ACTIONS: [ActionDef; 69] = [
     ),
     act("find", "Find", "search in terminal", Needs::Tab, None),
     act("clear-terminal", "Clear terminal", "empty screen cls", Needs::Clears, None),
+    act("select-terminal", "Select all text", "terminal mark copy", Needs::Terminal, None),
     act("sidebar", "Show or hide the sidebar", "toggle", Needs::Nothing, None),
     act(
         "side-panel",
@@ -1001,6 +1004,8 @@ pub struct ActionState {
     pub reconnects: bool,
     /// The active pane's screen can be cleared: a shell waits there.
     pub clears: bool,
+    /// The active pane is a terminal.
+    pub terminal: bool,
 }
 
 /// The actions worth offering now, in [`ACTIONS`] order. A flagged-off feature is absent: the
@@ -1017,6 +1022,7 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
         Needs::Ended => s.restarts,
         Needs::Lost => s.reconnects,
         Needs::Clears => s.clears,
+        Needs::Terminal => s.terminal,
     };
     let flag_on = |a: &ActionDef| a.flag.is_none_or(|f| s.flags.contains(&f));
     ACTIONS.iter().filter(|a| flag_on(a) && allowed(a)).collect()
@@ -1753,6 +1759,7 @@ mod tests {
             restarts: true,
             reconnects: true,
             clears: true,
+            terminal: true,
         }
     }
 
@@ -1852,6 +1859,9 @@ mod tests {
         assert!(!runs.contains(&"restart") && !runs.contains(&"reconnect"));
         let agents = ids(&ActionState { clears: false, ..state(&ALL_FLAGS) });
         assert!(!agents.contains(&"clear-terminal") && runs.contains(&"clear-terminal"));
+        assert!(agents.contains(&"select-terminal"));
+        let page = ids(&ActionState { clears: false, terminal: false, ..state(&ALL_FLAGS) });
+        assert!(!page.contains(&"select-terminal"));
     }
 
     /// What a shortcut does stands here too, all but what needs no command: this list, the

@@ -595,8 +595,8 @@ impl Workspace {
         })
     }
 
-    /// The menu key, Shift+F10: the menu of the pane with the keyboard, where its button is. In a
-    /// list it is the list's own key.
+    /// The menu key, Shift+F10: the menu of the pane with the keyboard, where its button is; over
+    /// marked text in a terminal the text's. In a list it is the list's own key.
     pub(super) fn open_pane_menu(
         &mut self,
         _: &super::OpenPaneMenu,
@@ -608,6 +608,11 @@ impl Workspace {
             || self.side.has_keys(window, cx);
         if beside || !self.panes_in_front() || !self.on_screen.contains(&self.active) {
             return cx.propagate();
+        }
+        if let Some(pane) = self.panes.get(&self.active)
+            && pane.view.update(cx, |view, cx| view.open_menu_of_marked(window, cx))
+        {
+            return;
         }
         let Some(spot) = self.drags.pane_bounds.get(&self.active) else { return };
         let (card, high) = (spot.bounds.get(), px(crate::theme::frame(cx).header_h));

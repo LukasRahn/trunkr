@@ -1700,6 +1700,15 @@ impl Terminal {
         self.term.lock().selection_to_string().filter(|s| !s.is_empty())
     }
 
+    /// The cell on the screen where the marked text ends, or the edge it lies beyond.
+    pub fn selection_end(&self) -> Option<(usize, usize)> {
+        let term = self.term.lock();
+        let end = term.selection.as_ref()?.to_range(&term)?.end;
+        let last = term.screen_lines() as i32 - 1;
+        let row = (end.line.0 + term.grid().display_offset() as i32).clamp(0, last);
+        Some((end.column.0, row as usize))
+    }
+
     pub fn clear_selection(&self) {
         self.term.lock().selection = None;
     }
