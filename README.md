@@ -123,7 +123,7 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 | Alt+G | Cmd+G | Even out all panes |
 | Alt+Shift+arrows | Ctrl+Cmd+arrows | Swap pane with its neighbour |
 | select | the same | Copy |
-| Ctrl+C with marked text / Ctrl+V | Cmd+C / Cmd+V | Copy / paste |
+| Ctrl+C with marked text, Ctrl+Shift+C / Ctrl+V, Ctrl+Shift+V | Cmd+C / Cmd+V | Copy / paste |
 | right-click | the same | Menu of the text or the link |
 | Ctrl+click a link | Cmd+click | Open it the other way: here, or in your browser |
 | drag a gap between panes or beside the sidebar | the same | Resize |

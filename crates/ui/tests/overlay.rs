@@ -1300,7 +1300,7 @@ fn the_labels_line_up_and_the_check_is_at_the_end(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_row_with_another_way_has_room_for_both(cx: &mut TestAppContext) {
     let (_, cx) = setup(cx);
-    let (label, other) = ("Open it in here", "Your own browser");
+    let (label, other) = ("Open in here", "Your browser");
     let item = MenuItem::item(label, |_, _| {}).or(other, |_, _| {});
     open_at(cx, point(px(300.0), px(100.0)), vec![item.icon(trunkr_ui::icons::CHECK)]);
     let needs = cx.update(|window, _| {

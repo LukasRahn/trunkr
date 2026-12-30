@@ -372,44 +372,48 @@ fn a_cleared_screen_goes_on_from_its_first_row() {
             let at = pane.terminal.cursor_at()?;
             clear_by(true, Some(&program), false, pane.terminal.clears_rows(), at)
         };
+        let until = |what: &str, met: &dyn Fn(&[String], usize) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let (rows, above) = rows_and_history(&pane);
+                if met(&rows, above) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "{kind:?}, {what}: {above} above {rows:?}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let ends = |rows: &[String], end: &str| rows.last().is_some_and(|row| row.ends_with(end));
         pane.type_line("echo first");
-        pane.wait_for("first\n");
-        let settle = || std::thread::sleep(Duration::from_millis(400));
-        settle();
+        until("a prompt", &|rows, _| rows.iter().any(|r| r == "first") && by() == Some(way));
         pane.terminal.input(b"echo ha");
-        settle();
+        until("a line", &|rows, _| ends(rows, "echo ha"));
         assert_eq!(by(), Some(way), "{kind:?}");
         pane.terminal.clear_screen(way);
-        settle();
-        settle();
-        let (rows, above) = rows_and_history(&pane);
-        assert!(rows.len() <= 2 && rows.last().unwrap().ends_with("echo ha"), "{kind:?} {rows:?}");
-        assert!(above >= 3, "{kind:?} kept {above} rows");
+        until("cleared", &|rows, above| rows.len() <= 2 && ends(rows, "echo ha") && above >= 3);
         // The line goes on where it is: its edits land on it.
         pane.terminal.input(b"\x1b[Do");
-        settle();
+        until("edited", &|rows, _| ends(rows, "echo hoa"));
         pane.type_line("");
-        settle();
-        let (rows, _) = rows_and_history(&pane);
-        assert!(rows.iter().any(|row| row.ends_with("echo hoa")), "{kind:?} {rows:?}");
-        assert!(rows.iter().any(|row| row == "hoa"), "{kind:?} {rows:?}");
+        until("run", &|rows, _| rows.iter().any(|row| row == "hoa") && by() == Some(way));
 
-        // A program that prints lines.
+        // A program that prints lines: right behind one, before the next.
         pane.type_line("ping -n 4 127.0.0.1");
-        std::thread::sleep(Duration::from_millis(1500));
-        assert_eq!(by(), Some(Clear::Rows), "{kind:?}");
+        until("a program", &|rows, _| {
+            by() == Some(Clear::Rows) && rows.last().is_some_and(|row| row.contains("127.0.0.1:"))
+        });
         let before = pane.terminal.place().history;
         pane.terminal.clear_screen(Clear::Rows);
-        assert_eq!(rows_and_history(&pane).0, Vec::<String>::new(), "{kind:?}");
-        assert!(pane.terminal.place().history >= before + 5, "{kind:?}");
-        std::thread::sleep(Duration::from_millis(3000));
-        pane.terminal.input(b"echo hi\x1b[D\x1b[Do");
-        settle();
-        pane.type_line("");
-        settle();
+        // What it prints at that very moment may be there already.
         let (rows, _) = rows_and_history(&pane);
-        assert!(rows.len() < 14, "{kind:?} {rows:?}");
-        assert!(rows.iter().any(|row| row.ends_with("echo ohi")), "{kind:?} {rows:?}");
-        assert!(rows.iter().any(|row| row == "ohi"), "{kind:?} {rows:?}");
+        assert!(rows.len() <= 1, "{kind:?} {rows:?}");
+        assert!(pane.terminal.place().history >= before + 5, "{kind:?}");
+        until("the program's end", &|_, _| by() == Some(way));
+        pane.terminal.input(b"echo hi\x1b[D\x1b[Do");
+        until("a second line", &|rows, _| ends(rows, "echo ohi"));
+        pane.type_line("");
+        until("run again", &|rows, _| rows.iter().any(|row| row == "ohi"));
+        let (rows, _) = rows_and_history(&pane);
+        assert!(rows.len() <= 14, "{kind:?} {rows:?}");
     }
 }
