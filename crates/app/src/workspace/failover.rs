@@ -26,6 +26,7 @@ use trunkr_pulse::accounts::Prepare;
 pub(super) use trunkr_pulse::agent_session::Say;
 use trunkr_pulse::agent_session::{Thread, move_lines, starts_agent};
 use trunkr_pulse::carry::{Move, Refused, Side};
+use trunkr_pulse::codex::folder::resume_here;
 use trunkr_pulse::program;
 
 use super::{Message, Workspace};
@@ -97,6 +98,8 @@ pub(super) struct Continue {
     say: Say,
     /// The folder the agent finds it from.
     folder: Option<PathBuf>,
+    /// The conversation names no folder that is still there: Codex stays in this one, unasked.
+    here: bool,
     /// To the agents nothing ended here: nobody picked the switch, or it only started again.
     pub(super) by_itself: bool,
     /// Nothing was said in it yet, so there is none to go on with: the agent starts as it began.
@@ -121,6 +124,9 @@ impl Continue {
             true => launch.lines = vec![def.commands[0].to_owned()],
             false => {
                 launch.lines = move_lines(def, &launch.lines, &self.thread.id, self.say)?;
+                if self.here && self.thread.agent == Agent::Codex {
+                    resume_here(&self.thread.id, &mut launch.lines);
+                }
             }
         }
         launch.held = None;
@@ -221,7 +227,7 @@ impl Workspace {
                     }
                     let thread = it.thread().clone();
                     // Where it does not say, the one the pane was in.
-                    let folder = it.folder.clone();
+                    let (folder, here) = (it.folder.clone(), it.folder.is_none());
                     let folder = folder.or_else(|| Some(ws.panes.get(&pane)?.cwd.clone()));
                     let by_itself = say == Say::Continue || again;
                     match copied {
@@ -229,7 +235,8 @@ impl Workspace {
                             ws.edit_leaf(pane, |tabs| tabs.set_account(pane, to.as_deref()));
                             let launch = PaneLaunch { account: to, ..launch };
                             let on = thread.clone();
-                            let on = Continue { thread: on, say, folder, by_itself, fresh: false };
+                            let on =
+                                Continue { thread: on, say, folder, here, by_itself, fresh: false };
                             ws.put_in_place(pane, launch, on, window, cx);
                             match name {
                                 None => ws.hint(pane, "Restarted".to_owned(), false, cx),
@@ -247,8 +254,14 @@ impl Workspace {
                         Err(why) => {
                             settle_switch(&thread, cx);
                             let say_on = Say::Nothing;
-                            let on =
-                                Continue { thread, say: say_on, folder, by_itself, fresh: false };
+                            let on = Continue {
+                                thread,
+                                say: say_on,
+                                folder,
+                                here,
+                                by_itself,
+                                fresh: false,
+                            };
                             ws.put_in_place(pane, launch, on, window, cx);
                             // It is where it was, at its limit too.
                             if let Some(p) = ws.panes.get_mut(&pane) {
@@ -377,7 +390,14 @@ impl Workspace {
         drop(old);
         self.launcher.ssh_ended(pane);
         self.ssh_panes.remove(&pane);
-        let on = Continue { thread, say: Say::Nothing, folder, by_itself: true, fresh: true };
+        let on = Continue {
+            thread,
+            say: Say::Nothing,
+            folder,
+            here: false,
+            by_itself: true,
+            fresh: true,
+        };
         self.start_pane_on(pane, launch, Some(on), None, window, cx);
         self.keep_keys(pane, typing, window, cx);
         self.hint(pane, "Restarted".to_owned(), false, cx);
