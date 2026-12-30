@@ -65,7 +65,7 @@ pub use menu::{
 };
 pub use overlay::{
     LOOK_HEAD, OVER_DIALOGS, OverlayHost, PRESS_REST, QUIET, TERMINAL_CONTEXT, forget_keys,
-    key_held, known_keys, mono_ms, pointer_rests, press_rests, rest_pointer, typed_now,
+    key_held, known_keys, mono_ms, pointer_rests, press_rests, rest_pointer, typed_now, types_for,
     window_root,
 };
 pub use popup::{Place, Popup};

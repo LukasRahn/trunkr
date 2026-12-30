@@ -51,6 +51,7 @@ pub(crate) mod projects;
 mod prompts;
 mod pulse;
 mod quit;
+mod round;
 mod saved;
 mod send;
 mod server_folder;
@@ -567,9 +568,8 @@ pub struct Workspace {
     last_sound: Option<(u64, trunkr_pulse::bell::Kind)>,
     /// The minute the rows' times were drawn for (#753): the sweep draws them again in the next.
     age_minute: u64,
-    /// The pane the jump key went to last (#753): a torn-off one takes the keys in its own
-    /// window and leaves `active` as it was, so the next press goes on from here.
-    jumped: Option<PaneId>,
+    /// The round through the agents that wait, while one is under way.
+    round: Option<round::Round>,
     /// The title-bar cat (#748): her view while she is wanted, and her room.
     cat: cat::CatHome,
     /// The lines waiting for a new pane's Claude to come up.
@@ -991,7 +991,7 @@ impl Workspace {
             bell_rings: 0,
             last_sound: None,
             age_minute: 0,
-            jumped: None,
+            round: None,
             cat: Default::default(),
             briefs: Vec::new(),
             handoffs: HashMap::new(),
@@ -1040,7 +1040,11 @@ impl Workspace {
         this.launcher.set_agents(crate::agents::found(cx));
         Self::follow_tabs(cx);
         // Whatever changed in the workspace, every chrome part draws it ([`parts`]).
-        cx.observe_self(|this, cx| this.notify_parts(cx)).detach();
+        cx.observe_self(|this, cx| {
+            this.follow_round(cx);
+            this.notify_parts(cx);
+        })
+        .detach();
         this.mount_side_tabs(window, cx);
         this.refresh_missing(cx);
         Self::observe_app(window, cx);
@@ -3663,6 +3667,7 @@ impl Render for Workspace {
                 cx.listener(|this, e, window, cx| this.escape_over(e, true, window, cx)),
             )
             .on_key_down(cx.listener(|this, e, window, cx| this.escape_over(e, false, window, cx)))
+            .capture_key_down(cx.listener(Self::round_key))
             .capture_key_down(cx.listener(Self::escape_maximized))
             // Keep the tear-off position current even while the pointer is between panes or over
             // the sidebar. Pane-level drag handlers additionally decide whether a drop is taken.
@@ -3698,6 +3703,7 @@ impl Render for Workspace {
             .child(body)
             // Over the title bar and the panes, under the menus, dialogs and cards.
             .children(self.render_cat(window, cx))
+            .children(self.render_round(&t, cx))
             .children(self.render_plans(&t, window, cx));
         // The overlay beside the content, not in it: no workspace key acts behind a dialog. The
         // messages and the bell lie over Settings, under the menus and the dialogs' dim (#1182).

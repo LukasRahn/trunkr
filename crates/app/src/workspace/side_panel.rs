@@ -266,7 +266,7 @@ pub(super) struct SidePanel {
     /// drawn and has no document open stops watching.
     pub(super) drawn: HashSet<SideTab>,
     /// Where the panes were drawn last, in window coordinates.
-    panes_at: Rc<Cell<Bounds<Pixels>>>,
+    pub(super) panes_at: Rc<Cell<Bounds<Pixels>>>,
     /// The room beside its list the document took this frame (#940); `None`: all the panes.
     cover_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Round the document in front, with its buttons and fields.

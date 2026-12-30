@@ -613,6 +613,11 @@ impl Workspace {
     /// How long pane `id`'s state has held at `now` (`mono_ms`), in ms; for one that needs the user,
     /// how long this question has waited.
     pub(super) fn held_ms(&self, id: PaneId, now: u64) -> Option<u64> {
+        Some((now as i64).saturating_sub(self.held_since(id)?).max(0) as u64)
+    }
+
+    /// When that began (`mono_ms`, below 0 before the app's start).
+    pub(super) fn held_since(&self, id: PaneId) -> Option<i64> {
         let pulse = &self.panes.get(&id)?.pulse;
         let since = pulse.wait.map(|w| w.since);
         let asked = self.question_of(id).map(|(_, asked)| asked as i64);
@@ -622,41 +627,6 @@ impl Workspace {
     /// The same in short, as a row says it (#753).
     pub(super) fn state_age(&self, id: PaneId, now: u64) -> Option<String> {
         self.held_ms(id, now).map(display::age)
-    }
-
-    /// The jump key (#753): the agent that has waited on the user longest gets the keys; pressed
-    /// on one that waits, the next. They are those the bell lists, one at its limit too; one that
-    /// asks on a card goes first, and its card gets the keys. While none waits, it says so.
-    pub(super) fn next_waiting(
-        &mut self,
-        _: &super::NextWaiting,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let cards: Vec<PaneId> = self.asks.iter().map(|ask| ask.pane).collect();
-        let waits = self.needing(mono_ms(), cx).into_iter().filter(|id| !cards.contains(id));
-        let all: Vec<PaneId> = cards.iter().copied().chain(waits).collect();
-        let at = |pane: PaneId| all.iter().position(|&id| id == pane);
-        let on = self.card_with_keys(window);
-        let here = on.or(Some(self.active).filter(|id| !cards.contains(id))).and_then(at);
-        let next = match here.or_else(|| self.jumped.and_then(at)) {
-            // The active pane's own card comes first.
-            _ if on.is_none() && cards.contains(&self.active) => self.active,
-            Some(at) => all[(at + 1) % all.len()],
-            None => match self.first_card().or(all.first().copied()) {
-                Some(id) => id,
-                None => return trunkr_ui::flash(window, cx, "No agent needs you"),
-            },
-        };
-        self.jumped = Some(next);
-        if cards.contains(&next) {
-            // Its card is at its pane: that comes on screen first.
-            if self.question_away(next) {
-                self.show_pane_of(&layout::leaf_id(next), window, cx);
-            }
-            return self.go_to_card(next, window, cx);
-        }
-        self.show_pane_of(&layout::leaf_id(next), window, cx);
     }
 
     /// The open pane with leaf id `leaf`.

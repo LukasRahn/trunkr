@@ -227,7 +227,7 @@ pub fn typed_now(cx: &mut App) {
 }
 
 /// How much of [`QUIET`] is left, while the user types.
-pub(crate) fn types_for(cx: &App) -> Option<Duration> {
+pub fn types_for(cx: &App) -> Option<Duration> {
     let since = cx.background_executor().now().duration_since(cx.try_global::<LastTyped>()?.0);
     QUIET.checked_sub(since).filter(|left| !left.is_zero())
 }
