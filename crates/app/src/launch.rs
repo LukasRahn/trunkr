@@ -63,6 +63,7 @@ use trunkr_term::{SpawnSpec, on_network};
 use zeroize::Zeroizing;
 
 use crate::agent_tools::{AgentTools, ServerStart, ToolRequest};
+use crate::folder_move::Kept;
 use crate::holders::{Holders, KeptTools, MAY_RUN, RunsOn};
 use crate::pane_start::PaneStart;
 
@@ -572,6 +573,11 @@ impl Launcher {
     pub fn side(&self, agent: Agent, id: Option<&str>) -> Option<Side> {
         let homes = self.home.join(home_name());
         Side::of(agent, id.and_then(|id| self.account(id)), &homes, &self.system)
+    }
+
+    /// Where the agents keep what hangs on a folder's name, in every account of `config`.
+    pub fn kept(&self, config: &Config) -> Kept {
+        Kept::of(config, &self.home.join(home_name()), &self.system)
     }
 
     /// What there is to know of `agent`'s accounts in `config` when one of them is full; `provider`:

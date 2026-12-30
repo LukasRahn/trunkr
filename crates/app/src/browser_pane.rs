@@ -68,11 +68,12 @@ use serde_json::Value;
 use trunkr_core::browser_pane::{
     DEV_PORTS, Device, Engine, FEEDS, Go, LeafState, LivePage, LoadError, PageBox, Refusal, Store,
     Zone, address, allowed_url, around, error_text, file_input, file_page_parts, here_addresses,
-    host_of, is_feed_url, is_here, may_trust, preview_viewport, scheme_guessed, search_url,
-    shown_address,
+    host_of, is_feed_url, is_here, may_trust, page_went_along, preview_viewport, scheme_guessed,
+    search_url, shown_address,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::layout::{PaneId, Rect};
 use trunkr_core::page_downloads::Downloads;
 use trunkr_core::page_files::{FileServer, html_file};
@@ -1437,6 +1438,29 @@ impl BrowserPane {
         // From a local page to a feed in the same page: a stopped pane's feed is silent.
         self.sound();
         cx.notify();
+    }
+
+    /// The folders have the names `moves` gives them: a page of a file in one of them is opened anew,
+    /// where the file is now.
+    pub(crate) fn move_folders(
+        &mut self,
+        moves: &Moves,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = |url: &str| page_went_along(url, &|path| moves.now(path));
+        let shown = now(self.bar_url());
+        if let Some(url) = now(&self.state.url) {
+            self.state.url = url;
+        }
+        let Some(url) = shown else { return };
+        if self.sleeps() {
+            self.asked = Some(Asked { url, typed: None, begun: false });
+            self.put_address(window, cx);
+            return cx.notify();
+        }
+        // Its server is for the old folder, and so is all that Back leads to.
+        self.ask(url, None, true, window, cx);
     }
 
     /// Reload; after an error the address that failed, and after its browser ended in a new page.

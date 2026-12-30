@@ -11,6 +11,7 @@ use trunkr_git::notes::same_checkout;
 
 use super::notes::{Unsaved, read};
 use super::{Draft, GitPanel};
+use crate::folder_move::DRAFTS_FILE;
 
 /// The file, and what it was given last.
 #[derive(Default)]
@@ -25,7 +26,7 @@ pub(super) struct DraftFile {
 impl DraftFile {
     /// The file of this data folder and what is in it.
     pub(super) fn open(cx: &App) -> (DraftFile, Drafts) {
-        let file = crate::config::data_dir(cx).map(|folder| folder.join("git-drafts.json"));
+        let file = crate::config::data_dir(cx).map(|folder| folder.join(DRAFTS_FILE));
         let drafts = file.as_deref().and_then(|file| read(file, Drafts::parse));
         let file = file.filter(|_| drafts.is_some());
         let drafts = drafts.unwrap_or_default();

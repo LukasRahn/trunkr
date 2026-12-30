@@ -2236,7 +2236,7 @@ impl Workspace {
     fn start_pane_on(
         &mut self,
         id: PaneId,
-        mut launch: PaneLaunch,
+        launch: PaneLaunch,
         on: Option<failover::Continue>,
         waits: Option<Thread>,
         window: &mut Window,
@@ -2245,7 +2245,11 @@ impl Workspace {
         if self.no_shell(id) {
             return;
         }
+        let start = self.after_rename(id, (launch, on, waits), window, cx);
+        let Some((mut launch, on, waits)) = start else { return };
         self.messages_over(id, cx);
+        // One whose program ended for a while is where it was.
+        let rests = self.rest_over(id);
         let waited = match &on {
             Some(on) => on.waits(),
             None => waits,
@@ -2263,7 +2267,7 @@ impl Workspace {
             let once = &pane.agent.place.runs_once;
             pane.refusal.is_some() && once.is_some() && *once == launch.start_command
         });
-        if to_run || on.as_ref().is_some_and(|on| on.by_itself) {
+        if to_run || rests.is_some() || on.as_ref().is_some_and(|on| on.by_itself) {
             self.forget_session(id);
         } else {
             self.forget_started(id);
@@ -2279,6 +2283,9 @@ impl Workspace {
         if let Ok(started) = &mut launched {
             let index = self.tab_index_of_pane(id);
             started.comes_from(index.and_then(|index| self.tabs.place(index)));
+            if let Some(folder) = rests.flatten() {
+                started.spec.cwd = folder;
+            }
         }
         let left = self.panes.get(&id).and_then(|pane| pane.agent.place.left.clone());
         let goes = on.zip(launched.as_mut().ok()).and_then(|(on, launch)| on.apply(launch));

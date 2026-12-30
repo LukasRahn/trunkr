@@ -14,9 +14,11 @@ use std::time::Duration;
 use gpui::{App, Context, Task, Window, actions};
 use trunkr_config::paths::TRUST_FILE;
 use trunkr_config::repair::Platform;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::git_names::validate_branch_name;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
+use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::{GitState, Project, trust_question};
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
@@ -33,6 +35,7 @@ use super::Workspace;
 use super::projects::{from_disk, shown_folder};
 use super::side_panel::{GitWhere, SideTab, SideTabView};
 use crate::files_panel::OUTSIDE;
+use crate::folder_move::{is_under_way, mend_worktrees, past};
 use crate::git_panel::Wanted;
 use crate::icons;
 use crate::servers::Servers;
@@ -87,6 +90,29 @@ impl PaneGit {
     /// The folder the shell reported, when it is not the start folder.
     pub(super) fn reported(&self) -> Option<&Path> {
         self.reported.as_deref()
+    }
+
+    /// The folder its shell goes back to when it starts again: the one it reported, but into no
+    /// repository the user has not vouched for, and to no share. Any program can print a folder.
+    pub(super) fn goes_back_to(&self) -> Option<&Path> {
+        let safe = match &self.root {
+            Some(Ok(_)) => matches!(self.status, Some(GitStatus::Repo(_))),
+            Some(Err(why)) => *why == NoRoot::NotRepo,
+            None => false,
+        };
+        let here = |dir: &&Path| !is_network_path(&dir.to_string_lossy());
+        self.reported().filter(|_| safe && self.agent.is_none()).filter(here)
+    }
+
+    /// The folders have the names `moves` gives them.
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        for folder in self.reported.iter_mut().chain(&mut self.agent) {
+            *folder = moves.path(folder);
+        }
+        let root = self.root.as_mut().and_then(|root| root.as_mut().ok());
+        for root in root.into_iter().chain(&mut self.spawn_root) {
+            *root = moves.now(root);
+        }
     }
 
     /// The folder the pane that started in `start` works in.
@@ -308,6 +334,8 @@ impl Workspace {
                 let (cwd, reported) = p.git.folder(&p.cwd);
                 Ask { pane, cwd, reported, root: p.git.root.clone(), last: p.git.status.clone() }
             })
+            // Once it has its other name.
+            .filter(|ask| !is_under_way(&ask.cwd, cx))
             .collect();
         // Which shell each answer is for: a pane restarted meanwhile (switched to SSH, say)
         // under the same id must not take the old one's answer.
@@ -767,12 +795,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let past = past(cx);
         let work = move |git: &Git| {
             if git.resolve_root(&root).as_ref() != Ok(&root) {
                 return Err(TRUST_CHANGED);
             }
             match git.trust(&PaneRoot { root: root.clone(), reported }, Some(&root)) {
-                Trust::Trusted(_) => Ok(()),
+                // Its folder may have gone elsewhere without the app.
+                Trust::Trusted(root) => {
+                    mend_worktrees(git, &root, &past, &Moves::default());
+                    Ok(())
+                }
                 Trust::Refused(why) => Err(why),
                 Trust::Confirm(_) => Err(TRUST_CHANGED),
             }
@@ -891,7 +924,7 @@ fn below(root: &str, path: &str, folder: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::workspace::ShowSideTab;
-    use crate::workspace::projects::tests::{change, folders, tab, window, window_in};
+    use crate::workspace::projects::tests::{change, folders, shown, tab, window, window_in};
     use crate::workspace::pulse::tests::set_status;
     use crate::workspace::ssh_exit::wait_until_ended;
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};

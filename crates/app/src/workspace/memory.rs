@@ -31,6 +31,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::text_eol::Eol;
 use trunkr_core::unsaved::{At, Unsaved};
 use trunkr_git::agent_folder::checkout_of;
+use trunkr_git::folder_move::RENAMING;
 use trunkr_pulse::memory::sync::signature;
 use trunkr_pulse::memory::{
     Bucket, BucketRef, Profile, create_memory_note, delete_memory_note, group_buckets,
@@ -56,8 +57,11 @@ use super::unsaved::NotBack;
 use crate::config::AppConfig;
 use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use crate::editor_dialogs::{Conflict, Leave, ask_conflict, ask_save, unmark};
+use crate::folder_move::is_kept_under_way;
 use crate::icons::{self, icon};
 use crate::list_keys::ListKeys;
+
+pub(super) mod moved;
 
 actions!(memory, [SaveNote, LeaveNote]);
 
@@ -290,8 +294,13 @@ impl MemoryPanel {
         }
         let At::Note { profile, project, slug } = was.at.clone() else { return Ok(()) };
         self.set_context(context, window, cx);
-        let at = BucketRef { profile, project };
-        let read = self.dir_of(&at).and_then(|dir| read_note_from_dir(&dir, &slug));
+        let mut at = BucketRef { profile, project };
+        let read = |at: &BucketRef| self.dir_of(at).and_then(|dir| read_note_from_dir(&dir, &slug));
+        let read = read(&at).or_else(|| {
+            // Its project's folder got another name since.
+            at.project = renames(cx).name_now(&at.project, mangle_project_dir);
+            read(&at)
+        });
         let Some((raw, stamp)) = read else {
             return Err(NotBack::for_good("the note is gone"));
         };
@@ -553,6 +562,9 @@ impl MemoryPanel {
     /// edited, closed when it is gone; an edit is never touched, only a clean one takes the
     /// new text (#541).
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.waits_for_its_name(cx) {
+            return;
+        }
         let Some(r) = self.bucket.clone().filter(|_| self.all.is_none()) else {
             self.changed(cx);
             return;
@@ -809,6 +821,10 @@ impl MemoryPanel {
         }
         let Some(open) = self.open.as_ref().filter(|o| o.editing) else { return false };
         let (slug, at) = (open.slug.clone(), open.at.clone());
+        if is_kept_under_way(&at.project, cx) {
+            self.note_failed(RENAMING, cx);
+            return false;
+        }
         // No version known: refuse rather than write over whatever is there.
         let (Some(stamp), Some(dir)) = (open.stamp, self.dir_of(&at)) else {
             self.note_failed("Could not save the note", cx);

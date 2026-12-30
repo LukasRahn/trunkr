@@ -13,6 +13,7 @@ use std::time::Duration;
 use gpui::{App, AppContext as _, Context, FocusHandle, Window};
 use trunkr_config::repair::Config;
 use trunkr_core::agent_tools::path_problem;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::{Dir, PaneId, starter_of};
 use trunkr_core::path_links::is_under;
@@ -67,6 +68,16 @@ pub(super) enum Opened {
     Beside,
     /// In a tab of its own: in words, what for.
     Own(String),
+}
+
+impl AgentPlace {
+    /// The folders have the names `moves` gives them.
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        for folder in self.says.iter_mut().chain(&mut self.left) {
+            *folder = moves.now(folder);
+        }
+        self.home = self.home.take().map(|home| moves.path(&home));
+    }
 }
 
 impl Opened {

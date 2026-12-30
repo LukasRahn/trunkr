@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use gpui::{AppContext as _, Context};
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::is_network_path;
@@ -21,6 +22,7 @@ use trunkr_git::service::{Disk, Git, NoRoot};
 use trunkr_git::worktrees::Row;
 
 use super::{WINDOWS, from_disk, on_disk};
+use crate::folder_move::is_under_way;
 use crate::workspace::Workspace;
 use crate::workspace::git::{AT_ONCE, service_on};
 
@@ -61,6 +63,33 @@ impl Watch {
     pub(super) fn is_in_none(&self, key: &str) -> bool {
         let last = self.by.get(key).and_then(|watched| watched.last.as_ref());
         last.is_some_and(|last| last.root.is_none())
+    }
+
+    /// The folders have the names `moves` gives them: what is on its way for one was read under the old
+    /// name and does not count, and git lists there at the next look.
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        for (old, watched) in std::mem::take(&mut self.by) {
+            let Some(key) = moves.to(&old).map(|new| listing_key(&new, WINDOWS)) else {
+                self.by.entry(old).or_insert(watched);
+                continue;
+            };
+            let last = watched.last.map(|last| Last {
+                root: last.root.map(|root| moves.now(&root)),
+                there: last.there.iter().map(|(path, there)| (moves.path(path), *there)).collect(),
+                ..last
+            });
+            let generation = watched.generation + 1;
+            let moved = Watched { generation, list: true, last, ..Watched::default() };
+            // Whatever was under that name before is another folder's.
+            self.by.insert(key, moved);
+        }
+        self.queue.retain(|key| moves.to(key).is_none());
+    }
+
+    /// The folders are getting other names: a look at one that began before says nothing.
+    pub(super) fn let_go(&mut self, moves: &Moves) {
+        let concerned = self.by.iter_mut().filter(|(key, _)| moves.to(key).is_some());
+        concerned.for_each(|(_, watched)| watched.generation += 1);
     }
 
     /// Whether a look at project `key` is under way or waits for its turn.
@@ -306,8 +335,8 @@ impl Workspace {
             self.projects.listings.entry(key).or_insert_with(|| state(GitState::Folder));
             return;
         }
-        // Once it is connected git is asked anyway.
-        if !self.is_reachable(folder) {
+        // Once it is connected git is asked anyway, and once it has its other name.
+        if !self.is_reachable(folder) || is_under_way(folder, cx) {
             return;
         }
         let watch = &mut self.projects.watch;
@@ -387,6 +416,10 @@ impl Workspace {
                 continue;
             };
             let folder = folder.clone();
+            // Whoever renames it has it looked at after.
+            if is_under_way(&folder, cx) {
+                continue;
+            }
             let now = self.projects.listings.get(&key).cloned();
             let Some(watched) = self.projects.watch.by.get_mut(&key) else { continue };
             watched.running = true;

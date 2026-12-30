@@ -346,8 +346,13 @@ impl Shell {
     /// The shell of a pane between two programs, the last one in `cwd`: it runs nothing until
     /// another start takes its place, and remembers the conversation `thread` meanwhile.
     pub fn waiting(cwd: PathBuf, thread: Thread, palette: Palette) -> Shell {
+        Shell { resumed: Some(thread), ..Shell::resting(cwd, palette) }
+    }
+
+    /// [`Self::waiting`], of a pane that is in no conversation.
+    pub fn resting(cwd: PathBuf, palette: Palette) -> Shell {
         let pending = Shell::pending(&Err(String::new()), None, palette);
-        Shell { cwd, refusal: None, resumed: Some(thread), ..pending }
+        Shell { cwd, refusal: None, ..pending }
     }
 
     /// This shell in the folder that `pane` names, where it did not start: its header says which

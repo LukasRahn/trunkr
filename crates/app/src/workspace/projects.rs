@@ -32,6 +32,7 @@ use trunkr_ui::flash_refused;
 use super::Workspace;
 use super::about::note_there;
 use crate::config::AppConfig;
+use crate::folder_move::is_under_way;
 use crate::launch::NOT_HERE;
 
 mod add;
@@ -39,11 +40,14 @@ mod change_server;
 mod clone;
 mod commands;
 mod empty;
+mod found_folder;
 mod manage;
+mod moved;
 mod new_worktree;
 mod pending;
 mod picture;
 mod remove;
+mod rename_folder;
 mod renamed;
 mod there;
 mod topics;
@@ -95,6 +99,8 @@ pub(super) struct Projects {
     pictures: picture::Pictures,
     /// The repositories that go by another name at GitHub now.
     names: renamed::Names,
+    /// The folder that gets another name, or is looked at for that.
+    renaming: Option<rename_folder::Renaming>,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.
@@ -413,6 +419,7 @@ impl Workspace {
     pub(super) fn can_start_in(&self, place: &Place, window: &Window, cx: &mut App) -> bool {
         let why = match self.spot_of_place(place).and_then(|spot| self.trouble(spot)) {
             _ if self.is_ending(&place.folder) => "It is being removed",
+            _ if is_under_way(&place.folder, cx) => rename_folder::RENAMING,
             Some(Trouble::Gone) => "The folder is gone",
             Some(Trouble::Missing) => NOT_HERE,
             Some(Trouble::NoServer) => trunkr_core::projects::NO_SERVER,

@@ -25,6 +25,7 @@ use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::checks::{Check, Job, Log, State, TOLD, Tally, duration, failures};
 use trunkr_git::drafts::Pull;
+use trunkr_git::folder_move::join;
 use trunkr_git::github::{
     Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Renamed, Shown, Stage, Taken,
     Trouble, Way, installed,
@@ -42,9 +43,11 @@ use trunkr_ui::{
     open_dropdown, open_menu, pressable,
 };
 
+use super::moved::under;
 use super::next::Until;
 use super::{GitPanel, Job as Step, PATIENCE, Part, Shows, middle, notes, running};
 use crate::account::clock_label;
+use crate::folder_move::is_under_way;
 use crate::icons::{self, icon};
 use crate::list_keys::{asks_for_menu, off_row};
 use crate::pane::open_link;
@@ -450,6 +453,29 @@ impl PullRequests {
         self.poke(cx);
     }
 
+    /// What is asked here ends, and nothing it says counts.
+    pub(super) fn let_go(&mut self) {
+        self.epoch += 1;
+        self.watch.cancel();
+        self.pace.forget();
+        (self.by_hand, self.slow) = (false, false);
+    }
+
+    /// The folders have the names `moves` gives them.
+    pub(super) fn move_folders(&mut self, moves: &trunkr_core::folder_move::Moves) {
+        if let Some(here) = &mut self.here {
+            here.at = here.at.moved(moves);
+        }
+        let now = |(root, branch): &Key| (moves.now(root), branch.clone());
+        under(&mut self.kept, now, |kept, left| {
+            match (&mut kept.form, left.form.filter(|form| form.own)) {
+                (Some(form), Some(left)) if form.own => join(&mut form.new.text, &left.new.text),
+                (form, Some(left)) => *form = Some(left),
+                (_, None) => {}
+            }
+        });
+    }
+
     /// Room for one more branch. One the user wrote something for stays.
     fn keep(&mut self, key: Option<Key>) {
         let Some(key) = key else { return };
@@ -488,7 +514,8 @@ impl PullRequests {
     pub(super) fn poke(&mut self, cx: &mut Context<Self>) {
         let ask = self.here.as_ref().filter(|_| self.shown).and_then(Here::ask);
         let (Some(ask), Some(key)) = (ask, self.key()) else { return };
-        if !self.pace.due(mono_ms()) {
+        let waits = ask.at.disk == Disk::Here && is_under_way(&ask.at.root, cx);
+        if waits || !self.pace.due(mono_ms()) {
             return;
         }
         self.watch = Watch::default();

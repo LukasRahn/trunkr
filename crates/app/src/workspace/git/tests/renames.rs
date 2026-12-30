@@ -77,10 +77,19 @@ fn messages(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String>
 
 /// The button of the newest message.
 fn press_message(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    press_button("action", view, cx);
+}
+
+/// Its other one, which leaves the folder's name alone.
+fn only_the_address(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    press_button("or", view, cx);
+}
+
+fn press_button(which: &str, view: &Entity<Workspace>, cx: &mut VisualTestContext) {
     // A click right after another one is not for what came up under it.
     std::thread::sleep(trunkr_ui::GUARD);
     let id = cx.update(|_, cx| view.read(cx).last_message()).expect("a message");
-    click(format!("button:message-action-{id}").leak(), cx);
+    click(format!("button:message-{which}-{id}").leak(), cx);
 }
 
 fn has_line(cx: &mut VisualTestContext) -> bool {
@@ -106,7 +115,7 @@ fn the_address_follows_a_repository_s_new_name_and_goes_back(cx: &mut TestAppCon
     assert!(has_line(cx));
     assert_eq!(address(shop), OLD, "before the user said so");
 
-    press_message(&view, cx);
+    only_the_address(&view, cx);
     assert_eq!(address(shop), NEW);
     assert_eq!(messages(&view, cx), ["shop: Address changed"]);
     assert!(!has_line(cx));
@@ -116,10 +125,61 @@ fn the_address_follows_a_repository_s_new_name_and_goes_back(cx: &mut TestAppCon
     assert!(has_line(cx));
     assert_eq!(messages(&view, cx), Vec::<String>::new(), "they know");
 
+    // The line has one button: it asks, as the folder could get the name too.
     click("git-renamed-follow", cx);
+    std::thread::sleep(trunkr_ui::GUARD);
+    draw(cx);
+    click("button:dialog-choice-1", cx);
     assert_eq!((address(shop).as_str(), has_line(cx)), (NEW, false));
     wait(60, cx);
     assert_eq!(*asked.lock().unwrap(), 1, "once a day");
+}
+
+/// The folder is called as the repository was, so it can get the new name too: one question, and then it
+/// has it with the address, and Undo brings both back.
+#[gpui::test]
+fn the_folder_follows_too_and_goes_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [shop] = &folders(&dir, ["shop"]);
+    let store = Path::new(shop).with_file_name("store").to_string_lossy().into_owned();
+    at_github(shop, cx);
+    let (view, cx) = in_front(shop, cx);
+    wait(30, cx);
+    press_message(&view, cx);
+    draw(cx);
+    let lines = shown(cx);
+    assert!(lines.iter().any(|line| line == "github.com/jane/store"), "{lines:?}");
+    cx.simulate_keystrokes("enter");
+    wait(1, cx);
+    assert!(!Path::new(shop).exists());
+    assert_eq!(address(&store), NEW);
+    assert_eq!(messages(&view, cx), ["Renamed to store: Folder and address went along"]);
+    assert!(!has_line(cx));
+    let folder = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).projects.built[0].folder.clone())
+    };
+    assert_eq!(folder(cx), store);
+
+    press_message(&view, cx);
+    wait(1, cx);
+    assert_eq!((address(shop).as_str(), folder(cx)), (OLD, shop.clone()));
+    assert!(!Path::new(&store).exists());
+    assert!(has_line(cx), "it is still called so there");
+    assert_eq!(messages(&view, cx), Vec::<String>::new());
+}
+
+/// Where the folder cannot have the name, as another one does, the address alone is offered.
+#[gpui::test]
+fn a_name_that_is_taken_is_offered_for_the_address_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [shop, _store] = &folders(&dir, ["shop", "store"]);
+    at_github(shop, cx);
+    let (view, cx) = in_front(shop, cx);
+    wait(30, cx);
+    assert_eq!(messages(&view, cx), [TOLD]);
+    assert!(shown(cx).iter().any(|line| line == "Change the address"));
+    press_message(&view, cx);
+    assert_eq!((address(shop).as_str(), Path::new(shop).is_dir()), (NEW, true));
 }
 
 /// The × of the message leaves the line in the tab Git, also after the next start; the × of the
@@ -163,7 +223,7 @@ fn an_address_that_changed_meanwhile_stays(cx: &mut TestAppContext) {
     wait(30, cx);
     let other = "https://example.com/mine/shop.git";
     git(shop, &["remote", "set-url", "origin", other]);
-    press_message(&view, cx);
+    only_the_address(&view, cx);
     assert_eq!(address(shop), other);
     assert!(messages(&view, cx).iter().all(|said| !said.contains("Address changed")));
 }

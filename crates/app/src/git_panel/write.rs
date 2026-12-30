@@ -49,7 +49,7 @@ fn other_writer(_: &App) -> Option<Writer> {
 
 /// A message that is being written, and the checkout it is for.
 pub(super) struct Writing {
-    key: String,
+    pub(super) key: String,
     watch: Watch,
 }
 

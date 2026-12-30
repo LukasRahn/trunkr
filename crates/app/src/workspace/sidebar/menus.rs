@@ -16,6 +16,7 @@ use trunkr_pulse::Agent;
 
 use super::projects::{RowMenu, locked};
 use super::*;
+use crate::folder_move::is_under_way;
 use crate::icons::{self, agent_lead};
 use crate::servers::{self, Link, Servers};
 use crate::sftp::Host;
@@ -531,6 +532,7 @@ impl Workspace {
                 // git keeps the others' files in it.
                 _ if checkout.main => Some("The repository itself is in this folder".to_owned()),
                 None if self.is_removing(folder) => Some("It is being removed".to_owned()),
+                None if is_under_way(folder, cx) => Some("It is being renamed".to_owned()),
                 locked => locked,
             };
             items.push(MenuItem::Separator);

@@ -460,6 +460,11 @@ impl Workspace {
         let text =
             there.map(|there| there.says(live)).or(branch.map(|branch| visible_name(&branch)));
         let text = text.filter(|_| trouble.is_none()).map(SharedString::from);
+        // Nothing else counts while its folder gets another name.
+        let (trouble, text) = match self.projects.rename_says(&project.folder) {
+            Some(says) => (None, Some(says.into())),
+            None => (trouble, text),
+        };
         let end = End { trouble, text, server: there.is_some(), cut: Cut::default() };
         let cut = Cut::default();
         let mut tip = vec![Said::cut(title.clone(), &cut)];

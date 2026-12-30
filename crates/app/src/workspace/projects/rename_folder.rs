@@ -1,0 +1,1002 @@
+//! A project's folder gets another name, with all that hangs on it: a look that changes nothing, the
+//! question that says what restarts and what ends, and then, while the panes in it rest
+//! ([`crate::workspace::failover::rest`]), the rename itself ([`crate::folder_move`]). The panes come back
+//! where they were, in the folder as it is called now or as it was called before: nothing is ever in
+//! between. A quit or a crash in the middle is finished by the next start.
+//!
+//! It is the folder of the repository that is renamed, whichever of its checkouts or the folders in it the
+//! project is on, and the one its worktrees lie in goes along.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{App, AppContext as _, Context, IntoElement, SharedString, Window, div, prelude::*, px};
+use trunkr_askpass::peer;
+use trunkr_config::repair::Config;
+use trunkr_core::chrome::tokens;
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::dialog::{Ends, Running};
+use trunkr_core::folder_move::{Journal, Moves, Past};
+use trunkr_core::git_names::worktrees_folder;
+use trunkr_core::home::{inside, same_path};
+use trunkr_core::layout::PaneId;
+use trunkr_core::path_links::{is_network_path, too_long_to_start_in};
+use trunkr_core::projects::{self, folder_name_problem, free_name, names};
+use trunkr_core::sftp::visible_name;
+use trunkr_core::shell::PaneLaunch;
+use trunkr_git::folder_move::{Held, linked_worktrees};
+use trunkr_git::github::{ELSEWHERE, Readdress, Renamed};
+use trunkr_git::service::{Git, NoRepo, NoRoot, RepoAt};
+use trunkr_process::holds::{Holder, who_stands_in};
+use trunkr_pulse::agent_session::Thread;
+use trunkr_pulse::carry::folder::Bucket;
+use trunkr_ui::{
+    Choice, ChoiceKind, DialogOptions, Tip, chrome, cut_text, flash_refused, hsla, open_dialog,
+};
+
+use super::moved::new_names;
+use super::new_worktree::NO_GIT;
+use super::{Projects, WINDOWS, home, shown_folder};
+use crate::config::{self, AppConfig};
+use crate::folder_move::{
+    self, Done, Rename, Why, has_git, is_in_the_way, is_under_way, names_in, set_under_way,
+};
+use crate::workspace::failover::Continue;
+use crate::workspace::failover::rest::{Ending, Rested};
+use crate::workspace::git::service;
+use crate::workspace::{Message, Workspace};
+
+/// How long a look takes before the row says that there is one.
+const QUIET: Duration = Duration::from_millis(300);
+const WIDTH: f32 = 500.0;
+/// What a row of the question calls what it is about: as wide for all.
+const LABEL: f32 = 64.0;
+const BUSY: &str = "Another folder is being renamed";
+pub(super) const RENAMING: &str = "It is being renamed";
+
+/// A folder that is to get another name.
+#[derive(Clone)]
+pub(in crate::workspace) struct Wish {
+    /// A folder of the repository, or the plain folder itself.
+    pub folder: String,
+    pub name: String,
+    /// The new names of its remotes, which their addresses follow.
+    pub addresses: Vec<Renamed>,
+    /// It takes one back.
+    pub back: Option<Back>,
+}
+
+/// What an Undo puts back beside the folder's name.
+#[derive(Clone)]
+pub(in crate::workspace) struct Back {
+    went: Vec<Bucket>,
+    addresses: Vec<Readdress>,
+    /// The project that was called as the folder was, and its name.
+    project: Option<(String, String)>,
+}
+
+/// What a look at the disk goes by.
+struct Look {
+    wish: Wish,
+    /// The folders of the projects on this device.
+    projects: Vec<String>,
+    /// What must not lie in the folder: the app's own data and the app itself.
+    apart: Vec<PathBuf>,
+    /// The programs that end with the panes, by process and start. `None`: nobody asks who else is there.
+    ours: Option<Vec<(u32, u64)>>,
+}
+
+/// A folder that can get its name.
+#[derive(Clone)]
+struct Found {
+    moves: Moves,
+    /// `None`: a plain folder.
+    at: Option<RepoAt>,
+    worktrees: usize,
+    /// The programs of others that stand in it.
+    held: Vec<Holder>,
+    /// It has packages that name its path.
+    packages: bool,
+}
+
+/// The rename that is under way.
+pub(super) struct Renaming {
+    folder: String,
+    stage: Stage,
+}
+
+enum Stage {
+    /// Looked at; `says`: for long enough that its row says so.
+    Looking { says: bool },
+    /// The panes in it rest.
+    Moving { moves: Moves, rested: Vec<Rested> },
+}
+
+/// What restarts with the rename, and what of it does not come back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Costs {
+    runs: Running,
+    ends: Ends,
+    /// The commands that a pane starts with, and so starts once more.
+    again: usize,
+}
+
+impl Costs {
+    /// Whether more is lost than the user `agreed` to: a command started since, or a prompt typed.
+    fn is_more_than(&self, agreed: &Costs) -> bool {
+        let lost = |it: &Costs| [it.ends.open, it.ends.commands, it.ends.unsent, it.ends.unknown];
+        self.runs.count() > agreed.runs.count()
+            || lost(self).iter().zip(lost(agreed)).any(|(now, was)| *now > was)
+    }
+
+    /// Whether an Undo asks first.
+    fn asks(&self) -> bool {
+        self.ends != Ends::default()
+    }
+}
+
+fn last_name(folder: &str) -> &str {
+    let name = |c| c == '/' || (WINDOWS && c == '\\');
+    folder.trim_end_matches(name).rsplit(name).next().unwrap_or(folder)
+}
+
+/// Why git does not say what `folder` is.
+fn no_repo(why: NoRepo) -> String {
+    match why {
+        NoRepo::No(why) => why.message().to_owned(),
+        NoRepo::Untrusted { .. } => NO_GIT.to_owned(),
+        NoRepo::OldGit => "It needs git 2.31 or newer".to_owned(),
+    }
+}
+
+impl Look {
+    /// `Err`: why the folder keeps its name, in one line. Blocks.
+    fn run(self, git: &Git) -> Result<Found, String> {
+        let Look { wish, projects, apart, ours } = self;
+        let Wish { folder, name, .. } = wish;
+        if let Some(why) = folder_name_problem(&name) {
+            return Err(why.into());
+        }
+        if is_network_path(&folder) {
+            return Err("It is on a network drive".into());
+        }
+        let at = match git.repo_at(&folder) {
+            Ok(at) => Some(at),
+            Err(NoRepo::No(NoRoot::NotRepo)) if !has_git(Path::new(&folder)) => None,
+            Err(why) => return Err(no_repo(why)),
+        };
+        // Of a linked worktree it is the repository's own checkout.
+        let at = match at {
+            Some(at) if at.git_dir != at.common_dir => {
+                let main = at.common_dir.parent().filter(|_| at.common_dir.ends_with(".git"));
+                let main = main.ok_or("Its git files are in another folder")?;
+                Some(git.repo_at(&main.to_string_lossy()).map_err(no_repo)?)
+            }
+            at => at,
+        };
+        let folder = at.as_ref().map_or(folder, |at| at.root.clone());
+        // Spelled as the list has it.
+        let own = projects.iter().find(|project| same_path(project, &folder, WINDOWS));
+        let system = if WINDOWS { folder.replace('/', "\\") } else { folder };
+        let folder = own.cloned().unwrap_or(system);
+        if !projects.iter().any(|project| inside(project, &folder, WINDOWS)) {
+            return Err("Its main checkout is not in the list".into());
+        }
+        if let Some(at) = &at {
+            git.can_move(at)?;
+        }
+        let path = Path::new(&folder);
+        if path.file_name().is_none() {
+            return Err("It is a whole drive".into());
+        }
+        if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+            let link = path.exists();
+            return Err(if link { "It is a link to a folder" } else { "It is not there" }.into());
+        }
+        if inside(&home(), &folder, WINDOWS) {
+            return Err("Your home folder is in it".into());
+        }
+        if apart.iter().any(|own| inside(&own.to_string_lossy(), &folder, WINDOWS)) {
+            return Err("Trunkr itself is in it".into());
+        }
+        if last_name(&folder) == name {
+            return Err("It is called that already".into());
+        }
+        let moves = Moves::rename(&folder, &name, worktrees_folder(path).is_dir(), WINDOWS);
+        let taken = |(old, new): &(String, String)| is_in_the_way(Path::new(old), Path::new(new));
+        if let Some((_, new)) = moves.folders().find(taken) {
+            return Err(format!("{} is there already", visible_name(last_name(&new))));
+        }
+        let linked: Vec<String> = linked_worktrees(path)
+            .into_iter()
+            .map(|it| it.folder)
+            .filter(|it| Path::new(it).is_dir())
+            .collect();
+        let old = || std::iter::once(&folder).chain(&linked);
+        if old().filter_map(|it| moves.to(it)).any(|it| too_long_to_start_in(&it)) {
+            return Err("Its path would be too long".into());
+        }
+        let folders: Vec<PathBuf> = moves.folders().map(|(old, _)| old.into()).collect();
+        let held = ours.map(|ours| {
+            let ours: HashSet<u32> = peer::trees(&ours).into_iter().map(|(pid, _)| pid).collect();
+            who_stands_in(&folders, &|pid| ours.contains(&pid))
+        });
+        // They keep whole paths.
+        let packages = [".venv", "venv", "node_modules/.pnpm"];
+        let has = |it: &String| packages.iter().any(|own| Path::new(it).join(own).is_dir());
+        Ok(Found {
+            worktrees: linked.iter().filter(|it| moves.to(it).is_some()).count(),
+            held: held.unwrap_or_default(),
+            packages: old().filter(|it| moves.to(it).is_some()).any(has),
+            moves,
+            at,
+        })
+    }
+}
+
+/// "Visual Studio Code", or with how many others; `None`: nobody knows who.
+fn who(holders: &[Holder]) -> Option<String> {
+    let mut names: Vec<&str> = holders.iter().map(|it| &*it.name).collect();
+    names.sort_unstable();
+    names.dedup();
+    let first = visible_name(names.first()?);
+    Some(match names.len() - 1 {
+        0 => first,
+        n => format!("{first} and {n} more"),
+    })
+}
+
+fn count(n: usize, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
+/// "Folder, address and 3 agents"
+fn listed(mut parts: Vec<String>) -> String {
+    let last = parts.pop().unwrap_or_default();
+    if parts.is_empty() { last } else { format!("{} and {last}", parts.join(", ")) }
+}
+
+/// A line of the question.
+struct Row {
+    label: &'static str,
+    text: String,
+    tip: Option<String>,
+    /// It has to be dealt with first.
+    stops: bool,
+}
+
+/// What the question says.
+fn rows(found: &Found, wish: &Wish, costs: &Costs) -> Vec<Row> {
+    let row = |label, text: String, tip: Option<String>| Row { label, text, tip, stops: false };
+    let mut rows = Vec::new();
+    if let Some(who) = who(&found.held) {
+        let tip = found.held.iter().map(|it| format!("{} ({})", it.name, it.pid));
+        let tip = Some(tip.collect::<Vec<_>>().join("\n"));
+        rows.push(Row { stops: true, ..row("In use", format!("{who} uses the folder"), tip) });
+        return rows;
+    }
+    let (old, new) = found.moves.folders().next().unwrap_or_default();
+    let tip = format!("{}\n{}", shown_folder(&old), shown_folder(&new));
+    rows.push(row("Folder", shown_folder(&new), Some(tip)));
+    let addresses: Vec<String> =
+        wish.addresses.iter().map(|it| visible_name(&it.to.arg())).collect();
+    if let Some(first) = addresses.first() {
+        rows.push(row("Address", first.clone(), Some(addresses.join("\n"))));
+    }
+    if found.worktrees > 0 {
+        let go = if found.worktrees == 1 { "goes" } else { "go" };
+        rows.push(row("", format!("{} {go} along", count(found.worktrees, "worktree")), None));
+    }
+    let Costs { runs, ends, again } = costs;
+    if let Some(said) = runs.said() {
+        let restart = if runs.count() == 1 { "restarts" } else { "restart" };
+        let mut tip = Vec::new();
+        tip.extend((runs.agents > 0).then_some("Agents go on with their conversation"));
+        tip.extend((runs.terminals > 0).then_some("What a terminal shows is gone"));
+        rows.push(row("", format!("{said} {restart}"), Some(tip.join("\n"))));
+    }
+    let is = |n: usize, one: &str, what: &str, many: &str| {
+        format!("{} {}", count(n, one), if n == 1 { what } else { many })
+    };
+    let more = [
+        (ends.working, is(ends.working, "agent", "is at work", "are at work"), {
+            "It stops and goes on by itself"
+        }),
+        (ends.waiting, is(ends.waiting, "agent", "waits for you", "wait for you"), "It asks again"),
+        (*again, is(*again, "command", "starts again", "start again"), {
+            "Its terminal has it as the command it starts with"
+        }),
+        (ends.open, is(ends.open, "conversation", "ends", "end"), "Its agent does not keep it"),
+        (ends.commands, is(ends.commands, "command", "ends", "end"), {
+            "It runs in a terminal and does not start again"
+        }),
+        (ends.unsent, is(ends.unsent, "typed prompt", "is lost", "are lost"), {
+            "It was typed in a terminal and not sent"
+        }),
+        (ends.unknown, "What runs in it ends".to_owned(), "Trunkr cannot look into WSL"),
+    ];
+    let more = more.into_iter().filter(|(n, ..)| *n > 0);
+    rows.extend(more.map(|(_, text, tip)| row("", text, Some(tip.to_owned()))));
+    rows
+}
+
+/// The text of the question.
+struct Question(Vec<Row>);
+
+impl Render for Question {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let line = |(at, row): (usize, &Row)| {
+            let id = |of: &str| SharedString::from(format!("rename-{of}-{at}"));
+            let color = if row.stops { t.danger } else { t.text };
+            let text = cut_text(id("text"), row.text.clone()).text_color(hsla(color));
+            let text = match &row.tip {
+                Some(tip) => Tip::new(id("tip"), tip.clone(), text).into_any_element(),
+                None => text.into_any_element(),
+            };
+            let label = div().flex_none().w(px(LABEL)).child(row.label);
+            div()
+                .flex()
+                .min_w(px(0.0))
+                .child(label.text_color(hsla(t.text_dim)))
+                .child(div().flex_1().min_w(px(0.0)).child(text))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(tokens::SPACE_XS))
+            .mb(px(tokens::SPACE_LG))
+            .text_size(px(tokens::UI_FONT_MD))
+            .line_height(gpui::relative(1.5))
+            .children(self.0.iter().enumerate().map(line))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Rename,
+    Again,
+    Address,
+    No,
+}
+
+/// What became of the rename once everything in the window followed.
+struct Settled {
+    addresses: Result<Vec<Readdress>, String>,
+}
+
+impl Projects {
+    /// What the row of the project on `folder` says while it gets another name.
+    pub(in crate::workspace) fn rename_says(&self, folder: &str) -> Option<&'static str> {
+        let Renaming { folder: about, stage } = self.renaming.as_ref()?;
+        match stage {
+            Stage::Looking { says } => {
+                (*says && same_path(about, folder, WINDOWS)).then_some("Checking\u{2026}")
+            }
+            Stage::Moving { moves, .. } => moves.to(folder).map(|_| "Renaming\u{2026}"),
+        }
+    }
+}
+
+impl Workspace {
+    /// Whether the folder of the repository in `folder` can be called `name`, by the disk alone: for an
+    /// offer, which nobody asked for. Runs apart from the UI's thread.
+    pub(super) fn can_be_called(
+        &self,
+        wish: Wish,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<(), String>> {
+        let (look, git) = (Look { ours: None, ..self.look_for(wish, cx) }, service(cx));
+        cx.background_spawn(async move { look.run(&git).map(|_| ()) })
+    }
+
+    fn look_for(&self, wish: Wish, cx: &App) -> Look {
+        let here = self.projects.built.iter().filter(|project| project.server().is_none());
+        let programs = self.panes.values().filter_map(|pane| pane.view.read(cx).pid());
+        // Its own process has the chats' agents and its git below it.
+        let programs = programs.chain([std::process::id()]).filter_map(peer::root);
+        let apart = [config::data_dir(cx), std::env::current_exe().ok()];
+        Look {
+            wish,
+            projects: here.map(|project| project.folder.clone()).collect(),
+            apart: apart.into_iter().flatten().collect(),
+            ours: Some(programs.collect()),
+        }
+    }
+
+    /// Looks at the folder of `wish`, and asks. It goes at once where nothing more is lost than the user
+    /// `agreed` to.
+    pub(in crate::workspace) fn rename_folder(
+        &mut self,
+        wish: Wish,
+        agreed: Option<Agreed>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.projects.renaming.is_some() {
+            return flash_refused(window, cx, BUSY);
+        }
+        let folder = wish.folder.clone();
+        let stage = Stage::Looking { says: false };
+        self.projects.renaming = Some(Renaming { folder: folder.clone(), stage });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(QUIET).await;
+            let _ = this.update(cx, |ws, cx| {
+                if let Some(Renaming { folder: about, stage: Stage::Looking { says } }) =
+                    &mut ws.projects.renaming
+                    && *about == folder
+                {
+                    *says = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        let look = self.look_for(wish.clone(), cx);
+        self.in_background(
+            window,
+            cx,
+            move |git| look.run(git),
+            move |ws, found, window, cx| {
+                ws.projects.renaming = None;
+                cx.notify();
+                let found = match found {
+                    Ok(found) if ws.is_at_work_in(&found.moves, cx) => {
+                        Err("Something is still being done in it".to_owned())
+                    }
+                    found => found,
+                };
+                match found {
+                    Ok(found) => ws.rename_or_ask(wish, found, agreed, window, cx),
+                    Err(why) => ws.keeps_its_name(&wish, why, false, cx),
+                }
+            },
+        );
+    }
+
+    fn rename_or_ask(
+        &mut self,
+        wish: Wish,
+        found: Found,
+        agreed: Option<Agreed>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let costs = self.costs_of(&self.panes_under(&found.moves), cx);
+        let goes = match &agreed {
+            Some(agreed) => agreed.moves == found.moves && !costs.is_more_than(&agreed.costs),
+            None => wish.back.is_some() && !costs.asks(),
+        };
+        if goes && found.held.is_empty() {
+            return self.rename_now(wish, found, window, cx);
+        }
+        self.ask_rename_folder(wish, found, costs, window, cx);
+    }
+
+    fn ask_rename_folder(
+        &mut self,
+        wish: Wish,
+        found: Found,
+        costs: Costs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = found.moves.folders().next().unwrap_or_default().0;
+        let back = if wish.back.is_some() { "back " } else { "" };
+        let (old, new) = (visible_name(last_name(&old)), visible_name(&wish.name));
+        let title = format!("Rename \u{201c}{old}\u{201d} {back}to \u{201c}{new}\u{201d}?");
+        let choice = |label: &'static str, kind, answer| Choice::new(label, kind, answer);
+        let mut choices = vec![choice("Cancel", ChoiceKind::Normal, Answer::No)];
+        let costs_much = [costs.ends.open, costs.ends.commands, costs.ends.unsent];
+        if self.has_address(&wish) {
+            choices.push(choice("Only the address", ChoiceKind::Normal, Answer::Address));
+        }
+        if found.held.is_empty() {
+            let loses = costs_much.iter().any(|n| *n > 0) || costs.ends.unknown > 0;
+            let kind = if loses { ChoiceKind::Danger } else { ChoiceKind::Primary };
+            choices.push(choice("Rename", kind, Answer::Rename));
+        } else {
+            choices.push(choice("Try again", ChoiceKind::Primary, Answer::Again));
+        }
+        let rows = rows(&found, &wish, &costs);
+        let mut opts = DialogOptions::new(title, choices);
+        opts.content = Some(cx.new(|_| Question(rows)).into());
+        opts.width = WIDTH;
+        let this = cx.weak_entity();
+        open_dialog(window, cx, opts, move |answer, window, cx| {
+            let agreed = Agreed { moves: found.moves, costs };
+            let _ = this.update(cx, |ws, cx| match answer {
+                Answer::Rename => ws.rename_folder(wish, Some(agreed), window, cx),
+                Answer::Again => ws.rename_folder(wish, None, window, cx),
+                Answer::Address => ws.only_the_address(&wish, window, cx),
+                Answer::No => {}
+            });
+        });
+    }
+
+    /// The panes with something that runs in one of the folders of `moves`: they started there, or their
+    /// shell or agent went there. Whatever window or project they are in.
+    fn panes_under(&self, moves: &Moves) -> Vec<PaneId> {
+        let there = |path: &Path| moves.to(&path.to_string_lossy()).is_some();
+        let concerned = |(id, pane): (&PaneId, &crate::workspace::Pane)| {
+            let folders = [pane.launch.cwd.as_deref(), Some(&pane.cwd), pane.git.reported()];
+            let now = self.pane_folder(*id);
+            pane.launch.ssh.is_none()
+                && !self.no_shell(*id)
+                && self.is_live(*id)
+                && folders.into_iter().flatten().chain(now.as_deref()).any(there)
+        };
+        let mut panes: Vec<PaneId> =
+            self.panes.iter().filter(|pane| concerned(*pane)).map(|(id, _)| *id).collect();
+        panes.sort_unstable();
+        panes
+    }
+
+    fn costs_of(&self, panes: &[PaneId], cx: &App) -> Costs {
+        let mut ends = self.ends_in(panes, cx);
+        // What waits in a chat stays in it.
+        let chat = |pane: &PaneId| {
+            self.panes.get(pane).is_some_and(|it| it.view.read(cx).chat().is_some())
+        };
+        let terminals: Vec<PaneId> = panes.iter().filter(|pane| !chat(pane)).copied().collect();
+        ends.unsent = self.ends_in(&terminals, cx).unsent;
+        let own = |pane: &PaneId| {
+            let pane = self.panes.get(pane).filter(|it| it.held.is_none());
+            pane.is_some_and(|it| it.launch.start_command.is_some())
+        };
+        let own: Vec<PaneId> = terminals.into_iter().filter(own).collect();
+        let again = self.ends_in(&own, cx).commands;
+        ends.commands = ends.commands.saturating_sub(again);
+        Costs { runs: self.running_in(panes, cx), ends, again }
+    }
+
+    /// Whether the message about its new name offers to change the address alone.
+    fn has_address(&self, wish: &Wish) -> bool {
+        !wish.addresses.is_empty() && wish.back.is_none()
+    }
+
+    /// The addresses of `wish` follow, and its folder keeps its name.
+    fn only_the_address(&mut self, wish: &Wish, window: &mut Window, cx: &mut Context<Self>) {
+        let (disk, folder) = super::on_disk(&wish.folder);
+        let find = move |git: &Git| git.repo_at(&folder).map(|at| at.repository());
+        self.in_background_on(
+            &disk,
+            window,
+            cx,
+            find,
+            |ws, repository, window, cx| match repository {
+                Ok(repository) => ws.follow_names(&repository, window, cx),
+                Err(why) => flash_refused(window, cx, no_repo(why)),
+            },
+        );
+    }
+
+    /// Nothing was renamed, and `why`; `again`: another try may do.
+    fn keeps_its_name(&mut self, wish: &Wish, why: String, again: bool, cx: &mut Context<Self>) {
+        let name = visible_name(last_name(&wish.folder));
+        self.say_kept(wish, Message::failed(name, format!("Not renamed. {why}")), again, cx);
+    }
+
+    fn say_kept(&mut self, wish: &Wish, said: Message, again: bool, cx: &mut Context<Self>) {
+        let (own, address) = (wish.clone(), wish.clone());
+        let retry = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            ws.rename_folder(own.clone(), None, window, cx)
+        };
+        let only = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            ws.only_the_address(&address, window, cx)
+        };
+        let said = match (again, self.has_address(wish)) {
+            (true, true) => said.action("Try again", retry).or("Only the address", only),
+            (true, false) => said.action("Try again", retry),
+            (false, true) => said.action("Only the address", only),
+            (false, false) => said,
+        };
+        self.say(said, cx);
+    }
+
+    /// The panes in the folders rest, and the folders get their names.
+    fn rename_now(
+        &mut self,
+        wish: Wish,
+        found: Found,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moves = found.moves.clone();
+        let git = service(cx);
+        let held = git.hold(&moves);
+        set_under_way(Some(&moves), cx);
+        self.projects.watch.let_go(&moves);
+        if let Some(panel) = self.git_panel.clone() {
+            panel.update(cx, |panel, cx| panel.let_go(&moves, cx));
+        }
+        leave_folder(&moves, cx);
+        let mut ending = Ending::default();
+        let panes = self.panes_under(&moves);
+        let known = self.folders_known(&moves, cx);
+        let rested: Vec<Rested> = panes
+            .iter()
+            .filter_map(|&pane| self.rest_pane(pane, &mut ending, window, cx))
+            .collect();
+        let agents = rested.iter().filter(|it| it.has_conversation()).count();
+        let stage = Stage::Moving { moves: moves.clone(), rested };
+        self.projects.renaming = Some(Renaming { folder: wish.folder.clone(), stage });
+        cx.notify();
+        let empty = Config::new();
+        let config = cx.try_global::<AppConfig>().map_or(&empty, |c| &c.0.config);
+        let journal = Journal {
+            moves,
+            renamed: false,
+            picked: false,
+            addresses: wish.addresses.iter().map(Renamed::to_kept).collect(),
+            at_ms: epoch_now_ms(),
+        };
+        let rename = Rename {
+            git,
+            data: config::data_dir(cx),
+            kept: self.launcher.kept(config),
+            past: Past::load(config, WINDOWS),
+            journal,
+            known,
+            undo: wish.back.iter().flat_map(|back| back.went.clone()).collect(),
+            sync: crate::sync::manager(cx),
+        };
+        let work = move |_: &Git| {
+            ending.wait();
+            let done = rename.run();
+            (rename, done)
+        };
+        self.in_background(window, cx, work, move |ws, (rename, done), window, cx| match done {
+            Ok(done) => ws.renamed(wish, found, (rename, done, held), agents, window, cx),
+            Err(why) => {
+                drop(held);
+                ws.not_renamed(&wish, why, cx);
+            }
+        });
+    }
+
+    /// Every folder in those of `moves` that the app knows of.
+    pub(super) fn folders_known(&self, moves: &Moves, cx: &App) -> Vec<String> {
+        let mut known = Vec::new();
+        if let Some(config) = cx.try_global::<AppConfig>() {
+            config.0.config.values().for_each(|value| names_in(value, moves, &mut known));
+        }
+        let checkouts = self.projects.built.iter().flat_map(|project| &project.checkouts);
+        known.extend(checkouts.map(|checkout| checkout.folder.clone()));
+        let panes = self.panes.iter().filter(|(_, pane)| pane.launch.ssh.is_none());
+        for (&id, pane) in panes {
+            let folders = [Some(pane.cwd.clone()), pane.launch.cwd.clone(), self.pane_folder(id)];
+            let folders = folders.into_iter().flatten();
+            known.extend(folders.map(|folder| folder.to_string_lossy().into_owned()));
+        }
+        known.retain(|folder| moves.to(folder).is_some());
+        known.sort_unstable();
+        known.dedup();
+        known
+    }
+
+    /// The folders have their names: the config and all of the window follow in one go, and then what was
+    /// written for them on the disk.
+    fn renamed(
+        &mut self,
+        wish: Wish,
+        found: Found,
+        (rename, done, held): (Rename, Done, Held),
+        agents: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Done { moves, carried, unlinked } = done;
+        let called = self.called_as(&moves, &wish, cx);
+        let at_ms = rename.journal.at_ms;
+        let saved = config::update_saved(cx, |config| {
+            let mut config = config.clone();
+            folder_move::follow_in(&mut config, &moves);
+            Past::note(&mut config, &moves, at_ms);
+            match &called {
+                Some((id, _, new)) => projects::rename_project(&config, id, new),
+                None => config,
+            }
+        });
+        self.move_panes(&moves);
+        let names = Arc::new(new_names(&moves, &carried.buckets));
+        let texts = self.move_folders(&moves, &names, window, cx);
+        let at = found.at.as_ref().map(|at| at.moved(&moves));
+        let renamed = wish.addresses.clone();
+        let back = wish.back.as_ref().map(|back| back.addresses.clone());
+        let own = moves.clone();
+        // On the disk, or there is no config that names it.
+        let saved = matches!(saved, Ok(true)) || !cx.has_global::<AppConfig>();
+        let work = move |git: &Git| {
+            let saved = texts.are_saved() && saved;
+            // Its addresses are git's to change.
+            drop(held);
+            let addresses = match (&at, back) {
+                (Some(at), Some(back)) => git.set_addresses(at, &back).map(|()| Vec::new()),
+                (Some(at), None) => follow_addresses(git, at, &renamed),
+                (None, _) => Ok(Vec::new()),
+            };
+            match saved {
+                true => rename.settle(&own),
+                // The next start does it once more, from what the disk has.
+                false => rename.leave(&own),
+            }
+            Settled { addresses }
+        };
+        let went = names.clone();
+        self.in_background(window, cx, work, move |ws, settled, _, cx| {
+            let gone = crate::sync::run(cx, move |sync| sync.memory_went(&|path| went.notes(path)));
+            gone.detach();
+            let said = After {
+                wish,
+                moves: moves.clone(),
+                went: carried.buckets,
+                left: carried.left,
+                unlinked,
+                addresses: settled.addresses,
+                worktrees: found.worktrees,
+                packages: found.packages,
+                project: called.map(|(id, was, _)| (id, was)),
+                at: found.at,
+                agents,
+            };
+            ws.end_rename(move |path| moves.path(path), cx, move |ws, cx| ws.say_renamed(said, cx));
+        });
+    }
+
+    /// The project that is called as the folder was, its name, and the one it has from now on. A name the
+    /// user gave it stays.
+    fn called_as(&self, moves: &Moves, wish: &Wish, cx: &App) -> Option<(String, String, String)> {
+        if let Some((id, name)) = wish.back.as_ref().and_then(|back| back.project.clone()) {
+            let now = self.project_of_entry(&id)?.name.clone();
+            return Some((id, now, name));
+        }
+        let (old, new) = moves.folders().next()?;
+        let project = self.projects.built.iter().find(|it| same_path(&it.folder, &old, WINDOWS))?;
+        if project.name != last_name(&old) || wish.back.is_some() {
+            return None;
+        }
+        let config = &cx.try_global::<AppConfig>()?.0.config;
+        let taken = names(config, Some(&project.id));
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        Some((project.id.clone(), project.name.clone(), free_name(last_name(&new), &taken)))
+    }
+
+    /// Everything is as it was: the panes go on where they were.
+    fn not_renamed(&mut self, wish: &Wish, why: Why, cx: &mut Context<Self>) {
+        let wish = wish.clone();
+        self.end_rename(Path::to_path_buf, cx, move |ws, cx| match why {
+            Why::Held(holders) => {
+                let who = who(&holders).unwrap_or_else(|| "Another program".to_owned());
+                let line = format!("{who} has it open");
+                let said = Message::failed("The folder is in use", line);
+                ws.say_kept(&wish, said, true, cx);
+            }
+            Why::Taken => {
+                let why = format!("{} is there already", visible_name(&wish.name));
+                ws.keeps_its_name(&wish, why, false, cx);
+            }
+            Why::Said(why) => ws.keeps_its_name(&wish, visible_name(&why), true, cx),
+        });
+    }
+
+    /// The rename is over, one way or the other: the panes start again, in the folders that `now` says,
+    /// and everything that waited reads anew. `then` once they do.
+    fn end_rename(
+        &mut self,
+        now: impl Fn(&Path) -> PathBuf + Send + 'static,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        set_under_way(None, cx);
+        let Some(Renaming { folder, stage }) = self.projects.renaming.take() else { return };
+        let rested = match stage {
+            Stage::Moving { rested, .. } => rested,
+            Stage::Looking { .. } => Vec::new(),
+        };
+        let folder = now(Path::new(&folder)).to_string_lossy().into_owned();
+        self.look_anew(&folder, cx);
+        cx.notify();
+        self.wake_panes(rested, now, cx, move |ws, _, cx| then(ws, cx));
+    }
+
+    fn say_renamed(&mut self, after: After, cx: &mut Context<Self>) {
+        let After { wish, moves, went, left, unlinked, addresses, at, .. } = &after;
+        let undoes = wish.back.is_some();
+        // The address has the new name now, or the old one again.
+        if let Some(at) = at.as_ref().map(|at| at.moved(moves)) {
+            if undoes && !wish.addresses.is_empty() {
+                self.heard_names(&at, wish.addresses.clone(), cx);
+            } else if addresses.as_ref().is_ok_and(|new| !new.is_empty()) {
+                self.names_followed(&at.repository(), cx);
+            }
+        }
+        self.tell_git_panel(cx);
+        let (old, new) = moves.folders().next().unwrap_or_default();
+        let name = visible_name(last_name(&new));
+        for (failed, why) in [
+            (unlinked.is_some(), unlinked.clone().unwrap_or_default()),
+            (addresses.is_err(), addresses.as_ref().err().cloned().unwrap_or_default()),
+        ] {
+            if failed {
+                let line = why.lines().next().unwrap_or_default();
+                self.say(Message::failed(name.clone(), visible_name(line)), cx);
+            }
+        }
+        if *left > 0 {
+            self.say_left(&name, *left, moves.clone(), cx);
+        }
+        if undoes {
+            return;
+        }
+        let back = Wish {
+            folder: new,
+            name: last_name(&old).to_owned(),
+            addresses: match addresses {
+                Ok(changed) if !changed.is_empty() => wish.addresses.clone(),
+                _ => Vec::new(),
+            },
+            back: Some(Back {
+                went: went.clone(),
+                addresses: addresses.iter().flatten().map(Readdress::undo).collect(),
+                project: after.project.clone(),
+            }),
+        };
+        let said = Message::news(format!("Renamed to {name}"), after.line());
+        let undo = said
+            .action("Undo", move |ws, window, cx| ws.rename_folder(back.clone(), None, window, cx));
+        self.say(undo, cx);
+    }
+
+    /// Some conversations are still under the old name: whole, and found there by a second try.
+    pub(super) fn say_left(
+        &mut self,
+        name: &str,
+        left: usize,
+        moves: Moves,
+        cx: &mut Context<Self>,
+    ) {
+        let line = format!("{} stayed behind", count(left, "conversation"));
+        let title = visible_name(last_name(name));
+        let said = Message::failed(title.clone(), line);
+        let again = said.action("Try again", move |ws, window, cx| {
+            let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else { return };
+            let (kept, past) = (ws.launcher.kept(config), folder_move::past(cx));
+            // They are known by the names of before.
+            let known: Vec<String> = ws.folders_known(&moves.back(), cx);
+            let known: Vec<String> = known.iter().map(|it| moves.back().now(it)).collect();
+            let (own, title) = (moves.clone(), title.clone());
+            let work = move |_: &Git| kept.follow(&own, &known, &past, &[]).left;
+            let moves = moves.clone();
+            ws.in_background(window, cx, work, move |ws, left, _, cx| {
+                if left > 0 {
+                    ws.say_left(&title, left, moves, cx);
+                }
+            });
+        });
+        self.say(again, cx);
+    }
+
+    /// `launch`, the conversation it goes on with and the one that waits, for the pane `pane` that is about
+    /// to start. `None`: its folder is getting another name, and it starts with the others there.
+    pub(in crate::workspace) fn after_rename(
+        &mut self,
+        pane: PaneId,
+        (launch, on, waits): (PaneLaunch, Option<Continue>, Option<Thread>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(PaneLaunch, Option<Continue>, Option<Thread>)> {
+        let there = |folder: &Path| is_under_way(&folder.to_string_lossy(), cx);
+        let own = launch.cwd.as_deref().filter(|_| launch.ssh.is_none());
+        let waits_there =
+            own.is_some_and(there) || on.as_ref().and_then(Continue::folder).is_some_and(there);
+        if !waits_there || self.projects.renaming.is_none() {
+            return Some((launch, on, waits));
+        }
+        let rests = self.rest_start(pane, launch, on, waits, window, cx);
+        if let Some(Renaming { stage: Stage::Moving { rested, .. }, .. }) =
+            &mut self.projects.renaming
+        {
+            rested.extend(rests);
+        }
+        None
+    }
+
+    /// The config of a start had a rename in it that was cut off: `ended`, what became of it.
+    pub(crate) fn tell_cut_off(&mut self, ended: Vec<folder_move::CutOff>, cx: &mut Context<Self>) {
+        for end in ended {
+            let (moves, finished) = match end {
+                folder_move::CutOff::Finished(moves) => (moves, true),
+                folder_move::CutOff::Unclear(moves) => (moves, false),
+            };
+            if finished {
+                let names = new_names(&moves, &[]);
+                crate::sync::run(cx, move |sync| sync.memory_went(&|path| names.notes(path)))
+                    .detach();
+            }
+            let (old, new) = moves.folders().next().unwrap_or_default();
+            let (old, new) = (visible_name(last_name(&old)), visible_name(last_name(&new)));
+            let said = if finished {
+                Message::news(format!("Renamed to {new}"), "It was cut off, and is finished now")
+            } else {
+                let line = format!("{old} and {new} are both there. Nothing was changed");
+                Message::failed("A rename was cut off", line)
+            };
+            self.say(said, cx);
+        }
+    }
+}
+
+/// What the user agreed to.
+#[derive(Clone)]
+pub(in crate::workspace) struct Agreed {
+    moves: Moves,
+    costs: Costs,
+}
+
+/// What there is to say of a rename that is done.
+struct After {
+    wish: Wish,
+    moves: Moves,
+    went: Vec<Bucket>,
+    left: usize,
+    unlinked: Option<String>,
+    addresses: Result<Vec<Readdress>, String>,
+    worktrees: usize,
+    packages: bool,
+    project: Option<(String, String)>,
+    /// Its repository, as it was called before.
+    at: Option<RepoAt>,
+    agents: usize,
+}
+
+impl After {
+    /// "Folder, address and 3 agents went along"
+    fn line(&self) -> String {
+        let address = self.addresses.as_ref().is_ok_and(|new| !new.is_empty());
+        let mut parts = Vec::new();
+        parts.extend(address.then(|| "address".to_owned()));
+        parts.extend((self.worktrees > 0).then(|| count(self.worktrees, "worktree")));
+        parts.extend((self.agents > 0).then(|| count(self.agents, "agent")));
+        let line = match parts.is_empty() {
+            true => "The folder has its new name".to_owned(),
+            false => {
+                parts.insert(0, "Folder".to_owned());
+                format!("{} went along", listed(parts))
+            }
+        };
+        match self.packages {
+            true => format!("{line}. Install its packages again"),
+            false => line,
+        }
+    }
+}
+
+/// The addresses of `at` follow the new names of its remotes. What to put back.
+fn follow_addresses(git: &Git, at: &RepoAt, renamed: &[Renamed]) -> Result<Vec<Readdress>, String> {
+    if renamed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let addresses = git.old_addresses(at, renamed)?;
+    if addresses.is_empty() {
+        return Err(ELSEWHERE.to_owned());
+    }
+    git.set_addresses(at, &addresses)?;
+    Ok(addresses)
+}
+
+/// The app itself may have been started in one of the folders, which would keep it from its name.
+fn leave_folder(moves: &Moves, cx: &App) {
+    let Ok(at) = std::env::current_dir() else { return };
+    // Whatever is named from there would be lost.
+    let whole = config::data_dir(cx).is_none_or(|data| data.is_absolute());
+    if whole && moves.to(&at.to_string_lossy()).is_some() {
+        let _ = std::env::set_current_dir(home());
+    }
+}
+
+#[cfg(test)]
+mod tests;

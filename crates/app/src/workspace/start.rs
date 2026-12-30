@@ -241,6 +241,14 @@ impl Workspace {
         .detach();
     }
 
+    /// A start of pane `id` that is still on its way brings nothing any more. Its thread, to wait for:
+    /// a program it has started by then ends with it.
+    pub(super) fn stop_start(&mut self, id: PaneId) -> Option<JoinHandle<()>> {
+        let starting = self.starts.under_way.remove(&id)?;
+        starting.start.unwanted();
+        starting.thread
+    }
+
     /// The size pane `id` will have once its tab shows; `None`: it is in no tab, or the window has
     /// not been drawn yet.
     fn size_behind(&self, id: PaneId, cx: &App) -> Option<WindowSize> {

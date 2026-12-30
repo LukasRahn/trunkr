@@ -89,6 +89,23 @@ pub(in crate::workspace) fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>
         ws.boot = super::super::Boot::Gone;
         ws
     });
+    let starts = noted_starts(&view, cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |ws, cx| {
+            ws.panes[&1].view.update(cx, |view, cx| view.set_status(claude_in(SID), cx));
+            ws.activate(1, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    (view, cx, Two { tmp, work, starts })
+}
+
+/// What starts in the window from here on runs nothing and is noted.
+pub(in crate::workspace) fn noted_starts(
+    view: &Entity<Workspace>,
+    cx: &mut Cx,
+) -> Arc<Mutex<Vec<Start>>> {
     let starts = Arc::new(Mutex::new(Vec::new()));
     let noted = starts.clone();
     let start = move |launched: Result<Launch, String>, _: Option<String>, _: Palette| {
@@ -102,19 +119,11 @@ pub(in crate::workspace) fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>
         std::mem::forget(runs);
         Ok(shell)
     };
-    cx.update(|window, cx| {
-        window.activate_window();
-        view.update(cx, |ws, cx| {
-            ws.starts.on_thread = Some(Arc::new(start));
-            ws.panes[&1].view.update(cx, |view, cx| view.set_status(claude_in(SID), cx));
-            ws.activate(1, window, cx);
-        });
-    });
-    cx.run_until_parked();
-    (view, cx, Two { tmp, work, starts })
+    cx.update(|_, cx| view.update(cx, |ws, _| ws.starts.on_thread = Some(Arc::new(start))));
+    starts
 }
 
-fn claude_in(sid: &str) -> PulseInfo {
+pub(in crate::workspace) fn claude_in(sid: &str) -> PulseInfo {
     PulseInfo { status: Status::Idle, sid: Some(sid.into()), ..PulseInfo::default() }
 }
 

@@ -16,6 +16,7 @@ use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Rgba, R
 use sha2::{Digest as _, Sha256};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::chrome::tokens;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::project_picture::{
     self, Ground, JUST_A_LETTER, MAX_ASPECT, MAX_SIDE, ground_of, plain_svg,
 };
@@ -45,6 +46,14 @@ pub(super) struct Pictures {
     found: HashMap<String, Option<Arc<RenderImage>>>,
     /// By the file's name.
     chosen: HashMap<String, Option<Arc<RenderImage>>>,
+}
+
+impl Pictures {
+    /// The folders have the names `moves` gives them: their pictures are the same.
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        let found = std::mem::take(&mut self.found).into_iter();
+        self.found = found.map(|(key, it)| (listing_key(&moves.now(&key), WINDOWS), it)).collect();
+    }
 }
 
 /// What a project's picture is.

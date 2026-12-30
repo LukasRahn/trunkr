@@ -10,14 +10,17 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Task, Window};
-use trunkr_core::projects::{GitState, listing_key};
+use trunkr_core::folder_move::Moves;
+use trunkr_core::projects::{GitState, folder_name_problem, listing_key};
 use trunkr_core::sftp::visible_name;
 use trunkr_git::github::{ELSEWHERE, Readdress, Renamed};
 use trunkr_git::run::Watch;
-use trunkr_git::service::{Git, RepoAt};
+use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_ui::flash_refused;
 
+use super::rename_folder::Wish;
 use super::{WINDOWS, from_disk, on_disk};
+use crate::folder_move::is_under_way;
 use crate::workspace::git::service_on;
 use crate::workspace::{Message, Workspace};
 
@@ -38,8 +41,10 @@ pub(super) struct Names {
     known: HashMap<String, Moved>,
     /// The new names that were told in this run.
     told: HashSet<(String, String)>,
-    /// The repository the message on screen is about.
+    /// The repository the message on screen is about, or the next one is to be.
     offers: Option<String>,
+    /// It is looked at whether that one's folder can get the new name too.
+    looks: bool,
     /// The project in front that GitHub is asked about in a while, and what waits for that.
     front: Option<(String, Task<()>)>,
     /// When GitHub answered last, by the [`listing_key`] of the project's folder.
@@ -53,12 +58,46 @@ struct Moved {
     all: Vec<Renamed>,
 }
 
+impl Moved {
+    /// The repository's folder with the new name, where it is called as the repository was. It is
+    /// GitHub's word: plain letters only, and none a folder cannot have.
+    fn here_too(&self) -> Option<Wish> {
+        let own = self.all.iter().find(|it| it.own && self.at.disk == Disk::Here)?;
+        let (from, to) = (own.from.name(), own.to.name());
+        let folder =
+            self.at.common_dir.parent().filter(|_| self.at.common_dir.ends_with(".git"))?;
+        let called = folder.file_name()?.to_str()?.eq_ignore_ascii_case(from);
+        let fits = !from.eq_ignore_ascii_case(to) && folder_name_problem(to).is_none();
+        (called && fits).then(|| Wish {
+            folder: folder.to_string_lossy().into_owned(),
+            name: to.to_owned(),
+            addresses: self.all.clone(),
+            back: None,
+        })
+    }
+}
+
 /// What more there is to say, on hover.
 fn why(all: &[Renamed]) -> String {
     let names = |it: &Renamed| format!("{} is {} now", it.from.shown(), it.to.shown());
     let mut said: Vec<String> = all.iter().map(names).collect();
     said.dedup();
     format!("{}\nThe old address works until somebody else takes that name", said.join("\n"))
+}
+
+impl Names {
+    /// The folders have the names `moves` gives them: the repositories in them are known by those.
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        let known = std::mem::take(&mut self.known).into_values();
+        let known = known.map(|Moved { at, all }| Moved { at: at.moved(moves), all });
+        let known: Vec<Moved> = known.collect();
+        self.offers = self.offers.take().map(|offers| moves.now(&offers));
+        self.known = known.into_iter().map(|moved| (moved.at.repository(), moved)).collect();
+        // It asks about the old folder.
+        self.front.take_if(|(folder, _)| moves.to(folder).is_some());
+        let asked = std::mem::take(&mut self.asked).into_iter();
+        self.asked = asked.map(|(key, at)| (listing_key(&moves.now(&key), WINDOWS), at)).collect();
+    }
 }
 
 impl Workspace {
@@ -69,6 +108,10 @@ impl Workspace {
         mut all: Vec<Renamed>,
         cx: &mut Context<Self>,
     ) {
+        // It would be known by a name that is about to go.
+        if is_under_way(&at.root, cx) {
+            return;
+        }
         let repository = at.repository();
         all.retain(|it| !self.projects.kept.never.contains(&it.names()));
         let names = &mut self.projects.names;
@@ -81,6 +124,11 @@ impl Workspace {
         names.known.insert(repository, Moved { at: at.clone(), all });
         self.names_changed(cx);
         self.tell_names(cx);
+    }
+
+    /// The addresses of `repository` have the new names.
+    pub(super) fn names_followed(&mut self, repository: &str, cx: &mut Context<Self>) {
+        self.forget_names(repository, cx);
     }
 
     /// The new names of `repository` are nothing to speak of any more.
@@ -104,7 +152,7 @@ impl Workspace {
     /// gone.
     fn tell_names(&mut self, cx: &mut Context<Self>) {
         let names = &mut self.projects.names;
-        if self.messages.stack.kept(KEY).is_some() {
+        if names.looks || self.messages.stack.kept(KEY).is_some() {
             return;
         }
         names.offers = None;
@@ -114,14 +162,57 @@ impl Workspace {
         let Some((repository, moved)) = known.find(|(_, moved)| moved.all.iter().any(new)) else {
             return;
         };
-        let (repository, Moved { at, all }) = (repository.clone(), moved.clone());
-        names.told.extend(all.iter().map(Renamed::names));
+        let (repository, moved) = (repository.clone(), moved.clone());
+        names.told.extend(moved.all.iter().map(Renamed::names));
         names.offers = Some(repository.clone());
-        let offer = Message::news(self.repository_name(&at), all[0].line());
-        let offer = offer.why(why(&all)).action("Change the address", move |ws, window, cx| {
+        let Some(wish) = moved.here_too() else { return self.offer_names(repository, None, cx) };
+        names.looks = true;
+        let can = self.can_be_called(wish.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            let can = can.await.is_ok();
+            let _ = this.update(cx, |ws, cx| {
+                ws.projects.names.looks = false;
+                ws.offer_names(repository, can.then_some(wish), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Tells of the new names of `repository`; with `wish` its folder can get the name too.
+    fn offer_names(&mut self, repository: String, wish: Option<Wish>, cx: &mut Context<Self>) {
+        // The user heard of it elsewhere meanwhile.
+        let Some(Moved { at, all }) = self.projects.names.known.get(&repository) else {
+            return self.tell_names(cx);
+        };
+        let offer = Message::news(self.repository_name(at), all[0].line()).why(why(all));
+        let follow = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             ws.follow_names(&repository, window, cx)
-        });
+        };
+        let offer = match wish {
+            None => offer.action("Change the address", follow),
+            Some(wish) => {
+                let here = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    ws.rename_folder(wish.clone(), None, window, cx)
+                };
+                offer.action("Rename here too\u{2026}", here).or("Only the address", follow)
+            }
+        };
         self.say(offer.stays(KEY), cx);
+    }
+
+    /// The button of the line in the tab Git: the folder of `repository` gets the new name too where it
+    /// had the old one, else the addresses alone do.
+    pub(crate) fn change_names(
+        &mut self,
+        repository: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = self.projects.names.known.get(repository);
+        match moved.and_then(Moved::here_too) {
+            Some(wish) => self.rename_folder(wish, None, window, cx),
+            None => self.follow_names(repository, window, cx),
+        }
     }
 
     /// The user closed the message `key`: if it was the one about new names, it does not come back.
@@ -144,10 +235,11 @@ impl Workspace {
         name.filter(|name| !name.is_empty()).unwrap_or_else(of_folder)
     }
 
-    /// The line the tab Git has about the checkout `at`, and what it says on hover.
-    pub(crate) fn names_line(&self, at: &RepoAt) -> Option<(String, String)> {
+    /// The line the tab Git has about the checkout `at`, what it says on hover, and whether its folder
+    /// may get the new name too.
+    pub(crate) fn names_line(&self, at: &RepoAt) -> Option<(String, String, bool)> {
         let moved = self.projects.names.known.get(&at.repository())?;
-        Some((moved.all[0].line(), why(&moved.all)))
+        Some((moved.all[0].line(), why(&moved.all), moved.here_too().is_some()))
     }
 
     /// The addresses of `repository` follow its new name.
