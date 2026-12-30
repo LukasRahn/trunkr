@@ -2,6 +2,7 @@
 //! UI-free, so `cargo test` covers all of it.
 
 pub use trunkr_secrets::atomic;
+pub mod folder_move;
 pub mod format;
 pub mod instance;
 pub mod log;

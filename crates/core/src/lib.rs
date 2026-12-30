@@ -55,6 +55,7 @@ pub mod find_text;
 pub mod first_steps;
 pub mod flags;
 pub mod folder_input;
+pub mod folder_move;
 pub mod frame_size;
 pub mod gallery;
 pub mod git_names;

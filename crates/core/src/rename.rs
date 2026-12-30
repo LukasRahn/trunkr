@@ -153,43 +153,55 @@ pub fn rewrite_under(p: &str, source: &Path, target: &Path) -> String {
     out.to_string_lossy().into_owned()
 }
 
+/// A text that is a path, to what `now` says for it. `true` when that is another one.
+fn text(v: &mut Value, now: &dyn Fn(&str) -> String) -> bool {
+    let Some(old) = v.as_str() else { return false };
+    let new = now(old);
+    let moved = new != old;
+    if moved {
+        *v = new.into();
+    }
+    moved
+}
+
+/// The strings under `cwd` and `openRoot` and a tab's `place` in a session or a layout tree, however
+/// deep: a start command is never touched.
+pub(crate) fn follow_in(v: &mut Value, now: &dyn Fn(&str) -> String) -> bool {
+    match v {
+        Value::Object(map) => map.iter_mut().fold(false, |any, (key, v)| {
+            let folder = ["cwd", "openRoot", "project", "folder", "from"].contains(&&**key);
+            (if folder { text(v, now) } else { follow_in(v, now) }) | any
+        }),
+        Value::Array(list) => list.iter_mut().fold(false, |any, v| follow_in(v, now) | any),
+        _ => false,
+    }
+}
+
 /// The folders this device's part of the config keeps (never one that syncs), moved along with
-/// `moves` (from, to): the last session's panes, the recent folders, the user's own sounds, and
-/// where a saved workspace or a favorite is on this device. `true` when one was.
+/// `moves` (from, to): the last session's panes, the recent folders, the user's own sounds and SSH
+/// keys, and where a saved workspace or a favorite is on this device. `true` when one was.
 pub fn move_folders(config: &mut Map<String, Value>, moves: &[(PathBuf, PathBuf)]) -> bool {
-    fn text(v: &mut Value, moves: &[(PathBuf, PathBuf)]) -> bool {
-        let Some(old) = v.as_str() else { return false };
-        let new = moves.iter().fold(old.to_owned(), |p, (from, to)| rewrite_under(&p, from, to));
-        let moved = new != old;
-        if moved {
-            *v = new.into();
-        }
-        moved
-    }
-    /// The strings under `cwd` and `openRoot` and a tab's `place`, however deep: a start command
-    /// is never touched.
-    fn session(v: &mut Value, moves: &[(PathBuf, PathBuf)]) -> bool {
-        match v {
-            Value::Object(map) => map.iter_mut().fold(false, |any, (key, v)| {
-                let folder = matches!(key.as_str(), "cwd" | "openRoot" | "project" | "folder");
-                (if folder { text(v, moves) } else { session(v, moves) }) | any
-            }),
-            Value::Array(list) => list.iter_mut().fold(false, |any, v| session(v, moves) | any),
-            _ => false,
-        }
-    }
-    let mut any = config.get_mut("lastLayout").is_some_and(|v| session(v, moves));
+    follow_folders(config, &|folder| {
+        moves.iter().fold(folder.to_owned(), |p, (from, to)| rewrite_under(&p, from, to))
+    })
+}
+
+/// [`move_folders`], each folder to what `now` says for it.
+pub fn follow_folders(config: &mut Map<String, Value>, now: &dyn Fn(&str) -> String) -> bool {
+    let mut any = config.get_mut("lastLayout").is_some_and(|v| follow_in(v, now));
     for v in config.get_mut("recents").and_then(Value::as_array_mut).into_iter().flatten() {
-        any |= text(v, moves);
+        any |= text(v, now);
     }
-    let sounds = config.get_mut("settings").and_then(|s| s.get_mut(crate::sound::FILES_KEY));
-    for v in sounds.and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut()) {
-        any |= text(v, moves);
+    for files in [crate::sound::FILES_KEY, crate::ssh::DEVICE_KEYS] {
+        let files = config.get_mut("settings").and_then(|s| s.get_mut(files));
+        for v in files.and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut()) {
+            any |= text(v, now);
+        }
     }
     // Their own paths sync, so this device's link to them says where they are now.
     for entry in path_links::path_issues(config, |_| true) {
         let mut path = Value::from(entry.path);
-        if text(&mut path, moves) {
+        if text(&mut path, now) {
             *config = path_links::set_path_link(config, &entry.key, path.as_str());
             any = true;
         }
@@ -331,10 +343,12 @@ mod tests {
                 "settings": {
                     "startCommand": "/c/older/run.sh",
                     crate::sound::FILES_KEY: {"done": under(dir, "ding.wav")},
+                    crate::ssh::DEVICE_KEYS: {"p": under(dir, "key"), "q": ""},
                 },
                 "lastLayout": {"activeTab": 0, "tabs": [{
                     "openRoot": under(dir, "themes"),
-                    "place": {"project": "/work/shop", "folder": under(dir, "themes")},
+                    "place": {"project": "/work/shop", "folder": under(dir, "themes"),
+                        "from": under(dir, "x")},
                     "tree": {"kind": "split", "children": [
                         {"kind": "leaf", "id": "pane-1", "cwd": under(dir, "themes"),
                             "startCommand": "/c/older/run.sh"},

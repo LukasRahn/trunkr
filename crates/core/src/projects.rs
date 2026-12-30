@@ -448,6 +448,10 @@ impl Kept {
         for folder in self.lists.open.iter_mut().chain(&mut self.lists.shut) {
             *folder = listing_key(&moved(folder), windows);
         }
+        for (folder, host) in &mut self.hosts {
+            (*folder, *host) = (moved(folder), moved(host));
+        }
+        self.hosts.sort();
     }
 
     /// The picture the user chose for `project`: under any of its ids, as with [`Self::is_folded`].
