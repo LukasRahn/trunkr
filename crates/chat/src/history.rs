@@ -317,8 +317,13 @@ mod tests {
             "content": [{"type": "text", "text": "No response requested."}]});
         vec![
             row("a", "", "user", json!({"role": "user", "content": "Add a shop"})),
-            row("b", "a", "assistant", json!({"id": "m1", "role": "assistant",
-                "model": "claude-opus-5-6", "content": [call]})),
+            row(
+                "b",
+                "a",
+                "assistant",
+                json!({"id": "m1", "role": "assistant",
+                "model": "claude-opus-5-6", "content": [call]}),
+            ),
             row("c", "b", "assistant", filled),
         ]
     }
@@ -334,7 +339,8 @@ mod tests {
     fn a_question_from_before_can_still_be_answered() {
         let mut c = Claude::new(None, true);
         c.remember(&past(&asked()));
-        let texts = c.chat().thread.entries().iter().filter(|e| matches!(e.kind, Kind::Text { .. }));
+        let texts =
+            c.chat().thread.entries().iter().filter(|e| matches!(e.kind, Kind::Text { .. }));
         assert_eq!(texts.count(), 0, "an answer nobody gave");
         let number = c.chat().asks[0].number;
         let AskKind::Questions(all) = &c.chat().asks[0].kind else { panic!("no question") };
