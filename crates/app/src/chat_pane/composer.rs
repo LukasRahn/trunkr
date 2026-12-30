@@ -13,8 +13,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
 use trunkr_chat::engine::{Image, Message};
-use trunkr_chat::model::{Kind, Outcome, Phase};
+use trunkr_chat::model::{Kind, Phase};
 use trunkr_chat::rows::time_words;
+use trunkr_chat::talk::Hold;
 use trunkr_chat::when;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
@@ -45,9 +46,9 @@ const SHOT_FILE: u64 = 40_000_000;
 
 /// A picture that goes along with the next message.
 pub(super) struct Shot {
-    id: u64,
-    image: Image,
-    small: Arc<Picture>,
+    pub id: u64,
+    pub image: Image,
+    pub small: Arc<Picture>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -173,7 +174,8 @@ impl ChatView {
         self.forget_files();
         self.composer.update(cx, |area, cx| area.set_text("", cx));
         self.place = None;
-        self.talk.submit(Message { text, images }, now, epoch_now_ms());
+        let message = Message { text, images, pasted: Vec::new() };
+        self.talk.submit(message, now, epoch_now_ms());
         cx.emit(ChatEvent::Typed);
         cx.emit(ChatEvent::Prompted);
         if matches!(self.chat().phase, Phase::Ended(_)) {
@@ -363,10 +365,11 @@ impl ChatView {
                     return flash_refused(window, cx, "No more pictures fit");
                 }
                 let base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                let image = Image { mime: mime.to_owned(), base64, path };
+                let image = Image { mime: mime.to_owned(), base64: base64.into(), path };
                 let small = Arc::new(Picture::from_bytes(format, bytes));
                 let id = this.shots.last().map_or(0, |s| s.id + 1);
                 this.shots.push(Shot { id, image, small });
+                this.note_face(cx);
                 cx.notify();
             });
         })
@@ -665,8 +668,9 @@ impl ChatView {
         }
         let held = self.talk.held()?;
         let words = match held {
-            Outcome::Failed => "It broke off. What waits is not sent yet",
-            _ => "Stopped. What waits is not sent yet",
+            Hold::Failed => "It broke off. What waits is not sent yet",
+            Hold::Stopped => "Stopped. What waits is not sent yet",
+            Hold::Kept => "From before the restart, not sent yet",
         };
         Some(
             line(words.into(), None, t.text_dim)
@@ -737,6 +741,7 @@ impl ChatView {
                                 IconButton::svg(("queued-up", id), IconKind::Nav, icons::UP)
                                     .on_press(cx.listener(move |this, _, _, cx| {
                                         this.talk.shift(id, -1);
+                                        this.note_face(cx);
                                         cx.notify();
                                     })),
                             ))
@@ -755,6 +760,7 @@ impl ChatView {
                             IconButton::close(("queued-drop", id), IconKind::Nav).on_press(
                                 cx.listener(move |this, _, _, cx| {
                                     this.talk.take(id);
+                                    this.note_face(cx);
                                     cx.notify();
                                 }),
                             ),
@@ -767,22 +773,7 @@ impl ChatView {
     /// Takes a waiting message back into the field, in front of what stands there.
     fn edit_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(message) = self.talk.take(id) else { return };
-        let was = self.composer.read(cx).text(cx).to_string();
-        let gap = if was.trim().is_empty() { "" } else { "\n\n" };
-        let text = format!("{}{gap}{was}", message.text);
-        self.composer.update(cx, |area, cx| area.replace_text(&text, cx));
-        for image in message.images {
-            let format = match image.mime.as_str() {
-                "image/jpeg" => ImageFormat::Jpeg,
-                "image/gif" => ImageFormat::Gif,
-                "image/webp" => ImageFormat::Webp,
-                _ => ImageFormat::Png,
-            };
-            let bytes = base64::engine::general_purpose::STANDARD.decode(&image.base64);
-            let small = Arc::new(Picture::from_bytes(format, bytes.unwrap_or_default()));
-            let id = self.shots.last().map_or(0, |s| s.id + 1);
-            self.shots.push(Shot { id, image, small });
-        }
+        self.into_field(message, cx);
         window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
     }
@@ -914,6 +905,7 @@ impl ChatView {
                     .child(icons::icon(icons::CLOSE, 9.0).text_color(hsla(t.text)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.shots.retain(|s| s.id != id);
+                        this.note_face(cx);
                         cx.notify();
                     }));
                 div()

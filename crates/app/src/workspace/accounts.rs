@@ -302,7 +302,7 @@ impl Workspace {
     ) {
         let title = format!("Switch to “{}”?", self.account_label(account.as_deref()));
         let mut body = format!("The pane restarts{goes}.");
-        if let Some(ends) = self.ends_in(&[pane], cx).said() {
+        if let Some(ends) = self.ends_by_restart(pane, cx).said() {
             body = format!("{body} {ends}");
         }
         self.ask_anew(pane, (title, body, "Switch".into()), window, cx, move |ws, window, cx| {

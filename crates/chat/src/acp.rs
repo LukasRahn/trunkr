@@ -667,7 +667,7 @@ impl Engine for Acp {
         let text = message.text.trim();
         let pictures = message.images.iter().filter(|_| self.images);
         let mut prompt: Vec<Value> = pictures
-            .map(|i| json!({"type": "image", "mimeType": i.mime, "data": i.base64}))
+            .map(|i| json!({"type": "image", "mimeType": i.mime, "data": &*i.base64}))
             .collect();
         let images = message.images.iter().filter(|_| self.images).map(Picture::from).collect();
         if !text.is_empty() {

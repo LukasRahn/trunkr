@@ -62,7 +62,7 @@ plays! {
 fn a_message_goes_out_as_one_line() {
     let mut c = Claude::new(None, false);
     c.take_out();
-    c.send(Message { text: "a\nb".into(), images: Vec::new() });
+    c.send(Message::says("a\nb"));
     let out = c.take_out();
     assert!(out.iter().all(|l| !l.contains('\n')));
     assert!(out.iter().any(|l| l.contains(r#""a\nb""#)), "{out:?}");

@@ -17,6 +17,7 @@ mod card;
 mod cat;
 pub(crate) mod chat;
 mod chat_ground;
+mod chat_unsent;
 pub(crate) mod chat_ways;
 mod chord_hud;
 mod context;
@@ -322,6 +323,8 @@ struct Kept {
     talk: Option<Thread>,
     /// The prompts of the user's that still waited for its agent, from an older version.
     queued: Vec<String>,
+    /// The pane it was, whose chat may have left something ([`Workspace::leave_unsent`]).
+    was: Option<PaneId>,
 }
 
 struct Pane {
@@ -429,6 +432,7 @@ pub struct Workspace {
     drags: Drags,
     /// The chats of the panes that show one: over a restart too, with what waits in them.
     chats: HashMap<PaneId, Entity<crate::chat_pane::ChatView>>,
+    unsent: chat_unsent::Unsents,
     /// The folders the user said an agent may work in, for this run.
     trusted: HashSet<std::path::PathBuf>,
     /// Panes living in their own OS window.
@@ -900,6 +904,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             drags: Drags::default(),
             chats: HashMap::new(),
+            unsent: chat_unsent::Unsents::default(),
             trusted: HashSet::new(),
             detached: tearoff::Detached::default(),
             main_window: window.window_handle(),
@@ -1035,6 +1040,7 @@ impl Workspace {
         .detach();
         if this.autosave.saver.is_some() {
             this.note_loaded_state(cx);
+            this.begin_unsent(cx);
             this.start_autosave(cx);
             this.begin_first_steps(window, cx);
             this.tell_whats_new(cx);
@@ -1447,6 +1453,9 @@ impl Workspace {
         self.settle_left(cx);
         self.finish_starts();
         self.end_chats(cx);
+        if let Some(chats) = self.unwritten_chats(cx) {
+            chats.save();
+        }
         self.quit_pending(cx);
         // #765: the panes' programs run on in their holders, whatever ends the panes now.
         if let Some(holders) = self.launcher.holders() {
@@ -2121,7 +2130,7 @@ impl Workspace {
         let kept = |&id: &PaneId| {
             let agent = &self.panes.get(&id)?.agent;
             let talk = agent.remembered.clone().or_else(|| agent.waits.clone());
-            Some((id, Kept { talk, queued: self.queued_texts(id) }))
+            Some((id, Kept { talk, queued: self.queued_texts(id), was: Some(id) }))
         };
         panes.iter().filter_map(kept).collect()
     }
@@ -2166,9 +2175,17 @@ impl Workspace {
         ends
     }
 
+    /// What a new start of pane `pane` ends that does not come back. What was written in a chat
+    /// stays there.
+    fn ends_by_restart(&self, pane: PaneId, cx: &gpui::App) -> Ends {
+        let ends = self.ends_in(&[pane], cx);
+        let chat = self.chat_in(pane, cx).is_some();
+        Ends { unsent: if chat { 0 } else { ends.unsent }, ..ends }
+    }
+
     /// Whether something ends with pane `pane` that does not come back.
     fn loses(&self, pane: PaneId, cx: &gpui::App) -> bool {
-        self.ends_in(&[pane], cx) != Ends::default()
+        self.ends_by_restart(pane, cx) != Ends::default()
     }
 
     /// Asks (title, body, yes) before pane `pane` starts anew: in red where something running in it
@@ -2307,6 +2324,8 @@ impl Workspace {
             None => (None, None),
         };
         if chat.is_none() {
+            // It is there again once the pane shows its chat.
+            self.leave_unsent(id, cx);
             self.chats.remove(&id);
         }
         let label = self.launcher.ssh_label(&launch, &profiles);
@@ -2452,6 +2471,7 @@ impl Workspace {
     /// kills the shell.
     pub(super) fn forget_pane(&mut self, id: PaneId, cx: &mut Context<Self>) {
         self.leave_switch(id, cx);
+        self.leave_unsent(id, cx);
         self.panes.remove(&id);
         self.chats.remove(&id);
         self.drags.pane_bounds.remove(&id);

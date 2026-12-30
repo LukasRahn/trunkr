@@ -1305,10 +1305,10 @@ impl Engine for Codex {
         if let Some(mode) = goes_on {
             self.set_mode(&mode);
             let text = "Implement the plan.".to_owned();
-            self.send(Message { text, images: Vec::new() });
+            self.send(Message::says(text));
         }
         if let Some(text) = words_after {
-            self.send(Message { text, images: Vec::new() });
+            self.send(Message::says(text));
         }
     }
 

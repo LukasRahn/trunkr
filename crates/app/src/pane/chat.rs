@@ -100,6 +100,7 @@ impl TerminalView {
             ChatEvent::Copied => {
                 cx.emit(PaneEvent::Hint { text: "Copied".into(), refused: false });
             }
+            ChatEvent::Unsent => {}
             ChatEvent::Asks(asks) => cx.emit(PaneEvent::Chat(asks.clone())),
         });
         self.focus = chat.focus_handle(cx);

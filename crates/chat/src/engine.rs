@@ -1,6 +1,8 @@
 //! What every agent's side of a conversation can do. An engine does no IO: lines go in with
 //! [`Engine::receive`], lines to write come out with [`Engine::take_out`].
 
+use std::sync::Arc;
+
 use crate::model::{Answer, AskKind, Chat, Choice, Phase, ToolKind};
 
 /// A picture, as the agents take it.
@@ -8,7 +10,7 @@ use crate::model::{Answer, AskKind, Chat, Choice, Phase, ToolKind};
 pub struct Image {
     /// `image/png` and the like.
     pub mime: String,
-    pub base64: String,
+    pub base64: Arc<str>,
     /// Where it lies on this disk, for an agent that reads it itself.
     pub path: Option<String>,
 }
@@ -17,7 +19,25 @@ pub struct Image {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Message {
     pub text: String,
+    /// Long texts pasted beside it: the agent reads them behind it.
+    pub pasted: Vec<String>,
     pub images: Vec<Image>,
+}
+
+impl Message {
+    pub fn says(text: impl Into<String>) -> Message {
+        Message { text: text.into(), ..Message::default() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.whole().is_empty()
+    }
+
+    /// All its words, as the agent gets them.
+    pub fn whole(&self) -> String {
+        let parts = std::iter::once(&self.text).chain(&self.pasted).map(|part| part.trim());
+        parts.filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+    }
 }
 
 /// Stands in while the agent starts: there is nothing yet to talk to.

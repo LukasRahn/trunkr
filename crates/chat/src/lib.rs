@@ -23,4 +23,5 @@ pub mod talk;
 pub mod text;
 pub mod tool;
 pub mod trail;
+pub mod unsent;
 pub mod when;

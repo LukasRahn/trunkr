@@ -35,7 +35,7 @@ fn play(file: &str, resume: Option<&str>) -> String {
             }
             m["id"] = waiting.remove(0)["id"].clone();
         } else if c.chat().phase == Phase::Ready && line.contains("agent_thought_chunk") {
-            c.send(Message { text: "go".into(), images: Vec::new() });
+            c.send(Message::says("go"));
         }
         c.receive(&m.to_string());
         for a in &c.chat().asks {
@@ -97,7 +97,7 @@ fn ready() -> Acp {
 fn the_first_message_brings_the_apps_note() {
     let mut c = ready();
     let said = |c: &mut Acp, text: &str| -> Vec<Value> {
-        c.send(Message { text: text.into(), images: Vec::new() });
+        c.send(Message::says(text));
         let asked = asks(c)["session/prompt"].clone();
         reply(c, &asked, json!({"stopReason": "end_turn"}));
         asked["params"]["prompt"].as_array().unwrap().clone()
@@ -143,7 +143,7 @@ fn permission(c: &mut Acp) -> u64 {
 #[test]
 fn a_permission_goes_back_as_picked_or_as_cancelled() {
     let mut c = ready();
-    c.send(Message { text: "go".into(), images: Vec::new() });
+    c.send(Message::says("go"));
     c.take_out();
     let n = permission(&mut c);
     let AskKind::Permission { what, choices, .. } = &c.chat().asks[0].kind else { panic!() };

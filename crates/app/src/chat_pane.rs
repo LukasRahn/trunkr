@@ -28,6 +28,7 @@ mod sign_in;
 mod stage;
 pub(crate) mod stills;
 mod tasks;
+mod unsent;
 mod viewer;
 
 use std::cell::{Cell, RefCell};
@@ -83,6 +84,8 @@ pub(crate) enum ChatEvent {
     Prompted,
     /// A key went into it: the user is at it.
     Looked,
+    /// What the user wrote and no agent has read is another now, or may be.
+    Unsent,
     /// Something its workspace does.
     Asks(ChatAsks),
     Zoom(ZoomIntent),
@@ -215,6 +218,8 @@ pub(crate) struct ChatView {
     /// The last word about its state.
     last: Option<PulseInfo>,
     face: Rc<Face>,
+    /// There was something the agent had not read when that was looked at last.
+    leaves_unsent: bool,
     tick: Option<Task<()>>,
     pump: Option<Task<()>>,
     size: f32,
@@ -327,6 +332,7 @@ impl ChatView {
             ring_at: Rc::default(),
             last: None,
             face: Rc::default(),
+            leaves_unsent: false,
             tick: None,
             pump: None,
             size: 14.0 + (size - trunkr_core::zoom::DEFAULT_FONT_SIZE as f32),
@@ -416,17 +422,22 @@ impl ChatView {
     pub(crate) fn ask_trust(&mut self, cx: &mut Context<Self>) {
         let mut gate = Starting::over(self.chat().clone());
         gate.ask_trust(self.agent.name, &self.folder.to_string_lossy());
-        self.talk.adopt(Box::new(gate));
+        self.talk.stand_in(Box::new(gate));
         self.asked = None;
         self.changed(cx);
     }
 
     /// What is asked of the pane where the chat cannot be read.
-    fn note_face(&self, cx: &App) {
+    fn note_face(&mut self, cx: &mut Context<Self>) {
         let draft = !self.composer.read(cx).text(cx).trim().is_empty() || !self.shots.is_empty();
         self.face.runs.set(self.runs());
         self.face.draft.set(draft);
-        self.face.unsent.set(draft || !self.talk.queue().is_empty());
+        let unsent = draft || !self.talk.queue().is_empty();
+        self.face.unsent.set(unsent);
+        let left = unsent || self.talk.unread().next().is_some();
+        if std::mem::replace(&mut self.leaves_unsent, left) || left {
+            cx.emit(ChatEvent::Unsent);
+        }
     }
 
     /// The agent is up.
@@ -453,7 +464,7 @@ impl ChatView {
             self.talk.begin_with(choice);
         }
         if let Some(text) = self.first.take() {
-            self.talk.open_with(Message { text, images: Vec::new() }, epoch_now_ms());
+            self.talk.open_with(Message::says(text), epoch_now_ms());
         }
         self.pump = Some(cx.spawn(async move |this, cx| {
             while let Ok(first) = events.recv().await {
@@ -671,8 +682,7 @@ impl ChatView {
         if matches!(self.chat().phase, Phase::Ended(_)) {
             return false;
         }
-        let message = Message { text: text.to_owned(), images: Vec::new() };
-        self.talk.wait(message, epoch_now_ms());
+        self.talk.wait(Message::says(text), epoch_now_ms());
         self.changed(cx);
         true
     }

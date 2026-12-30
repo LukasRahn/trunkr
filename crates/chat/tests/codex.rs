@@ -83,7 +83,7 @@ fn ready() -> Codex {
 }
 
 fn say(c: &mut Codex, text: &str) {
-    c.send(Message { text: text.into(), images: Vec::new() });
+    c.send(Message::says(text));
 }
 
 fn tell(c: &mut Codex, method: &str, mut p: Value) {

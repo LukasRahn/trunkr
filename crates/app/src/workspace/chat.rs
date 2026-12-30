@@ -198,7 +198,7 @@ impl Workspace {
         let Some(pane) = self.panes.get(&id) else { return };
         let (cwd, size) = (launch.spec.cwd.clone(), pane.view.read(cx).font_size());
         let account = pane.launch.account.clone();
-        let first = chat.start.first.clone();
+        let (first, talk) = (chat.start.first.clone(), chat.start.resume.clone());
         let was = self.chats.get(&id).filter(|was| was.read(cx).agent().id == chat.def.id).cloned();
         let view = match was {
             Some(was) => {
@@ -208,9 +208,14 @@ impl Workspace {
                 });
                 was
             }
-            None => cx.new(|cx| ChatView::new(chat.def, cwd.clone(), first, size, cx)),
+            None => {
+                let new = cx.new(|cx| ChatView::new(chat.def, cwd.clone(), first, size, cx));
+                self.heeds_unsent(&new, cx);
+                new
+            }
         };
         self.chats.insert(id, view.clone());
+        self.give_back(id, talk.as_deref(), cx);
         self.tell_ground(id, cx);
         self.tell_accounts(id, cx);
         let Some(pane) = self.panes.get(&id) else { return };
@@ -458,7 +463,7 @@ impl Workspace {
 
     /// The other view starts the agent again: where that ends something, it asks first.
     fn ask_view(&mut self, pane: PaneId, chat: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ends) = self.ends_in(&[pane], cx).said() else {
+        let Some(ends) = self.ends_by_restart(pane, cx).said() else {
             return self.show_as(pane, chat, window, cx);
         };
         let title = if chat { "Show as chat?" } else { "Show as terminal?" };

@@ -3,16 +3,61 @@
 //! the user's word: the next message may no longer fit.
 
 use crate::engine::{Engine, Message, Starting};
-use crate::model::{Answer, Chat, Kind, Outcome, Phase, Sent};
+use crate::model::{Answer, Chat, Kind, Outcome, Phase, Sent, cut};
 use crate::offer::Choice;
 
 /// How long an agent that is up may take to name its models, in milliseconds.
 const NAMES: u64 = 5000;
+/// The agent's own word of when it read a message is as old as this at most, in milliseconds.
+const NEAR: u64 = 2000;
+/// Where a message the agent has read is looked for: among this many of the last entries.
+const LATE: usize = 400;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
     pub id: u64,
     pub message: Message,
+    /// It is from before the app started: it stays behind the others until the user lets it go.
+    pub kept: bool,
+}
+
+/// Why the queue waits for the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Stopped,
+    Failed,
+    /// It is from before the app started.
+    Kept,
+}
+
+impl From<Outcome> for Hold {
+    fn from(outcome: Outcome) -> Hold {
+        match outcome {
+            Outcome::Failed => Hold::Failed,
+            Outcome::Done | Outcome::Stopped => Hold::Stopped,
+        }
+    }
+}
+
+/// A message the agent got, until it said that it read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Out {
+    message: Message,
+    at: u64,
+    /// It went out before the app started.
+    kept: bool,
+}
+
+impl Out {
+    /// Whether `chat` has it as one that was read.
+    fn read_in(&self, chat: &Chat) -> bool {
+        let text = cut(self.message.whole().trim());
+        let after = |at: u64| at + NEAR >= self.at;
+        chat.thread.entries().iter().rev().take(LATE).any(|e| {
+            matches!(&e.kind, Kind::User { text: said, sent: Sent::Read, .. } if *said == text)
+                && e.at.is_none_or(after)
+        })
+    }
 }
 
 pub struct Talk {
@@ -20,7 +65,7 @@ pub struct Talk {
     queue: Vec<Queued>,
     next: u64,
     /// The queue waits for the user, and why.
-    held: Option<Outcome>,
+    held: Option<Hold>,
     /// How the last turn ended, where that was no good end and the user has not written since.
     halt: Option<Outcome>,
     /// What the agent hears first once it is up, whatever else waits.
@@ -32,6 +77,8 @@ pub struct Talk {
     ended: u64,
     /// What went out last.
     last: Option<Message>,
+    /// What went out and was not read yet, as far as anybody knows.
+    out: Vec<Out>,
     /// Since when the agent waits for an answer.
     asked: Option<u64>,
 }
@@ -51,6 +98,7 @@ impl Talk {
             now: 0,
             ended,
             last: None,
+            out: Vec::new(),
             asked: None,
         }
     }
@@ -58,28 +106,53 @@ impl Talk {
     /// The agent is up: `engine` talks to it from now on, and the queue stays. A message the last
     /// one never read waits in it again, for the user's word.
     pub fn adopt(&mut self, engine: Box<dyn Engine>) {
-        let said = |chat: &Chat, all: bool| -> Vec<String> {
-            let of = chat.thread.entries().iter().filter_map(|e| match &e.kind {
-                Kind::User { text, sent, .. } if all || *sent != Sent::Read => Some(text.clone()),
-                _ => None,
-            });
-            of.collect()
-        };
-        let known = said(engine.chat(), true);
-        let waits = |text: &String| self.queue.iter().any(|q| q.message.text == *text);
-        let lost = said(self.chat(), false).into_iter();
-        let lost = lost.filter(|text| !known.contains(text) && !waits(text));
-        let lost: Vec<String> = lost.filter(|text| !text.trim().is_empty()).collect();
+        let mut lost = std::mem::take(&mut self.out);
+        lost.retain(|out| !out.read_in(engine.chat()));
+        self.stand_in(engine);
+        for out in lost.into_iter().rev() {
+            if !out.kept {
+                self.held = Some(Hold::Failed);
+            }
+            self.next += 1;
+            let queued = Queued { id: self.next, message: out.message, kept: out.kept };
+            // Before what waited behind it.
+            let at = if out.kept { self.flowing() } else { 0 };
+            self.queue.insert(at, queued);
+        }
+    }
+
+    /// How many go out by themselves. They stand in front.
+    fn flowing(&self) -> usize {
+        self.queue.iter().take_while(|q| !q.kept).count()
+    }
+
+    /// `message` waits behind the others, but not behind one from before.
+    fn queue_up(&mut self, message: Message) {
+        self.next += 1;
+        let at = self.flowing();
+        self.queue.insert(at, Queued { id: self.next, message, kept: false });
+    }
+
+    /// `engine` stands where the agent will: it knows nothing of what was read.
+    pub fn stand_in(&mut self, engine: Box<dyn Engine>) {
         self.ended = last_end(engine.chat()).map_or(0, |(turn, _)| turn);
         self.engine = engine;
-        if !lost.is_empty() {
-            self.held = Some(Outcome::Failed);
-        }
-        for text in lost.into_iter().rev() {
+    }
+
+    /// What an earlier run of the app left: `queue` waits for the user's word, and so does what of
+    /// `out`, sent then and when, the agent turns out not to have read.
+    pub fn restore(&mut self, queue: Vec<Message>, out: Vec<(u64, Message)>) {
+        for message in queue {
             self.next += 1;
-            let message = Message { text, images: Vec::new() };
-            self.queue.insert(0, Queued { id: self.next, message });
+            self.queue.push(Queued { id: self.next, message, kept: true });
         }
+        let out = out.into_iter().map(|(at, message)| Out { message, at, kept: true });
+        self.out.splice(0..0, out);
+    }
+
+    /// What went out and when, that the agent did not read as far as anybody knows.
+    pub fn unread(&self) -> impl Iterator<Item = (u64, &Message)> {
+        self.out.iter().map(|out| (out.at, &out.message))
     }
 
     /// The agent takes `choice` before it hears anything.
@@ -99,7 +172,7 @@ impl Talk {
     /// its plan's limit held goes on with the next one.
     pub fn pause(&mut self) {
         let chat = self.engine.chat().clone();
-        if chat.limit.is_some() && self.held == Some(Outcome::Failed) {
+        if chat.limit.is_some() && self.held == Some(Hold::Failed) {
             self.held = None;
         }
         (self.halt, self.opening, self.choice) = (None, None, None);
@@ -114,8 +187,10 @@ impl Talk {
         &self.queue
     }
 
-    pub fn held(&self) -> Option<Outcome> {
-        self.held.filter(|_| !self.queue.is_empty())
+    pub fn held(&self) -> Option<Hold> {
+        let flows = self.flowing();
+        let held = self.held.filter(|_| flows > 0);
+        held.or((flows < self.queue.len()).then_some(Hold::Kept))
     }
 
     /// Reads one line and lets the queue go on where a turn ended with it.
@@ -123,12 +198,14 @@ impl Talk {
         self.now = now;
         self.engine.set_now(now);
         self.engine.receive(line);
+        self.out.retain(|out| !out.read_in(self.engine.chat()));
         self.note_wait(now);
         self.look();
     }
 
     /// Sends `message`, or queues it while the agent is not free. `now`: into the turn that runs.
     pub fn submit(&mut self, message: Message, now: bool, time: u64) {
+        self.now = time;
         self.engine.set_now(time);
         let phase = &self.chat().phase;
         // Signed out nobody would read it: it waits for the sign-in.
@@ -141,14 +218,13 @@ impl Talk {
             (self.held, self.halt) = (None, None);
             return self.send(message);
         }
-        self.next += 1;
-        let queued = Queued { id: self.next, message };
         if now {
             // It cannot go into the turn: then it is the next one, and the turn is stopped.
-            self.queue.insert(0, queued);
+            self.next += 1;
+            self.queue.insert(0, Queued { id: self.next, message, kept: false });
             self.interrupt(time);
         } else {
-            self.queue.push(queued);
+            self.queue_up(message);
         }
     }
 
@@ -162,7 +238,7 @@ impl Talk {
             && !chat.signed_out
             && self.halt.is_none()
             && !self.begins()
-            && self.queue.is_empty()
+            && self.flowing() == 0
     }
 
     /// What was chosen or meant for its start still comes first.
@@ -172,9 +248,9 @@ impl Talk {
 
     /// A text that is not the user's own: it goes at once, or waits like the rest.
     pub fn wait(&mut self, message: Message, time: u64) {
-        self.next += 1;
-        self.queue.push(Queued { id: self.next, message });
-        self.held = self.held.or(self.halt);
+        self.queue_up(message);
+        self.held = self.held.or(self.halt.map(Hold::from));
+        self.now = time;
         self.engine.set_now(time);
         self.look();
     }
@@ -208,7 +284,7 @@ impl Talk {
         }
         let over = self.chat().limit.as_ref().and_then(|l| l.until).is_some_and(|at| at <= now);
         if over {
-            if self.held == Some(Outcome::Failed) {
+            if self.held == Some(Hold::Failed) {
                 self.held = None;
             }
             self.go_past_limit(now);
@@ -221,7 +297,17 @@ impl Talk {
         if self.chat().phase != Phase::Working {
             self.last = Some(message.clone());
         }
-        self.engine.send(message);
+        let last = |talk: &Talk| talk.chat().thread.entries().last().map(|e| e.id);
+        let was = last(self);
+        let (text, images) = (message.whole(), message.images.clone());
+        self.engine.send(Message { text, images, pasted: Vec::new() });
+        // Of one that shows as read at once nothing more is to come.
+        let waits = self.chat().thread.entries().last().is_some_and(|e| {
+            Some(e.id) != was && matches!(e.kind, Kind::User { sent: Sent::Waiting, .. })
+        });
+        if waits {
+            self.out.push(Out { message, at: self.now, kept: false });
+        }
     }
 
     fn go_past_limit(&mut self, now: u64) {
@@ -232,6 +318,7 @@ impl Talk {
         if self.halt == Some(Outcome::Failed) {
             self.halt = None;
         }
+        self.now = now;
         self.engine.set_now(now);
         self.look();
     }
@@ -252,7 +339,9 @@ impl Talk {
     pub fn shift(&mut self, id: u64, by: isize) {
         let Some(at) = self.queue.iter().position(|q| q.id == id) else { return };
         let to = at.saturating_add_signed(by).min(self.queue.len() - 1);
-        let queued = self.queue.remove(at);
+        let mut queued = self.queue.remove(at);
+        // In front of one that goes by itself it goes too.
+        queued.kept &= self.queue.get(to).is_none_or(|next| next.kept);
         self.queue.insert(to, queued);
     }
 
@@ -260,6 +349,7 @@ impl Talk {
     pub fn go_on(&mut self, time: u64) {
         self.engine.chat_mut().signed_out = false;
         (self.held, self.halt) = (None, None);
+        self.queue.iter_mut().for_each(|q| q.kept = false);
         self.go_past_limit(time);
     }
 
@@ -286,13 +376,14 @@ impl Talk {
                 && let Some(message) = last
             {
                 self.next += 1;
-                self.queue.insert(0, Queued { id: self.next, message });
+                self.out.retain(|out| out.message != message);
+                self.queue.insert(0, Queued { id: self.next, message, kept: false });
                 return;
             }
             self.halt = (outcome != Outcome::Done).then_some(outcome);
             // A stop to make room for the message in front is no stop of the queue.
-            if outcome != Outcome::Done && !self.queue.is_empty() && !self.jumps() {
-                self.held = Some(outcome);
+            if outcome != Outcome::Done && self.flowing() > 0 && !self.jumps() {
+                self.held = Some(outcome.into());
             }
         }
         let chat = self.chat();
@@ -310,7 +401,7 @@ impl Talk {
             && chat.limit.is_none()
             && !chat.signed_out
             && self.held.is_none()
-            && !self.queue.is_empty()
+            && self.flowing() > 0
         {
             let next = self.queue.remove(0);
             self.send(next.message);
@@ -473,8 +564,57 @@ mod tests {
         assert_eq!(talk.engine.take_out(), ["go on"]);
     }
 
+    /// WHEN the app starts again THEN what waited stands behind what is written now until the user
+    /// lets it go, and of what was sent only that waits which the conversation does not have.
+    #[test]
+    fn what_an_earlier_run_left_waits_for_the_user() {
+        let mut talk = Talk::new(Box::new(Starting::default()));
+        let out = vec![(9_000, says("read")), (9_000, says("unread"))];
+        talk.restore(vec![says("later")], out);
+        assert_eq!((waits(&talk), talk.held()), (vec!["later"], Some(Hold::Kept)));
+        // Where the folder is asked about first nobody knows what was read.
+        talk.stand_in(Box::new(Starting::default()));
+        assert_eq!(talk.unread().count(), 2);
+        let mut again = up();
+        for (at, text) in [(1_000, "unread"), (9_500, "read")] {
+            again.chat.thread.begin(Some(at));
+            let kind = Kind::User { text: text.into(), images: Vec::new(), sent: Sent::Read };
+            again.chat.thread.push(Some(at), "", kind);
+            again.chat.thread.end(Some(at), Outcome::Done);
+        }
+        talk.adopt(again);
+        assert_eq!((waits(&talk), talk.unread().count()), (vec!["unread", "later"], 0));
+        talk.receive("", 10_000);
+        talk.submit(says("new"), false, 10_000);
+        talk.submit(says("and"), false, 10_000);
+        assert_eq!(waits(&talk), ["and", "unread", "later"]);
+        talk.receive("done", 11_000);
+        talk.receive("done", 12_000);
+        assert_eq!(talk.engine.take_out(), ["new", "and"]);
+        assert_eq!((waits(&talk), talk.held()), (vec!["unread", "later"], Some(Hold::Kept)));
+        assert!(talk.free());
+        talk.go_on(13_000);
+        assert_eq!(talk.engine.take_out(), ["unread"]);
+    }
+
+    /// WHEN an agent ends before it read a message THEN that waits with its pictures and what was
+    /// pasted beside it.
+    #[test]
+    fn an_unread_message_comes_back_whole() {
+        let image =
+            crate::engine::Image { mime: "image/png".into(), base64: "aa".into(), path: None };
+        let pasted = vec!["a\nb".to_owned()];
+        let message = Message { text: "look".into(), pasted, images: vec![image] };
+        let mut talk = Talk::new(up());
+        talk.submit(message.clone(), false, 0);
+        assert_eq!(talk.engine.take_out(), ["look\n\na\nb"]);
+        talk.pause();
+        talk.adopt(up());
+        assert_eq!(talk.queue()[0].message, message);
+    }
+
     fn says(text: &str) -> Message {
-        Message { text: text.into(), images: Vec::new() }
+        Message::says(text)
     }
 
     fn up() -> Box<Fake> {
@@ -528,11 +668,13 @@ mod tests {
         talk.open_with(says("go on"), 1);
         assert_eq!(talk.engine.take_out(), ["go on"]);
         talk.receive("done", 2);
-        assert_eq!((waits(&talk), talk.held()), (vec!["unread"], Some(Outcome::Failed)));
+        assert_eq!((waits(&talk), talk.held()), (vec!["unread"], Some(Hold::Failed)));
         assert!(talk.engine.take_out().is_empty());
         // One that the conversation has already is no message anew.
         let mut read = up();
-        read.send(says("said"));
+        read.chat.thread.begin(Some(1));
+        let kind = Kind::User { text: "said".into(), images: Vec::new(), sent: Sent::Read };
+        read.chat.thread.push(Some(1), "", kind);
         let mut talk = Talk::new(up());
         talk.submit(says("said"), false, 0);
         talk.pause();

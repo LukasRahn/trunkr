@@ -273,8 +273,11 @@ impl Workspace {
             if let Some(root) = root {
                 launch.cwd.get_or_insert_with(|| PathBuf::from(root));
             }
-            let Kept { talk, queued } = kept.remove(&id).unwrap_or_default();
+            let Kept { talk, queued, was } = kept.remove(&id).unwrap_or_default();
             self.queue_again(id, &queued);
+            if let Some(was) = was {
+                self.unsent.moved(was, id);
+            }
             self.start_pane_on(id, launch, None, talk, window, cx);
             if !queued.is_empty() {
                 self.refresh_queue(id, cx);

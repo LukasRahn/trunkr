@@ -1283,7 +1283,7 @@ impl Engine for Claude {
             .iter()
             .map(|i| {
                 json!({"type": "image", "source":
-                    {"type": "base64", "media_type": i.mime, "data": i.base64}})
+                    {"type": "base64", "media_type": i.mime, "data": &*i.base64}})
             })
             .collect();
         // One text, and last: only there does it read a slash command.
