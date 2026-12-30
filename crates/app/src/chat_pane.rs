@@ -15,6 +15,7 @@ mod entry;
 mod files;
 mod flow;
 mod foot;
+mod look;
 mod marks;
 pub(crate) mod menus;
 mod offers;
@@ -31,6 +32,7 @@ mod tasks;
 mod viewer;
 mod words;
 
+pub(crate) use look::ChatLook;
 pub(crate) use marks::ring;
 pub(crate) use menus::popover;
 pub(crate) use words::Words;
