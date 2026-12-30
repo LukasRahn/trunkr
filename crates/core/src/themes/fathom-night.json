@@ -1,0 +1,125 @@
+{
+  "name": "Fathom Night",
+  "pair": "fathom-day",
+  "base": "graphite",
+  "chrome": {
+    "bg": "#002228",
+    "bgElev": "#053037",
+    "bgActive": "#093e47",
+    "ground": "#00181c",
+    "text": "#ebf6f5",
+    "textDim": "#abcccd",
+    "textFaint": "#82a8ad",
+    "border": "#9fdadd21",
+    "borderActive": "#53c1c7",
+    "scroll": "#284e56",
+    "scrollHover": "#3d6871",
+    "accent": "#f4d950",
+    "accentContrast": "#2c2300",
+    "danger": "#ffb1b1",
+    "added": "#95ffde",
+    "warning": "#f9bc6c"
+  },
+  "terminal": {
+    "background": "#002228",
+    "foreground": "#ebf6f5",
+    "cursor": "#f4d950",
+    "cursorAccent": "#002228",
+    "red": "#eb847e",
+    "green": "#86d8a3",
+    "yellow": "#e9ca65",
+    "blue": "#7eb9eb",
+    "magenta": "#d7a0d1",
+    "cyan": "#7ddbe0",
+    "brightRed": "#ffa19e",
+    "brightGreen": "#a3f1be",
+    "brightYellow": "#ffe384",
+    "brightBlue": "#a0d2fe",
+    "brightMagenta": "#e9bce2",
+    "brightCyan": "#a1f4f8",
+    "black": "#2a393c",
+    "brightBlack": "#768a8f",
+    "white": "#c2cdcc",
+    "brightWhite": "#f1f6f6",
+    "selection": "#005b65",
+    "match": "#006662",
+    "matchRuler": "#f4d950",
+    "activeMatch": "#ebd14d"
+  },
+  "syntax": {
+    "comment": "#84a9ad",
+    "string": "#a4e7b2",
+    "number": "#f7a97c",
+    "keyword": "#ebd56a",
+    "literal": "#f7a97c",
+    "function": "#75d9e5",
+    "variable": "#dae8e7",
+    "tag": "#ebd56a",
+    "attr": "#75d9e5",
+    "heading": "#f0d862",
+    "meta": "#d5adde"
+  },
+  "states": {
+    "working": "#54d0ec",
+    "needsYou": "#ff9a62",
+    "done": "#8ceaa1",
+    "approval": "#ff9f6c",
+    "exited": "#ffb1b1",
+    "idle": "#82a8ad"
+  },
+  "style": {
+    "radius": 18,
+    "borderWidth": 1,
+    "titleBar": {
+      "gradient": [
+        "#00191e",
+        "#002e31",
+        "#005b5c",
+        "#003235"
+      ],
+      "direction": "horizontal"
+    },
+    "sidebar": {
+      "gradient": [
+        "#003c41",
+        "#002d32",
+        "#001e24",
+        "#001118"
+      ]
+    },
+    "paneHeader": {
+      "gradient": [
+        "#003237",
+        "#002228"
+      ],
+      "direction": "vertical"
+    },
+    "activeTab": "#005c5d",
+    "ground": "#00181c",
+    "light": [
+      {
+        "at": [
+          0.68,
+          -0.1
+        ],
+        "size": [
+          0.34,
+          0.5
+        ],
+        "colour": "#006968",
+        "strength": 0.88
+      }
+    ],
+    "sidePanel": {
+      "gradient": [
+        "#002e33",
+        "#00272c",
+        "#002026",
+        "#001a21"
+      ]
+    },
+    "glow": 0.5,
+    "calendar": "#57d4d4",
+    "shadow": "#000202"
+  }
+}

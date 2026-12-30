@@ -718,7 +718,7 @@ impl Render for Home {
             .flex_row()
             .justify_center()
             .overflow_hidden()
-            .bg(hsla(t.ground))
+            .bg(crate::ground::of_page(&t, cx))
             .font_family(ui_font())
             .text_color(hsla(t.text));
         if self.starting(cx) {
@@ -847,14 +847,14 @@ impl Home {
         if tabs > 0 {
             let hint = lists::resume_hint(tabs);
             let resume = action_row("resume", icons::RELOAD, "Resume", hint, true, t);
-            let resume = hovering("resume", resume, action_look(t));
+            let resume = hovering("resume", resume, action_look(t, cx));
             actions = actions.child(resume.on_press(
                 tokens::RADIUS_MD,
                 cx.listener(|this, _, window, cx| this.in_window(Workspace::resume, window, cx)),
             ));
         }
         let row = |id, glyph, label, sub| {
-            hovering(id, action_row(id, glyph, label, sub, false, t), action_look(t))
+            hovering(id, action_row(id, glyph, label, sub, false, t), action_look(t, cx))
         };
         let round = tokens::RADIUS_MD;
         let actions = actions
@@ -1208,8 +1208,8 @@ fn item_look(selected: bool, t: &ChromeTheme) -> HoverLook {
 }
 
 /// A left-column action under the pointer: the fill every row has there.
-fn action_look(t: &ChromeTheme) -> HoverLook {
-    HoverLook::bg(CLEAR, t.hover_on(t.ground))
+fn action_look(t: &ChromeTheme, cx: &App) -> HoverLook {
+    HoverLook::bg(CLEAR, crate::ground::hover(t, cx))
 }
 
 /// A list row's folder, the names of both lists in one line behind it.

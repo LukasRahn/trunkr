@@ -721,7 +721,7 @@ fn set_theme_tool() -> Value {
             "properties": {
                 "theme": {
                     "type": "string",
-                    "description": "The theme file's id (its file name without .json), as get_context lists it; empty for the built-in theme"
+                    "description": "The theme's id as get_context lists it (a theme file's name without .json; one that starts with a colon comes with Trunkr); empty for the built-in theme"
                 }
             },
             "required": ["theme"],

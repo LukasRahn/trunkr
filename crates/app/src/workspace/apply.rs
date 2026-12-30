@@ -101,12 +101,18 @@ impl Workspace {
             return;
         }
         if now.theme != before.theme {
+            // One a new start picked by itself gives way to the user's own, from another device.
+            let unpicked = crate::theme_files::is_unpicked(cx);
+            if unpicked {
+                crate::theme_files::set_in_use(cx, None);
+            }
             // A theme file in front (#815) stays until it is left: the config's theme lies under.
             let theme = Palette::builtin(now.theme);
             let shown = cx.try_global::<ActiveTheme>();
             // A trial stays on screen: its end reads the config (#942).
             let tried = self.open.trial.is_some();
-            if !tried && shown.is_none_or(|s| s.file.is_none() && s.palette != theme) {
+            let ours = |s: &ActiveTheme| (s.file.is_none() || unpicked) && s.palette != theme;
+            if !tried && shown.is_none_or(ours) {
                 self.apply_theme(theme, None, cx);
             }
         }
@@ -317,7 +323,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::AppConfig;
+    use crate::config::{AppConfig, setting_value};
     use crate::pane::Shell;
     use crate::theme_files::{self, ThemeFiles};
     use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -325,6 +331,7 @@ mod tests {
     use trunkr_core::layout::{PaneId, Tabs};
     use trunkr_core::palette::Rgb;
     use trunkr_core::shell::PaneLaunch;
+    use trunkr_core::theme_ours;
     use trunkr_core::theme_style::Fill;
 
     /// Pane 1 in a tab, pane 2 in a second one, their shells never started.
@@ -395,6 +402,47 @@ mod tests {
             })
         });
         cx.update(|_, cx| assert_eq!(crate::theme::palette(cx), palette, "the file stays"));
+    }
+
+    /// WHEN a device has no config yet THEN it starts in the first theme of the collection, by day
+    /// or by night as its system is, and the other devices' theme is not touched; WHEN a sync then
+    /// brings the user's own theme THEN that shows, now and at the next start; WHEN they picked one
+    /// here THEN it stays.
+    #[gpui::test]
+    fn a_new_device_starts_in_the_first_theme_until_the_users_own_arrives(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let tmp = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| cx.set_global(theme_files::open(Some(themes_in(tmp.path())))));
+        let (day, night) = (theme_ours::first(false), theme_ours::first(true));
+        for (dark, id) in [(false, day), (true, night)] {
+            cx.update(|_, cx| {
+                let (palette, file) = theme_files::start_new(dark, cx).expect("it is shipped");
+                assert_eq!((palette.chrome.is_light(), file.as_str()), (!dark, id));
+                assert_eq!(theme_files::in_use(cx).as_deref(), Some(id));
+                assert_eq!(setting_value(cx, "theme"), Some(&serde_json::json!("graphite")));
+                view.update(cx, |ws, cx| ws.apply_theme(palette, Some(file), cx));
+            });
+        }
+        let arrives = |theme: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                crate::config::set_setting(cx, "theme", serde_json::json!(theme));
+                view.update(cx, |ws, cx| ws.settings_changed(window, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| (crate::theme::palette(cx), theme_files::in_use(cx)))
+        };
+        let dracula = Palette::builtin(ThemeId::Dracula);
+        assert_eq!(arrives("dracula", cx), (dracula, None));
+        assert_eq!(backgrounds(&view, cx), [dracula.terminal.background; 2]);
+        // Picked here, the same one stays.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                theme_files::set_in_use(cx, Some(night));
+                let palette = cx.global::<ThemeFiles>().look.good[night].palette;
+                ws.apply_theme(palette, Some(night.into()), cx);
+            })
+        });
+        assert_eq!(arrives("nord", cx).1.as_deref(), Some(night));
     }
 
     const FOREST: &str = r##"{"base":"nord","terminal":{"background":"#010203"}}"##;
@@ -855,5 +903,53 @@ mod tests {
         // The image it no longer shows is freed (#997).
         assert!(!cx.update(|_, cx| image.is_asset_cached(cx)), "freed");
         assert_eq!((trunkr_ui::rpx(radius), trunkr_ui::line()), (gpui::px(radius), gpui::px(1.0)));
+    }
+
+    /// WHEN a theme of the collection is in use THEN its ground lies under all of the window, also
+    /// under Home and behind the settings, its pattern where it has one, and the light around the
+    /// pane in use is that one's alone; WHEN a built-in theme follows THEN nothing of it is left.
+    #[gpui::test]
+    fn a_theme_of_the_collection_lights_the_window(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let tmp = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| cx.set_global(theme_files::open(Some(themes_in(tmp.path())))));
+        let take = |id: &str, cx: &mut VisualTestContext| {
+            let palette = cx.update(|_, cx| cx.global::<ThemeFiles>().look.good[id].palette);
+            view.update(cx, |ws, cx| ws.apply_theme(palette, Some(id.into()), cx));
+        };
+        let at = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.debug_bounds(selector)
+        };
+        assert_eq!(at("ground-layer", cx), None, "Graphite is one colour");
+        let window = cx.update(|window, _| window.viewport_size());
+        for id in [theme_ours::first(true), ":kerb-day"] {
+            take(id, cx);
+            assert_eq!(at("ground-layer", cx).map(|b| b.size), Some(window), "{id}");
+            let printed = cx.update(|_, cx| crate::theme::style(cx).pattern.is_some());
+            assert_eq!(at("ground-print", cx).is_some(), printed, "{id}");
+        }
+        take(theme_ours::first(true), cx);
+        // Two cards beside each other: the light keeps to the room around the one in use.
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.split_right(&crate::workspace::SplitRight, window, cx))
+        });
+        let shine = at("pane-shine", cx).expect("the pane in use shines");
+        let used = cx.update(|_, cx| view.read(cx).active);
+        let terminal = format!("pane-terminal-{used}").leak();
+        let card = cx.debug_bounds(terminal).expect("its terminal is drawn");
+        assert!(shine.left() <= card.left() && shine.right() >= card.right(), "{shine:?} {card:?}");
+        assert!(shine.size.width < window.width / 2.0, "it reaches over the other card: {shine:?}");
+        // Home and the settings lie on it.
+        view.update_in(cx, |ws, window, cx| ws.show_home(window, cx));
+        assert_eq!(at("ground-layer", cx).map(|b| b.size), Some(window), "under Home");
+        view.update(cx, |ws, cx| ws.apply_theme(Palette::builtin(ThemeId::Graphite), None, cx));
+        assert_eq!(at("ground-layer", cx), None, "back on a built-in theme");
+        let left = cx.update(|_, cx| cx.global::<ActiveTheme>().ground.is_none());
+        assert!(left, "its pictures stay");
     }
 }

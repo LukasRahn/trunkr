@@ -4,6 +4,7 @@
 //! states are drawn in, for a built-in theme too.
 
 use std::fmt;
+use std::sync::LazyLock;
 
 use serde_json::{Map, Value};
 
@@ -173,6 +174,8 @@ pub struct ThemeFile {
     pub palette: Palette,
     /// Its shapes, font and fills (#997).
     pub style: crate::theme_style::Style,
+    /// The theme that is its other side, the day to a night: an id, whether it is there or not.
+    pub pair: Option<String>,
 }
 
 /// What is wrong with a theme file, in one short line naming the key (`chrome.accent: …`) or the
@@ -240,6 +243,8 @@ fn place_name(key: &str) -> &'static str {
         "style.tab" => "the tabs",
         "style.activeTab" => "the open tab",
         "style.paneHeader" => "the pane headers",
+        "style.sidePanel" => "the side panel",
+        "style.pattern" => "the pattern",
         _ => "the background",
     }
 }
@@ -252,18 +257,21 @@ pub struct Parsed {
     pub warnings: Vec<Problem>,
 }
 
-/// The themes the app ships beside the ten (#757), as theme files over one of them: offered in
-/// Settings after the ten, from no folder, so never synced and without a history. Their ids start
-/// with `:`, which no other theme's id does (the app skips a file of that name), so
-/// `settings.theme` stays one of the ten, which the other devices read.
-const BUNDLED: [(&str, &str); 1] = [(":soft", include_str!("themes/soft.json"))];
-
-/// The bundled themes (#757), by id.
-pub fn bundled() -> Vec<(String, ThemeFile)> {
-    BUNDLED
-        .iter()
-        .filter_map(|(id, text)| Some(((*id).to_owned(), parse(id, text).theme.ok()?)))
+/// The themes the app ships beside the ten (#757), as theme files over one of them
+/// (`theme_ours`): from no folder, so never synced and without a history. Their ids start with `:`,
+/// which no other theme's id does (the app skips a file of that name), so `settings.theme` stays one
+/// of the ten, which the other devices read. Read once: they never change while the app runs.
+pub fn bundled() -> &'static [(String, ThemeFile)] {
+    static READ: LazyLock<Vec<(String, ThemeFile)>> = LazyLock::new(|| {
+        let ours = crate::theme_ours::files();
+        ours.filter_map(|(id, text)| {
+            let mut theme = parse(id, text).theme.ok()?;
+            theme.pair = theme.pair.map(|pair| format!(":{pair}"));
+            Some((id.to_owned(), theme))
+        })
         .collect()
+    });
+    &READ
 }
 
 /// Whether `id` names a bundled theme (#757), never a file's.
@@ -305,11 +313,17 @@ fn read(id: &str, text: &str, warnings: &mut Vec<Problem>) -> Result<ThemeFile, 
             Problem(format!("base: {} is not one of the ten themes", shown(v)))
         })?,
     };
+    let pair = match top.get("pair") {
+        None => None,
+        // An id is a file's name without `.json`; one that is not there says nothing.
+        Some(Value::String(id)) if id.chars().count() <= 128 => Some(id.trim().to_owned()),
+        Some(other) => return Err(Problem(format!("pair: {} is not a theme's id", shown(other)))),
+    };
     let mut palette = Palette::builtin(base);
     let mut style = crate::theme_style::Style::default();
     for (group, value) in &top {
         match group.as_str() {
-            "name" | "base" => {}
+            "name" | "base" | "pair" => {}
             "style" => style = crate::theme_style::read(value, warnings)?,
             "chrome" => {
                 for (key, v) in entries(group, value)? {
@@ -359,22 +373,33 @@ fn read(id: &str, text: &str, warnings: &mut Vec<Problem>) -> Result<ThemeFile, 
     }
     legible(&palette.chrome)?;
     legible_fills(&palette.chrome, &style)?;
-    Ok(ThemeFile { name, palette, style })
+    let kept = crate::theme_ground::light_kept(&palette.chrome, &style);
+    if kept < 1.0 {
+        style.light.iter_mut().for_each(|light| light.strength *= kept);
+        let percent = (kept * 100.0).round();
+        warnings.push(Problem(format!("style.light: dimmed to {percent} %, or words fade in it")));
+    }
+    let pair = pair.filter(|pair| !pair.is_empty() && pair != id);
+    Ok(ThemeFile { name, palette, style, pair })
 }
 
 /// Refuses a `style` fill (#997) the window's text could not be read on, as [`legible`] does
-/// for the colours: the title bar, the sidebar, the tabs, the pane headers and the ground, each
-/// colour of a gradient on its own, a see-through one over the colour it lies on.
+/// for the colours: the title bar, the sidebar, the tabs, the pane headers, the side panel, the
+/// ground and what is printed on it, each colour of a gradient on its own, a see-through one over
+/// the colour it lies on.
 fn legible_fills(c: &ChromeTheme, style: &crate::theme_style::Style) -> Result<(), Problem> {
     use crate::theme_style::Fill;
     let (tab, active_tab) = (style.tab.map(Fill::Colour), style.active_tab.map(Fill::Colour));
+    let pattern = style.pattern.map(|pattern| Fill::Colour(pattern.colour));
     let parts = [
         ("titleBar", &style.title_bar, c.ground),
         ("sidebar", &style.sidebar, c.bg),
         ("tab", &tab, c.bg),
         ("activeTab", &active_tab, c.bg),
         ("paneHeader", &style.pane_header, c.bg),
+        ("sidePanel", &style.side_panel, c.bg),
         ("ground", &style.ground, c.ground),
+        ("pattern", &pattern, c.ground),
     ];
     // The words a part shows; a faint hint is held only on the window's own colours and the tabs.
     let words = [("text", c.text), ("textDim", c.text_dim), ("textFaint", c.text_faint)];
@@ -613,7 +638,10 @@ fn guide_with(gallery: bool) -> String {
         - `base`: the built-in theme every colour the file does not set comes from, one of {ids}. \
         Left out: `graphite`.\n\
         - `chrome`, `terminal`, `syntax`, `states`: objects of colours, each key optional.\n\
-        - `style`: the font, the corners, the lines, fills and an image behind the panes (below).\n\n\
+        - `style`: the font, the corners, the lines, fills, the light and the pattern of the ground, \
+        and an image behind the panes (below).\n\
+        - `pair`: the id of the theme that is its other side, light to a dark one. Each names the \
+        other, and Settings shows the two as one.\n\n\
         A colour is `\"#rrggbb\"`; in `chrome` also `\"#rrggbbaa\"`, with transparency. Case does \
         not matter. A file over 256 KB is not read.\n\n\
         Text stays readable: `text`, `textDim`, `textFaint`, `warning` and `danger` on `bg`, \
@@ -625,7 +653,7 @@ fn guide_with(gallery: bool) -> String {
         ### `syntax`: code in Files and the SFTP editor\n\n{syntax}\n\
         ### `states`: the agents' states (their marks, and the frame of a pane that needs the user)\n\n{states}\n\
         Keeps its colours in every theme: the logo, the title bar cat's pixel art, Windows' close \
-        button, the dialogs' backdrop and the browser start page's tiles.\n\n\
+        button and the browser start page's tiles.\n\n\
         {style}\n\
         ## Checking your work\n\n\
         After a save, wait about two seconds, then read `PROBLEMS.txt` in this folder. Its first \
@@ -750,13 +778,12 @@ mod tests {
     /// #757: the soft theme reads good, with no warning, over Graphite.
     #[test]
     fn the_bundled_soft_theme_reads_good() {
-        let (_, text) = BUNDLED[0];
+        let text = crate::theme_ours::files().find(|(id, _)| *id == ":soft").expect("it ships").1;
         let parsed = parse(":soft", text);
         assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
         let soft = parsed.theme.unwrap();
         assert_eq!((soft.name.as_str(), soft.palette.base), ("Soft (dark)", ThemeId::Graphite));
-        assert_eq!(bundled().len(), BUNDLED.len());
-        assert!(BUNDLED.iter().all(|(id, _)| is_bundled(id)));
+        assert!(bundled().iter().all(|(id, _)| is_bundled(id)));
         assert!(!is_bundled("soft") && !is_bundled("forest"));
     }
 
@@ -764,7 +791,7 @@ mod tests {
     /// Graphite's, while the agents' states stay Graphite's and readable on its background.
     #[test]
     fn the_soft_theme_softens_the_terminal_and_keeps_the_states_strong() {
-        let soft = bundled().remove(0).1.palette;
+        let soft = bundled().iter().find(|(id, _)| id == ":soft").expect("it ships").1.palette;
         let graphite = Palette::builtin(ThemeId::Graphite);
         let chroma = |c: Rgb| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
         for i in (1..=6).chain(9..=14) {
@@ -807,6 +834,31 @@ mod tests {
         assert!(with(r##"{"tab": "#12301f", "activeTab": "#1f5c38"}"##).is_ok());
         // Over Graphite's dark, a faint light tint and a dark fill keep the words readable.
         assert!(with(r##"{"paneHeader": "#e6e6e610", "titleBar": "#1b1f27"}"##).is_ok());
+    }
+
+    /// A light the words would fade in is dimmed, and the file says so; the rest of it applies.
+    #[test]
+    fn a_light_too_bright_for_the_words_is_dimmed() {
+        let with = |strength: &str| {
+            let light = format!(r##"{{"at":[0.5,0.5],"colour":"#f0f0f0","strength":{strength}}}"##);
+            parse("x", &format!(r#"{{"style":{{"radius":3,"light":[{light}]}}}}"#))
+        };
+        let parsed = with("1");
+        let style = parsed.theme.expect("it applies").style;
+        assert!(style.light[0].strength < 0.6 && style.radius == Some(3.0));
+        let [Problem(said)] = &parsed.warnings[..] else { panic!("{:?}", parsed.warnings) };
+        assert!(said.starts_with("style.light: dimmed to "), "{said}");
+        assert!(with("0.05").warnings.is_empty());
+    }
+
+    #[test]
+    fn a_theme_names_its_other_side() {
+        let pair = |text: &str| parse("dusk", text).theme.map(|t| t.pair);
+        assert_eq!(pair(r#"{"pair":"dawn"}"#).unwrap().as_deref(), Some("dawn"));
+        assert_eq!(pair(r#"{"pair":"dusk"}"#).unwrap(), None, "itself");
+        assert_eq!(pair("{}").unwrap(), None);
+        assert_eq!(pair(r#"{"pair":3}"#).unwrap_err().0, "pair: 3 is not a theme's id");
+        assert!(guide().contains("`pair`"));
     }
 
     #[test]

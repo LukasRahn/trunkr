@@ -1,0 +1,89 @@
+{
+  "name": "Kerb Day",
+  "pair": "kerb-night",
+  "base": "light",
+  "chrome": {
+    "bg": "#f4f3f1",
+    "bgElev": "#ffffff",
+    "bgActive": "#dcdbd7",
+    "ground": "#dad9d5",
+    "border": "#191b1d5c",
+    "borderActive": "#191b1d",
+    "text": "#191b1d",
+    "textDim": "#484a4f",
+    "textFaint": "#616368",
+    "scroll": "#b8b7b4",
+    "scrollHover": "#878683",
+    "accent": "#1e1f22",
+    "accentContrast": "#ffd752",
+    "danger": "#b3000a",
+    "warning": "#6f4f07",
+    "added": "#105483"
+  },
+  "terminal": {
+    "foreground": "#191b1d",
+    "background": "#f4f3f1",
+    "cursor": "#1e1f22",
+    "cursorAccent": "#f4f3f1",
+    "selection": "#fad86f",
+    "match": "#88defa",
+    "activeMatch": "#ffa566",
+    "matchRuler": "#4096af",
+    "red": "#cf174a",
+    "green": "#106d33",
+    "yellow": "#805f00",
+    "blue": "#0059af",
+    "magenta": "#962585",
+    "cyan": "#057887",
+    "brightRed": "#a80009",
+    "brightGreen": "#065a27",
+    "brightYellow": "#6e4f06",
+    "brightBlue": "#004090",
+    "brightMagenta": "#7a186c",
+    "brightCyan": "#00616d",
+    "black": "#27292d",
+    "white": "#66696e",
+    "brightBlack": "#53555a",
+    "brightWhite": "#1d1f23"
+  },
+  "syntax": {
+    "comment": "#5b5e63",
+    "string": "#155aa7",
+    "number": "#bd1305",
+    "keyword": "#191b1d",
+    "literal": "#bd1305",
+    "function": "#704e00",
+    "variable": "#2c2e31",
+    "tag": "#191b1d",
+    "attr": "#006266",
+    "heading": "#191b1d",
+    "meta": "#5b5e63"
+  },
+  "states": {
+    "working": "#0061be",
+    "needsYou": "#d34900",
+    "done": "#00633b",
+    "idle": "#616368",
+    "exited": "#b3000a",
+    "approval": "#d34900"
+  },
+  "style": {
+    "font": [
+      "Bahnschrift",
+      "DIN Alternate"
+    ],
+    "radius": 0,
+    "borderWidth": 2,
+    "titleBar": "#ffd11e",
+    "activeTab": "#ffd11e",
+    "ground": "#dad9d5",
+    "pattern": {
+      "kind": "lines",
+      "angle": 45,
+      "pitch": 16,
+      "width": 4,
+      "colour": "#cfceca"
+    },
+    "shadow": "#1b2e4c"
+  }
+}

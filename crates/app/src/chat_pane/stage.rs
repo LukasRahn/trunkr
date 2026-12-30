@@ -425,8 +425,8 @@ impl Paints {
     }
 
     fn falls(&self, y: f32, blur: f32, dark: f32) -> BoxShadow {
-        let black = Ink([0.0; 3]).a(dark * self.shade);
-        BoxShadow::new(px(0.0), px(y), black).blur_radius(px(blur))
+        let shade = Ink::from(trunkr_ui::shadow_colour()).a(dark * self.shade);
+        BoxShadow::new(px(0.0), px(y), shade).blur_radius(px(blur))
     }
 
     /// A light around a shape.

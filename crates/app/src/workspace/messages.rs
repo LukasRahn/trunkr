@@ -22,7 +22,7 @@ use gpui::{
     Pixels, SharedString, SystemNotification, Task, Transformation, Window, div, prelude::*, px,
     radians, relative,
 };
-use trunkr_core::chrome::{BACKDROP, ChromeTheme, Rgba, tokens};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_pulse::Channel;
@@ -247,7 +247,8 @@ fn swing(d: f32) -> f32 {
 
 /// The title bar's colours under the dim of Settings or a dialog, for what is drawn over that.
 fn dimmed(t: &ChromeTheme) -> ChromeTheme {
-    let [ground, hover] = [t.ground, t.hover].map(|colour| BACKDROP.over(colour));
+    let veil = trunkr_ui::backdrop();
+    let [ground, hover] = [t.ground, t.hover].map(|colour| veil.over(colour));
     let text = t.text.readable_on(ground);
     ChromeTheme { ground, hover, text, text_dim: text, text_faint: text, ..*t }
 }

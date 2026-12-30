@@ -992,7 +992,7 @@ fn row_in(
 /// A surface of its own in the list, for what belongs together; `here`: the user is in it.
 fn boxed(rail: &Rail, here: bool, rows: Vec<AnyElement>) -> Div {
     let t = &rail.t;
-    let ground = if rail.filled { t.text.with_alpha(0.05) } else { t.bg };
+    let ground = if rail.filled { t.box_on_fill() } else { t.bg };
     div()
         .flex()
         .flex_none()

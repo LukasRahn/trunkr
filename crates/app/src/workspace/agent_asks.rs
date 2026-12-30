@@ -3069,7 +3069,7 @@ impl Workspace {
             return Err(format!("Not switched: {id}.json: {problem}"));
         }
         let Some(file) = look.good.get(id) else {
-            let ids: Vec<&str> = look.good.keys().map(String::as_str).collect();
+            let ids = look.offered(crate::theme_files::in_use(cx).as_deref());
             let there = if ids.is_empty() { "none".to_owned() } else { ids.join(", ") };
             return Err(format!("No theme \"{id}\". The themes: {there}."));
         };
@@ -3758,11 +3758,12 @@ impl Workspace {
         }
         // #815: where theme files go (its AGENTS.md says how), those read good, the one in use.
         let themes = cx.try_global::<crate::theme_files::ThemeFiles>();
-        let files: Vec<&String> = themes.into_iter().flat_map(|t| t.look.good.keys()).collect();
+        let in_use = crate::theme_files::in_use(cx);
+        let files = themes.map(|t| t.look.offered(in_use.as_deref())).unwrap_or_default();
         context["themes"] = serde_json::json!({
             "folder": themes.and_then(|t| t.dir.as_deref()).map(shown),
             "files": files,
-            "inUse": crate::theme_files::in_use(cx),
+            "inUse": in_use,
         });
         context["tools"] = tools_for_agent(cx);
         Outcome::ok(context.to_string())
@@ -12070,8 +12071,9 @@ steps"
         let bad = done(&view, set_theme("bad"), cx);
         assert!(bad.is_error && bad.text.starts_with("Not switched: bad.json: "), "{bad:?}");
         let unknown = done(&view, set_theme("nope"), cx);
-        let want = "No theme \"nope\". The themes: :soft, My Theme, forest.";
-        assert_eq!(unknown, Outcome::error(want));
+        assert!(unknown.is_error, "{unknown:?}");
+        assert!(unknown.text.starts_with("No theme \"nope\". The themes: :brine-day, "));
+        assert!(unknown.text.ends_with(", My Theme, forest."), "{unknown:?}");
         assert_eq!(cards(&view, cx), 0);
         assert_eq!(theme_now(cx), (ThemeId::Graphite, None));
     }
@@ -12091,7 +12093,8 @@ steps"
         assert_eq!(theme_now(cx), (ThemeId::Nord, Some("forest".into())));
     }
 
-    /// #815: get_context names the themes folder, the theme files read good and the one in use.
+    /// #815: get_context names the themes folder, the theme files read good and the one in use;
+    /// one no longer offered only while it is that.
     #[gpui::test]
     fn get_context_names_the_themes_folder_and_the_theme_in_use(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
@@ -12102,9 +12105,14 @@ steps"
         let said = done(&view, |reply| ToolRequest::GetContext { pane: 1, reply }, cx);
         let context: serde_json::Value = serde_json::from_str(&said.text).unwrap();
         let folder = themes.path().join(crate::theme_files::FOLDER).to_string_lossy().into_owned();
-        let files = [":soft", "My Theme", "forest"];
+        let ours = trunkr_core::theme_ours::DUOS.iter().flat_map(|duo| [duo.day.0, duo.night.0]);
+        let mut files: Vec<&str> = ours.chain(["My Theme", "forest"]).collect();
+        files.sort();
         let want = serde_json::json!({"folder": folder, "files": files, "inUse": "forest"});
         assert_eq!(context["themes"], want);
+        cx.update(|_, cx| crate::theme_files::set_in_use(cx, Some(":soft")));
+        let said = done(&view, |reply| ToolRequest::GetContext { pane: 1, reply }, cx);
+        assert!(said.text.contains("\":soft\",\"") && said.text.contains("\"inUse\":\":soft\""));
     }
 
     /// The About of workspace `w1` as the config holds it (#1091).

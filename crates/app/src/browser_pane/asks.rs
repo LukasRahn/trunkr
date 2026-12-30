@@ -5,7 +5,6 @@
 //! minutes without an answer, is a no.
 
 use trunkr_core::browser_pane::{Tag, external_url};
-use trunkr_core::chrome::BACKDROP;
 use trunkr_core::page_asks::{ASK_FOR, Answer, Ask, AskId, AskQueue, DialogKind, DialogRun};
 use trunkr_ui::{ButtonVariant, GUARD, plain_font, tabbing};
 
@@ -414,7 +413,7 @@ impl BrowserPane {
                 .items_center()
                 .justify_center()
                 .p(px(tokens::SPACE_MD))
-                .bg(hsla(BACKDROP))
+                .bg(hsla(trunkr_ui::backdrop()))
                 .occlude()
                 // A click beside the card is one for it.
                 .on_mouse_down(

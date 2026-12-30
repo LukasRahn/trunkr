@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, Bounds, Corners, Div, Element, ElementId, GlobalElementId, InspectorElementId,
     LayoutId, Pixels, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
+use trunkr_core::chrome::{BACKDROP, Rgba};
 use trunkr_core::theme_style::{Fill, Style};
 
 use crate::theme::hsla;
@@ -17,14 +18,29 @@ thread_local! {
     static RADIUS_SCALE: Cell<f32> = const { Cell::new(1.0) };
     static LINE: Cell<f32> = const { Cell::new(1.0) };
     static FONT: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static SHADOW: Cell<Rgba> = const { Cell::new(BLACK) };
 }
 
-/// Takes `style`'s shapes; `font` is its font as this computer spells it
+const BLACK: Rgba = Rgba::hex(0);
+
+/// Takes `style`'s shapes and its shadows' colour; `font` is its font as this computer spells it
 /// (`installed_font`), `None` when it has none (the default font shows).
 pub fn set_style(style: &Style, font: Option<&'static str>) {
     RADIUS_SCALE.set(style.radius_scale());
     LINE.set(style.border_width.unwrap_or(1.0));
     FONT.set(font);
+    SHADOW.set(style.shadow.unwrap_or(BLACK));
+}
+
+/// The colour of every shadow (`style.shadow`, else black), opaque.
+pub fn shadow_colour() -> Rgba {
+    SHADOW.get()
+}
+
+/// What lies over the window behind a dialog, a question or Settings: the shadows' colour, half
+/// clear in every theme.
+pub fn backdrop() -> Rgba {
+    SHADOW.get().with_alpha(BACKDROP.a)
 }
 
 /// A corner radius of `r` pixels as the theme scales it (`style.radius`; `0`: square).
@@ -189,6 +205,14 @@ mod tests {
         assert_eq!(rpx(8.0), px(16.0));
         set_style(&Style::default(), None);
         assert_eq!((rpx(8.0), line(), font_override()), (px(8.0), px(1.0), None));
+        // Its shadows, and the veil behind a dialog as clear as ever.
+        assert_eq!(backdrop(), BACKDROP);
+        let blue = Style { shadow: Some(Rgba::hex(0x1d2d4c)), ..Style::default() };
+        set_style(&blue, None);
+        assert_eq!(backdrop(), Rgba::hexa(0x1d2d4c, 0.5));
+        let tip = crate::shadow(trunkr_core::chrome::tokens::SHADOW_TIP).color;
+        assert_eq!(tip, hsla(Rgba::hexa(0x1d2d4c, tip.a)));
+        set_style(&Style::default(), None);
     }
 
     /// Notes the font a building block picks where it renders: while laid out.
@@ -217,7 +241,7 @@ mod tests {
     /// sets; beside it the theme's own shows.
     #[gpui::test]
     fn a_question_keeps_the_default_font(cx: &mut gpui::TestAppContext) {
-        let themed = Style { font: Some("Wingdings".into()), ..Style::default() };
+        let themed = Style { font: vec!["Wingdings".into()], ..Style::default() };
         set_style(&themed, Some("Wingdings"));
         let base = in_plain_font(crate::ui_font);
         assert_ne!(base, "Wingdings");

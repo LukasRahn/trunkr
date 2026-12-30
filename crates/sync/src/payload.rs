@@ -8,7 +8,7 @@
 //! `sshKeyFiles` (the SSH key files of this device, #569), `premiumWelcomed` (the accounts this
 //! device showed "You're Premium now", #695), `soundFiles` (#758) and `keepTerminals` (whether a
 //! quit here keeps its terminals running, #765), `themeFile` (a theme file in this device's folder,
-//! #815), `catPettedAt` (when the title-bar cat was petted here, #748), and `pathLinks`,
+//! #815) and `themeFileUnpicked` (a new start picked it, nobody else), `catPettedAt` (when the title-bar cat was petted here, #748), and `pathLinks`,
 //! `recents`, `lastLayout`, `ui`, `version`. Secrets travel as `apiKeyPlain` / `passwordPlain`
 //! inside the sealed payload only and never reach a config. A secret the user removed travels as
 //! [`SECRET_REMOVED`] on its entry.
@@ -48,7 +48,7 @@ pub const SCHEMA: u64 = 5;
 /// Codex and OpenCode a new pane gets and which accounts may be switched to (those agents' accounts
 /// are logins of this device), the zoom of each site in the browser panes (for this screen), and
 /// the projects whose pages keep their data apart (folders and logins of this device).
-const LOCAL_SETTINGS: [&str; 32] = [
+const LOCAL_SETTINGS: [&str; 33] = [
     "shell",
     "paneModifier",
     "scrollback",
@@ -68,6 +68,7 @@ const LOCAL_SETTINGS: [&str; 32] = [
     trunkr_core::sound::FILES_KEY,
     trunkr_core::keep_terminals::KEY,
     "themeFile",
+    "themeFileUnpicked",
     trunkr_core::cat::PETTED_KEY,
     trunkr_core::library_items::Kind::Theme.key(),
     trunkr_core::gallery::SERIAL_KEY,
@@ -1587,8 +1588,10 @@ mod tests {
         let mut c = config(json!({}));
         c["settings"]["theme"] = json!("nord");
         c["settings"]["themeFile"] = json!("forest");
+        c["settings"]["themeFileUnpicked"] = json!(true);
         let p = pick(&c, 1, unwrap_a, |_| None);
         assert!(p["settings"].get("themeFile").is_none());
+        assert!(p["settings"].get("themeFileUnpicked").is_none());
         assert_eq!(p["settings"]["theme"], "nord");
         let theirs = with_settings(json!({"theme": "light", "themeFile": "desert"}), 2);
         let out = apply(&c, &theirs, rewrap_b);

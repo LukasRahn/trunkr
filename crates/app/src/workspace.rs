@@ -218,7 +218,8 @@ actions!(workspace, [GoToProjects, GoToPanel, OpenMessages, OpenPaneMenu]);
 pub struct ShowSetting {
     pub page: &'static str,
     pub row: Option<&'static str>,
-    /// Where Ctrl+K said it is: of many themes, which.
+    /// What Ctrl+K called it and where it said it is: of many themes, which.
+    pub name: String,
     pub place: String,
 }
 
@@ -3511,8 +3512,11 @@ impl Workspace {
 /// panes themselves are not faded: their views are cached, and a cached view is drawn again as it
 /// was painted, at the opacity of that frame. It takes no mouse.
 fn fade_cover(id: impl Into<ElementId>, t: &ChromeTheme, cx: &gpui::App) -> impl IntoElement {
+    let own = crate::ground::cover(cx);
+    let cover = div().absolute().top_0().left_0().size_full();
+    let cover = if own.is_some() { cover.children(own) } else { cover.bg(hsla(t.ground)) };
     gpui::AnimationExt::with_animation(
-        div().absolute().top_0().left_0().size_full().bg(hsla(t.ground)),
+        cover,
         id,
         motion::animation(cx, tokens::FADE_MS, motion::Curve::EASE_OUT),
         |cover, d| cover.opacity(1.0 - d),
@@ -3642,14 +3646,21 @@ impl Render for Workspace {
             // Where a page shows, the ground leaves a hole: the page lies under the window's
             // drawing (`browser_pane`).
             .map(|d| {
-                let holes = self.browsers.holes.clone();
-                if self.browsers.see_through {
-                    d.child(crate::browser_pane::ground(holes, hsla(t.ground)))
-                } else {
-                    // A theme's fill and image lie on the ground, under the title bar and panes
-                    // (#997); not where a page leaves its holes.
-                    let layer = crate::theme::ground_layer(window.viewport_size(), cx);
-                    d.bg(hsla(t.ground)).children(layer)
+                let holes = self.browsers.see_through.then(|| self.browsers.holes.clone());
+                let square = gpui::Corners::all(px(0.0));
+                // Words stand on it under a page (Home, the Library …).
+                let own = crate::ground::layer(self.page.is_some(), square, holes.clone(), cx);
+                match (own, holes) {
+                    (own, None) => {
+                        // A theme's image lies on the ground, under the title bar and panes (#997);
+                        // not where a page leaves its holes.
+                        let image = crate::theme::image_layer(window.viewport_size(), cx);
+                        d.bg(hsla(t.ground)).children(own).children(image)
+                    }
+                    (Some(own), Some(_)) => d.child(own),
+                    (None, Some(holes)) => {
+                        d.child(crate::browser_pane::ground(holes, hsla(t.ground)))
+                    }
                 }
             })
             .text_color(hsla(t.text))

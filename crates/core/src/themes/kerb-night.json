@@ -1,0 +1,90 @@
+{
+  "name": "Kerb Night",
+  "pair": "kerb-day",
+  "base": "graphite",
+  "chrome": {
+    "bg": "#222528",
+    "bgElev": "#2c2f34",
+    "bgActive": "#3b3f44",
+    "ground": "#171a1d",
+    "border": "#f6f5f28c",
+    "borderActive": "#fed12b",
+    "text": "#fafaf7",
+    "textDim": "#bfbeb9",
+    "textFaint": "#a09f9b",
+    "scroll": "#52565a",
+    "scrollHover": "#777b7f",
+    "accent": "#ffd11e",
+    "accentContrast": "#13161b",
+    "danger": "#ffa498",
+    "warning": "#ffc580",
+    "added": "#71c9fa"
+  },
+  "terminal": {
+    "foreground": "#f6f5f2",
+    "background": "#222528",
+    "cursor": "#ffd11e",
+    "cursorAccent": "#222528",
+    "selection": "#64541e",
+    "match": "#0e6a9b",
+    "activeMatch": "#f67f2f",
+    "matchRuler": "#1f75a6",
+    "red": "#fe6c61",
+    "green": "#71d88c",
+    "yellow": "#fdd343",
+    "blue": "#6db0f4",
+    "magenta": "#ef89cf",
+    "cyan": "#82dfea",
+    "brightRed": "#ff968a",
+    "brightGreen": "#8aef9b",
+    "brightYellow": "#ffe97e",
+    "brightBlue": "#95cafc",
+    "brightMagenta": "#fbaee1",
+    "brightCyan": "#adf3f7",
+    "black": "#45484c",
+    "white": "#ced1d5",
+    "brightBlack": "#8f9297",
+    "brightWhite": "#f4f5f7"
+  },
+  "syntax": {
+    "comment": "#a3a29d",
+    "string": "#89cef6",
+    "number": "#ffa47a",
+    "keyword": "#fdd343",
+    "literal": "#ffa47a",
+    "function": "#f6f5f2",
+    "variable": "#e8e8e5",
+    "tag": "#fdd343",
+    "attr": "#8cdee2",
+    "heading": "#fdd343",
+    "meta": "#a3a29d"
+  },
+  "states": {
+    "working": "#59bbfb",
+    "needsYou": "#ff8f4b",
+    "done": "#6de18b",
+    "idle": "#a09f9b",
+    "exited": "#ffa498",
+    "approval": "#ff8f4b"
+  },
+  "style": {
+    "font": [
+      "Bahnschrift",
+      "DIN Alternate"
+    ],
+    "radius": 0,
+    "borderWidth": 2,
+    "titleBar": "#171a1d",
+    "activeTab": "#5d490d",
+    "ground": "#171a1d",
+    "pattern": {
+      "kind": "lines",
+      "angle": 45,
+      "pitch": 16,
+      "width": 4,
+      "colour": "#272a2f"
+    },
+    "calendar": "#ffd11e",
+    "shadow": "#000105"
+  }
+}

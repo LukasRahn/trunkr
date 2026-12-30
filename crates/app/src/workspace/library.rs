@@ -615,7 +615,7 @@ impl Render for LibraryPage {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(hsla(t.ground))
+            .bg(crate::ground::of_page(&t, cx))
             .font_family(ui_font())
             .text_color(hsla(t.text));
         // One column, in the middle of a wide window; where it starts does not move with the

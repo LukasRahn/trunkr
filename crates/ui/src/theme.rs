@@ -76,7 +76,7 @@ pub fn focus_visible(handle: &FocusHandle, window: &Window) -> bool {
 /// `--shadow-modal` / `--shadow-popover`, as strong as the active theme takes it.
 pub fn shadow(s: Shadow) -> BoxShadow {
     BoxShadow {
-        color: hsla(Rgba::hexa(0, s.alpha * SHADE.get())),
+        color: hsla(crate::style::shadow_colour().with_alpha(s.alpha * SHADE.get())),
         offset: point(px(0.0), px(s.y)),
         blur_radius: px(s.blur),
         spread_radius: px(0.0),

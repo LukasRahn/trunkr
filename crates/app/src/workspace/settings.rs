@@ -58,10 +58,11 @@ mod terminal;
 mod tests;
 mod theme_history;
 mod theme_tiles;
+mod theme_window;
 mod tools;
 
 pub(super) use agents::{FAILOVER, Freedom, choose_mode, freedoms, install_link};
-pub(super) use appearance::{ThemePick, cat_row, colours, group_of, short, theme_rows, use_theme};
+pub(super) use appearance::{ThemePick, cat_row, colours, theme_rows, use_theme};
 pub(super) use needs_you::alert_rows;
 use rows::Spots;
 pub(super) use rows::{
@@ -70,7 +71,7 @@ pub(super) use rows::{
 };
 pub(crate) use search::found_settings;
 pub(super) use terminal::{font_row, keep_row, keeps_terminals};
-pub(super) use theme_tiles::theme_tile;
+pub(super) use theme_tiles::{columns, theme_groups};
 #[cfg(test)]
 pub(super) use tools::seal_allow;
 pub(super) use tools::{allow_sealed, servers_trusted, trust_servers};
@@ -958,6 +959,7 @@ impl Render for SettingsPanel {
         let header = self.render_header(narrow, &t, cx);
         let content = self.render_content(width, window, &t, cx);
         let height = CARD_H.min(f32::from(view.height) - 88.0).max(0.0);
+        let corners = gpui::Corners::all(trunkr_ui::inner_rpx(tokens::RADIUS_LG));
         let card = div()
             .id("settings")
             .track_focus(&self.focus)
@@ -969,6 +971,7 @@ impl Render for SettingsPanel {
             .w(px(width))
             .h(px(height))
             .overflow_hidden()
+            .relative()
             .bg(hsla(t.ground))
             .border_1()
             .border_color(hsla(t.border))
@@ -977,6 +980,7 @@ impl Render for SettingsPanel {
             .font_family(ui_font())
             .line_height(relative(tokens::LINE_HEIGHT))
             .text_color(hsla(t.text))
+            .children(crate::ground::layer(true, corners, None, cx))
             .child(header)
             .child(div().flex_1().min_h(px(0.0)).flex().flex_row().child(nav).child(content));
         // The card drops in (`settings-in`) over a backdrop that fades in.
@@ -998,7 +1002,7 @@ impl Render for SettingsPanel {
             .items_start()
             .pt(px(CARD_TOP))
             .px(px(16.0))
-            .bg(hsla(Rgba::hexa(0x000000, 0.5)))
+            .bg(hsla(trunkr_ui::backdrop()))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,

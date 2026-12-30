@@ -46,6 +46,8 @@ pub(super) fn screen(t: &ChromeTheme, fading: bool, cx: &App) -> AnyElement {
         .justify_center()
         .gap(px(14.0))
         .bg(hsla(t.ground))
+        // With the light the theme has in it, so what comes is the same window.
+        .children(crate::ground::cover(cx))
         .text_color(hsla(t.text))
         .child(mark(48.0))
         .child(

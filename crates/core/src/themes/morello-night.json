@@ -1,0 +1,91 @@
+{
+  "name": "Morello Night",
+  "pair": "morello-day",
+  "base": "graphite",
+  "chrome": {
+    "bg": "#1d1b1e",
+    "bgElev": "#282529",
+    "bgActive": "#393338",
+    "ground": "#141215",
+    "border": "#90cdf12b",
+    "borderActive": "#67b5e1",
+    "text": "#dbedf8",
+    "textDim": "#a1c3d9",
+    "textFaint": "#779eb6",
+    "scroll": "#474046",
+    "scrollHover": "#645a62",
+    "accent": "#90d1f7",
+    "accentContrast": "#2a1216",
+    "danger": "#fb864d",
+    "warning": "#f3d173",
+    "added": "#89e5d9"
+  },
+  "terminal": {
+    "foreground": "#dbedf8",
+    "background": "#1d1b1e",
+    "cursor": "#90d1f7",
+    "cursorAccent": "#1d1b1e",
+    "selection": "#284a6c",
+    "match": "#216188",
+    "activeMatch": "#dd8736",
+    "matchRuler": "#2e6d95",
+    "red": "#f9725f",
+    "green": "#89e0ba",
+    "yellow": "#f0d17d",
+    "blue": "#7fb6ee",
+    "magenta": "#e791c2",
+    "cyan": "#9de2ea",
+    "brightRed": "#ff9686",
+    "brightGreen": "#a2f3c7",
+    "brightYellow": "#f9e596",
+    "brightBlue": "#9fd1fc",
+    "brightMagenta": "#f9b6db",
+    "brightCyan": "#c2f2f8",
+    "black": "#4b3e45",
+    "white": "#d8cdd3",
+    "brightBlack": "#9c8e95",
+    "brightWhite": "#f8f3f6"
+  },
+  "syntax": {
+    "comment": "#b792a2",
+    "string": "#90d6f2",
+    "number": "#f3d086",
+    "keyword": "#fd8994",
+    "literal": "#f3d086",
+    "function": "#afebee",
+    "variable": "#dbedf8",
+    "tag": "#fd8994",
+    "attr": "#f2b58c",
+    "heading": "#fd8994",
+    "meta": "#b792a2"
+  },
+  "states": {
+    "working": "#5bb2e3",
+    "needsYou": "#faca4b",
+    "done": "#83c6a1",
+    "idle": "#779eb6",
+    "exited": "#fb864d",
+    "approval": "#faca4b"
+  },
+  "style": {
+    "font": [
+      "Palatino Linotype",
+      "Palatino",
+      "Georgia",
+      "DejaVu Serif"
+    ],
+    "radius": 4,
+    "titleBar": "#38141a",
+    "activeTab": "#66222f",
+    "ground": "#141215",
+    "pattern": {
+      "kind": "lines",
+      "angle": 0,
+      "pitch": 6,
+      "width": 1,
+      "colour": "#1e171a"
+    },
+    "calendar": "#90d1f7",
+    "shadow": "#040001"
+  }
+}

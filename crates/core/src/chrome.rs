@@ -464,6 +464,12 @@ impl ChromeTheme {
         self.bg_elev.mix(self.bg, 0.5)
     }
 
+    /// [`ChromeTheme::box_ground`] where the sidebar has a fill of its own: raised over it, with its
+    /// colours still shining through.
+    pub fn box_on_fill(&self) -> Rgba {
+        self.bg_elev.with_alpha(if self.is_light() { 0.55 } else { 0.45 })
+    }
+
     /// The line round it; that round the one the user is in is a little clearer.
     pub fn box_line(&self, here: bool) -> Rgba {
         self.text.with_alpha(if here { 0.16 } else { 0.06 })

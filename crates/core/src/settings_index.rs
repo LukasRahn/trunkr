@@ -1,8 +1,6 @@
 //! Settings search (#581): the rows Settings can be searched for, with the words each one shows.
 //! The pages draw these rows from this table, so a test in the app proves every one is drawn.
 
-use crate::palette::ThemeId;
-
 /// A Settings row: its page (as the nav names it), its section, its id (the element the search
 /// scrolls to), its label, the line under it and its ⓘ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -690,7 +688,6 @@ pub fn search(query: &str) -> Vec<&'static Row> {
     let words_of = |r: &Row| WORDS.iter().find(|(id, _)| *id == r.id).map_or("", |(_, w)| *w);
     let rank = |r: &Row| {
         let (desc, tip) = (r.desc.unwrap_or_default(), r.tip.unwrap_or_default());
-        let themes = || ThemeId::ALL.iter().any(|theme| matches(query, &[theme.label()]));
         let words = || {
             let mut words = query.split_whitespace().peekable();
             let all = [r.section, r.label, desc, tip, words_of(r)];
@@ -701,7 +698,7 @@ pub fn search(query: &str) -> Vec<&'static Row> {
             () if r.section == SYNC_AREAS_IN && words() => 4,
             () if matches(query, &[r.label]) => 0,
             () if matches(query, &[desc]) => 1,
-            () if matches(query, &[words_of(r)]) || r.id == "set-theme" && themes() => 2,
+            () if matches(query, &[words_of(r)]) => 2,
             () if matches(query, &[tip]) => 3,
             () if words() => 4,
             () => return None,
@@ -772,7 +769,6 @@ mod tests {
             ("light", "set-theme"),
             ("colour", "set-theme"),
             ("color", "set-theme"),
-            ("nord", "set-theme"),
             ("font", "set-font-size"),
             ("size", "set-font-size"),
             ("text", "set-font-size"),

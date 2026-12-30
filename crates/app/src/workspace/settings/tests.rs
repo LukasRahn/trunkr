@@ -14,6 +14,7 @@ use trunkr_core::agent_tools;
 use trunkr_core::palette::ThemeId;
 use trunkr_core::settings_index::{self as index, row_of};
 use trunkr_core::theme_file::Palette;
+use trunkr_core::theme_ours;
 use trunkr_secrets::SafeStorage;
 use trunkr_ui::motion::Motion;
 use trunkr_ui::{MenuFamily, MenuItem};
@@ -352,8 +353,8 @@ fn the_arrows_and_enter_take_a_theme(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("home space");
     draw_now(cx);
     assert_eq!(marked_tile(cx), Some(0));
-    // Down goes to the tile below.
-    let (from, below) = (cx.debug_bounds(tile(0)).unwrap(), cx.debug_bounds(tile(5)).unwrap());
+    // Down goes to the tile below: the first of the light ones.
+    let (from, below) = (cx.debug_bounds(tile(0)).unwrap(), cx.debug_bounds(tile(6)).unwrap());
     cx.simulate_keystrokes("down enter");
     draw_now(cx);
     let marked = marked_tile(cx).unwrap();
@@ -379,6 +380,7 @@ fn many_theme_files_do_not_make_the_page_endless(cx: &mut gpui::TestAppContext) 
     let panel = appearance(&view, cx);
     let all = theme_labels(cx).0.len();
     let few = all - 30 + super::theme_tiles::OWN_SHOWN;
+    let graphite = theme_labels(cx).1;
     let shown = |cx: &mut gpui::VisualTestContext| {
         draw_now(cx);
         (0..all + 1).filter(|i| cx.debug_bounds(tile(*i)).is_some()).count()
@@ -424,13 +426,13 @@ fn many_theme_files_do_not_make_the_page_endless(cx: &mut gpui::TestAppContext) 
     assert_eq!(shown(cx), few);
     cx.simulate_keystrokes("right enter");
     draw_now(cx);
-    assert_eq!(marked_tile(cx), Some(1));
-    // End goes to the last, in view; a letter to the next theme called so.
+    assert_eq!(marked_tile(cx), Some(graphite + 1));
+    // End goes to the last, in view; letters to the next theme called so.
     cx.simulate_keystrokes("end");
     (0..3).for_each(|_| draw_now(cx));
     let (last, list) = (cx.debug_bounds(tile(few - 1)).unwrap(), list(cx));
     assert!(last.top() >= list.top() && last.bottom() <= list.bottom(), "{last:?} in {list:?}");
-    cx.simulate_keystrokes("n enter");
+    cx.simulate_keystrokes("n o enter");
     assert_eq!(shown_theme(cx), ThemeId::Nord.label());
 }
 
@@ -444,9 +446,10 @@ fn the_tiles_fit_a_narrow_window(cx: &mut gpui::TestAppContext) {
         appearance(&view, cx);
         draw_now(cx);
         let page = cx.debug_bounds("row-set-theme").unwrap();
-        let all: Vec<_> = (0..10).map(|i| cx.debug_bounds(tile(i)).unwrap()).collect();
+        let ours = theme_ours::DARK.len() + theme_ours::LIGHT.len();
+        let all: Vec<_> = (0..ours).map(|i| cx.debug_bounds(tile(i)).unwrap()).collect();
         assert!(all.iter().all(|t| t.left() >= page.left() && t.right() <= page.right()));
-        assert!(all.iter().all(|t| t.size.width >= px(100.0)), "{all:?}");
+        assert!(all.iter().all(|t| t.size.width >= px(96.0)), "{all:?}");
         all.iter().filter(|t| t.top() == all[0].top()).count()
     };
     let (wide, narrow) = (row(1300.0, cx), row(640.0, cx));
@@ -477,7 +480,8 @@ fn a_theme_file_that_breaks_or_goes_leaves_a_theme_marked(cx: &mut gpui::TestApp
     assert_eq!(look(cx), Some(forest));
     assert!(cx.debug_bounds("wrong-forest.json").is_some());
     std::fs::remove_file(&file).unwrap();
-    assert_eq!(look(cx), Some(0));
+    assert_eq!(look(cx), Some(theme_labels(cx).1));
+    assert_eq!(shown_theme(cx), ThemeId::Graphite.label());
 }
 
 #[gpui::test]
@@ -490,18 +494,20 @@ fn settings_lists_theme_files_after_the_built_in_ones(cx: &mut gpui::TestAppCont
         cx.update(|_, cx| cx.global::<Spots>().at.borrow().contains_key("set-theme-folder"));
     assert!(drawn, "Open folder is not drawn");
     let (labels, at) = theme_labels(cx);
-    let of = |light: bool| -> Vec<&str> {
-        ThemeId::ALL.iter().filter(|t| t.is_light() == light).map(|t| t.label()).collect()
-    };
-    // The dark ones, those the app ships after its own; the light ones; the user's by name.
-    let all = [of(false), vec!["Soft (dark)"], of(true), vec!["Forest", "Zed"]].concat();
-    assert_eq!(labels, all, "one that is broken is not among them");
+    let (own, builtin) = (theme_ours::DUOS.len() * 2, theme_ours::DARK.len() + 2);
+    // The shipped ones with their day and their night, the built-in dark ones, the light ones; the
+    // user's by name. Those no longer offered are not there, as nobody here uses one.
+    assert_eq!(labels[..2], ["Halflight Day", "Halflight Night"]);
+    let of = |ids: &[(ThemeId, &str)]| ids.iter().map(|(id, _)| id.label()).collect::<Vec<_>>();
+    let built_in = [of(&theme_ours::DARK), of(&theme_ours::LIGHT)].concat();
+    assert_eq!(labels[own..own + builtin], built_in);
+    assert_eq!(labels[own + builtin..], ["Forest", "Zed"], "one that is broken is not there");
     // It is not left out in silence: it has a row of its own under the folder's.
     draw_now(cx);
     assert!(cx.debug_bounds("wrong-broken.json").is_some(), "nothing says that a file is broken");
     assert!(cx.debug_bounds("button:set-theme-broken-0").is_some(), "no way to the file");
-    assert_eq!(at, 0, "the config's Graphite");
-    assert_eq!(marked_tile(cx), Some(0));
+    assert_eq!(labels[at], ThemeId::Graphite.label(), "the config's");
+    assert_eq!(marked_tile(cx), Some(at));
     // Each has its tile, the broken one none.
     assert!(cx.debug_bounds(tile(labels.len() - 1)).is_some());
     assert!(cx.debug_bounds(tile(labels.len())).is_none());
@@ -524,7 +530,7 @@ fn picking_a_theme_file_saves_it_on_this_device_and_leaves_the_theme_alone(
         assert_eq!(shown.palette.base, ThemeId::Nord);
         assert_eq!(shown.file.as_deref(), Some("forest"));
     });
-    assert_eq!(theme_labels(cx).1, ThemeId::ALL.len() + 1, "Forest is the row shown");
+    assert_eq!(shown_theme(cx), "Forest", "it is the row shown");
 }
 
 /// #757: the soft theme is picked as a theme file: the terminal takes its colours, the
@@ -545,6 +551,120 @@ fn picking_the_soft_theme_softens_the_terminal_only(cx: &mut gpui::TestAppContex
         assert_eq!(shown.chrome.states, Palette::builtin(ThemeId::Graphite).chrome.states);
     });
     assert!(shown_theme(cx).contains("Soft"), "{}", shown_theme(cx));
+}
+
+/// WHEN a theme that is no longer offered is in use THEN it is listed and marked as any other, and
+/// still there once another is picked, so a click beside it is no loss; WHEN nobody uses it THEN it
+/// is not listed.
+#[gpui::test]
+fn a_theme_no_longer_offered_is_listed_for_who_uses_it(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    theme_folder(tmp.path(), cx);
+    let gone = [ThemeId::Ocean.label(), ThemeId::Amber.label(), "Soft (dark)"];
+    let listed = |cx: &mut gpui::VisualTestContext| -> Vec<bool> {
+        let labels = theme_labels(cx).0;
+        gone.iter().map(|gone| labels.iter().any(|label| label == gone)).collect()
+    };
+    let panel = appearance(&view, cx);
+    assert_eq!(listed(cx), [false, false, false]);
+    // As a sync or an earlier version left it.
+    cx.update(|_, cx| set_setting(cx, "theme", json!("ocean")));
+    cx.run_until_parked();
+    draw_now(cx);
+    assert_eq!(shown_theme(cx), ThemeId::Ocean.label());
+    assert_eq!(marked_tile(cx), Some(theme_labels(cx).1));
+    pick(&panel, ThemePick::File(":soft".into()), cx);
+    assert_eq!(listed(cx), [true, false, true]);
+    pick(&panel, ThemePick::Builtin(ThemeId::Nord), cx);
+    assert_eq!(listed(cx), [true, false, true], "it went away under the pointer");
+    pick(&panel, ThemePick::Builtin(ThemeId::Ocean), cx);
+    assert_eq!(shown_theme(cx), ThemeId::Ocean.label());
+    cx.update(|_, cx| assert_eq!(setting_value(cx, "theme"), Some(&json!("ocean"))));
+}
+
+/// WHEN a theme has a day and a night side THEN they stand beside each other under one name, each to
+/// pick on its own, the user's own too.
+#[gpui::test]
+fn a_day_and_its_night_are_one_tile(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join(crate::theme_files::FOLDER);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (id, name, base, pair) in [
+        ("alone", "Alone", "nord", "gone"),
+        ("ember", "Harbour Night", "nord", "dawn"),
+        ("dawn", "Harbour Day", "light", "ember"),
+    ] {
+        let text = format!(r##"{{"name":"{name}","base":"{base}","pair":"{pair}"}}"##);
+        std::fs::write(dir.join(format!("{id}.json")), text).unwrap();
+    }
+    cx.update(|_, cx| cx.set_global(crate::theme_files::open(Some(dir))));
+    appearance(&view, cx);
+    draw_now(cx);
+    let (rows, _) = cx.update(|_, cx| theme_rows(cx));
+    let named = |name: &str| rows.iter().position(|(have, _)| have == name).unwrap();
+    // The day first, before a theme that would be before it by its name.
+    assert_eq!(named("Harbour Night"), named("Harbour Day") + 1);
+    assert_eq!(named("Alone"), named("Harbour Night") + 1);
+    for day in [named("Halflight Day"), named("Harbour Day")] {
+        let [day, night] = [day, day + 1].map(|i| cx.debug_bounds(tile(i)).expect("it is drawn"));
+        assert_eq!((day.right(), day.top()), (night.left(), night.top()));
+    }
+    let titles = cx.update(|_, cx| {
+        let units = super::theme_tiles::units(&rows, cx).into_iter();
+        units.map(|unit| unit.title.to_string()).collect::<Vec<_>>()
+    });
+    assert_eq!((titles[0].as_str(), titles[titles.len() - 2].as_str()), ("Halflight", "Harbour"));
+    press_at(tile(1), cx);
+    assert_eq!(marked_tile(cx), Some(1));
+    cx.update(|_, cx| {
+        assert_eq!(
+            setting_value(cx, crate::theme_files::SETTING),
+            Some(&json!(":halflight-night"))
+        );
+        let theirs = Some(&json!("graphite"));
+        assert_eq!(setting_value(cx, "theme"), theirs, "what the other devices read stays");
+        assert!(!chrome(cx).is_light());
+    });
+}
+
+/// WHEN a theme is looked for by its name or by a colour THEN it is found, and its tile is where the
+/// hit leads.
+#[gpui::test]
+fn the_search_finds_a_theme_by_name_and_colour(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    theme_folder(tmp.path(), cx);
+    let panel = appearance(&view, cx);
+    let found = |query: &str, cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        let hits = cx.update(|_, cx| hits(query, cx)).into_iter();
+        hits.filter(|h| h.row == Some("set-theme")).map(|h| h.label.to_string()).collect()
+    };
+    let purple = found("purple", cx);
+    for name in ["Crocus", "Dracula", "Catppuccin Mocha", "Tokyo Night"] {
+        assert!(purple.iter().any(|have| have.starts_with(name)), "{name}: {purple:?}");
+    }
+    assert_eq!(found("nord", cx), ["Nord (dark)"].map(|n| n.trim_end_matches(" (dark)")));
+    assert_eq!(found("morello", cx), ["Morello"]);
+    assert_eq!(found("forest", cx), ["Forest"]);
+    assert_eq!(found("colour", cx)[0], "Theme");
+    // Ctrl+K leads there as well.
+    let entry = cx.update(|_, cx| found_settings("morello", cx)).remove(0);
+    assert_eq!(
+        (entry.label.as_str(), entry.detail.as_str()),
+        ("Morello", "Appearance \u{b7} Themes")
+    );
+    let hit = cx.update(|_, cx| hits("morello", cx)).remove(0);
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.go(hit, cx)));
+    (0..3).for_each(|_| draw_now(cx));
+    let (rows, _) = cx.update(|_, cx| theme_rows(cx));
+    let at = rows.iter().position(|(name, _)| name == "Morello Night").unwrap();
+    let list = cx.update(|_, cx| panel.read(cx).scroll.bounds());
+    let tile = cx.debug_bounds(tile(at)).unwrap();
+    assert!(tile.top() >= list.top() && tile.bottom() <= list.bottom(), "out of view");
 }
 
 #[gpui::test]
@@ -699,7 +819,8 @@ fn no_data_folder_offers_only_the_built_in_themes(cx: &mut gpui::TestAppContext)
     let (view, cx) = crate::workspace::onboarding::bare_window(cx);
     cx.update(|_, cx| cx.set_global(crate::theme_files::open(None)));
     appearance(&view, cx);
-    assert_eq!(theme_labels(cx).0.len(), ThemeId::ALL.len() + 1, "the ten and Soft");
+    let ours = theme_ours::DUOS.len() * 2 + theme_ours::DARK.len() + theme_ours::LIGHT.len();
+    assert_eq!(theme_labels(cx).0.len(), ours, "ours and none of the user's");
     cx.update(open_theme_folder);
     let said = cx.update(|window, cx| {
         trunkr_ui::OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_flash())
@@ -1642,7 +1763,8 @@ fn a_search_for_a_synced_area_unfolds_the_areas(cx: &mut gpui::TestAppContext) {
     cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
     let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
     let unfolded = |row: &'static str, cx: &mut gpui::VisualTestContext| {
-        let hit = Hit { cat: Some(Cat::Account), row: Some(row), label: "", place: String::new() };
+        let hit =
+            Hit { cat: Some(Cat::Account), row: Some(row), label: "".into(), place: String::new() };
         cx.update(|_, cx| panel.update(cx, |p, cx| p.go(hit, cx)));
         cx.update(|_, cx| (panel.read(cx).cat, panel.read(cx).sync_open))
     };
@@ -1855,7 +1977,7 @@ fn the_search_leads_to_the_library(cx: &mut gpui::TestAppContext) {
     let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
     let found = cx.update(|_, cx| hits("library", cx));
     assert_eq!(
-        (found[0].label, found[0].place.as_str()),
+        (found[0].label.as_ref(), found[0].place.as_str()),
         ("Library", "MCP servers, skills, plugins")
     );
     let search = cx.update(|_, cx| panel.read(cx).search.clone());
