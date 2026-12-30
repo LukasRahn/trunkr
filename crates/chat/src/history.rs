@@ -10,6 +10,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::claude::Claude;
+use crate::engine::Engine;
 use crate::model::id_ok;
 use crate::tool;
 
@@ -20,6 +21,8 @@ const MAX_AGENT_FILE: u64 = 2 * 1024 * 1024;
 const MAX_AGENTS: usize = 32;
 /// The runs of workflows an agent is looked for in.
 const MAX_RUNS: usize = 1000;
+/// Lines of a conversation that another agent reads.
+pub const LINES_OUT: usize = 400;
 
 /// A conversation's rows, those of its subagents by their id.
 #[derive(Default)]
@@ -80,6 +83,14 @@ impl Past {
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
+}
+
+/// The end of the conversation in the transcript at `file` as plain text, for another agent to read.
+/// Empty where nothing can be read.
+pub fn read_out(file: &Path) -> String {
+    let mut claude = Claude::told(None, true, None);
+    claude.remember(&Past::read(file).unwrap_or_default());
+    crate::rows::tail(claude.chat(), LINES_OUT)
 }
 
 impl Claude {

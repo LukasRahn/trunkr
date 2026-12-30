@@ -1,0 +1,182 @@
+use gpui::{Entity, TestAppContext};
+use serde_json::json;
+use trunkr_core::agents::find;
+use trunkr_core::own_login::OWN_LOGIN;
+use trunkr_ui::MenuItem;
+
+use super::super::failover::tests::{Cx, SID, Two, setup, until, write};
+use super::*;
+use crate::agents::Agents;
+use crate::config::AppConfig;
+
+/// `setup`'s window with `ids` installed and a data folder of its own. Claude Code is not asked for
+/// a summary: Agent status is off.
+fn installed<'a>(
+    cx: &'a mut TestAppContext,
+    ids: &[&str],
+) -> (Entity<Workspace>, &'a mut Cx, Two, tempfile::TempDir) {
+    let data = tempfile::tempdir().unwrap();
+    let (view, cx, two) = setup(cx);
+    let found = ids.iter().filter_map(|id| find(id)).map(|def| (def, def.commands[0])).collect();
+    cx.update(|_, cx| {
+        cx.set_global(Agents { found, looked_at: Some(trunkr_ui::mono_ms()) });
+        let mut file = crate::config::load_isolated(data.path());
+        for key in ["claudeAccounts", "agentAccounts"] {
+            file.config.insert(key.into(), cx.global::<AppConfig>().0.config[key].clone());
+        }
+        cx.set_global(AppConfig(file));
+    });
+    cx.run_until_parked();
+    (view, cx, two, data)
+}
+
+fn goes(id: &str, account: Option<&str>, chat: bool) -> Goes {
+    let account = account.map(str::to_owned);
+    Goes { def: find(id).unwrap(), account, choice: None, chat }
+}
+
+/// WHEN the menu of a pane opens THEN "Continue with…" has every installed agent under each of its
+/// accounts, the pane's own agent and account first, and says how the new one learns of it.
+#[gpui::test]
+fn every_installed_agent_can_go_on(cx: &mut TestAppContext) {
+    let (view, cx, _two, _data) = installed(cx, &["codex", "claude", "gemini"]);
+    let rows = |cx: &mut Cx| {
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let row = |item: MenuItem| match item {
+                    MenuItem::Item { label, right, .. } => {
+                        Some((label.to_string(), right.unwrap_or_default().to_string()))
+                    }
+                    MenuItem::Note(note) => Some((note.to_string(), String::new())),
+                    _ => None,
+                };
+                ws.continue_rows(1, cx).into_iter().filter_map(row).collect::<Vec<_>>()
+            })
+        })
+    };
+    let reads = "It reads the end of this conversation";
+    let want = [
+        ("Claude Code", OWN_LOGIN),
+        ("Claude Code", "Work"),
+        ("Claude Code", "Play"),
+        ("Codex", OWN_LOGIN),
+        ("Codex", "Shop"),
+        ("Gemini CLI", ""),
+        (reads, ""),
+    ];
+    let gemini = find("gemini").unwrap().name;
+    let want = want.map(|(name, right)| match name {
+        "Gemini CLI" => (gemini.to_owned(), String::new()),
+        _ => (name.to_owned(), right.to_owned()),
+    });
+    assert_eq!(rows(cx), want);
+    view.update(cx, |ws, _| ws.panes.get_mut(&1).unwrap().launch.account = Some("p".into()));
+    assert_eq!(rows(cx)[0], ("Claude Code".to_owned(), "Play".to_owned()));
+    // A plain shell has nothing to go on with.
+    let shell = cx.update(|_, cx| view.update(cx, |ws, cx| ws.continue_item(2, cx).is_none()));
+    assert!(shell, "a shell without an agent has the row");
+}
+
+/// WHEN another agent goes on where Claude Code is THEN it starts beside it in the same folder,
+/// under the account picked, and its first words name a file with the end of the conversation; the
+/// start line it keeps is the plain one.
+#[gpui::test]
+fn another_agent_reads_the_conversation(cx: &mut TestAppContext) {
+    let (view, cx, two, data) = installed(cx, &["claude", "codex"]);
+    let said = |role: &str, id: &str, after: Option<&str>, text: &str| {
+        let message = json!({"role": role, "content": [{"type": "text", "text": text}]});
+        let row = json!({"type": role, "uuid": id, "parentUuid": after, "sessionId": SID,
+            "message": message});
+        row.to_string()
+    };
+    let lines = [
+        said("user", "a", None, "Fix the cart"),
+        said("assistant", "b", Some("a"), "The cart adds up again now"),
+    ];
+    write(&two.log(&view, None, cx), &(lines.join("\n") + "\n"));
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| ws.continue_with(1, goes("codex", Some("s"), false), window, cx))
+    });
+    until(cx, "the other agent's start", |_| !two.starts.lock().unwrap().is_empty());
+    let start = two.starts.lock().unwrap()[0].clone();
+    assert_eq!(start.cwd, two.work);
+    let line = start.lines.last().unwrap().clone();
+    assert!(line.starts_with("codex \"You take over from Claude Code, "), "{line}");
+    let dir = data.path().join(trunkr_pulse::handoff::HANDOFFS_DIR);
+    let file = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+    assert!(line.contains(&*file.file_name().unwrap().to_string_lossy()), "{line}");
+    let told = std::fs::read_to_string(file).unwrap();
+    assert!(told.contains("> Fix the cart") && told.contains("adds up again now"), "{told}");
+    cx.update(|_, cx| {
+        let ws = view.read(cx);
+        let (id, pane) = ws.panes.iter().find(|(id, _)| ![1, 2].contains(*id)).expect("no pane");
+        assert_eq!(pane.launch.account.as_deref(), Some("s"));
+        assert_eq!(pane.launch.start_command.as_deref(), Some("codex"), "a restart says it again");
+        assert_eq!(ws.active, *id, "it is not in front");
+        assert_eq!(ws.pane_label(*id, cx), "fix \u{2192}");
+    });
+}
+
+/// WHEN a conversation goes on in a chat THEN the chat hears all of it as its first message, and no
+/// file is written.
+#[gpui::test]
+fn a_chat_hears_it_all_at_once(cx: &mut TestAppContext) {
+    let (view, cx, two, data) = installed(cx, &["claude", "codex"]);
+    let message = json!({"role": "user", "content": "Fix the cart"});
+    let line = json!({"type": "user", "uuid": "u", "sessionId": SID, "message": message});
+    write(&two.log(&view, None, cx), &format!("{line}\n"));
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| ws.continue_with(1, goes("codex", None, true), window, cx))
+    });
+    let chat = |cx: &mut Cx| {
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let id = ws.panes.keys().copied().find(|id| ![1, 2].contains(id))?;
+            ws.chat_in(id, cx).map(|chat| chat.read(cx).first_words().unwrap_or_default())
+        })
+    };
+    until(cx, "the chat", |cx| chat(cx).is_some());
+    let told = chat(cx).unwrap();
+    assert!(told.starts_with("You take over from Claude Code"), "{told}");
+    assert!(told.contains("> Fix the cart"), "{told}");
+    assert!(!data.path().join(trunkr_pulse::handoff::HANDOFFS_DIR).exists(), "a file for a chat");
+}
+
+/// WHEN an agent hands off to another one by name THEN that one gets it, whatever the letters, and
+/// one that is not here is an answer that names those that are.
+#[gpui::test]
+fn a_hand_off_finds_the_agent_by_its_name(cx: &mut TestAppContext) {
+    let (view, cx, _two, _data) = installed(cx, &["claude", "codex"]);
+    let to = |name: Option<&str>, cx: &mut Cx| {
+        cx.update(|_, cx| {
+            let goes = view.read(cx).hand_off_to(1, name, cx);
+            goes.map(|goes| (goes.def.id, goes.account, goes.chat))
+        })
+    };
+    assert_eq!(to(None, cx), Ok(("claude", None, false)));
+    assert_eq!(to(Some("codex"), cx), Ok(("codex", None, false)));
+    assert_eq!(to(Some("Claude code"), cx), Ok(("claude", None, false)));
+    let none = to(Some("Gemini"), cx).unwrap_err();
+    assert!(none.ends_with("Installed: Claude Code, Codex."), "{none}");
+}
+
+/// WHEN the menu of an agent's pane opens THEN the two ways to take its conversation elsewhere stand
+/// next to each other: under another account, whose name now is on the right, and with another agent.
+#[gpui::test]
+fn the_two_ways_stand_together(cx: &mut TestAppContext) {
+    let (view, cx, _two, _data) = installed(cx, &["claude"]);
+    let rows = cx.update(|_, cx| {
+        let at = gpui::point(gpui::px(0.0), gpui::px(0.0));
+        view.update(cx, |ws, cx| ws.header_menu_items(1, at, cx))
+    });
+    let label = |item: &MenuItem| match item {
+        MenuItem::Item { label, right, .. } | MenuItem::Submenu { label, right, .. } => {
+            Some((label.to_string(), right.clone().unwrap_or_default().to_string()))
+        }
+        _ => None,
+    };
+    let rows: Vec<_> = rows.iter().filter_map(label).collect();
+    let at = rows.iter().position(|(label, _)| label == "Switch account").expect("no such row");
+    assert_eq!(rows[at].1, OWN_LOGIN);
+    assert_eq!(rows[at + 1].0, CONTINUE);
+}

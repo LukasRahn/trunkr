@@ -56,6 +56,8 @@ const FOLDERS: [&str; 3] = ["prompts", "skills", "rules"];
 const OWN_SKILLS: &str = ".system";
 const COPY_FILES: usize = 500;
 const COPY_BYTES: u64 = 5 * 1024 * 1024;
+/// Messages of a conversation that another agent reads.
+const MESSAGES_OUT: usize = 40;
 
 /// Whether `auth` (an `auth.json`) holds a login: a ChatGPT one that can renew itself, or a key.
 pub fn signed_in(auth: &Value) -> bool {
@@ -509,6 +511,27 @@ pub fn used_after(home: &Path, turn: &Turn) -> Option<plan::Used> {
     counts.find_map(|row| plan::told(&row["payload"]["rate_limits"], own(&row)?))
 }
 
+/// The end of conversation `id` as plain text, the user's messages behind `>`, for another agent to
+/// read. Empty where nothing can be read. Reads the disk.
+pub fn read_out(home: &Path, id: &str) -> String {
+    let text = end_of_thread(home, id).unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for row in limits::rows(&text, "\"event_msg\"").filter(|row| row["type"] == "event_msg") {
+        let said =
+            row["payload"]["message"].as_str().map(str::trim).filter(|said| !said.is_empty());
+        match (row["payload"]["type"].as_str(), said) {
+            (Some("user_message"), Some(said)) => out.push(format!("> {said}")),
+            (Some("agent_message"), Some(said)) => out.push(said.to_owned()),
+            _ => {}
+        }
+        if out.len() >= MESSAGES_OUT {
+            break;
+        }
+    }
+    out.reverse();
+    out.join("\n\n")
+}
+
 /// The last rows of conversation `id`.
 fn end_of_thread(home: &Path, id: &str) -> Option<Vec<u8>> {
     let mut newest = None;
@@ -738,6 +761,11 @@ mod tests {
         assert_eq!(title_of(home.path(), id), None, "one word is no work");
         fs::write(&file, rows.join("\n")).unwrap();
         assert_eq!(title_of(home.path(), id).as_deref(), Some("Fix the login redirect"));
+        // Another agent reads who said what, in order.
+        let out = read_out(home.path(), id);
+        assert!(out.starts_with("> hi\n\na \"user_message\"\n\n> Fix the login"), "{out}");
+        assert!(out.ends_with("> and then the tests"));
+        assert_eq!(read_out(home.path(), "019b5a00-1111-7222-8333-94445555bbbb"), "");
         let names = [("other", "Not this"), (id, "Old"), (id, "Login"), (id, " ")];
         let names = names.map(|(id, name)| json!({"id": id, "thread_name": name}).to_string());
         fs::write(home.path().join(TITLES), names.join("\n")).unwrap();

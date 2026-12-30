@@ -78,7 +78,7 @@ fn start_row(
 
 /// `row` starts `def` under account `id` (`None`: its own login): its right end says `account`, for
 /// a row whose name does not, and what is left of the plan, as far as that is known.
-fn with_room(
+pub(in crate::workspace) fn with_room(
     row: MenuItem,
     def: &AgentDef,
     id: Option<&str>,
@@ -118,7 +118,10 @@ impl Workspace {
     }
 
     /// The agents installed here, the default one first; without any the rows that say so.
-    fn agents_here(&self, cx: &mut Context<Self>) -> Result<Vec<&'static AgentDef>, Vec<MenuItem>> {
+    pub(in crate::workspace) fn agents_here(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<&'static AgentDef>, Vec<MenuItem>> {
         crate::agents::look_if_old(cx);
         let says = |line| MenuItem::item(line, |_, _| {}).icon(icons::AGENT).disabled();
         match crate::agents::to_start(cx) {

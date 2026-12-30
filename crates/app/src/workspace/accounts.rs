@@ -174,7 +174,7 @@ impl Workspace {
     /// [`Self::account_list`] as a list beside the pane's menu, on the row `label`.
     pub(super) fn account_menu(
         &self,
-        label: String,
+        label: &'static str,
         agent: &str,
         pane: PaneId,
         cx: &mut Context<Self>,

@@ -395,6 +395,11 @@ impl ChatView {
         self.first = Some(text);
     }
 
+    #[cfg(test)]
+    pub(crate) fn first_words(&self) -> Option<String> {
+        self.first.clone()
+    }
+
     pub(crate) fn stands_on(&mut self, ground: Ground, cx: &mut Context<Self>) {
         if self.ground != ground {
             self.ground = ground;

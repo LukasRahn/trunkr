@@ -434,7 +434,7 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.stop_handoff(id, cx)))
                 .child(cross);
-            Tip::new(("pane-hint-stop-tip", id), "Stop: open no new chat", button).flex_none()
+            Tip::new(("pane-hint-stop-tip", id), "Stop: nobody goes on", button).flex_none()
         });
         let notes = div().flex().items_center().min_w(px(0.0));
         Some(notes.child(render_hint(id, hint, t)).children(stop))
@@ -809,6 +809,15 @@ impl Workspace {
             )
             .tip("Put a saved prompt into this pane");
             items.push(with_chord(prompts.icon(icons::PROMPT), KeyAction::Prompts));
+        }
+        // Where its conversation goes on: under another account, or with another agent.
+        if let Some(agent) = self.agent_of(pane, cx)
+            && let Some(value) = self.account_value(pane, cx)
+        {
+            let row = self.account_menu("Switch account", agent.id, pane, cx);
+            items.push(row.icon(icons::PERSON).right(tag_text(&value)));
+        }
+        if terminal && !detached {
             items.extend(self.continue_item(pane, cx));
         }
         // Its checkout.
@@ -822,14 +831,7 @@ impl Workspace {
         });
         let mut rows: Vec<MenuItem> =
             [self.git_item(pane, cx), folder].into_iter().flatten().collect();
-        // What restarts the terminal, after a question that says so. An account is its agent's.
-        if let Some(agent) = self.agent_of(pane, cx)
-            && let Some(value) = self.account_value(pane, cx)
-        {
-            let label = format!("{} account", agent.name.trim_end_matches(" Code"));
-            let row = self.account_menu(label, agent.id, pane, cx);
-            rows.push(row.lead(icons::agent_lead(agent.id, cx)).right(tag_text(&value)));
-        }
+        // What restarts the terminal, after a question that says so.
         if let Some(value) = self.connection_value(pane) {
             let list = self.connection_list(pane, cx);
             let row = MenuItem::submenu("Connection", list).icon(icons::SERVER);
@@ -1713,33 +1715,6 @@ mod tests {
             trunkr_ui::OverlayHost::for_window(window, cx).map(|h| h.read(cx).dialog_count())
         });
         assert_eq!(asked, Some(0), "picking the account it runs asked to restart");
-    }
-
-    /// #608: a pane whose account was removed runs under this computer's own login: "Continue in a new chat" offers that as
-    /// its own account, and each other one by its name.
-    #[gpui::test]
-    fn a_new_chat_offers_the_panes_own_account_and_the_others(cx: &mut TestAppContext) {
-        let work = serde_json::json!([{"id": "w", "name": "Work", "kind": "login"}]);
-        let (view, cx) = two_panes_with(cx, work);
-        cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                ws.panes.get_mut(&2).unwrap().launch.account = Some("gone".into());
-                let labels = |ws: &Workspace, cx: &mut Context<Workspace>| -> Vec<String> {
-                    let items = ws.continue_choices(2, cx).unwrap();
-                    let label = |i: MenuItem| match i {
-                        MenuItem::Item { label, .. } => Some(label.to_string()),
-                        _ => None,
-                    };
-                    items.into_iter().filter_map(label).collect()
-                };
-                assert_eq!(labels(ws, cx), ["Same account", "With Work"]);
-                ws.panes.get_mut(&2).unwrap().launch.account = Some("w".into());
-                assert_eq!(
-                    labels(ws, cx)[1],
-                    format!("With {}", trunkr_core::own_login::inside(OWN_LOGIN))
-                );
-            })
-        });
     }
 
     /// #612: the menu takes no focus, so the tab can change while it is open; then Rename and

@@ -42,7 +42,7 @@ use crate::icons::{self, PaneMark, icon};
 mod chips;
 mod keys;
 mod look;
-mod menus;
+pub(super) mod menus;
 mod projects;
 
 use keys::{Keys, RowIs};

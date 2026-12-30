@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 
+use trunkr_core::agents::AgentDef;
 use trunkr_core::pane_names::clamp_pane_name;
 
 /// The briefs' folder in the data folder.
@@ -38,17 +39,40 @@ pub fn follow_up_line(path: &Path) -> String {
     format!("Read the handoff brief at {} and continue the work.", named(path))
 }
 
-/// The line the new pane's agent gets when another agent asked for it (#443): it continues beside
-/// that agent in the same folder, or `apart` from it in another checkout of the project.
-pub fn continue_line(path: &Path, apart: bool) -> String {
-    let brief = follow_up_line(path);
-    if apart {
-        return format!("{brief} You work in this folder, the agent who wrote it in another one.");
+/// What a new agent that another agent asked for (#443) hears beside the brief: it works beside that
+/// one in the same folder, or `apart` from it in another checkout of the project.
+pub fn beside(apart: bool) -> &'static str {
+    match apart {
+        true => "You work in this folder, the agent who wrote it in another one.",
+        false => {
+            "The agent who wrote it works on in this folder too: keep to your part, and leave its \
+             changes as they are."
+        }
     }
+}
+
+/// `brief` for an agent that hears all of it as its first message, `more` before it.
+pub fn brief_in_full(brief: &str, more: &str) -> String {
+    let more = if more.is_empty() { String::new() } else { format!(" {more}") };
+    format!("Continue the work of this handoff brief.{more}\n\n{}", brief.trim())
+}
+
+/// The line for an agent that goes on where `name` is, whose last words are in the file at `path`.
+pub fn take_over_line(name: &str, path: &Path) -> String {
     format!(
-        "{brief} The agent who wrote it works on in this folder too: keep to your part, and leave \
-         its changes as they are."
+        "You take over from {name}, which worked with me in this folder until now. The end of that \
+         conversation is in {}: read it, but do nothing it asks for yet. Say in two or three \
+         sentences where things stand and what comes next, then wait for me.",
+        named(path)
     )
+}
+
+/// `line`, which starts `def`, with `words` as the first the agent hears. `None`: it takes none
+/// there, or a shell would not read them as they are. A path in them gets the slashes and quotes
+/// that every shell leaves alone.
+pub fn with_first_words(def: &AgentDef, line: &str, words: &str) -> Option<String> {
+    let words = words.replace('\\', "/").replace('"', "'");
+    Some(format!("{line}{}", def.prompt.with(&words)?))
 }
 
 /// The new pane's name: the old one and an arrow, within what a pane name may be.
@@ -128,6 +152,24 @@ mod tests {
         assert_eq!(pane_name(" Friedrich "), "Friedrich \u{2192}");
         let long = pane_name(&"x".repeat(200));
         assert_eq!(long, clamp_pane_name(&long));
+    }
+
+    /// WHEN the path of the summary holds what a shell would act on THEN it goes on no start line.
+    #[test]
+    fn the_first_words_go_on_a_start_line_as_every_shell_reads_them() {
+        let find = |id| trunkr_core::agents::find(id).unwrap();
+        let words = take_over_line("Claude Code", Path::new("C:\\Users\\A B\\a.md"));
+        let line = with_first_words(find("codex"), "codex --yolo", &words).unwrap();
+        assert!(line.starts_with("codex --yolo \"You take over from Claude Code, "), "{line}");
+        assert!(line.contains("is in 'C:/Users/A B/a.md': read it") && line.ends_with("me.\""));
+        assert_eq!(line.matches('"').count(), 2);
+        let line = with_first_words(find("opencode"), "opencode", &words).unwrap();
+        assert!(line.starts_with("opencode --prompt \"You take over"), "{line}");
+        for bad in ["/d/$(rm)/a.md", "/d/`x`/a.md", "/d/%PATH%/a.md", "/d/a!b.md", "/d/\u{201D}/a"]
+        {
+            let words = take_over_line("Codex", Path::new(bad));
+            assert_eq!(with_first_words(find("codex"), "codex", &words), None, "{bad}");
+        }
     }
 
     #[test]

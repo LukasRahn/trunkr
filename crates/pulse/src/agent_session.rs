@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use trunkr_config::paths::is_safe_id;
-use trunkr_core::agents::{AgentDef, Prompt, Resume};
+use trunkr_core::agents::{AgentDef, Resume};
 use trunkr_core::js::{js_space, js_truthy};
 use trunkr_core::layout::{PaneId, pane_of};
 use trunkr_core::shell::resolve_spawn_cwd;
@@ -267,16 +267,13 @@ pub enum Say {
     Continue,
 }
 
-/// Letters, spaces and a full stop: every shell reads it the same in double quotes.
 const GO_ON: &str = "Continue where you left off.";
 
 /// The words that hand `def` its first message `say`, a space before them.
 fn said(def: &AgentDef, say: Say) -> String {
-    match (say, def.prompt) {
-        (Say::Nothing, _) | (_, Prompt::Typed) => String::new(),
-        (Say::Continue, Prompt::Arg) => format!(" \"{GO_ON}\""),
-        (Say::Continue, Prompt::AfterDashes) => format!(" -- \"{GO_ON}\""),
-        (Say::Continue, Prompt::Flag(flag)) => format!(" {flag} \"{GO_ON}\""),
+    match say {
+        Say::Nothing => String::new(),
+        Say::Continue => def.prompt.with(GO_ON).unwrap_or_default(),
     }
 }
 

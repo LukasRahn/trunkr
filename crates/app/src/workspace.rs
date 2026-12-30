@@ -22,6 +22,7 @@ mod chat_ground;
 pub(crate) mod chat_ways;
 mod chord_hud;
 mod context;
+mod continue_with;
 mod conversation;
 mod failover;
 pub(crate) mod first_steps;

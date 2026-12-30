@@ -27,7 +27,7 @@ use super::{Card, ChatEvent, ChatView};
 use crate::config::{set_setting, setting_value};
 use crate::icons;
 use crate::pane::{ChatAsks, FileWay, WebWay};
-use crate::workspace::chat_ways;
+use crate::workspace::chat_ways::{self, CONTINUE};
 
 /// `settings.chatLinks`: what a click does without asking, for files and for pages apart; this
 /// device's.
@@ -503,16 +503,16 @@ impl ChatView {
             ));
         }
         let marks =
-            (!marks.is_empty()).then(|| MenuItem::marks("Hand to", marks).icon(icons::HAND_OVER));
-        let rows: Vec<MenuItem> = marks.into_iter().chain(self.hand_to_account()).collect();
+            (!marks.is_empty()).then(|| MenuItem::marks(CONTINUE, marks).icon(icons::HAND_OVER));
+        let rows: Vec<MenuItem> = self.switch_account().into_iter().chain(marks).collect();
         (!rows.is_empty() && self.place.is_none())
             .then(|| std::iter::once(MenuItem::Separator).chain(rows).collect())
     }
 
     /// The agent's other accounts: the whole conversation goes on under the one picked.
-    fn hand_to_account(&self) -> Option<MenuItem> {
+    fn switch_account(&self) -> Option<MenuItem> {
         let accounts = self.accounts.clone()?;
-        let row = MenuItem::submenu_lazy("Hand to account", move |list, window, cx| {
+        let row = MenuItem::submenu_lazy("Switch account", move |list, window, cx| {
             let rows = (accounts.list)(cx);
             list.ready(rows, window, cx);
         });

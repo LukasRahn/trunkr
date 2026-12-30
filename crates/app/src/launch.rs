@@ -28,13 +28,14 @@ use trunkr_config::repair::Config;
 use trunkr_core::agent_tools::{
     HELPER_VAR, OPENCODE_CONTENT_VAR, PLUGIN_DIR, PLUGIN_DIRS_VAR, TOOL_VARS,
 };
-use trunkr_core::agents::{AGENTS, AgentDef, start_line_as_set};
+use trunkr_core::agents::{AGENTS, AgentDef, Home, Mode, start_line_as_set};
 use trunkr_core::confirmed_commands;
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_core::library_items::{self, Installed, Kind};
 use trunkr_core::mcp_library;
 use trunkr_core::own_login::OWN_LOGIN;
+use trunkr_core::permission_mode::MODES;
 use trunkr_core::projects::Place;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::shell::{
@@ -737,6 +738,23 @@ impl Launcher {
 
     fn account(&self, id: &str) -> Option<&Value> {
         self.accounts.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+    }
+
+    /// The mode new panes of `def` start in, where the settings name one, as they call it.
+    pub fn mode_label(&self, def: &AgentDef) -> Option<&'static str> {
+        let mode = self.agent_modes.get(def.id).and_then(Value::as_str)?;
+        if def.home == Some(Home::Claude) {
+            let known = MODES.iter().find(|(id, _)| !id.is_empty() && *id == mode);
+            return known.map(|(_, label)| *label);
+        }
+        // Only one that its start line says.
+        let mode = Mode::parse(mode).filter(|mode| def.modes.iter().any(|(m, _)| m == mode))?;
+        Some(mode.label())
+    }
+
+    /// Whether a pane may start with `command` on this device without a question.
+    pub fn may_run(&self, command: &str) -> bool {
+        self.held(Some(command)).is_none()
     }
 
     /// `command`, unless it is not confirmed on this device (#500); `--run` is the user's own.

@@ -1032,9 +1032,10 @@ fn ssh_tools() -> [Value; 4] {
 fn hand_off_tool() -> Value {
     json!({
         "name": HAND_OFF,
-        "description": "Offer the user to start another Claude Code session in a new Trunkr \
-            pane beside this one that continues work from a brief you write. Use it when the \
-            user wants another agent to take over or to work on part of the task beside you. \
+        "description": "Offer the user to start another agent's session in a new Trunkr pane \
+            beside this one that continues work from a brief you write: one of your own kind, or \
+            with `agent` another one that is installed here. Use it when the user wants another \
+            agent to take over or to work on part of the task beside you. \
             The new session reads the brief once it is ready. Without `folder` it works in the \
             same folder as you, on the same branch: say in the brief which part and which files \
             are its own. To let it work beside you without touching the same files, make a \
@@ -1056,6 +1057,12 @@ fn hand_off_tool() -> Value {
                     "description": "Absolute path of the folder the new session works in: this \
                         project's own folder or one of its worktrees, as git lists them. Left \
                         out: your own folder"
+                },
+                "agent": {
+                    "type": "string",
+                    "description": "The agent that gets it, by its name: \"Claude Code\", \
+                        \"Codex\", \"OpenCode\" or another one installed here. Left out: the \
+                        same as you"
                 }
             },
             "required": ["brief"],
@@ -1439,8 +1446,8 @@ pub fn instructions() -> String {
     }
     text.push_str(
         " When the user wants another agent to take over or to work on part of the task beside \
-        you, call hand_off with a brief for it, and with `folder` for one that works in a \
-        worktree of its own.",
+        you, call hand_off with a brief for it, with `agent` for another agent than you, and with \
+        `folder` for one that works in a worktree of its own.",
     );
     text.push_str(&about_look(DRAWS_WINDOW));
     text
@@ -2026,15 +2033,20 @@ pub(crate) fn invisible(c: char) -> bool {
 /// The longest brief `hand_off` takes, in characters: its card shows all of it.
 pub const MAX_BRIEF_CHARS: usize = 4000;
 
-/// `hand_off`'s arguments: its brief, and the folder the new session works in. Whether that is one
-/// of the project's is for the app to say.
-pub fn hand_off_args(
-    args: &Value,
-    is_dir: impl Fn(&Path) -> bool,
-) -> Result<(String, Option<PathBuf>), String> {
-    let folder = args.get("folder").filter(|folder| !folder.is_null());
-    let folder = folder.map(|_| local_folder(args, "folder", is_dir)).transpose()?;
-    Ok((hand_off_brief(args)?, folder))
+/// What `hand_off` is asked for: its brief, the folder the new session works in, and the agent by
+/// name. Whether the folder is one of the project's and the agent is there is for the app to say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HandOff {
+    pub brief: String,
+    pub folder: Option<PathBuf>,
+    pub agent: Option<String>,
+}
+
+pub fn hand_off_args(args: &Value, is_dir: impl Fn(&Path) -> bool) -> Result<HandOff, String> {
+    let given = |key: &str| args.get(key).filter(|value| !value.is_null());
+    let folder = given("folder").map(|_| local_folder(args, "folder", is_dir)).transpose()?;
+    let agent = given("agent").map(|_| name_arg(args, "agent", "an agent's")).transpose()?;
+    Ok(HandOff { brief: hand_off_brief(args)?, folder, agent })
 }
 
 /// `hand_off`'s brief: text with something in it, at most [`MAX_BRIEF_CHARS`].
@@ -2917,9 +2929,18 @@ mod tests {
         let here = if cfg!(windows) { "C:\\code\\shop" } else { "/code/shop" };
         let args =
             |folder: Value| hand_off_args(&json!({"brief": "x", "folder": folder}), |_| true);
-        assert_eq!(hand_off_args(&json!({"brief": "x"}), |_| false), Ok(("x".into(), None)));
-        assert_eq!(args(Value::Null), Ok(("x".into(), None)));
-        assert_eq!(args(json!(here)), Ok(("x".into(), Some(here.into()))));
+        let ask = |folder: Option<&str>| {
+            Ok(HandOff { brief: "x".into(), folder: folder.map(Into::into), agent: None })
+        };
+        assert_eq!(hand_off_args(&json!({"brief": "x"}), |_| false), ask(None));
+        assert_eq!(args(Value::Null), ask(None));
+        assert_eq!(args(json!(here)), ask(Some(here)));
+        let agent = |name: Value| {
+            hand_off_args(&json!({"brief": "x", "agent": name}), |_| true).map(|ask| ask.agent)
+        };
+        assert_eq!(agent(json!(" Codex ")), Ok(Some("Codex".into())));
+        assert_eq!(agent(Value::Null), Ok(None));
+        assert!(agent(json!("")).is_err() && agent(json!("a\nb")).is_err());
         for bad in [json!("shop"), json!(""), json!("//server/share"), json!(7)] {
             assert!(args(bad.clone()).is_err(), "{bad}");
         }

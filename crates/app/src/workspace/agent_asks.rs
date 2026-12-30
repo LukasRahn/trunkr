@@ -46,6 +46,7 @@ use trunkr_ui::{
 
 use super::about::about_held;
 use super::agent_place::Opened;
+use super::continue_with::{Goes, Told};
 use super::conversation::STILL_THERE;
 use super::projects::shown_folder;
 use super::{Message, Pane, Workspace};
@@ -234,6 +235,10 @@ enum Card {
         cwd: Option<PathBuf>,
         /// Which checkout that is, in words, where it is not the asking pane's: it gets a tab there.
         place: Option<String>,
+        /// Who gets it.
+        goes: Goes,
+        /// What it may do without asking, where the settings say.
+        mode: Option<&'static str>,
     },
     /// Port forward `id` (`name`, forwarding as `summary` says) switched off as from its switch
     /// (#667); `mine`: the asking pane's agent switched it on.
@@ -1128,7 +1133,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             (format!("Close {what} {}?", visible_name(title)), lines, "Close")
         }
         // What it starts with whole and as it is, as the other agent works from all of it.
-        Card::HandOff { brief, cwd, place, .. } => {
+        Card::HandOff { brief, cwd, place, goes, mode, .. } => {
             // Where it starts: the agent's own folder, which its Pulse line names, or another
             // checkout by its name.
             let at = match (place, cwd) {
@@ -1139,8 +1144,14 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
                 (None, None) => "In this pane's folder".into(),
             };
             let gives = "The agent can read it and send it messages.";
-            let which = if place.is_some() { "another agent" } else { "an agent beside it" };
+            let which = match (goes.def.id, place) {
+                ("claude", None) => "an agent beside it".to_owned(),
+                ("claude", Some(_)) => "another agent".to_owned(),
+                (_, None) => format!("{} beside it", goes.def.name),
+                (_, Some(_)) => goes.def.name.to_owned(),
+            };
             let mut lines = vec![at, gives.into()];
+            lines.extend(mode.map(|mode| Line::row("Permissions", mode)));
             let mut said = brief.lines().map(visible_name).filter(|l| !l.trim().is_empty());
             lines.extend(said.next().map(|first| Line::row("Brief", &first)));
             lines.extend(said.map(Line::from));
@@ -1425,15 +1436,19 @@ impl Workspace {
                 }
                 return self.ask_close_tab(pane, name.as_deref(), reply, cx);
             }
-            ToolRequest::HandOff { brief, folder, reply, .. } => {
+            ToolRequest::HandOff { ask, reply, .. } => {
                 if gone {
                     return self.refuse(pane, &reply, UNKNOWN_PANE);
                 }
+                let goes = match self.hand_off_to(pane, ask.agent.as_deref(), cx) {
+                    Ok(goes) => goes,
+                    Err(why) => return self.refuse(pane, &reply, why),
+                };
                 // A worktree it made a second ago has to be known first, here and below.
-                let named = folder.is_some();
-                let there = folder.unwrap_or_else(|| self.works_in(pane, cx));
+                let named = ask.folder.is_some();
+                let there = ask.folder.unwrap_or_else(|| self.works_in(pane, cx));
                 return self.once_known(pane, &there, cx, move |ws, there, cx| {
-                    ws.ask_hand_off(pane, &brief, there, named, reply, cx)
+                    ws.ask_hand_off(pane, &ask.brief, goes, there, named, reply, cx)
                 });
             }
             ToolRequest::PortForward { name, until, reply, .. } => {
@@ -2554,7 +2569,7 @@ impl Workspace {
             }
             // As Handoff's new pane: beside it or in a tab of its own, under its account, the brief
             // typed in once the new agent is ready.
-            Card::HandOff { path, cwd, brief, .. } => {
+            Card::HandOff { path, cwd, brief, goes, .. } => {
                 // Without Pulse nothing would see the new agent ready, and it would never hear.
                 if !crate::pulse::enabled(cx) {
                     return Err("Not started: Agent status is off".into());
@@ -2563,10 +2578,16 @@ impl Workspace {
                 if cwd.as_ref().is_some_and(|cwd| !is_there(cwd)) {
                     return Err("Not started: its folder is gone".into());
                 }
-                let account = self.account_beside(pane, "claude", cx);
+                // The asking agent's own may have changed since.
+                let command = goes.def.commands[0].to_owned();
+                let account = self.account_beside(pane, &command, cx);
+                let goes = Goes { account, ..goes.clone() };
                 let apart = cwd.as_ref().is_some_and(|cwd| self.elsewhere(pane, cwd).is_some());
-                let follow = trunkr_pulse::handoff::continue_line(path, apart);
-                let done = "Started by an agent, with its summary".to_owned();
+                let more = trunkr_pulse::handoff::beside(apart);
+                let line = format!("{} {more}", trunkr_pulse::handoff::follow_up_line(path));
+                let text = trunkr_pulse::handoff::brief_in_full(brief, more);
+                let told = Some(Told { line: Some(line), text });
+                let done = Some("Started by an agent, with its summary".to_owned());
                 // Named for its task, the brief's first line (#1186), as the message about it is: its
                 // session's title, which Claude Code makes of the brief, does not replace an agent's
                 // name.
@@ -2576,18 +2597,17 @@ impl Workspace {
                 let (id, opened) = self
                     .open_successor(
                         pane,
-                        account,
+                        &goes,
                         cwd.clone(),
                         task.as_deref(),
+                        told,
                         done,
-                        &follow,
                         window,
                         cx,
                     )
                     .map_err(|why| format!("Not started: {why}"))?;
                 // The asking agent's helper (#761): it reads it, sends it more work, waits for it.
                 let cwd = cwd.clone().or_else(|| self.pane_folder(pane)).unwrap_or_default();
-                let command = "claude".to_owned();
                 if let Some(task) = task {
                     self.name_pane_by(id, &task, "agent", None);
                 }
@@ -3225,16 +3245,17 @@ impl Workspace {
     /// `hand_off`: the brief goes into the data folder's handoffs (as Handoff's do), then the card.
     /// From a terminal pane in a tab with Pulse on, which tells when the new agent is ready. In `cwd`:
     /// where the agent works, or one of its project's folders that it `named`.
+    #[allow(clippy::too_many_arguments)]
     fn ask_hand_off(
         &mut self,
         pane: PaneId,
         brief: &str,
+        goes: Goes,
         cwd: PathBuf,
         named: bool,
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        use trunkr_pulse::handoff::HANDOFFS_DIR;
         if !crate::pulse::enabled(cx) {
             let why = "Trunkr's Agent status is off: it could not tell when a new agent is ready.";
             return self.refuse(pane, &reply, why);
@@ -3246,19 +3267,15 @@ impl Workspace {
             Ok(folder) => folder.unwrap_or(cwd),
             Err(why) => return self.refuse(pane, &reply, why),
         };
-        let dir = crate::config::data_dir(cx).map(|d| d.join(HANDOFFS_DIR));
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        let path = dir.map(|dir| dir.join(format!("{}.md", &id[..8])));
-        let written = path.as_ref().is_some_and(|path| {
-            path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
-                && std::fs::write(path, format!("{brief}\n")).is_ok()
-        });
-        let Some(path) = path.filter(|_| written) else {
+        let path = self.brief_file(cx);
+        let path = path.filter(|path| std::fs::write(path, format!("{brief}\n")).is_ok());
+        let Some(path) = path else {
             return self.refuse(pane, &reply, "Trunkr could not keep the brief.");
         };
         let place = self.elsewhere(pane, &cwd).map(|spot| self.spot_words(pane, spot));
         let cwd = (!cwd.as_os_str().is_empty()).then_some(cwd);
-        let card = Card::HandOff { path, brief: brief.to_owned(), cwd, place };
+        let mode = self.launcher.mode_label(goes.def);
+        let card = Card::HandOff { path, brief: brief.to_owned(), cwd, place, goes, mode };
         self.put_card(pane, card, Some(reply), cx);
     }
 
@@ -4939,6 +4956,11 @@ pub(super) mod tests {
     use trunkr_core::projects::Place;
     use trunkr_core::shell::PaneLaunch;
 
+    fn to_claude() -> Goes {
+        let def = trunkr_core::agents::find("claude").unwrap();
+        Goes { def, account: None, choice: None, chat: false }
+    }
+
     /// One tab with pane 1, whose shell never started; the agent tools' plugin goes in `data`.
     fn setup<'a>(
         cx: &'a mut TestAppContext,
@@ -6008,6 +6030,8 @@ pub(super) mod tests {
             brief: "Go on".into(),
             cwd: Some(far("fix")),
             place: None,
+            goes: to_claude(),
+            mode: None,
         };
         let create = Card::CreateWorkspace {
             create,
@@ -6087,6 +6111,8 @@ pub(super) mod tests {
             brief: "Go on".into(),
             cwd: Some(gone.clone()),
             place: None,
+            goes: to_claude(),
+            mode: None,
         };
         let newest = |ws: &Workspace| ws.panes.keys().copied().max().unwrap();
         let cards: [&dyn Fn(PaneId) -> Card; 3] = [&run, &again, &hand_off];
@@ -9323,7 +9349,8 @@ pub(super) mod tests {
         let (view, cx) = setup(cx, data.path());
         let hand = |brief: &str| {
             let brief = brief.to_owned();
-            move |reply| ToolRequest::HandOff { pane: 1, brief, folder: None, reply }
+            let ask = trunkr_core::agent_tools::HandOff { brief, ..Default::default() };
+            move |reply| ToolRequest::HandOff { pane: 1, ask, reply }
         };
         cx.update(|_, cx| view.read(cx).launcher.agent_tools().unwrap().mark_asking(1));
         let off = done(&view, hand("# Fix login"), cx);
