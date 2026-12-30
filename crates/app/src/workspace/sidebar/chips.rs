@@ -89,7 +89,7 @@ impl Workspace {
         let age = waits.and_then(|id| self.waiting_for(id, ground, t, cx));
         let before = age.as_ref().map_or(0.0, |(_, width)| width + tokens::SPACE_SM);
         let wants: Vec<_> =
-            panes.iter().map(|&id| (self.pane_state(id, cx), self.is_active_row(id))).collect();
+            panes.iter().map(|&id| (self.state_shown(id, cx), self.is_active_row(id))).collect();
         let shown = sidebar::chips(&wants, room - BEFORE - before);
         let rest: Vec<PaneId> =
             (0..panes.len()).filter(|at| !shown.contains(at)).map(|at| panes[at]).collect();
@@ -130,7 +130,7 @@ impl Workspace {
         let key = SharedString::from(format!("pane-chip-{id}"));
         let ended = !self.no_shell(id) && !self.is_live(id);
         let glyph = if ended { t.text_faint } else { t.text_dim };
-        let mark = self.pane_state(id, cx).map(|state| {
+        let mark = self.state_shown(id, cx).map(|state| {
             let mark = Self::corner_mark(state, ground, under, rail);
             mark.debug_selector(move || format!("pane-chip-mark-{id}"))
         });
@@ -179,7 +179,7 @@ impl Workspace {
     ) -> Tip {
         let t = &rail.t;
         let key = format!("more-panes-{}", rest[0]);
-        let state = roll_up(rest.iter().map(|&id| self.pane_state(id, cx)));
+        let state = roll_up(rest.iter().map(|&id| self.state_shown(id, cx)));
         let row = row.clone();
         let pointed = self.pointed_pane().is_some_and(|id| rest.contains(&id));
         let chip = chip(key.clone(), false, t)
@@ -197,7 +197,7 @@ impl Workspace {
 
     /// How long pane `id` has waited for the user; `None`: it does not need them.
     fn waits_ms(&self, id: PaneId, now: u64, cx: &App) -> Option<u64> {
-        let needs = self.pane_state(id, cx) == Some(AgentState::NeedsYou);
+        let needs = self.state_shown(id, cx) == Some(AgentState::NeedsYou);
         needs.then(|| self.held_ms(id, now)).flatten()
     }
 

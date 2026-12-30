@@ -439,7 +439,7 @@ impl Workspace {
                     cx,
                 );
                 let row = self.pane_mark(first, cx).lead(row, cx);
-                match roll_up(own.iter().map(|&id| self.pane_state(id, cx))) {
+                match roll_up(own.iter().map(|&id| self.state_shown(id, cx))) {
                     Some(state) => {
                         let colour = trunkr_ui::chrome(cx).state(state.color());
                         row.mark(mark_shape(state), colour)

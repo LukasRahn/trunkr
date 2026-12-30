@@ -483,7 +483,7 @@ impl Workspace {
         let hover = hover_on(fill, t);
         let own = panes.to_vec();
         // Of one pane, it is told apart as that pane's row would be.
-        let waits = self.pane_state(first, cx) == Some(AgentState::NeedsYou);
+        let waits = self.state_shown(first, cx) == Some(AgentState::NeedsYou);
         let colour = if several || active_tab || waits { t.text } else { t.text_dim };
         let slot = if several {
             let tabs = icon(icons::LAYOUT, tokens::ICON).text_color(hsla(t.text_faint));
@@ -600,7 +600,7 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &App,
     ) -> Option<AnyElement> {
-        let state = roll_up(panes.iter().map(|&id| self.pane_state(id, cx)))?;
+        let state = roll_up(panes.iter().map(|&id| self.state_shown(id, cx)))?;
         Some(div().flex_none().child(state_mark(state, on, MARK, t)).into_any_element())
     }
 
@@ -627,7 +627,7 @@ impl Workspace {
         let close = row_button(("close-pane", id), icons::CLOSE, t)
             .debug_selector(move || format!("pane-row-close-{id}"))
             .on_click(close_pane);
-        let state = self.pane_state(id, cx);
+        let state = self.state_shown(id, cx);
         let ended = !self.no_shell(id) && !self.is_live(id);
         let detached = self.detached.panes.contains_key(&id);
         // Only the active pane's row carries the tab's fill; the others are no tabs.
@@ -642,8 +642,7 @@ impl Workspace {
         });
         let waits = state == Some(AgentState::NeedsYou);
         let age = self.waiting_for(id, ground, t, cx);
-        let mark = state.map(|state| {
-            let mark = state_mark(state, ground, MARK, t);
+        let mark = self.mark_shown(id, ground, MARK, t, cx).map(|mark| {
             let mark = div().debug_selector(move || format!("pane-row-mark-{id}")).child(mark);
             mark.into_any_element()
         });

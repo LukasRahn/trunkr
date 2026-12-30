@@ -35,6 +35,7 @@ mod home;
 mod host_paste;
 #[cfg(test)]
 mod keyboard;
+mod later;
 pub(crate) mod library;
 mod limits;
 mod memory;
@@ -2952,7 +2953,7 @@ impl Workspace {
             .iter()
             .map(|p| {
                 let mark = self.pane_mark(p.id, cx);
-                (p.id, (mark, self.pane_state(p.id, cx)))
+                (p.id, (mark, self.state_shown(p.id, cx)))
             })
             .collect();
         let picture = |p: &trunkr_core::projects::Project| {

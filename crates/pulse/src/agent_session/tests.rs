@@ -586,8 +586,17 @@ fn the_age_is_read_from_the_file_itself() {
 /// whether the user saw it, so that only another state, or the same one begun later, is news.
 #[test]
 fn a_session_records_what_each_agent_did() {
-    let seen = LeftState { state: AgentState::Done, since: 90_000, seen: true };
-    let works = LeftState { state: AgentState::Working, since: 80_000, seen: false };
+    let seen =
+        LeftState { state: AgentState::Done, since: 90_000, seen: true, put: None, version: None };
+    let works = LeftState {
+        state: AgentState::Working,
+        since: 80_000,
+        seen: false,
+        put: None,
+        version: None,
+    };
+    // The user put it off.
+    let works = LeftState { put: Some(Put::Later(Some(95_000))), ..works };
     let tree = json!({"type": "split", "id": "split-4", "direction": "row", "children": [
         {"type": "leaf", "id": "pane-1", "cwd": "/w"},
         {"type": "leaf", "id": "pane-2", "cwd": "/w", "agentState": {"is": "done"}},
