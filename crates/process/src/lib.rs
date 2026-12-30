@@ -5,6 +5,8 @@
 //! Windows. A program seen to end by itself, its stdout closed, takes its process group along; one
 //! that leaves too many of the app's lines unread is ended.
 
+pub mod holds;
+
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
