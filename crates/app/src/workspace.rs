@@ -24,6 +24,7 @@ mod conversation;
 mod failover;
 pub(crate) mod first_steps;
 mod git;
+mod gliding;
 mod handoff;
 mod helpers;
 mod hints;
@@ -454,6 +455,8 @@ pub struct Workspace {
     strip_at: Rc<Cell<Bounds<Pixels>>>,
     /// How wide the body has the tab strip.
     strip_width: f32,
+    /// The panes and the columns beside them on their way to another layout.
+    gliding: gliding::Gliding,
     /// The window's size as it was drawn last.
     window_size: (f32, f32),
     /// The panes this window draws, as of its last frame.
@@ -915,6 +918,7 @@ impl Workspace {
             strip_free: Rc::default(),
             strip_at: Rc::default(),
             strip_width: 0.0,
+            gliding: gliding::Gliding::default(),
             window_size: (0.0, 0.0),
             on_screen: Vec::new(),
             window_title: String::new(),
@@ -1024,7 +1028,12 @@ impl Workspace {
         this.launcher.set_agents(crate::agents::found(cx));
         Self::follow_tabs(cx);
         // Whatever changed in the workspace, every chrome part draws it ([`parts`]).
-        cx.observe_self(|this, cx| this.notify_parts(cx)).detach();
+        cx.observe_self(|this, cx| {
+            if !std::mem::take(&mut this.gliding.step) {
+                this.notify_parts(cx);
+            }
+        })
+        .detach();
         this.mount_side_tabs(window, cx);
         this.refresh_missing(cx);
         Self::observe_app(window, cx);
@@ -3125,12 +3134,7 @@ impl Workspace {
     fn render_node(&mut self, node: &Node, cx: &mut Context<Self>) -> AnyElement {
         if tree::is_leaf(node) {
             return match layout::pane_of(tree::id_of(node)) {
-                // A page leaves its hole in the ground at every frame: its card is never cached.
-                Some(id) if self.no_shell(id) => self.render_card(id, cx),
-                Some(id) => {
-                    let style = StyleRefinement::default().size_full();
-                    self.cached_part(parts::Part::Card(id), style, cx)
-                }
+                Some(id) => self.render_leaf(id, cx),
                 None => div().into_any_element(),
             };
         }
@@ -3597,9 +3601,10 @@ impl Render for Workspace {
             Some(id) => tree::create_leaf(&layout::leaf_id(id), None),
             None => self.tabs.active().clone(),
         };
+        let mut stand = self.stand(window, cx);
         // The browser panes drawn now, before their cards are.
         let empty = self.on_empty_place();
-        let drawn = self.panes_in_view();
+        let drawn = self.panes_drawn(&stand);
         self.put_on_screen(&drawn, window, cx);
         self.drop_stray_question(window, cx);
         self.prepare_browsers(&drawn, window, cx);
@@ -3620,12 +3625,13 @@ impl Render for Workspace {
                 let id = ("page", page.entity_id().as_u64() as usize);
                 let view = div().debug_selector(|| "area-page".into()).size_full().child(page);
                 let view = motion::fade_in(view, id, cx).into_any_element();
-                self.render_page_body(view, window, cx)
+                self.render_page_body(view, &stand, cx)
             }
             None => {
-                let panes = match self.render_empty_place(&t, cx) {
-                    Some(view) => view,
-                    None => self.render_node(&tab, cx),
+                let panes = match (self.render_empty_place(&t, cx), stand.panes.take()) {
+                    (Some(view), _) => view,
+                    (None, Some(on_way)) => self.render_on_way(on_way, &t, cx),
+                    (None, None) => self.render_node(&tab, cx),
                 };
                 let view = div()
                     .relative()
@@ -3636,13 +3642,9 @@ impl Render for Workspace {
                     .children(self.render_all_out(&tab, &t, cx).filter(|_| !empty))
                     .child(self.track_panes_area(cx))
                     .children(self.render_doc_cover(&t, cx))
-                    // The tab fades in when it comes into view, a pane maximized on its own.
-                    .child(fade_cover(("view-in", view_key), &t, cx))
-                    .children(
-                        self.maximized_in_tab()
-                            .map(|id| fade_cover(("maximized-in", id as usize), &t, cx)),
-                    );
-                self.render_body(view, window, cx)
+                    // The tab fades in when it comes into view.
+                    .child(fade_cover(("view-in", view_key), &t, cx));
+                self.render_body(view, &stand, cx)
             }
         };
         self.tell_side_tabs(window, cx);

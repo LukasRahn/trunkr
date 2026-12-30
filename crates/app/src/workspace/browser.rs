@@ -489,6 +489,11 @@ impl Workspace {
     pub(super) fn browser_view_of(&self, pane: PaneId) -> Option<Entity<BrowserPane>> {
         self.browsers.panes.get(&pane).map(|b| b.view.clone())
     }
+
+    /// The views of all browser panes of this window.
+    pub(super) fn browser_views(&self) -> impl Iterator<Item = &Entity<BrowserPane>> {
+        self.browsers.panes.values().map(|b| &b.view)
+    }
 }
 
 #[cfg(test)]

@@ -58,6 +58,7 @@ pub mod folder_input;
 pub mod frame_size;
 pub mod gallery;
 pub mod git_names;
+pub mod glide;
 pub mod header_fit;
 pub mod held;
 pub mod home;

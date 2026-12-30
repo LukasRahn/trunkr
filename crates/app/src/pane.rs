@@ -753,6 +753,8 @@ struct Placement {
     wanted: Option<((u16, u16), bool)>,
     /// The grid area's width, inside the padding.
     width: Pixels,
+    /// How much wider and higher the pane is about to be, while its card glides.
+    way: Option<(f32, f32)>,
 }
 
 /// What a frame does with the size its pane has room for.
@@ -782,6 +784,16 @@ fn settle(p: &mut Placement, grid: (u16, u16)) -> Settle {
     } else {
         Settle::Keep
     }
+}
+
+/// Updates `p` for a frame of a pane on its way to a size with room for `grid`: a terminal keeps the
+/// size it has until the pane is there, and a new one starts in the one it will have.
+fn settle_on_way(p: &mut Placement, grid: (u16, u16)) -> Settle {
+    if p.grid == (0, 0) {
+        return settle(p, grid);
+    }
+    p.wanted = (grid != p.grid).then_some((grid, true));
+    Settle::Keep
 }
 
 pub struct TerminalView {
@@ -1190,6 +1202,16 @@ impl TerminalView {
             let _ = view.update(cx, |_, cx| cx.emit(PaneEvent::Exited));
         })
         .detach();
+    }
+
+    /// Its card glides: how far each of its edges still has to go; `None`: it is where it belongs.
+    /// Whether that is new. Its program hears of the new size once that is so.
+    pub fn set_way(&self, way: Option<[f32; 4]>) -> bool {
+        let mut p = self.placement.get();
+        let before = p.way;
+        p.way = way.map(|[left, top, right, bottom]| (right - left, bottom - top));
+        self.placement.set(p);
+        before != p.way
     }
 
     /// The columns and rows it is drawn with, for the tests.
@@ -2994,13 +3016,15 @@ impl Render for TerminalView {
             .child(
                 canvas(
                     move |bounds, _, cx| {
+                        let mut p = placement.get();
+                        let (wider, higher) = p.way.unwrap_or_default();
                         let grid = grid_size(
-                            f32::from(bounds.size.width),
-                            f32::from(bounds.size.height),
+                            f32::from(bounds.size.width) + wider,
+                            f32::from(bounds.size.height) + higher,
                             f32::from(cell.width),
                             f32::from(cell.height),
                         );
-                        let mut p = placement.get();
+                        let settle = if p.way.is_some() { settle_on_way } else { settle };
                         match settle(&mut p, grid) {
                             Settle::Resize => {
                                 terminal.resize(window_size(grid, cell));
@@ -3028,7 +3052,7 @@ impl Render for TerminalView {
                         p.origin = bounds.origin;
                         p.width = bounds.size.width;
                         placement.set(p);
-                        let settling = p.wanted.is_some();
+                        let settling = p.wanted.is_some() || p.way.is_some();
                         let mut frame = terminal.frame();
                         // Nobody types where the program has ended.
                         if terminal.exit_code().is_some() {
