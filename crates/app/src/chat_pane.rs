@@ -12,6 +12,7 @@ mod composer;
 mod down;
 mod end;
 mod entry;
+mod field_menu;
 mod files;
 mod flow;
 mod foot;

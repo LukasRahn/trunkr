@@ -33,7 +33,7 @@ impl ChatView {
     /// the messages wait for the user.
     pub(crate) fn takes_back(&mut self, left: Unsent, cx: &mut Context<Self>) {
         if !left.draft.is_empty() {
-            self.into_field(left.draft, cx);
+            self.put_in_field(left.draft, cx);
         }
         self.talk.restore(left.queue, left.out);
         self.note_face(cx);
@@ -51,7 +51,7 @@ impl ChatView {
     }
 
     /// `message` into the field, in front of what stands there.
-    pub(super) fn into_field(&mut self, message: Message, cx: &mut Context<Self>) {
+    pub(super) fn put_in_field(&mut self, message: Message, cx: &mut Context<Self>) {
         let was = self.composer.read(cx).text(cx).to_string();
         let words = message.text.trim();
         let gap = if was.trim().is_empty() || words.is_empty() { "" } else { "\n\n" };

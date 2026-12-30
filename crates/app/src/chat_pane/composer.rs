@@ -8,8 +8,8 @@ use base64::Engine as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, ClickEvent, ClipboardEntry, Context, Focusable, Image as Picture,
-    ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
+    ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
 use trunkr_chat::engine::{Image, Message};
 use trunkr_chat::model::{Kind, Phase};
@@ -718,7 +718,7 @@ impl ChatView {
     /// Takes a waiting message back into the field, in front of what stands there.
     pub(super) fn edit_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(message) = self.talk.take(id) else { return };
-        self.into_field(message, cx);
+        self.put_in_field(message, cx);
         window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
     }
@@ -790,6 +790,7 @@ impl ChatView {
             .child(
                 div()
                     .relative()
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::field_press))
                     .child(self.composer.clone())
                     .child(foot)
                     .child(
