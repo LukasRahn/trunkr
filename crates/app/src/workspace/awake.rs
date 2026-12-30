@@ -134,7 +134,7 @@ mod tests {
         look(&ws, 1, 0, false, cx);
         assert!(!held(&ws, cx));
         // It slept: the message has the switch.
-        look(&ws, 63, 60, false, cx);
+        look(&ws, 61, 60, false, cx);
         let said = ws.read_with(cx, |ws, _| ws.messages());
         assert_eq!(said.last().unwrap().1, "Slept 1 h while an agent worked");
     }

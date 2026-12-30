@@ -28,14 +28,13 @@ use trunkr_pulse::failover::{Pending, Promise};
 use trunkr_pulse::limits::Hit;
 use trunkr_pulse::usage::days::agent_time;
 use trunkr_ui::{
-    Align, Button, ButtonVariant, Checkbox, MenuFamily, Size, Tip, cut_text, menu_anchor,
-    open_dropdown,
+    Align, Button, ButtonVariant, Checkbox, MenuFamily, Size, Tip, menu_anchor, open_dropdown,
 };
 
 use super::super::super::parts::Part;
 use super::super::super::send::{Sent, send_line};
 use super::super::super::{Message, Workspace};
-use super::{BAR, Phase, Stop, agent_name, bar};
+use super::{BAR, LINE, Phase, Stop, agent_name, bar};
 use crate::agents;
 use crate::chat_pane::ChatView;
 use crate::config::{set_setting, setting};
@@ -146,9 +145,12 @@ impl Workspace {
                 && view().is_some_and(|view| view.claude_goes_on_itself())
     }
 
-    /// Whether pane `pane`'s agent waits for nobody: the user said that it goes on.
-    pub(in crate::workspace) fn is_promised(&self, pane: PaneId) -> bool {
-        self.panes.get(&pane).is_some_and(|p| p.limit.goes_on.is_some())
+    /// Whether pane `pane`'s agent, which waits at its limit, waits for nobody: the user said that it
+    /// goes on, or it does by itself.
+    pub(in crate::workspace) fn needs_nobody(&self, pane: PaneId, cx: &App) -> bool {
+        let Some(p) = self.panes.get(&pane) else { return false };
+        p.limit.goes_on.is_some()
+            || p.limit.met().flatten().is_some() && self.goes_on_itself(pane, cx)
     }
 
     /// Whether an agent goes on by the user's word within `ms`.
@@ -198,12 +200,14 @@ impl Workspace {
         ahead && !itself && Self::always(cx) && self.promise_to_go_on(pane, cx)
     }
 
-    /// "Continues at 18:00", of a pane whose agent goes on by itself.
+    /// "Continues at 18:00", of a pane whose agent goes on without the user.
     pub(in crate::workspace) fn promise_line(&self, pane: PaneId, cx: &App) -> Option<String> {
-        let goes = self.panes.get(&pane)?.limit.goes_on.as_ref()?;
+        let limit = &self.panes.get(&pane)?.limit;
+        let own = || limit.met().flatten().filter(|_| self.goes_on_itself(pane, cx));
+        let at = limit.goes_on.as_ref().map(|goes| goes.at).or_else(own)?;
         let now = now_ms(cx);
-        Some(match goes.at > now {
-            true => format!("Continues at {}", time(goes.at, now)),
+        Some(match at > now {
+            true => format!("Continues at {}", time(at, now)),
             false => "Continues now".to_owned(),
         })
     }
@@ -574,14 +578,17 @@ impl Workspace {
             .children(parts);
         bar(t)
             .debug_selector(move || format!("waits-{pane}"))
-            .child(cut_text(("waits-line", pane), text).flex_1().min_w(px(LINE_LEAST)))
+            .child(words(pane, text).flex_1().min_w(px(LINE_LEAST)))
             .child(parts)
             .into_any_element()
     }
 
     /// The accounts, on the line of an agent that waits.
     fn accounts_button(&self, pane: PaneId, cx: &Context<Self>) -> Div {
-        let accounts = Button::new(("waits-accounts", pane), "Accounts")
+        let agent = self.accounts_agent(pane, cx);
+        let one = agent.is_none_or(|agent| self.launcher.accounts(agent).is_empty());
+        let label = if one { "Add account" } else { "Switch account" };
+        let accounts = Button::new(("waits-accounts", pane), label)
             .size(Size::Compact)
             .variant(ButtonVariant::Ghost)
             .on_press(cx.listener(move |ws, _, window, cx| {
@@ -600,7 +607,25 @@ impl Workspace {
 
 /// The height of what stands at the right of the line, and the least width of its words.
 const PARTS: f32 = BAR - 12.0;
-const LINE_LEAST: f32 = 120.0;
+const LINE_LEAST: f32 = 88.0;
+
+/// What the line says: whole, or in a pane too narrow for that its first part alone, and the whole
+/// on hover.
+fn words(pane: PaneId, text: String) -> Tip {
+    let first = text.find(['.', '\u{b7}']).map_or(text.len(), |at| text[..at].trim_end().len());
+    let (first, rest) = text.split_at(first);
+    // As the countdown's: what finds no room goes onto a line of its own, out of sight.
+    let one = || div().max_w_full().whitespace_nowrap().overflow_hidden().text_ellipsis();
+    let line = div()
+        .h(px(LINE))
+        .line_height(px(LINE))
+        .flex()
+        .flex_wrap()
+        .overflow_hidden()
+        .child(one().child(first.to_owned()))
+        .child(one().child(rest.to_owned()));
+    Tip::new(("waits-line", pane), text, line).when_cut()
+}
 
 /// One thing at the right of the line.
 fn part(name: &'static str, pane: PaneId) -> Div {

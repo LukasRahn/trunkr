@@ -1159,7 +1159,7 @@ mod tests {
     use super::*;
     use crate::workspace::onboarding::bare_window;
     use crate::workspace::settings::tests::{agents_page, draw_now};
-    use gpui::VisualTestContext;
+    use gpui::{VisualTestContext, point};
     use trunkr_core::agents::find;
 
     fn def(id: &str) -> &'static AgentDef {
@@ -1369,7 +1369,7 @@ mod tests {
         let account =
             |page: &AgentsPage| page.installed[0].account.as_ref().unwrap().select.clone();
         let shown = cx.update(|_, cx| account(page.read(cx)));
-        cx.update(|_, cx| assert_eq!(shown.read(cx).selected(), 0, "its own login"));
+        cx.update(|_, cx| assert_eq!(shown.read(cx).selected(), 1, "its own login"));
         // A sync: Home comes in before Work, and Work becomes the default.
         cx.update(|_, cx| {
             let home = json!({"id": "h", "name": "Home", "kind": "login"});
@@ -1379,9 +1379,11 @@ mod tests {
         });
         draw_now(cx);
         let shown = cx.update(|_, cx| account(page.read(cx)));
-        cx.update(|_, cx| assert_eq!(shown.read(cx).selected(), 2, "System, Home, Work"));
+        cx.update(|_, cx| {
+            assert_eq!(shown.read(cx).selected(), 3, "Automatic, System, Home, Work")
+        });
         // Home, picked where it is listed now.
-        choose(&page, |page| page.installed[0].account.as_ref().unwrap(), 1, cx);
+        choose(&page, |page| page.installed[0].account.as_ref().unwrap(), 2, cx);
         draw_now(cx);
         let saved = cx.update(|_, cx| setting_value(cx, "defaultClaudeAccountId").cloned());
         assert_eq!(saved, Some(json!("h")));
@@ -1393,13 +1395,13 @@ mod tests {
             config(cx).insert("agentAccounts".into(), json!([team]));
         });
         draw_now(cx);
-        choose(&page, |page| page.installed[1].account.as_ref().unwrap(), 1, cx);
+        choose(&page, |page| page.installed[1].account.as_ref().unwrap(), 2, cx);
         let of = |agent: &str, cx: &mut VisualTestContext| {
             cx.update(|_, cx| default_of(config_of(cx).unwrap(), agent))
         };
         assert_eq!(of("codex", cx).as_deref(), Some("t"));
         assert_eq!(of("claude", cx).as_deref(), Some("h"));
-        choose(&page, |page| page.installed[1].account.as_ref().unwrap(), 0, cx);
+        choose(&page, |page| page.installed[1].account.as_ref().unwrap(), 1, cx);
         assert_eq!(of("codex", cx), None, "System again");
     }
 
@@ -1547,6 +1549,12 @@ mod tests {
         });
         assert!(cx.debug_bounds("row-set-new-panes-codex").is_some());
         assert!(cx.debug_bounds("row-set-new-panes-claude").is_none());
+        // The last of the page.
+        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+        cx.update(|_, cx| {
+            let scroll = &panel.read(cx).scroll;
+            scroll.set_offset(point(px(0.0), -scroll.max_offset().y));
+        });
         click("set-agents-missing", cx);
         cx.update(|_, cx| assert!(page.read(cx).lists_missing(cx)));
         click("set-agents-missing", cx);

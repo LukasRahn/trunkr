@@ -207,12 +207,14 @@ impl Workspace {
     /// count: it needs them while a question of its waits for their click, while it waits at its
     /// plan's limit or on its way to another account, else what its status says.
     pub(super) fn pane_state(&self, id: PaneId, cx: &App) -> Option<AgentState> {
-        if self.failover_holds(id) || self.question_of(id).is_some() {
+        if self.failover_holds(id, cx) || self.question_of(id).is_some() {
             return Some(AgentState::NeedsYou);
         }
         let pane = self.panes.get(&id)?;
         let info = pane.view.read(cx).pulse().filter(|_| pane.pulse.last.is_some());
-        shown_state(info, pane.pulse.seen)
+        // One that waits at its limit does not work, whatever it says.
+        let state = shown_state(info, pane.pulse.seen);
+        state.filter(|state| *state != AgentState::Working || !pane.limit.is_met())
     }
 
     /// Whether pane `id`'s agent is at work, also while a question of its tools waits for the user.

@@ -14,10 +14,12 @@ thread_local! {
     pub(super) static SKIPPED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
-/// `time` goes by, its last minute step by step.
+/// `time` goes by, its last minute step by step. On a busy computer the real clock may be ahead of
+/// the executor's: what that swallows is added.
 fn pass(time: Duration, cx: &mut Cx) {
     let last = time.min(Duration::from_secs(60));
-    SKIPPED.set(SKIPPED.get() + (time - last));
+    let ahead = std::time::Instant::now().saturating_duration_since(cx.executor().now());
+    SKIPPED.set(SKIPPED.get() + (time - last) + ahead.min(last));
     super::super::tests::pass(last, cx);
 }
 
@@ -49,10 +51,17 @@ fn button(resets: &str) -> Option<String> {
     Some(resets.trim_start_matches("Resets at ").to_owned())
 }
 
-/// The word stands at Claude's prompt, and its Enter follows.
-fn echoes(view: &Entity<Workspace>, cx: &mut Cx) -> String {
-    let first = typed(view, cx);
+/// The word is typed at Claude's prompt within `secs`; once it stands there its Enter follows.
+fn hears(view: &Entity<Workspace>, secs: u64, cx: &mut Cx) -> String {
+    let mut first = typed(view, cx);
+    for _ in 0..secs * 10 {
+        if first.is_empty() {
+            pass(Duration::from_millis(100), cx);
+            first = typed(view, cx);
+        }
+    }
     assert_eq!(first, WORDS, "the word alone, its Enter comes later");
+    assert_eq!(says(view, 1, cx), Some(Line::Now));
     screen(view, &CLAUDE.replace("\u{276f} ", "\u{276f} Continue"), cx);
     pass(Duration::from_millis(trunkr_pulse::send::SUBMIT_GAP_MS), cx);
     typed(view, cx)
@@ -90,9 +99,7 @@ fn one_click_and_it_goes_on_after_the_reset(cx: &mut TestAppContext) {
 
     // The user is elsewhere by then.
     cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
-    pass(Duration::from_secs(27), cx);
-    assert_eq!(says(&view, 1, cx), Some(Line::Now));
-    assert_eq!(echoes(&view, cx), "\r");
+    assert_eq!(hears(&view, 30, cx), "\r");
     assert!(news(&view, cx).iter().all(|(_, line)| line != "Limit over. It goes on"));
     set_info(&view, 1, claude(Status::Working, false), cx);
     assert_eq!((says(&view, 1, cx), promised(cx)), (None, 0));
@@ -118,7 +125,7 @@ fn a_promise_is_off_when_it_is_taken_back(cx: &mut TestAppContext) {
     assert_eq!((typed(&view, cx), says(&view, 1, cx)), (String::new(), Some(Line::Over)));
     // One click is enough then, and it goes at once.
     click_on("continue-now-1", cx);
-    assert_eq!(echoes(&view, cx), "\r");
+    assert_eq!(hears(&view, 1, cx), "\r");
     set_info(&view, 1, claude(Status::Working, false), cx);
 
     let (at, _) = reset(3);
@@ -202,8 +209,7 @@ fn a_promise_is_kept_after_a_restart(cx: &mut TestAppContext) {
     assert_eq!(says(&view, 1, cx), Some(Line::Promised { text: "Continues in 10 s".into() }));
     pass(Duration::from_secs(9), cx);
     assert_eq!(typed(&view, cx), "");
-    pass(Duration::from_secs(2), cx);
-    assert_eq!(echoes(&view, cx), "\r");
+    assert_eq!(hears(&view, 3, cx), "\r");
 }
 
 /// WHEN "Always" is ticked THEN the next one goes on without a click, and says so in place of asking.

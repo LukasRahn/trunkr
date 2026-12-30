@@ -100,8 +100,8 @@ pub struct UsageLine {
     pub resets: Option<CardResets>,
 }
 
-/// `at` as the user reads a time, seen from `now` (both ms): "14:12" today, "Fri 14:12" within six
-/// days, else "2 Jan 14:12".
+/// `at` as the user reads a time, seen from `now` (both ms): "14:12" today and past midnight while
+/// that is half a day away at most, "Fri 14:12" within six days, else "2 Jan 14:12".
 pub fn time_label(at: f64, now: f64) -> Option<String> {
     time_label_in(at, now, &chrono::Local)
 }
@@ -113,8 +113,9 @@ where
     let day = |ms: f64| zone.timestamp_millis_opt(ms as i64).single();
     let (at, now): (DateTime<Tz>, DateTime<Tz>) = (day(at)?, day(now)?);
     let days = (at.date_naive() - now.date_naive()).num_days().abs();
+    let near = (at.clone() - now).abs() < chrono::TimeDelta::hours(12);
     let format = match days {
-        0 => "%H:%M",
+        _ if days == 0 || near => "%H:%M",
         1..=6 => "%a %H:%M",
         _ => "%-d %b %H:%M",
     };
@@ -310,6 +311,9 @@ mod tests {
         assert_eq!(at(-1.0), "07:00");
         assert_eq!(at(7.5), "15:30");
         assert_eq!(at(-24.0), "Thu 08:00");
+        // Past midnight a time soon needs no day: there is no other one it could be.
+        assert_eq!(at(-9.0), "23:00");
+        assert_eq!(at(17.0), "Sat 01:00");
         assert_eq!(at(6.0 * 24.0), "Thu 08:00");
         assert_eq!(at(-13.0 * 24.0), "2 Jan 08:00");
     }

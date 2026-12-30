@@ -278,8 +278,8 @@ pub const ROWS: &[Row] = &[
         "New panes use",
         None,
         Some(
-            "One of your Claude accounts. Automatic takes the one with the most room. A saved tab \
-             can have its own.",
+            "One of your Claude accounts, or Automatic: the one with the most room. A saved tab can \
+             have its own.",
         ),
     ),
     row("Agents", "Claude Code", "set-account-add-claude", "Add account", None, None),

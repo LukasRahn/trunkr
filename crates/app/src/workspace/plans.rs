@@ -457,9 +457,12 @@ fn render_row(row: Row, at: usize, reads: bool, now: u64, t: &ChromeTheme, cx: &
         .text_color(hsla(t.text_faint))
         .map(|d| match nothing {
             true => d.child(if reads { "Reading\u{2026}" } else { "Nothing read yet" }),
-            false => d
-                .child(pace.unwrap_or_else(|| div().flex_1()))
-                .children(read.map(|read| div().flex_none().child(read))),
+            false => d.map(|d| match pace {
+                Some(pace) => {
+                    d.child(pace).children(read.map(|read| div().flex_none().child(read)))
+                }
+                None => d.children(read.map(|read| format!("Read {read}"))),
+            }),
         });
     div()
         .debug_selector(move || format!("plan-{key}"))
@@ -528,3 +531,6 @@ fn render_meter(
         None => row.into_any_element(),
     }
 }
+
+#[cfg(test)]
+mod tests;

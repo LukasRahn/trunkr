@@ -461,14 +461,14 @@ impl Workspace {
     /// Whether pane `pane` waits at its plan's limit, or a switch the user did not ask for holds it:
     /// it needs them until its agent works again. One they picked themselves asks nothing more of
     /// them, nor one that goes on once the limit is over.
-    pub(super) fn failover_holds(&self, pane: PaneId) -> bool {
+    pub(super) fn failover_holds(&self, pane: PaneId, cx: &App) -> bool {
         let held = match self.failover.get(&pane) {
             Some(Phase::Moving { say, .. }) => *say == Say::Continue,
             Some(Phase::Counting(_) | Phase::Arriving { .. }) => true,
             Some(Phase::Checking(_)) | None => false,
         };
         let waits = self.panes.get(&pane).is_some_and(|p| p.limit.is_met());
-        held || waits && !self.is_promised(pane)
+        held || waits && !self.needs_nobody(pane, cx)
     }
 
     /// Pane `pane`'s agent is gone: a switch nobody picked ends with it, the countdown to one too.
