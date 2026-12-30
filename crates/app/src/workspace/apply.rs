@@ -92,6 +92,7 @@ impl Workspace {
     pub(super) fn settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(config) = config_of(cx) {
             self.launcher.reload(config);
+            self.pick_accounts(cx);
             self.tell_all_accounts(cx);
         }
         self.cat_follows_settings(cx);

@@ -421,6 +421,9 @@ pub const NAV_KEYS: &[u8] = nav_icon!(
 /// Two opposed arrows: the port forwards.
 pub const NAV_FORWARDS: &[u8] =
     nav_icon!(r#"<path d="M2 5.5h11M10.5 3 13 5.5 10.5 8M14 10.5H3M5.5 8 3 10.5 5.5 13"/>"#);
+/// A dial with its hand: the plans.
+pub const GAUGE: &[u8] =
+    line_icon!(r#"<path d="M5.5 18a9 9 0 1 1 13 0"/>"#, r#"<path d="m12 13 4-4"/>"#);
 /// A gear: Settings.
 pub const GEAR: &[u8] = nav_icon!(
     r#"<circle cx="8" cy="8" r="2.1"/>"#,

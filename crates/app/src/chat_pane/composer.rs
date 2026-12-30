@@ -653,7 +653,7 @@ impl ChatView {
                     .into_any_element(),
             );
         }
-        if let Some(limit) = &chat.limit {
+        if let Some(limit) = chat.limit.as_ref().filter(|_| !self.face.limit.get()) {
             let left = limit.until.and_then(|at| at.checked_sub(epoch_now_ms()));
             let about = left.map(|ms| format!("Goes on in {}", time_words(ms)));
             let waits = !self.talk.queue().is_empty();
@@ -677,13 +677,15 @@ impl ChatView {
 
     /// Lets go what waits.
     fn go_on_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
-        Button::new("chat-go-on", label).size(Size::Compact).on_press(cx.listener(
-            |this, _, _, cx| {
-                cx.emit(ChatEvent::Typed);
-                this.talk.go_on(epoch_now_ms());
-                this.changed(cx);
-            },
-        ))
+        let go_on = cx.listener(|this, _, _, cx| this.let_go(cx));
+        Button::new("chat-go-on", label).size(Size::Compact).on_press(go_on)
+    }
+
+    /// What waits goes out now: after a stop, or to try whether a limit still holds.
+    pub(crate) fn let_go(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ChatEvent::Typed);
+        self.talk.go_on(epoch_now_ms());
+        self.changed(cx);
     }
 
     fn render_queue(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<AnyElement> {

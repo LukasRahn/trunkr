@@ -7,6 +7,7 @@ mod agent_files;
 mod agent_sign_in;
 mod agent_tools;
 mod agents;
+mod awake;
 mod browser_pane;
 mod chat_pane;
 mod config;

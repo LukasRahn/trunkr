@@ -52,7 +52,7 @@ pub(super) fn stroke(ms: Option<u64>, colour: Rgba) -> Div {
 }
 
 /// A circle of 16 px, filled along its line up to `part` (0 to 1).
-pub(super) fn ring(part: f32, colour: Rgba, track: Rgba) -> impl IntoElement {
+pub(crate) fn ring(part: f32, colour: Rgba, track: Rgba) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {

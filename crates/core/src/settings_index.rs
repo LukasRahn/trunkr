@@ -247,9 +247,28 @@ pub const ROWS: &[Row] = &[
         "Switch at a limit",
         None,
         Some(
-            "When an account is full, the pane goes on with the same conversation on your next \
-             account.",
+            "When an account is full, the pane goes on with the same conversation on the account \
+             with the most room.",
         ),
+    ),
+    row(
+        "Agents",
+        "",
+        "set-continue",
+        "Continue after a limit",
+        None,
+        Some(
+            "An agent that stopped at a limit goes on by itself once that is over. Off, the line \
+             under it has a button for that.",
+        ),
+    ),
+    row(
+        "Agents",
+        "",
+        "set-awake",
+        "Keep the computer awake",
+        Some("While agents work, not on battery"),
+        Some("The screen still turns off, and the lid and its own menu still send it to sleep."),
     ),
     row("Agents", "Claude Code", "set-permissions-claude", "Permissions", None, PERMISSIONS),
     row(
@@ -258,7 +277,10 @@ pub const ROWS: &[Row] = &[
         "set-new-panes-claude",
         "New panes use",
         None,
-        Some("One of your Claude accounts. A saved tab can have its own."),
+        Some(
+            "One of your Claude accounts. Automatic takes the one with the most room. A saved tab \
+             can have its own.",
+        ),
     ),
     row("Agents", "Claude Code", "set-account-add-claude", "Add account", None, None),
     row("Agents", "Codex", "set-permissions-codex", "Permissions", None, PERMISSIONS),
@@ -268,7 +290,10 @@ pub const ROWS: &[Row] = &[
         "set-new-panes-codex",
         "New panes use",
         None,
-        Some("One of your Codex accounts. They stay on this device."),
+        Some(
+            "One of your Codex accounts, which stay on this device. Automatic takes the one with \
+             the most room.",
+        ),
     ),
     row("Agents", "Codex", "set-account-add-codex", "Add account", None, None),
     row("Agents", "OpenCode", "set-permissions-opencode", "Permissions", None, PERMISSIONS),

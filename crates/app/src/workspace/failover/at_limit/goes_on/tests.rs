@@ -1,0 +1,320 @@
+use gpui::TestAppContext;
+use trunkr_pulse::state::AgentState;
+use trunkr_pulse::{Key, PulseInfo, Status};
+
+use super::super::super::super::limits::tests::{begin, end, reset};
+use super::super::super::super::pulse::tests::{click_on, set_info};
+use super::super::super::super::send::tests::CLAUDE;
+use super::super::super::tests::{Cx, SID, leaf_account, news, runs, until};
+use super::super::tests::{claude, meet, sign_in, window};
+use super::*;
+
+thread_local! {
+    /// What the wall clock is ahead of the executor's, which takes hours in the steps of its timers.
+    pub(super) static SKIPPED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// `time` goes by, its last minute step by step.
+fn pass(time: Duration, cx: &mut Cx) {
+    let last = time.min(Duration::from_secs(60));
+    SKIPPED.set(SKIPPED.get() + (time - last));
+    super::super::tests::pass(last, cx);
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+const THREAD: &str = "019b5a00-7777-7222-8333-94445555bbbb";
+
+fn says(view: &Entity<Workspace>, pane: PaneId, cx: &mut Cx) -> Option<Line> {
+    cx.update(|_, cx| view.read(cx).limit_says(pane, cx))
+}
+
+fn promised(cx: &mut Cx) -> usize {
+    cx.update(|_, cx| agents::promises(cx).len())
+}
+
+fn screen(view: &Entity<Workspace>, text: &str, cx: &mut Cx) {
+    cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).feed_output(text.as_bytes()));
+}
+
+fn typed(view: &Entity<Workspace>, cx: &mut Cx) -> String {
+    cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).take_sent())
+}
+
+fn state(view: &Entity<Workspace>, cx: &mut Cx) -> Option<AgentState> {
+    cx.update(|_, cx| view.read(cx).pane_state(1, cx))
+}
+
+/// "Resets at 18:00" as the button says it.
+fn button(resets: &str) -> Option<String> {
+    Some(resets.trim_start_matches("Resets at ").to_owned())
+}
+
+/// The word stands at Claude's prompt, and its Enter follows.
+fn echoes(view: &Entity<Workspace>, cx: &mut Cx) -> String {
+    let first = typed(view, cx);
+    assert_eq!(first, WORDS, "the word alone, its Enter comes later");
+    screen(view, &CLAUDE.replace("\u{276f} ", "\u{276f} Continue"), cx);
+    pass(Duration::from_millis(trunkr_pulse::send::SUBMIT_GAP_MS), cx);
+    typed(view, cx)
+}
+
+/// WHEN the user clicks "Continue at 18:00" THEN the line counts, the pane needs nobody, and after
+/// the reset its agent hears "Continue" at its prompt, once. Nothing of that without the click.
+#[gpui::test]
+fn one_click_and_it_goes_on_after_the_reset(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    screen(&view, CLAUDE, cx);
+    let file = two.log(&view, None, cx);
+    let (at, resets) = reset(2);
+    meet(&view, &file, "row-1", at, cx);
+    let offers = |cx: &mut Cx| match says(&view, 1, cx) {
+        Some(Line::Waits { text, offer, queue: false }) => (text, offer),
+        line => panic!("{line:?}"),
+    };
+    assert_eq!(offers(cx), ("Limit reached. Resets in 2 h".into(), button(&resets)));
+    assert_eq!((promised(cx), state(&view, cx)), (0, Some(AgentState::NeedsYou)));
+
+    click_on("continue-at-1", cx);
+    assert_eq!((promised(cx), state(&view, cx)), (1, None), "it needs nobody");
+    let line = format!("Continues at {} \u{b7} in 2 h", button(&resets).unwrap());
+    assert_eq!(says(&view, 1, cx), Some(Line::Promised { text: line }));
+    let row = cx.update(|_, cx| view.read(cx).pane_doing(1, cx)).unwrap();
+    assert_eq!(row, format!("limit reached \u{b7} continues at {}", button(&resets).unwrap()));
+    pass(HOUR, cx);
+    let Some(Line::Promised { text }) = says(&view, 1, cx) else { panic!("it is off") };
+    assert!(text.ends_with("in 1 h"), "{text}");
+    pass(HOUR - Duration::from_secs(10), cx);
+    let Some(Line::Promised { text }) = says(&view, 1, cx) else { panic!("it is off") };
+    assert!(text.starts_with("Continues in 2") && text.ends_with(" s"), "{text}");
+    assert_eq!(typed(&view, cx), "", "before its time");
+
+    // The user is elsewhere by then.
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
+    pass(Duration::from_secs(27), cx);
+    assert_eq!(says(&view, 1, cx), Some(Line::Now));
+    assert_eq!(echoes(&view, cx), "\r");
+    assert!(news(&view, cx).iter().all(|(_, line)| line != "Limit over. It goes on"));
+    set_info(&view, 1, claude(Status::Working, false), cx);
+    assert_eq!((says(&view, 1, cx), promised(cx)), (None, 0));
+    assert_eq!(news(&view, cx)[0].1, "Limit over. It goes on");
+    pass(HOUR, cx);
+    assert_eq!(typed(&view, cx), "", "told again");
+}
+
+/// WHEN the promise is taken back, or the agent works or ends before its time THEN nothing is sent,
+/// and once the limit is over the line offers it anew.
+#[gpui::test]
+fn a_promise_is_off_when_it_is_taken_back(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    screen(&view, CLAUDE, cx);
+    let file = two.log(&view, None, cx);
+    let (at, _) = reset(1);
+    meet(&view, &file, "row-1", at, cx);
+    click_on("continue-at-1", cx);
+    click_on("continue-cancel-1", cx);
+    assert_eq!((promised(cx), state(&view, cx)), (0, Some(AgentState::NeedsYou)));
+    assert!(matches!(says(&view, 1, cx), Some(Line::Waits { offer: Some(_), .. })));
+    pass(HOUR + Duration::from_secs(60), cx);
+    assert_eq!((typed(&view, cx), says(&view, 1, cx)), (String::new(), Some(Line::Over)));
+    // One click is enough then, and it goes at once.
+    click_on("continue-now-1", cx);
+    assert_eq!(echoes(&view, cx), "\r");
+    set_info(&view, 1, claude(Status::Working, false), cx);
+
+    let (at, _) = reset(3);
+    meet(&view, &file, "row-2", at, cx);
+    click_on("continue-at-1", cx);
+    set_info(&view, 1, claude(Status::Working, false), cx);
+    assert_eq!((promised(cx), says(&view, 1, cx)), (0, None));
+    meet(&view, &file, "row-3", at, cx);
+    click_on("continue-at-1", cx);
+    let over = PulseInfo { key: Some(Key::Idle), ..claude(Status::Idle, false) };
+    set_info(&view, 1, over, cx);
+    assert_eq!((promised(cx), says(&view, 1, cx)), (0, None));
+    pass(HOUR * 3, cx);
+    assert_eq!(typed(&view, cx), "");
+}
+
+/// WHEN the user's own words wait in the prompt THEN they are not sent along, and a message says so.
+/// WHEN the prompt does not come up THEN the agent starts again with its conversation and the word.
+#[gpui::test]
+fn it_never_sends_what_the_user_wrote(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    screen(&view, CLAUDE, cx);
+    let file = two.log(&view, None, cx);
+    let soon = HOUR + Duration::from_secs(20);
+    meet(&view, &file, "row-1", reset(1).0, cx);
+    click_on("continue-at-1", cx);
+    cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).set_draft(true));
+    pass(soon, cx);
+    assert_eq!(typed(&view, cx), "");
+    let said = &news(&view, cx)[0].1;
+    assert_eq!(said, "Did not continue: your own text is in its prompt");
+    assert_eq!((promised(cx), says(&view, 1, cx)), (0, Some(Line::Over)));
+
+    cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).set_draft(false));
+    set_info(&view, 1, claude(Status::Working, false), cx);
+    meet(&view, &file, "row-2", reset(3).0, cx);
+    click_on("continue-at-1", cx);
+    screen(&view, "\x1b[2J\x1b[HWhat do you want to do?", cx);
+    pass(HOUR * 2, cx);
+    assert!(two.starts.lock().unwrap().is_empty(), "it may still come up");
+    pass(Duration::from_secs(90), cx);
+    until(cx, "the agent's new start", |cx| runs(&view, 1, cx));
+    let start = two.starts.lock().unwrap().pop().unwrap();
+    assert_eq!(start.lines, [format!("claude --resume {SID} \"Continue where you left off.\"")]);
+    assert_eq!(leaf_account(&view, 1, cx), serde_json::Value::Null);
+    assert_eq!(promised(cx), 0);
+}
+
+/// WHEN the app comes back after the time a promise was for THEN its line counts ten seconds, which
+/// the user can still stop, and then it is kept.
+#[gpui::test]
+fn a_promise_is_kept_after_a_restart(cx: &mut TestAppContext) {
+    let (view, cx, _two) = window(cx);
+    screen(&view, CLAUDE, cx);
+    let promise = |from: &str, sid: &str, at: u64, cx: &mut Cx| {
+        let thread = Thread::new(Agent::Claude, sid).unwrap();
+        let waits = Pending { thread, from: from.into(), event: "claude:x".into(), provider: None };
+        cx.update(|_, cx| agents::promise(Promise { waits, at }, cx));
+    };
+    let start = |cx: &mut Cx| {
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.resume_switches(window, cx)));
+        cx.run_until_parked();
+    };
+    let now = epoch_now_ms();
+    promise("w", SID, now, cx);
+    promise("claude:system", "gone", now, cx);
+    start(cx);
+    assert_eq!((promised(cx), says(&view, 1, cx)), (0, None), "no such pane, another account");
+
+    promise("claude:system", SID, now + 90 * MINUTE, cx);
+    start(cx);
+    let Some(Line::Promised { text }) = says(&view, 1, cx) else { panic!("it is forgotten") };
+    assert!(text.ends_with("in 1 h 30 min"), "{text}");
+    // Its agent comes up again, which is no word that it goes on.
+    let ready = PulseInfo { key: Some(Key::Ready), ..claude(Status::Idle, false) };
+    set_info(&view, 1, ready, cx);
+    assert_eq!(promised(cx), 1);
+
+    promise("claude:system", SID, now - 40 * MINUTE, cx);
+    start(cx);
+    assert_eq!(says(&view, 1, cx), Some(Line::Promised { text: "Continues in 10 s".into() }));
+    pass(Duration::from_secs(9), cx);
+    assert_eq!(typed(&view, cx), "");
+    pass(Duration::from_secs(2), cx);
+    assert_eq!(echoes(&view, cx), "\r");
+}
+
+/// WHEN "Always" is ticked THEN the next one goes on without a click, and says so in place of asking.
+#[gpui::test]
+fn always_is_a_tick_on_the_line(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let file = two.log(&view, None, cx);
+    let (at, resets) = reset(2);
+    meet(&view, &file, "row-1", at, cx);
+    click_on("continue-at-1", cx);
+    let always = |cx: &mut Cx| cx.update(|_, cx| setting(cx, ALWAYS, false));
+    assert!(!always(cx));
+    click_on("continue-always-1", cx);
+    assert!(always(cx));
+    click_on("continue-cancel-1", cx);
+    assert_eq!(promised(cx), 0, "this one was stopped");
+    set_info(&view, 1, claude(Status::Working, false), cx);
+
+    meet(&view, &file, "row-2", at, cx);
+    assert_eq!((promised(cx), state(&view, cx)), (1, None), "it needs nobody");
+    let line = format!("Limit reached. Continues at {}", button(&resets).unwrap());
+    assert_eq!(news(&view, cx)[0].1, line);
+}
+
+/// Claude Code that goes on by itself is let go: nothing is offered, and nothing typed.
+#[gpui::test]
+fn one_that_goes_on_by_itself_is_offered_nothing(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let itself = format!("{CLAUDE}\r\n  Continuing automatically at 6pm \u{b7} esc to cancel");
+    screen(&view, &itself, cx);
+    let (at, resets) = reset(2);
+    meet(&view, &two.log(&view, None, cx), "row-1", at, cx);
+    let when = button(&resets).unwrap();
+    let text = format!("Limit reached. Claude Code goes on by itself at {when}");
+    assert_eq!(says(&view, 1, cx), Some(Line::Waits { text, offer: None, queue: false }));
+    // Its Esc was pressed.
+    screen(&view, CLAUDE, cx);
+    assert!(matches!(says(&view, 1, cx), Some(Line::Waits { offer: Some(_), .. })));
+}
+
+/// While every account is full, the first that has room again takes over.
+#[gpui::test]
+fn it_goes_on_where_room_is_first(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    sign_in(&view, "w", cx);
+    let hit = Hit {
+        agent: Agent::Claude,
+        sid: "other".into(),
+        event: "claude:other".into(),
+        meter: Some("five_hour".into()),
+        provider: None,
+        until: Some(reset(1).0),
+    };
+    cx.update(|_, cx| agents::met_limit("w", &hit, cx));
+    let first = button(&reset(1).1);
+    meet(&view, &two.log(&view, None, cx), "row-1", reset(4).0, cx);
+    let line = says(&view, 1, cx);
+    let text = "All Claude Code accounts are full. The first has room in 1 h".to_owned();
+    assert_eq!(line, Some(Line::Waits { text, offer: first, queue: false }));
+    click_on("continue-at-1", cx);
+    // Its time comes: that account has room by then.
+    cx.update(|_, cx| agents::finished_turn("w", epoch_now_ms() + 1, cx));
+    pass(HOUR + Duration::from_secs(20), cx);
+    let to = cx.update(|_, cx| match view.read(cx).failover.get(&1) {
+        Some(Phase::Counting(count)) => Some(count.name.clone()),
+        _ => None,
+    });
+    assert_eq!((to.as_deref(), promised(cx)), (Some("Work"), 0));
+}
+
+/// Codex's prompt cannot be told on the screen: it starts again with its conversation and the word.
+#[gpui::test]
+fn codex_starts_again_with_the_word(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let home = cx.update(|_, cx| view.read(cx).launcher.codex_home(None).unwrap());
+    let file = begin(THREAD, &home, &two.work);
+    end(&file, Some(reset(1).0));
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            let pane = ws.panes.get_mut(&2).unwrap();
+            pane.agent.remembered = Thread::new(Agent::Codex, THREAD);
+            pane.by_line = find("codex");
+            ws.resume_switches(window, cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(matches!(says(&view, 2, cx), Some(Line::Waits { offer: Some(_), .. })));
+    click_on("continue-at-2", cx);
+    pass(HOUR + Duration::from_secs(20), cx);
+    until(cx, "Codex's new start", |cx| runs(&view, 2, cx));
+    let start = two.starts.lock().unwrap().pop().unwrap();
+    let line = format!("codex resume {THREAD} \"Continue where you left off.\"");
+    assert_eq!(start.lines, [line]);
+}
+
+/// The words of a time that is left.
+#[test]
+fn what_is_left_is_rounded_up() {
+    let left = [1, 999, 42_000, 60_000, 60_001, 119 * MINUTE + 1, 26 * 60 * MINUTE].map(time_left);
+    assert_eq!(left, ["in 1 s", "in 1 s", "in 42 s", "in 60 s", "in 2 min", "in 2 h", "in 26 h"]);
+}
+
+#[gpui::test]
+fn a_limit_nobody_knows_the_end_of_offers_nothing(cx: &mut TestAppContext) {
+    let (view, cx, _two) = window(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            ws.panes.get_mut(&1).unwrap().limit.wait_at(Some(None));
+            assert!(!ws.promise_to_go_on(1, cx));
+        })
+    });
+    let text = "Limit reached. Reset time unknown".to_owned();
+    assert_eq!(says(&view, 1, cx), Some(Line::Waits { text, offer: None, queue: false }));
+}

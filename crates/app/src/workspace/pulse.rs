@@ -31,7 +31,7 @@ use super::{Message, Workspace};
 use crate::pulse::PulseSettings;
 
 /// How often the waits are checked for the ten-minute reminder.
-const SWEEP: Duration = Duration::from_secs(30);
+pub(super) const SWEEP: Duration = Duration::from_secs(30);
 /// How long the terminals that ran on while the app was closed get to say what their agents do.
 const BACK_IN: Duration = Duration::from_secs(3);
 /// One swell of a blinking frame, at the set speed.
@@ -69,6 +69,8 @@ pub(super) struct PanePulse {
     /// The status it took last: the same again changes only its own card, if that (#863). Without
     /// one the pane has no state ([`Workspace::drop_states`]).
     pub(super) last: Option<PulseInfo>,
+    /// The sweeps since its agent last said anything ([`super::awake`]).
+    pub(super) silent: u32,
 }
 
 impl PanePulse {
@@ -230,6 +232,9 @@ impl Workspace {
         {
             self.leave_switch(pane, cx);
         }
+        for pane in self.panes.keys().copied().collect::<Vec<_>>() {
+            self.unpromise(pane, cx);
+        }
         for pane in self.panes.values_mut() {
             pane.limit.over();
             let PanePulse { last, since, wait, seen, last_notice, .. } = &mut pane.pulse;
@@ -251,7 +256,7 @@ impl Workspace {
         if let Some((asks, _)) = self.question_of(id) {
             return Some(asks);
         }
-        match self.limit_line(id) {
+        match self.limit_line(id, cx) {
             Some(line) => Some(line[..1].to_lowercase() + &line[1..]),
             None => self.pulse_of(id, cx).and_then(|info| state::doing(&info)),
         }
@@ -265,6 +270,7 @@ impl Workspace {
                 let swept = this.update_in(cx, |ws, window, cx| {
                     ws.sweep_waits(window, cx);
                     ws.tick_ages(cx);
+                    ws.watch_awake(cx);
                 });
                 // A torn-off pane's window that drew the workspace last closed: gpui knows no
                 // window for it until the next frame. The next sweep looks again (#417).
@@ -338,6 +344,7 @@ impl Workspace {
         let status = |info: Option<&PulseInfo>| info.map(|i| i.status);
         let repeated = status(pane.pulse.last.as_ref()) == status(info);
         pane.pulse.last = info.cloned();
+        pane.pulse.silent = 0;
         let kind = wait::wait_kind_of(info);
         let state = shown_state(info, false);
         let told = state.filter(|_| first).and_then(|s| pane.view.read(cx).since(s));

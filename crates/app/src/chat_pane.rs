@@ -30,6 +30,9 @@ pub(crate) mod stills;
 mod tasks;
 mod viewer;
 
+pub(crate) use marks::ring;
+pub(crate) use menus::popover;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -663,6 +666,11 @@ impl ChatView {
     /// Whether a text that is not the user's own would be read at once.
     pub(crate) fn is_free(&self) -> bool {
         self.talk.free()
+    }
+
+    /// Whether messages wait here for the agent, which gets them once it takes any.
+    pub(crate) fn has_queue(&self) -> bool {
+        !self.talk.queue().is_empty()
     }
 
     /// Sends `text` as a message that is not typed here; it waits its turn while the agent works.

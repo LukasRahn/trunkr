@@ -22,11 +22,13 @@ use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::names;
 use trunkr_core::shell::find_in_path;
 use trunkr_process::{Io, Launch, spawn};
+use trunkr_pulse::Agent;
 use trunkr_pulse::accounts::{SystemHomes, Usage, Vars};
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::codex;
 use trunkr_pulse::codex::plan::{self, Answer, Used};
-use trunkr_pulse::failover::{self, Candidate, Mark, Marks, Memory, Pending, Room};
+use trunkr_pulse::failover::{self, Candidate, Mark, Marks, Memory, Pending, Promise, Room};
+use trunkr_pulse::hooks::{PULSE_ARG, USAGE_ARG};
 use trunkr_pulse::limits::Hit;
 use trunkr_ui::mono_ms;
 
@@ -34,6 +36,8 @@ use trunkr_ui::mono_ms;
 const FRESH_MS: u64 = 60_000;
 /// How long Codex may take to say what an account has used.
 const CODEX_WAIT: Duration = Duration::from_secs(8);
+/// The same for the helper that asks about one of Claude Code's: it gives up by itself before.
+const CLAUDE_WAIT: Duration = Duration::from_secs(10);
 
 /// What the last look found: each agent with the command that starts it, in the catalog's order.
 #[derive(Default)]
@@ -167,6 +171,8 @@ pub struct Plans {
     codex: HashMap<String, Asked>,
     /// What the other agents wrote down of their accounts' plans, as it was last read.
     read: HashMap<String, Usage>,
+    /// Every agent's accounts as they were last looked at, without whose login each is.
+    accounts: HashMap<&'static str, Vec<Candidate>>,
     /// The agents whose accounts are all full, as the user was told: until when (ms) that holds, and
     /// when the first has room again, if anybody knows.
     all_full: HashMap<&'static str, (u64, Option<u64>)>,
@@ -204,25 +210,48 @@ pub fn marks(cx: &App) -> Marks {
     cx.try_global::<Plans>().map(|plans| plans.memory.marks.clone()).unwrap_or_default()
 }
 
-/// The plans of `accounts` were read just now. Codex' are not among them: it is asked
-/// ([`ask_codex`]).
-pub fn plans_read(accounts: &[Candidate], cx: &mut App) {
-    let read = &mut cx.default_global::<Plans>().read;
+/// The plans of `agent`'s `accounts`, which are all it has, were read just now. Codex' are not
+/// kept: it is asked ([`ask_codex`]).
+pub fn plans_read(agent: Agent, accounts: &[Candidate], cx: &mut App) {
+    let plans = cx.default_global::<Plans>();
+    let kept = accounts.iter().map(|of| Candidate { identity: None, ..of.clone() });
+    plans.accounts.insert(agent.name(), kept.collect());
+    if agent == Agent::Codex {
+        return;
+    }
     for Candidate { key, usage, .. } in accounts {
         match usage {
-            Some(usage) => drop(read.insert(key.clone(), usage.clone())),
-            None => drop(read.remove(key)),
+            Some(usage) => drop(plans.read.insert(key.clone(), usage.clone())),
+            None => drop(plans.read.remove(key)),
         }
     }
+}
+
+/// Every account of `agent` as it was last looked at, with what is known of its plan by now.
+pub fn accounts_known(agent: &str, cx: &App) -> Vec<Candidate> {
+    let known = cx.try_global::<Plans>().and_then(|plans| plans.accounts.get(agent));
+    let now = |of: &Candidate| Candidate { usage: usage_of(&of.key, cx).cloned(), ..of.clone() };
+    known.into_iter().flatten().map(now).collect()
+}
+
+/// The key of `agent`'s account with the most room, as far as is known here.
+pub fn roomiest(agent: &str, cx: &App) -> Option<String> {
+    let mut all = accounts_known(agent, cx);
+    let at = failover::roomiest(&all, &marks(cx), epoch_now_ms())?;
+    Some(all.swap_remove(at).key)
+}
+
+/// The last reading of account `key`'s plan, whoever took it.
+pub fn usage_of<'a>(key: &str, cx: &'a App) -> Option<&'a Usage> {
+    let codex = codex_used(key, cx).0.and_then(|used| used.usage.as_ref());
+    codex.or_else(|| cx.try_global::<Plans>()?.read.get(key))
 }
 
 /// What is left of account `key`'s plan as far as it is known; `meter`: a limit of one model that
 /// counts too.
 pub fn room(key: &str, meter: Option<&str>, cx: &App) -> Option<Room> {
     let plans = cx.try_global::<Plans>()?;
-    let codex = codex_used(key, cx).0.and_then(|used| used.usage.as_ref());
-    let usage = codex.or_else(|| plans.read.get(key));
-    Room::of(key, usage, &plans.memory.marks, meter, epoch_now_ms())
+    Room::of(key, usage_of(key, cx), &plans.memory.marks, meter, epoch_now_ms())
 }
 
 /// Whether `hit` was dealt with before.
@@ -290,6 +319,28 @@ pub fn settle_switch(thread: &Thread, cx: &mut App) {
 /// The switches that are announced.
 pub fn announced_switches(cx: &App) -> &[Pending] {
     cx.try_global::<Plans>().map_or(&[], |plans| plans.memory.pending())
+}
+
+/// The user said that an agent goes on once its limit is over. It is kept until it did, or is told
+/// otherwise.
+pub fn promise(promise: Promise, cx: &mut App) {
+    let plans = cx.default_global::<Plans>();
+    plans.memory.promise(promise);
+    plans.save();
+}
+
+/// The promise to `thread` is kept, or off.
+pub fn unpromise(thread: &Thread, cx: &mut App) {
+    if promises(cx).iter().any(|promise| promise.waits.thread == *thread) {
+        let plans = cx.default_global::<Plans>();
+        plans.memory.unpromise(thread);
+        plans.save();
+    }
+}
+
+/// Who goes on by itself later.
+pub fn promises(cx: &App) -> &[Promise] {
+    cx.try_global::<Plans>().map_or(&[], |plans| plans.memory.promises())
 }
 
 impl Plans {
@@ -439,6 +490,34 @@ fn ask_codex_here(folder: &Path) -> Option<Used> {
     }
     log::info!("codex: no word on its plan in time");
     None
+}
+
+/// Has the helper ask what Claude Code's account in `folder` has used, as it does around each turn:
+/// it signs in with what lies there, the app sees no token, and the answer lands in the account's
+/// folder. Blocks for up to [`CLAUDE_WAIT`].
+pub fn ask_claude_here(folder: &Path) {
+    // Never for a test's or a trial run's made-up accounts: it goes to the real server.
+    if cfg!(test) || trunkr_config::paths::replaced_home().is_some() {
+        return;
+    }
+    let Some(program) = trunkr_askpass::service::app_helper() else { return };
+    let mut env = alone();
+    let key = |name: &str, value: Option<String>| (name.to_owned(), value);
+    env.push(key("CLAUDE_CONFIG_DIR", Some(folder.to_string_lossy().into_owned())));
+    env.push(key("ANTHROPIC_API_KEY", None));
+    let launch = Launch { program, args: vec![PULSE_ARG.to_owned(), USAGE_ARG.to_owned()] };
+    let asks = match spawn(&launch, folder, &env) {
+        Ok(asks) => asks,
+        Err(e) => return log::info!("claude: not asked for its plan: {e}"),
+    };
+    let until = Instant::now() + CLAUDE_WAIT;
+    while Instant::now() < until {
+        match asks.events.try_recv() {
+            Ok(Io::Exited(_)) | Err(TryRecvError::Closed) => return,
+            Ok(Io::Line(_)) => {}
+            Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
 }
 
 /// As if Codex had said that account `key` has used `used`; `None`: it is still asked.

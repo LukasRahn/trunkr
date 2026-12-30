@@ -17,7 +17,7 @@ const THREAD: &str = "019b5a00-7777-7222-8333-94445555aaaa";
 const SECOND: Duration = Duration::from_secs(1);
 
 /// [`setup`]'s window with the agents' status on, and a conversation in pane 1.
-fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
+pub(super) fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
     let (view, cx, two) = setup(cx);
     let pulse = json!({"enabled": true, "inAppNotifications": true});
     cx.update(|_, cx| cx.set_global(PulseSettings(pulse)));
@@ -26,7 +26,7 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
 }
 
 /// Somebody is signed in to Claude Code's account `id`.
-fn sign_in(view: &Entity<Workspace>, id: &str, cx: &mut Cx) {
+pub(super) fn sign_in(view: &Entity<Workspace>, id: &str, cx: &mut Cx) {
     let side = cx.update(|_, cx| view.read(cx).launcher.side(Agent::Claude, Some(id)).unwrap());
     write(&side.folder.join(".claude.json"), &login(id));
 }
@@ -36,19 +36,19 @@ fn login(id: &str) -> String {
     json!({"oauthAccount": account}).to_string()
 }
 
-fn claude(status: Status, limit: bool) -> PulseInfo {
+pub(super) fn claude(status: Status, limit: bool) -> PulseInfo {
     let sid = Some(SID.to_owned());
     PulseInfo { status, sid, limit, failed: limit, ..PulseInfo::default() }
 }
 
 /// Pane 1's Claude Code, whose conversation is in `file`, works, and stops at a limit.
-fn meet(view: &Entity<Workspace>, file: &Path, event: &str, until: u64, cx: &mut Cx) {
+pub(super) fn meet(view: &Entity<Workspace>, file: &Path, event: &str, until: u64, cx: &mut Cx) {
     set_info(view, 1, claude(Status::Working, false), cx);
     append(file, &[claude_row(event, Some(until), 0)]);
     set_info(view, 1, claude(Status::Done, true), cx);
 }
 
-fn pass(time: Duration, cx: &mut Cx) {
+pub(super) fn pass(time: Duration, cx: &mut Cx) {
     cx.executor().advance_clock(time);
     cx.run_until_parked();
 }
@@ -538,7 +538,7 @@ fn a_printed_limit_ends_no_program(cx: &mut TestAppContext) {
         pass(COUNT * 2, cx);
         assert_eq!(program(cx), was, "its program was ended");
         assert!(!is_full("opencode:system", cx), "no account's plan is used up by it");
-        let line = cx.update(|_, cx| view.read(cx).limit_line(2));
+        let line = cx.update(|_, cx| view.read(cx).limit_line(2, cx));
         assert_eq!(line.as_deref(), Some("Limit reached"));
     }
     // Where one runs it counts.

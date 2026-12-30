@@ -1341,7 +1341,7 @@ impl Workspace {
             let kind = self.pulse_of(id, cx).and_then(|info| wait_kind_of(Some(&info)));
             let line = || kind.map_or(AgentState::NeedsYou.word(), |kind| kind.text()).to_owned();
             let asks = self.question_of(id).map(|(asks, _)| asks);
-            let line = asks.or_else(|| self.limit_line(id)).unwrap_or_else(line);
+            let line = asks.or_else(|| self.limit_line(id, cx)).unwrap_or_else(line);
             let said = (self.pane_label(id, cx).to_string(), line, self.place_label(id, cx));
             let target = Target::Pane(layout::leaf_id(id));
             let held = self.held_ms(id, now).unwrap_or(0);

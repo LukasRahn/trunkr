@@ -48,7 +48,7 @@ pub const SCHEMA: u64 = 5;
 /// Codex and OpenCode a new pane gets and which accounts may be switched to (those agents' accounts
 /// are logins of this device), the zoom of each site in the browser panes (for this screen), and
 /// the projects whose pages keep their data apart (folders and logins of this device).
-const LOCAL_SETTINGS: [&str; 32] = [
+const LOCAL_SETTINGS: [&str; 33] = [
     "shell",
     "paneModifier",
     "scrollback",
@@ -79,6 +79,8 @@ const LOCAL_SETTINGS: [&str; 32] = [
     "defaultAccounts",
     "chatLinks",
     "failoverAccounts",
+    // Which account has room is known where its agents run.
+    "autoAccount",
     trunkr_core::browser_pane::ZOOM_KEY,
     trunkr_core::browser_pane::OWN_DATA_KEY,
 ];

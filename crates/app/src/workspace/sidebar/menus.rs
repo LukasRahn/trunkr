@@ -761,13 +761,15 @@ mod tests {
             allowed: true,
             identity: None,
             has_provider: true,
+            billed: false,
             usage: Some(Usage {
                 at: trunkr_core::clock::epoch_now_ms() as f64,
                 limits: vec![limit(pct)],
                 resets: Vec::new(),
             }),
         };
-        cx.update(|_, cx| plans_read(&[read_now("p", 60), read_now("claude:system", 100)], cx));
+        let plans = [read_now("p", 60), read_now("claude:system", 100)];
+        cx.update(|_, cx| plans_read(trunkr_pulse::Agent::Claude, &plans, cx));
         let list = |named, cx: &mut gpui::VisualTestContext| {
             change(&view, cx, |ws, _, cx| ws.account_rows(find("claude"), named, None, cx))
         };

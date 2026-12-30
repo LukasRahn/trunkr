@@ -36,6 +36,7 @@ pub mod limits;
 pub mod memory;
 pub mod notes;
 pub mod opencode;
+pub mod plan_pace;
 pub mod plugins_copy;
 pub mod program;
 pub mod prompts;

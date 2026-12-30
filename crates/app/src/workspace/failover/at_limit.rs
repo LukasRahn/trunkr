@@ -9,6 +9,8 @@
 //! more. That the agent went on is said once it was seen to: it may stop at a question of its own.
 //!
 //! A switch that is announced outlives the app: at the next start its line counts again, in full.
+//!
+//! Where it waits, the line offers to go on once the limit is over ([`goes_on`]).
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,9 +28,7 @@ use trunkr_pulse::codex::{TurnEnd, ended};
 use trunkr_pulse::failover::{Candidate, Next, Pending, all_full_line, next, reset_line};
 use trunkr_pulse::limits::Hit;
 use trunkr_pulse::{Agent, PulseInfo, Status};
-use trunkr_ui::{
-    Align, Button, ButtonVariant, MenuFamily, Size, Tip, cut_text, hsla, menu_anchor, open_dropdown,
-};
+use trunkr_ui::{Button, Size, Tip, hsla};
 
 use super::super::conversation::in_codex;
 use super::super::settings::FAILOVER;
@@ -36,6 +36,10 @@ use super::super::{Message, Workspace};
 use super::Phase;
 use crate::agents;
 use crate::config::{AppConfig, setting};
+
+mod goes_on;
+
+pub(in crate::workspace) use goes_on::{ALWAYS, GoesOn};
 
 /// How long the line counts.
 const COUNT: Duration = Duration::from_secs(10);
@@ -58,6 +62,8 @@ pub(in crate::workspace) struct Stop {
     hit: Hit,
     /// The key of the account that is full.
     from: String,
+    /// The user said that it goes on once there is room.
+    promised: bool,
 }
 
 impl Stop {
@@ -89,7 +95,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(from) = self.plan_of(pane, hit.agent) else { return };
-        let stop = Stop { hit, from };
+        let stop = Stop { hit, from, promised: false };
         if !self.switches(stop.hit.agent, cx) {
             // One that was announced before the switch in Settings went off is not announced again.
             if let Some(thread) = stop.thread() {
@@ -172,9 +178,8 @@ impl Workspace {
                             let used = agents::codex_used(&account.key, cx).0;
                             account.usage = used.and_then(|used| used.usage.clone());
                         }
-                    } else {
-                        agents::plans_read(&all, cx);
                     }
+                    agents::plans_read(agent, &all, cx);
                     then(ws, all, window, cx);
                 })
             });
@@ -240,33 +245,47 @@ impl Workspace {
             Next::Switch(i) => self.count_down(pane, stop.clone(), id(i), cx),
             Next::Full { first, until } => {
                 self.leave_switch(pane, cx);
-                if agents::all_full(agent, first, until, cx) {
+                let news = agents::all_full(agent, first, until, cx);
+                if stop.promised && self.promise_to_go_on(pane, cx) {
+                    // It only takes longer than they said.
+                } else if news {
                     self.tell_waits(pane, window, cx);
+                } else {
+                    self.promise_always(pane, cx);
                 }
             }
             Next::Alone => {
                 self.leave_switch(pane, cx);
-                self.tell_waits(pane, window, cx);
+                if !(stop.promised && self.promise_to_go_on(pane, cx)) {
+                    self.tell_waits(pane, window, cx);
+                }
             }
         }
     }
 
-    /// Pane `pane` waits at its limit: a message says what stands under its terminal from now on.
+    /// Pane `pane` waits at its limit: a message says what stands under its terminal from now on. One
+    /// that goes on by itself does not need the user.
     pub(in crate::workspace) fn tell_waits(
         &mut self,
         pane: PaneId,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let promised = self.promise_always(pane, cx);
         let Some(line) = self.waits_line(pane, cx) else { return };
         let title = self.pane_label(pane, cx).to_string();
+        if promised {
+            let line = self.promise_line(pane, cx).unwrap_or_default();
+            let said = Message::news(title, format!("Limit reached. {line}"));
+            return self.say(said.pane(pane), cx);
+        }
         self.tell_limit(pane, Message::waits(pane, title, line), window, cx);
     }
 
     /// The line under pane `pane` announces the switch to `to` and counts from the start.
     fn count_down(&mut self, pane: PaneId, stop: Stop, to: Option<String>, cx: &mut Context<Self>) {
         let Some(thread) = stop.thread() else { return };
-        let Stop { hit, from } = &stop;
+        let Stop { hit, from, .. } = &stop;
         let (event, provider) = (hit.event.clone(), hit.provider.clone());
         agents::announce_switch(Pending { thread, from: from.clone(), event, provider }, cx);
         let name = self.account_label(to.as_deref());
@@ -463,6 +482,7 @@ impl Workspace {
             }
             self.go_on_elsewhere(pane, hit, window, cx);
         }
+        self.resume_promises(cx);
         self.keep_blinking(window, cx);
         if on {
             self.look_at_resting_codex(cx);
@@ -525,15 +545,20 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let workspace = cx.weak_entity();
-        if let Some(Phase::Counting(count)) = self.failover.get(&pane) {
-            return Some(render_count(count, pane, workspace, t, cx));
+        let bar = match self.failover.get(&pane) {
+            Some(Phase::Counting(count)) => {
+                Some(render_count(count, pane, cx.weak_entity(), t, cx))
+            }
+            _ => self.limit_says(pane, cx).map(|line| self.render_limit(line, pane, t, cx)),
+        };
+        if let Some(chat) = self.chat_in(pane, cx) {
+            chat.read(cx).face().limit.set(bar.is_some());
         }
-        Some(render_waits(self.waits_line(pane, cx)?, pane, workspace, t))
+        bar
     }
 
-    /// What that line says while the agent waits for its plan: until when, and whether another
-    /// account has room.
+    /// What is told while the agent waits for its plan: until when, and whether another account has
+    /// room.
     pub(in crate::workspace) fn waits_line(&self, pane: PaneId, cx: &App) -> Option<String> {
         let (p, now) = (self.panes.get(&pane)?, epoch_now_ms());
         let until = p.limit.met().filter(|_| !self.failover.contains_key(&pane))?;
@@ -625,41 +650,6 @@ fn render_count(
             div().flex_none().debug_selector(move || format!("switch-cancel-{id}")).child(cancel),
         );
     trunkr_ui::motion::fade_in(bar, ("switch-in", id as usize), cx).into_any_element()
-}
-
-/// `line` under pane `id`, for as long as the limit lasts.
-fn render_waits(
-    line: String,
-    id: PaneId,
-    workspace: WeakEntity<Workspace>,
-    t: &ChromeTheme,
-) -> AnyElement {
-    let accounts = Button::new(("waits-accounts", id), "Accounts")
-        .size(Size::Compact)
-        .variant(ButtonVariant::Ghost)
-        .on_press(move |_, window, cx| {
-            let accounts =
-                workspace.update(cx, |ws, cx| (ws.account_list(id, cx), ws.accounts_page(cx)));
-            match accounts {
-                // There is only the system's own: Settings adds one.
-                Ok((list, page)) if list.is_empty() => page(window, cx),
-                Ok((list, _)) => {
-                    open_dropdown(window, cx, MenuFamily::Floating, window.mouse_position(), list)
-                }
-                Err(_) => {}
-            }
-        });
-    let accounts = div()
-        .relative()
-        .flex_none()
-        .debug_selector(move || format!("waits-accounts-{id}"))
-        .child(accounts)
-        .child(menu_anchor(Align::Right));
-    bar(t)
-        .debug_selector(move || format!("waits-{id}"))
-        .child(cut_text(("waits-line", id), line).flex_1())
-        .child(accounts)
-        .into_any_element()
 }
 
 #[cfg(test)]

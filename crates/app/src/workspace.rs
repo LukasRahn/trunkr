@@ -10,6 +10,8 @@ mod agent_folder;
 mod agent_place;
 mod apply;
 mod areas;
+mod auto_account;
+mod awake;
 mod block_pane;
 mod boot;
 mod browser;
@@ -41,6 +43,7 @@ mod page_pick;
 mod page_tools;
 mod pane_agent;
 mod parts;
+mod plans;
 pub(crate) mod projects;
 mod prompts;
 mod pulse;
@@ -210,7 +213,7 @@ actions!(
 
 // Where the keyboard goes: into the list of projects, into the right panel, on the messages, on the
 // menu of the pane it is in.
-actions!(workspace, [GoToProjects, GoToPanel, OpenMessages, OpenPaneMenu]);
+actions!(workspace, [GoToProjects, GoToPanel, OpenMessages, OpenPaneMenu, ShowPlans]);
 
 /// Settings on the page called `page`, at its row `row`: what Ctrl+K found there.
 #[derive(Clone, PartialEq, Action)]
@@ -519,6 +522,7 @@ pub struct Workspace {
     page: Option<AnyView>,
     /// The messages at the top right, and the bell that keeps them.
     messages: messages::Messages,
+    plans: plans::PlansCard,
     /// The agents' open questions (#401, #410), one card each.
     asks: Vec<agent_asks::AgentAsk>,
     /// The pane whose card the pointer is over (#557): the other panes dim meanwhile.
@@ -567,6 +571,8 @@ pub struct Workspace {
     briefs: Vec<send::Brief>,
     /// The panes whose handoff (#290) waits for its brief.
     handoffs: HashMap<PaneId, handoff::Handoff>,
+    /// The computer kept awake while agents work.
+    awake: awake::KeepAwake,
     /// Esc twice leaves a maximized pane.
     esc: EscPair,
     /// SSH panes' reconnect ladders and exit overlays.
@@ -953,6 +959,7 @@ impl Workspace {
             projects: projects::Projects::load(cx),
             page: None,
             messages: messages::Messages::default(),
+            plans: plans::PlansCard::default(),
             asks: Vec::new(),
             ask_hover: None,
             asks_scroll: gpui::ScrollHandle::new(),
@@ -974,6 +981,7 @@ impl Workspace {
             cat: Default::default(),
             briefs: Vec::new(),
             handoffs: HashMap::new(),
+            awake: awake::KeepAwake::default(),
             esc: EscPair::default(),
             ssh_panes: HashMap::new(),
             failover: HashMap::new(),
@@ -1094,6 +1102,12 @@ impl Workspace {
         cx.observe_global::<crate::agents::Agents>(|this, cx| {
             this.launcher.set_agents(crate::agents::found(cx));
             this.look_at_plans(cx);
+        })
+        .detach();
+        // What is known of the plans changed: "Automatic" may be another account by now.
+        cx.observe_global::<crate::agents::Plans>(|this, cx| {
+            this.pick_accounts(cx);
+            cx.notify();
         })
         .detach();
         // The account button follows a sign-in, a sign-out and the clock.
@@ -3439,6 +3453,7 @@ impl Workspace {
             .on_action(cx.listener(Self::go_to_projects))
             .on_action(cx.listener(Self::go_to_panel))
             .on_action(cx.listener(Self::open_messages))
+            .on_action(cx.listener(Self::show_plans))
             .on_action(cx.listener(Self::open_pane_menu))
             .on_action(cx.listener(Self::edit_workspace))
             .on_action(cx.listener(Self::split_right))
@@ -3658,7 +3673,8 @@ impl Render for Workspace {
             .child(self.title_bar(cx))
             .child(body)
             // Over the title bar and the panes, under the menus, dialogs and cards.
-            .children(self.render_cat(window, cx));
+            .children(self.render_cat(window, cx))
+            .children(self.render_plans(&t, window, cx));
         // The overlay beside the content, not in it: no workspace key acts behind a dialog. The
         // messages and the bell lie over Settings, under the menus and the dialogs' dim (#1182).
         let content = self

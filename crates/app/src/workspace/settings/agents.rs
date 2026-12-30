@@ -17,13 +17,14 @@ use trunkr_config::paths::trunkr_home;
 use trunkr_core::agents::{
     AGENTS, AgentDef, Home, Mode, install_page, is_bare_line, start_line_as_set,
 };
+use trunkr_core::awake;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::own_login::{self, OWN_LOGIN};
 use trunkr_core::permission_mode::{self, BYPASS};
 use trunkr_core::settings_index::row_of;
 use trunkr_pulse::account_card::{CardResets, USAGE_PAGE, UsageLine, usage_line};
 use trunkr_pulse::accounts::{
-    AccountStatus, account_dir, account_key, account_statuses, default_of, forget_login,
+    AUTO, AccountStatus, account_dir, account_key, account_statuses, default_of, forget_login,
     used_when_full,
 };
 use trunkr_pulse::codex;
@@ -43,11 +44,13 @@ use super::{
     SettingsEvent, SettingsPanel, card, cards, check, config_of, fold_box, heading, irow, more,
     note_row, row_box, spot, text, value,
 };
-use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full};
+use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full, roomiest};
 use crate::chat_pane::menus::CHAT_LINKS;
 use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons::{self, agent_colour, agent_mark};
-use crate::launch::AGENT_CHAT;
+use crate::launch::{AGENT_CHAT, AUTOMATIC};
+use crate::workspace::auto_account::{READABLE, is_automatic};
+use crate::workspace::failover::ALWAYS;
 use crate::workspace::projects::shown_folder;
 
 /// How often the page looks whether a sign-in is through.
@@ -394,7 +397,9 @@ struct Installed {
 struct Source {
     found: Vec<(&'static str, &'static str)>,
     accounts: [Option<Value>; 2],
-    settings: [Option<Value>; 4],
+    settings: [Option<Value>; 5],
+    /// Which accounts "Automatic" is by now.
+    automatic: [Option<String>; 2],
 }
 
 impl Source {
@@ -404,8 +409,15 @@ impl Source {
         Source {
             found: found(cx).iter().map(|(def, command)| (def.id, *command)).collect(),
             accounts: ["claudeAccounts", "agentAccounts"].map(list),
-            settings: ["defaultAgent", "agentModes", "defaultClaudeAccountId", "defaultAccounts"]
-                .map(set),
+            settings: [
+                "defaultAgent",
+                "agentModes",
+                "defaultClaudeAccountId",
+                "defaultAccounts",
+                AUTO,
+            ]
+            .map(set),
+            automatic: READABLE.map(|agent| roomiest(agent.name(), cx)),
         }
     }
 }
@@ -463,17 +475,7 @@ impl AgentsPage {
         }
     }
 
-    /// A select of `options`, `at` picked; a pick goes to `on`.
-    fn pick(
-        options: Vec<SharedString>,
-        at: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Pick {
-        Self::listen(cx.new(|cx| Select::new(Size::Compact, options, at, cx)), window, cx, on)
-    }
-
+    /// `select`, whose picks go to `on`.
     fn listen(
         select: Entity<Select>,
         window: &mut Window,
@@ -562,15 +564,34 @@ impl AgentsPage {
         });
     }
 
-    /// The account of `def`'s new panes: its own login, then the user's.
+    /// The account of `def`'s new panes: its own login, then the user's. Where the plans can be read,
+    /// "Automatic" stands in front, with the account it is by now.
     fn account_pick(def: &'static AgentDef, window: &mut Window, cx: &mut Context<Self>) -> Pick {
         let list = accounts(def.id, cx);
         let now = config_of(cx).and_then(|config| default_of(config, def.id));
         let ids: Vec<String> = list.iter().map(|a| text(a, "id").to_owned()).collect();
         let at = ids.iter().position(|id| now.as_ref() == Some(id)).map_or(0, |i| i + 1);
         let names = list.iter().map(|a| SharedString::from(text(a, "name").to_owned()));
-        let names = std::iter::once(OWN_LOGIN.into()).chain(names).collect();
-        Self::pick(names, at, window, cx, move |_, i, _, cx| {
+        let mut names: Vec<SharedString> = std::iter::once(OWN_LOGIN.into()).chain(names).collect();
+        let readable = READABLE.iter().any(|agent| agent.name() == def.id) && !ids.is_empty();
+        let automatic = readable && is_automatic(def.id, cx);
+        let first = usize::from(readable);
+        let mut ends = vec![None; names.len()];
+        if readable {
+            let now = roomiest(def.id, cx);
+            let now = now.map(|key| ids.iter().position(|id| *id == key).map_or(0, |i| i + 1));
+            ends.insert(0, now.filter(|_| automatic).map(|i| names[i].clone()));
+            names.insert(0, AUTOMATIC.into());
+        }
+        let at = if automatic { 0 } else { at + first };
+        let select = cx.new(|cx| Select::new(Size::Compact, names, at, cx).with_ends(ends));
+        Self::listen(select, window, cx, move |_, i, _, cx| {
+            let Some(i) = i.checked_sub(first) else {
+                return set_entry(cx, AUTO, def.id, Some(json!(true)));
+            };
+            if automatic || setting_value(cx, AUTO).is_some() {
+                set_entry(cx, AUTO, def.id, None);
+            }
             // The row's own account, whatever the config lists by now.
             let id = i.checked_sub(1).and_then(|i| ids.get(i));
             set_default(def.id, id.map(String::as_str), cx);
@@ -778,6 +799,30 @@ impl AgentsPage {
         .into_any_element()
     }
 
+    /// "Continue after a limit": the same as "Always" on the line under a pane that waits.
+    fn continue_row(&self, cx: &App) -> AnyElement {
+        let r = row_of("set-continue");
+        let status = setting_value(cx, "pulse").is_some_and(|pulse| pulse["enabled"] == true);
+        let tip = if status { r.tip } else { Some("Needs agent status") };
+        check(r.id, setting(cx, ALWAYS, false), r.label, r.desc, tip, |on, _, cx| {
+            set_setting(cx, ALWAYS, json!(on))
+        })
+        .disabled(!status)
+        .into_any_element()
+    }
+
+    /// Whether the computer stays awake while agents work.
+    fn awake_row(&self, cx: &App) -> AnyElement {
+        let r = row_of("set-awake");
+        let status = setting_value(cx, "pulse").is_some_and(|pulse| pulse["enabled"] == true);
+        let tip = if status { r.tip } else { Some("Needs agent status") };
+        check(r.id, setting(cx, awake::KEY, true), r.label, r.desc, tip, |on, _, cx| {
+            set_setting(cx, awake::KEY, json!(on))
+        })
+        .disabled(!status)
+        .into_any_element()
+    }
+
     /// Whether an agent opens as a chat or in a terminal; a pane's own menu switches it there.
     fn chat_row(&self, cx: &App) -> AnyElement {
         let r = row_of("set-agent-chat");
@@ -932,10 +977,7 @@ impl AgentsPage {
                 .on_press(cx.listener(move |page, _: &Pressed, _, cx| {
                     page.sign_in(def, account.id.clone(), account.name.clone(), cx)
                 }));
-            let tip = match trunkr_pulse::sign_in::has(def.id) {
-                true => "Opens your browser".to_owned(),
-                false => format!("Opens a tab where {} signs you in", def.name),
-            };
+            let tip = super::add_account::how_it_signs_in(def);
             Tip::new(("set-account-signin-tip", n), tip, button).flex_none()
         });
         let page = cx.weak_entity();
@@ -1069,6 +1111,10 @@ impl Render for AgentsPage {
         }
         if self.installed.iter().any(|agent| agent.def.home.is_some()) {
             top.push(self.failover_row(cx));
+            top.push(self.continue_row(cx));
+        }
+        if !self.installed.is_empty() {
+            top.push(self.awake_row(cx));
         }
         let sections: Vec<Div> =
             self.installed.iter().filter_map(|agent| self.section(agent, &t, cx)).collect();

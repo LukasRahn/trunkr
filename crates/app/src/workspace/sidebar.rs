@@ -306,6 +306,7 @@ impl Workspace {
             .items_center()
             .child(super::titlebar::pill_probe(&self.tour.account))
             .child(account_button(&rail, cx).flex_1().min_w(px(0.0)))
+            .children(self.plans_ring(&t, cx))
             .child(settings_button(&t, cx));
         let foot = div().flex_none().p(px(LIST_PAD)).children(library).child(account);
         takes_folders(rail_card(&t, cx), &t, cx)

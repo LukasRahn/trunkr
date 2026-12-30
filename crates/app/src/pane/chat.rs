@@ -18,6 +18,8 @@ pub(crate) struct Face {
     pub draft: Cell<bool>,
     /// The same, or messages wait in its queue.
     pub unsent: Cell<bool>,
+    /// The line under the pane says that its plan's limit is reached: the chat does not say it too.
+    pub limit: Cell<bool>,
 }
 
 pub(super) struct Shown {

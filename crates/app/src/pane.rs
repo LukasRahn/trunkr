@@ -1545,6 +1545,13 @@ impl TerminalView {
         composer_row(&self.terminal.screen_rows()).is_some()
     }
 
+    /// Whether Claude Code says under its composer that it goes on by itself once its limit is over.
+    pub fn claude_goes_on_itself(&self) -> bool {
+        let rows = self.terminal.screen_rows();
+        let under = composer_row(&rows).map_or(&[][..], |at| &rows[at..]);
+        under.iter().any(|row| row.contains("Continuing automatically"))
+    }
+
     /// Whether the user writes to Claude Code here, so that Enter sends it: at its composer, in Bash
     /// mode and in a draft too tall for the screen as well.
     fn writes_to_claude(&self) -> bool {

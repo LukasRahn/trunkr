@@ -46,8 +46,8 @@ use crate::workspace::{
     AddProject, AddServer, AddServerProject, CloneRepository, ConnectServer, FindInPane, GitFetch,
     GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder,
     OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane, RenameProject, RenameTab,
-    ShowPane, ShowSetting, ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh,
-    WriteCommit, row_button,
+    ShowPane, ShowPlans, ShowSetting, ShowSideTab, SplitBrowser, StartAgain, SwitchBranch,
+    SwitchPaneSsh, WriteCommit, row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -623,6 +623,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "files" => Box::new(ShowSideTab { tab: "files".into() }),
         "sftp" => Box::new(crate::sftp::OpenSftp),
         "port-forwards" => Box::new(crate::port_forward::OpenPortForwards),
+        "plans" => Box::new(ShowPlans),
         "browser-pane" => Box::new(SplitBrowser),
         "library" => Box::new(library::OpenLibrary),
         "library-servers" => Box::new(library::OpenServers),
@@ -677,6 +678,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "remove-worktree" => icons::TRASH,
         "sftp" => icons::TRANSFER,
         "port-forwards" => icons::NAV_FORWARDS,
+        "plans" => icons::GAUGE,
         "prompts" => icons::PROMPT,
         "next-session" | "prev-session" => icons::TABS,
         "next-pane" | "prev-pane" => icons::SPLIT,

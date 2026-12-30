@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::{Context, Window};
+use gpui::{App, Context, Task, Window};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::PaneId;
 use trunkr_pulse::accounts::account_key;
@@ -22,6 +22,7 @@ use trunkr_pulse::state::AgentState;
 use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 use trunkr_ui::mono_ms;
 
+use super::failover::GoesOn;
 use super::{Message, Workspace};
 use crate::agents;
 use crate::pane::runs_agent;
@@ -52,13 +53,19 @@ pub(super) struct PaneLimit {
     met: Option<Option<u64>>,
     /// When (ms) it last went on after a limit, which can be in the middle of a turn.
     went_on: Option<u64>,
+    /// Which one it was ([`Hit::event`]).
+    pub(super) event: Option<String>,
+    /// The user said that it goes on once that is over ([`super::failover`]).
+    pub(super) goes_on: Option<GoesOn>,
+    /// What looks at the clock meanwhile.
+    pub(super) clock: Option<Task<()>>,
 }
 
 impl PaneLimit {
     /// The agent works again, or is gone: whether there was a limit until now.
     pub(super) fn over(&mut self) -> bool {
         self.looks += 1;
-        (self.looking, self.kept) = (false, None);
+        (self.looking, self.kept, self.clock) = (false, None, None);
         self.met.take().is_some()
     }
 
@@ -125,6 +132,9 @@ impl Workspace {
             || info.status == Status::Exited && info.agent != Agent::Program;
         let works = info.status == Status::Working && !info.limit;
         self.heard_after_switch(pane, info, gone, window, cx);
+        if works {
+            self.went_on(pane, cx);
+        }
         if gone || works {
             self.leave_switch(pane, cx);
         }
@@ -148,6 +158,7 @@ impl Workspace {
                 }
             }
             Agent::Claude | Agent::OpenCode if info.status == Status::Done && !info.failed => {
+                self.plans_after_turn(info.agent, cx);
                 if let Some(began) = began {
                     self.turn_was_fine(pane, info.agent, began, cx);
                 }
@@ -339,6 +350,7 @@ impl Workspace {
     ) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         let waits = p.limit.met.replace(hit.until).is_some();
+        p.limit.event = Some(hit.event.clone());
         cx.notify();
         if !agents::knows_hit(hit, cx) {
             self.account_full(pane, hit, cx);
@@ -346,6 +358,7 @@ impl Workspace {
                 self.go_on_elsewhere(pane, hit.clone(), window, cx);
             }
         } else if !waits {
+            self.watch_limit(pane, cx);
             self.learn_room(pane, hit, cx);
         }
         self.keep_blinking(window, cx);
@@ -372,11 +385,15 @@ impl Workspace {
     }
 
     /// Why pane `pane` needs the user while its agent waits at its limit, or goes on elsewhere.
-    pub(super) fn limit_line(&self, pane: PaneId) -> Option<String> {
+    pub(super) fn limit_line(&self, pane: PaneId, cx: &App) -> Option<String> {
         if let Some(line) = self.switch_line(pane) {
             return Some(line);
         }
         let met = self.panes.get(&pane)?.limit.met?;
+        if let Some(line) = self.promise_line(pane, cx) {
+            let line = line.replacen('C', "c", 1);
+            return Some(format!("Limit reached \u{b7} {line}"));
+        }
         let now = epoch_now_ms();
         let until = met.filter(|&until| until > now);
         let resets = until.map(|_| reset_line(until, now).replacen('R', " \u{b7} r", 1));

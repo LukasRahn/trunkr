@@ -700,7 +700,7 @@ impl ChatView {
 pub(super) const FIND_KEY: &str = if cfg!(target_os = "macos") { "\u{2318}F" } else { "Ctrl+F" };
 
 /// The box a card over the chat is drawn in.
-pub(super) fn popover(t: &ChromeTheme) -> gpui::Div {
+pub(crate) fn popover(t: &ChromeTheme) -> gpui::Div {
     div()
         .occlude()
         .bg(hsla(t.bg_elev))

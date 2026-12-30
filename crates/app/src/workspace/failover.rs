@@ -35,7 +35,7 @@ use crate::pane::Shell;
 
 mod at_limit;
 
-pub(super) use at_limit::bar;
+pub(super) use at_limit::{ALWAYS, GoesOn, bar};
 use at_limit::{Count, Stop};
 
 /// A pane's way to another account.
@@ -460,18 +460,20 @@ impl Workspace {
 
     /// Whether pane `pane` waits at its plan's limit, or a switch the user did not ask for holds it:
     /// it needs them until its agent works again. One they picked themselves asks nothing more of
-    /// them.
+    /// them, nor one that goes on once the limit is over.
     pub(super) fn failover_holds(&self, pane: PaneId) -> bool {
         let held = match self.failover.get(&pane) {
             Some(Phase::Moving { say, .. }) => *say == Say::Continue,
             Some(Phase::Counting(_) | Phase::Arriving { .. }) => true,
             Some(Phase::Checking(_)) | None => false,
         };
-        held || self.panes.get(&pane).is_some_and(|p| p.limit.is_met())
+        let waits = self.panes.get(&pane).is_some_and(|p| p.limit.is_met());
+        held || waits && !self.is_promised(pane)
     }
 
     /// Pane `pane`'s agent is gone: a switch nobody picked ends with it, the countdown to one too.
     pub(super) fn switch_over(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        self.unpromise(pane, cx);
         match self.failover.get(&pane) {
             None | Some(Phase::Moving { say: Say::Nothing, .. }) => {}
             // The account it was to go on under says nothing any more: that is told, if it was not.
@@ -490,8 +492,9 @@ impl Workspace {
     }
 
     /// Pane `pane` goes to no other account any more: its agent works again or is gone, or the user
-    /// has taken over. A switch that was announced is not kept.
+    /// has taken over. A switch that was announced is not kept, nor a promise to go on.
     pub(super) fn leave_switch(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        self.unpromise(pane, cx);
         let Some(phase) = self.failover.remove(&pane) else { return };
         let thread = match phase {
             Phase::Checking(stop) | Phase::Counting(Count { stop, .. }) => stop.thread(),

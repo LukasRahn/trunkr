@@ -3,10 +3,11 @@
 //! as after credits were bought. A hit counts once, whatever says it again: a kept terminal paints
 //! its last lines anew at each start.
 //!
-//! And which account an agent goes on with then ([`next`]): the one after its own that has room. It
-//! never goes back and forth between two full ones: a hit marks the account it was met on, and a
-//! marked one is not chosen. A switch that is announced is kept too ([`Pending`]), so it is announced
-//! anew when the app comes back before it was through.
+//! And which account an agent goes on with then ([`next`]): the one with the most room. It never goes
+//! back and forth between two full ones: a hit marks the account it was met on, and a marked one is
+//! not chosen. A switch that is announced is kept too ([`Pending`]), so it is announced anew when the
+//! app comes back before it was through. So is what the user promised an agent that waits: to go on
+//! once the limit is over ([`Promise`]).
 //!
 //! It is kept on this device alone, in a small file of the data folder. One that does not read is an
 //! empty one.
@@ -42,13 +43,17 @@ const UNKNOWN: u64 = 60 * MINUTE;
 const MOST: u64 = 8 * 24 * 60 * MINUTE;
 /// The hits that are remembered, the newest.
 const HANDLED: usize = 200;
-/// The switches that are remembered: there is one per pane at most.
+/// The switches that are remembered, and the promises: there is one per pane at most.
 const PENDING: usize = 200;
+/// A promise nobody was there to keep for this long is none any more: the user is at something else.
+const STALE: u64 = 24 * 60 * MINUTE;
+/// What an account counts as whose plan nobody has read (percent left).
+const UNREAD: u8 = 50;
 /// From here on (percent) an account has no room: the agent reads its whole conversation anew there
 /// and would be cut off at once.
-const FULL: u8 = 95;
+pub(crate) const FULL: u8 = 95;
 /// The limits every model counts for. One model's own only stands in the way where it was met.
-const METERS: [&str; 2] = ["five_hour", "seven_day"];
+pub(crate) const METERS: [&str; 2] = ["five_hour", "seven_day"];
 
 /// An account is full.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +101,8 @@ pub struct Candidate {
     pub identity: Option<String>,
     /// It has a login with the provider that refused, where the agent has several.
     pub has_provider: bool,
+    /// Every token is billed: it is never full, and costs what the others have paid for already.
+    pub billed: bool,
     pub usage: Option<Usage>,
 }
 
@@ -118,10 +125,32 @@ impl Candidate {
         let same = self.identity.is_some() && self.identity == from.identity;
         self.key != from.key && self.signed_in && self.allowed && self.has_provider && !same
     }
+
+    /// Until when the account has no room, as [`full_until`] says it.
+    fn full(&self, marks: &Marks, meter: Option<&str>, now: u64) -> Option<(u64, bool)> {
+        full_until(&self.key, self.usage.as_ref(), marks, meter, now)
+    }
+
+    /// How good a place the account is for an agent at `now`, while it has room: the more is left of
+    /// the limit that is closest, the better, and one that is billed is the last resort.
+    fn rank(&self, meter: Option<&str>, now: u64) -> (bool, u8) {
+        let read = self.usage.as_ref().and_then(|usage| {
+            let fresh = plan_reading_fresh(usage.at, now as f64);
+            let limits = usage.limits.iter().filter(|limit| counts(limit, meter));
+            let left = limits.filter_map(|limit| match resets_at(limit) {
+                // Its window began anew since.
+                Some(at) if at <= now => Some(100),
+                None if !fresh => None,
+                _ => Some(100 - limit.pct.min(100)),
+            });
+            left.min()
+        });
+        (!self.billed, read.unwrap_or(UNREAD))
+    }
 }
 
 /// When the window of `limit` resets (ms), if it says so.
-fn resets_at(limit: &Limit) -> Option<u64> {
+pub(crate) fn resets_at(limit: &Limit) -> Option<u64> {
     date_parse(limit.resets_at.as_deref()?, &chrono::Local).map(|at| at as u64)
 }
 
@@ -198,8 +227,38 @@ impl Room {
     }
 }
 
-/// Where the agent on account `from` goes at `now` after it met the limit `meter`: to the first of
-/// `all` after its own that can take over and has room, around the end of the list.
+/// The one of `of` that an agent does best with; the first of those that are as good.
+fn best(
+    all: &[Candidate],
+    of: impl Iterator<Item = usize>,
+    marks: &Marks,
+    meter: Option<&str>,
+    now: u64,
+) -> Option<usize> {
+    let mut best: Option<(usize, (bool, u8))> = None;
+    for i in of.filter(|&i| all[i].full(marks, meter, now).is_none()) {
+        let rank = all[i].rank(meter, now);
+        if best.is_none_or(|(_, held)| rank > held) {
+            best = Some((i, rank));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// The one of `all` that a new agent starts on at `now` when the user leaves that to the app: the
+/// one with the most room, of those that may be used; while all of them are full the one that has
+/// room again first. `None`: nobody is signed in to any.
+pub fn roomiest(all: &[Candidate], marks: &Marks, now: u64) -> Option<usize> {
+    let may = |i: &usize| all[*i].signed_in && all[*i].allowed;
+    best(all, (0..all.len()).filter(may), marks, None, now).or_else(|| {
+        let ends = (0..all.len()).filter(may);
+        ends.min_by_key(|&i| all[i].full(marks, None, now).map_or(0, |(until, _)| until))
+    })
+}
+
+/// Where the agent on account `from` goes at `now` after it met the limit `meter`: to the one of
+/// `all` with the most room that can take over; among equals the first after its own, around the end
+/// of the list.
 pub fn next(all: &[Candidate], from: &str, marks: &Marks, meter: Option<&str>, now: u64) -> Next {
     let Some(own) = all.iter().position(|account| account.key == from) else { return Next::Alone };
     let others = (1..all.len()).map(|step| (own + step) % all.len());
@@ -207,10 +266,10 @@ pub fn next(all: &[Candidate], from: &str, marks: &Marks, meter: Option<&str>, n
     if others.is_empty() {
         return Next::Alone;
     }
-    let full = |i: usize| full_until(&all[i].key, all[i].usage.as_ref(), marks, meter, now);
-    if let Some(i) = others.iter().copied().find(|&i| full(i).is_none()) {
+    if let Some(i) = best(all, others.iter().copied(), marks, meter, now) {
         return Next::Switch(i);
     }
+    let full = |i: usize| all[i].full(marks, meter, now);
     let ends: Vec<(u64, bool)> = std::iter::once(own).chain(others).filter_map(full).collect();
     let known = ends.iter().filter(|(_, known)| *known);
     Next::Full {
@@ -232,6 +291,38 @@ pub struct Pending {
     pub provider: Option<String>,
 }
 
+impl Pending {
+    fn json(&self) -> Value {
+        let Pending { thread, from, event, provider } = self;
+        let mut entry = json!({
+            "agent": thread.agent.name(), "sid": thread.id, "from": from, "event": event
+        });
+        if let Some(provider) = provider {
+            entry["provider"] = json!(provider);
+        }
+        entry
+    }
+
+    fn parse(entry: &Value) -> Option<Pending> {
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        Some(Pending {
+            thread: Thread::recorded(entry["agent"].as_str()?, entry["sid"].as_str()?)?,
+            from: text(&entry["from"])?,
+            event: text(&entry["event"])?,
+            provider: text(&entry["provider"]),
+        })
+    }
+}
+
+/// The user told an agent that waits at its limit to go on once that is over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Promise {
+    /// Who waits, and where.
+    pub waits: Pending,
+    /// When (ms) there is room again: on its own account, or on the first of the others.
+    pub at: u64,
+}
+
 /// What the app remembers of the limits its panes met.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
@@ -240,6 +331,8 @@ pub struct Memory {
     handled: Vec<String>,
     /// The switches under way, one for each conversation.
     pending: Vec<Pending>,
+    /// The conversations that go on by themselves later, each once.
+    promises: Vec<Promise>,
 }
 
 impl Memory {
@@ -277,6 +370,25 @@ impl Memory {
         self.pending.len() != before
     }
 
+    pub fn promises(&self) -> &[Promise] {
+        &self.promises
+    }
+
+    /// `promise` holds, in place of an earlier one of its conversation.
+    pub fn promise(&mut self, promise: Promise) {
+        self.unpromise(&promise.waits.thread);
+        self.promises.push(promise);
+        let old = self.promises.len().saturating_sub(PENDING);
+        self.promises.drain(..old);
+    }
+
+    /// The promise to `thread` is kept, or taken back: whether there was one.
+    pub fn unpromise(&mut self, thread: &Thread) -> bool {
+        let before = self.promises.len();
+        self.promises.retain(|promise| promise.waits.thread != *thread);
+        self.promises.len() != before
+    }
+
     /// An agent on account `key` finished a turn that began at `began`, without an error: whether
     /// that ended a mark.
     pub fn worked(&mut self, key: &str, began: u64) -> bool {
@@ -312,17 +424,15 @@ impl Memory {
         let old = handled.len().saturating_sub(HANDLED);
         let mut memory =
             Memory { marks: Marks(marks), handled: handled[old..].to_vec(), ..Memory::default() };
-        let text = |value: &Value| value.as_str().map(str::to_owned);
-        let switch = |entry: &Value| {
-            Some(Pending {
-                thread: Thread::recorded(entry["agent"].as_str()?, entry["sid"].as_str()?)?,
-                from: text(&entry["from"])?,
-                event: text(&entry["event"])?,
-                provider: text(&entry["provider"]),
-            })
+        let pending = file["pending"].as_array().into_iter().flatten();
+        pending.filter_map(Pending::parse).for_each(|switch| memory.announce(switch));
+        let promise = |entry: &Value| {
+            let at = entry["at"].as_u64()?.min(now + MOST);
+            let holds = at + STALE > now;
+            holds.then_some(Promise { waits: Pending::parse(entry)?, at })
         };
-        let pending = file["pending"].as_array().into_iter().flatten().filter_map(switch);
-        pending.for_each(|switch| memory.announce(switch));
+        let promises = file["promises"].as_array().into_iter().flatten();
+        promises.filter_map(promise).for_each(|promise| memory.promise(promise));
         Some(memory)
     }
 
@@ -339,18 +449,16 @@ impl Memory {
             (key.clone(), entry)
         });
         let marks: Map<String, Value> = marks.collect();
-        let pending = self.pending.iter().map(|Pending { thread, from, event, provider }| {
-            let mut entry = json!({
-                "agent": thread.agent.name(), "sid": thread.id, "from": from, "event": event
-            });
-            if let Some(provider) = provider {
-                entry["provider"] = json!(provider);
-            }
+        let pending: Vec<Value> = self.pending.iter().map(Pending::json).collect();
+        let promises = self.promises.iter().map(|Promise { waits, at }| {
+            let mut entry = waits.json();
+            entry["at"] = json!(at);
             entry
         });
-        let pending: Vec<Value> = pending.collect();
+        let promises: Vec<Value> = promises.collect();
         let text = to_pretty(&json!({
-            "v": VERSION, "marks": marks, "handled": self.handled, "pending": pending
+            "v": VERSION, "marks": marks, "handled": self.handled, "pending": pending,
+            "promises": promises
         }));
         write_atomic(file, text.as_bytes())
     }
@@ -510,6 +618,7 @@ mod tests {
             allowed: true,
             identity: Some(format!("{key}@example.test")),
             has_provider: true,
+            billed: false,
             usage: None,
         }
     }
@@ -532,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn the_next_account_is_the_first_after_its_own_that_has_room() {
+    fn the_next_account_is_one_that_may_take_over_and_has_room() {
         let all = three();
         let none = Marks::default();
         let from = |from: &str| next(&all, from, &none, None, NOW);
@@ -545,7 +654,7 @@ mod tests {
         let skipped = |change: &dyn Fn(&mut Candidate)| {
             let mut all = three();
             change(&mut all[1]);
-            next(&all, SYSTEM, &none, Some("seven_day_opus"), NOW) == Next::Switch(2)
+            next(&all[..2], SYSTEM, &none, Some("seven_day_opus"), NOW) != Next::Switch(1)
         };
         assert!(skipped(&|a| a.signed_in = false));
         assert!(skipped(&|a| a.allowed = false));
@@ -562,6 +671,51 @@ mod tests {
             a.usage.as_mut().unwrap().at -= 2.0 * HOUR as f64;
         }));
         assert!(!skipped(&|a| (a.identity, a.usage) = (None, None)), "nothing known of it");
+    }
+
+    /// Which account has the most room decides, not which comes first: the limit that is closest
+    /// counts, one nobody has read is worth a try, and one that is billed is the last resort.
+    #[test]
+    fn the_account_with_the_most_room_takes_over() {
+        let mut all = three();
+        all.push(account("c"));
+        let none = Marks::default();
+        let to = |all: &[Candidate]| next(all, SYSTEM, &none, None, NOW);
+        let start = |all: &[Candidate], marks: &Marks| roomiest(all, marks, NOW);
+        all[1].usage = used("five_hour", 60, Some(2));
+        all[2].usage = used("five_hour", 20, Some(2));
+        all[3].usage = used("five_hour", 5, Some(2));
+        all[3]
+            .usage
+            .as_mut()
+            .unwrap()
+            .limits
+            .extend(used("seven_day", 90, Some(50)).unwrap().limits);
+        assert_eq!(to(&all), Next::Switch(2), "the week of the last one is nearly over");
+        assert_eq!(start(&all, &none), Some(2), "a new agent starts there too");
+        all[3].usage = None;
+        assert_eq!(to(&all), Next::Switch(2));
+        all[2].usage = used("five_hour", 70, Some(2));
+        assert_eq!(to(&all), Next::Switch(3), "unread");
+        all[3].usage = used("five_hour", 90, Some(-1));
+        assert_eq!(to(&all), Next::Switch(3), "its window began anew");
+        all[3].billed = true;
+        assert_eq!(to(&all), Next::Switch(1));
+
+        // A new agent may start anywhere, on the one that is full elsewhere too.
+        all[0].usage = used("five_hour", 10, Some(2));
+        assert_eq!(start(&all, &none), Some(0));
+        all[0].allowed = false;
+        assert_eq!(start(&all, &none), Some(1));
+        let mut memory = Memory::default();
+        for (i, key) in ["a", "b"].into_iter().enumerate() {
+            memory.take(key, &hit(key, Some(NOW + (2 - i as u64) * HOUR)), NOW);
+        }
+        assert_eq!(start(&all, &memory.marks), Some(3), "rather billed than full");
+        all[3].signed_in = false;
+        assert_eq!(start(&all, &memory.marks), Some(2), "the first that has room again");
+        all.iter_mut().for_each(|account| account.signed_in = false);
+        assert_eq!(start(&all, &memory.marks), None);
     }
 
     /// Two that nobody knows the login of are not the same one.
@@ -644,6 +798,39 @@ mod tests {
             {"agent": "claude", "sid": "x; rm", "from": "a", "event": "e"},
             {"agent": "nobody", "sid": "s-1", "from": "a", "event": "e"},
             {"agent": "claude", "sid": "s-1"}, 7
+        ]});
+        fs::write(&file, bad.to_string()).unwrap();
+        assert_eq!(Memory::read(&file, NOW), Memory::default());
+    }
+
+    /// What the user promised an agent that waits outlives the app: once per conversation, for as long
+    /// as somebody may still wait for it.
+    #[test]
+    fn a_promise_outlives_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let promise = |id: &str, at| {
+            let thread = Thread::new(Agent::Claude, id).unwrap();
+            let (from, event) = (SYSTEM.to_owned(), format!("claude:{id}"));
+            Promise { waits: Pending { thread, from, event, provider: None }, at }
+        };
+        let (one, two) = (promise("s-1", NOW + HOUR), promise("s-2", NOW + 2 * HOUR));
+        let mut memory = Memory::default();
+        memory.promise(one.clone());
+        memory.promise(two.clone());
+        memory.promise(one.clone());
+        assert_eq!(memory.promises(), [two.clone(), one.clone()], "one per conversation");
+        memory.write(&file).unwrap();
+        assert_eq!(Memory::read(&file, NOW), memory);
+        // Its time came while the app was closed: it is still to be kept, but not a day later.
+        assert_eq!(Memory::read(&file, NOW + 20 * HOUR).promises(), memory.promises());
+        assert_eq!(Memory::read(&file, NOW + 25 * HOUR + 1).promises(), [two.clone()]);
+        assert!(memory.unpromise(&two.waits.thread) && !memory.unpromise(&two.waits.thread));
+        assert_eq!(memory.promises(), [one]);
+
+        let bad = json!({"v": 1, "promises": [
+            {"agent": "claude", "sid": "x; rm", "from": "a", "event": "e", "at": NOW},
+            {"agent": "claude", "sid": "s-1", "from": "a", "event": "e"}, 7
         ]});
         fs::write(&file, bad.to_string()).unwrap();
         assert_eq!(Memory::read(&file, NOW), Memory::default());
