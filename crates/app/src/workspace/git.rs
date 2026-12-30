@@ -907,6 +907,7 @@ mod tests {
 
     mod files;
     mod pulls;
+    mod renames;
 
     type Calls = Arc<Mutex<Vec<String>>>;
 

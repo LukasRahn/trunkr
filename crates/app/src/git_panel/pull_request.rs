@@ -26,8 +26,8 @@ use trunkr_core::sftp::visible_name;
 use trunkr_git::checks::{Check, Job, Log, State, TOLD, Tally, duration, failures};
 use trunkr_git::drafts::Pull;
 use trunkr_git::github::{
-    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Shown, Stage, Taken, Trouble, Way,
-    installed,
+    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Renamed, Shown, Stage, Taken,
+    Trouble, Way, installed,
 };
 use trunkr_git::graph::Oid;
 use trunkr_git::notes::same_checkout;
@@ -96,7 +96,7 @@ fn gh_service(cx: &mut App) -> Arc<Gh> {
 }
 
 /// The gh of the disk a checkout is on.
-pub(super) fn gh_on(disk: &Disk, cx: &mut App) -> Arc<Gh> {
+pub(crate) fn gh_on(disk: &Disk, cx: &mut App) -> Arc<Gh> {
     match disk {
         Disk::Here => gh_service(cx),
         Disk::Server(profile) => crate::servers::gh(profile, cx),
@@ -180,6 +180,8 @@ pub(super) enum PullOut {
         why: String,
         here: bool,
     },
+    /// What the repository's remotes go by now.
+    Names(RepoAt, Vec<Renamed>),
     /// The keyboard goes back to the panes.
     Leave,
 }
@@ -493,12 +495,14 @@ impl PullRequests {
         let last = self.now().and_then(Kept::shown).map(|shown| shown.pull.clone());
         let (gh, git) = (gh_on(&ask.at.disk, cx), git_on(&ask.at.disk, cx));
         let (watch, epoch) = (self.watch.clone(), self.epoch);
-        let found = cx
-            .background_executor()
-            .spawn(async move { gh.look(&git, &ask, last.as_ref(), &watch) });
+        let found = cx.background_executor().spawn(async move {
+            let found = gh.look(&git, &ask, last.as_ref(), &watch);
+            (found, gh.renamed(&git, &ask.at), ask.at)
+        });
         cx.spawn(async move |this, cx| {
-            let found = found.await;
+            let (found, names, at) = found.await;
             let _ = this.update(cx, |this, cx| {
+                cx.emit(PullOut::Names(at, names));
                 if this.epoch == epoch {
                     this.take(key, found, cx);
                 }
@@ -939,6 +943,9 @@ impl GitPanel {
             PullOut::Failed { what, why, here } => {
                 self.failed(what, why.clone(), *here, window, cx);
                 cx.notify();
+            }
+            PullOut::Names(at, names) => {
+                let _ = self.workspace.update(cx, |ws, cx| ws.heard_names(at, names.clone(), cx));
             }
             PullOut::Leave => {
                 let workspace = self.workspace.clone();

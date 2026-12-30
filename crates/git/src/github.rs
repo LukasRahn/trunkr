@@ -27,6 +27,10 @@ use crate::run::{
 };
 use crate::service::{Disk, Git, RepoAt, failure, not_run};
 
+mod renamed;
+
+pub use renamed::{ELSEWHERE, Readdress, Renamed};
+
 const GITHUB: &str = "github.com";
 
 /// A repository at GitHub, or at a host that may run one of its own.
@@ -683,6 +687,8 @@ struct Known {
     /// Whether gh is signed in to a host that is not github.com.
     hosts: HashMap<String, bool>,
     rules: HashMap<Repository, (Instant, Rules)>,
+    /// What a repository that was asked for goes by, and when that was said.
+    names: HashMap<Repository, (Instant, Repository)>,
     /// Nothing is asked before then.
     until: u64,
 }
@@ -788,9 +794,11 @@ impl Gh {
             return Ok(rules.clone());
         }
         let fields = "--json=defaultBranchRef,isArchived,squashMergeAllowed,mergeCommitAllowed,\
-                      rebaseMergeAllowed,viewerPermission";
+                      rebaseMergeAllowed,viewerPermission,nameWithOwner";
         let answer = self.json(repository, &["repo", "view", &repository.arg(), fields], watch)?;
         let rules = rules(&answer);
+        // It leads an old name on, and says the new one.
+        self.note_name(repository, answer["nameWithOwner"].as_str().unwrap_or_default());
         held(&self.known).rules.insert(repository.clone(), (Instant::now(), rules.clone()));
         Ok(rules)
     }

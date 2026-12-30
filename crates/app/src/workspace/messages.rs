@@ -895,6 +895,7 @@ impl Workspace {
             && let Some(key) = key
         {
             self.close_question(key, window, cx);
+            self.names_put_away(key, cx);
         }
     }
 

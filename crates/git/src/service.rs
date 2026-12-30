@@ -49,6 +49,7 @@ use crate::branches::Branch;
 use crate::clone::remove_made;
 use crate::diff::{GIT_DIRS_ARGS, is_linked_git_dir, is_object_id};
 use crate::folder_links::Aside;
+use crate::github::Repository;
 use crate::preflight;
 use crate::refresh::Stamp;
 use crate::run::{
@@ -299,6 +300,9 @@ pub struct Git {
     pub(crate) whole_folders: Mutex<HashSet<String>>,
     /// What a lost connection kept from being taken back on the server.
     unfinished: Mutex<Vec<Unfinished>>,
+    /// What a repository that was pushed to goes by there, and when that was said
+    /// ([`crate::github`]).
+    pub(crate) names: Mutex<HashMap<Repository, (Instant, Repository)>>,
 }
 
 /// What [`Git::add_worktree`] leaves when it does not finish.
@@ -373,6 +377,7 @@ impl Git {
             said: Mutex::default(),
             whole_folders: Mutex::default(),
             unfinished: Mutex::default(),
+            names: Mutex::default(),
         }
     }
 
@@ -2364,9 +2369,14 @@ mod tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         // Every line of every file, but comments and what comes behind the tests module's start.
         let mut code: Vec<(String, String)> = Vec::new();
-        for file in fs::read_dir(src).unwrap().map(|e| e.unwrap().path()) {
-            let name = file.file_name().unwrap().to_str().unwrap().to_owned();
-            assert!(name.ends_with(".rs"), "{name}: look into folders too, now that there is one");
+        let mut files: Vec<PathBuf> = vec![src.clone()];
+        while let Some(folder) = files.iter().position(|file| file.is_dir()) {
+            let inside = fs::read_dir(files.swap_remove(folder)).unwrap();
+            files.extend(inside.map(|e| e.unwrap().path()));
+        }
+        for file in files {
+            let name = file.strip_prefix(&src).unwrap().to_str().unwrap().to_owned();
+            assert!(name.ends_with(".rs"), "{name} is no code");
             let source = fs::read_to_string(&file).unwrap();
             let lines = source.lines().take_while(|l| *l != "mod tests {");
             let lines = lines.filter(|l| !l.trim_start().starts_with("//"));

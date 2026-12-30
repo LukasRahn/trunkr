@@ -233,7 +233,15 @@ pub struct Kept {
     /// The pictures the user chose for projects, by their id: a file's name in the data folder, or
     /// [`JUST_A_LETTER`](crate::project_picture::JUST_A_LETTER).
     pub pictures: Vec<(String, String)>,
+    /// The new names of repositories the user wants to hear nothing of: the old one and the new one,
+    /// the newest last.
+    pub never: Vec<(String, String)>,
+    /// Those they put the message about away for, as [`Kept::never`]: the tab Git alone says them.
+    pub heard: Vec<(String, String)>,
 }
+
+/// How many names are kept in each of [`Kept::never`] and [`Kept::heard`].
+const NAMES_KEPT: usize = 50;
 
 /// What a worktree gets its name from while the user gives it none: the work of the first agent
 /// that started in it.
@@ -298,6 +306,13 @@ impl Topic {
     }
 }
 
+/// `names` last in `all`, once, and the oldest away.
+fn keep_names(all: &mut Vec<(String, String)>, names: (String, String)) {
+    all.retain(|it| *it != names);
+    all.push(names);
+    all.drain(..all.len().saturating_sub(NAMES_KEPT));
+}
+
 impl Kept {
     pub fn load(config: &Config) -> Kept {
         let kept = config.get("ui").and_then(|ui| ui.get("projects"));
@@ -313,6 +328,11 @@ impl Kept {
         let hosts = kept.and_then(|kept| kept.get("hosts")?.as_object()).into_iter().flatten();
         let pictures = kept.and_then(|kept| kept.get("pictures")?.as_object());
         let pictures = pictures.into_iter().flatten();
+        let pair = |pair: &Value| Some((pair[0].as_str()?.into(), pair[1].as_str()?.into()));
+        let pairs = |key: &str| -> Vec<(String, String)> {
+            let all = kept.and_then(|kept| kept.get(key)?.as_array());
+            all.into_iter().flatten().filter_map(pair).collect()
+        };
         Kept {
             order: list("order"),
             folded: list("folded"),
@@ -322,6 +342,8 @@ impl Kept {
             topics: topics.collect(),
             hosts: hosts.filter_map(name).collect(),
             pictures: pictures.filter_map(name).collect(),
+            never: pairs("never"),
+            heard: pairs("heard"),
         }
     }
 
@@ -350,7 +372,23 @@ impl Kept {
             let all = self.pictures.iter().map(|(id, file)| (id.clone(), file.as_str().into()));
             json["pictures"] = all.collect::<Map<String, Value>>().into();
         }
+        for (key, names) in [("never", &self.never), ("heard", &self.heard)] {
+            if !names.is_empty() {
+                json[key] = json!(names);
+            }
+        }
         json
+    }
+
+    /// The user wants to hear nothing of the new `names` (old and new) of a repository. Another new
+    /// one is told again.
+    pub fn never_again(&mut self, names: (String, String)) {
+        keep_names(&mut self.never, names);
+    }
+
+    /// The user put the message about the new `names` of a repository away: it does not come again.
+    pub fn heard_of(&mut self, names: (String, String)) {
+        keep_names(&mut self.heard, names);
     }
 
     /// Writes down which of `projects` the worktrees with saved tabs are part of: those of a project
@@ -1676,6 +1714,8 @@ mod tests {
             topics: vec![("/w/cart".into(), topic("The cart"))],
             hosts: vec![named("/w/cart", "/code/shop")],
             pictures: vec![named("shop", "shop.png"), named("docs", "docs.png")],
+            never: Vec::new(),
+            heard: Vec::new(),
         };
         let mut now = Kept {
             order: ["docs", "api"].map(String::from).into(),
@@ -1693,6 +1733,24 @@ mod tests {
         assert_eq!(now, want);
         now.take_back(&was, &["shop".into()], &["/code/shop", "/w/cart"], false);
         assert_eq!(now, want, "twice");
+    }
+
+    #[test]
+    fn a_new_name_the_user_answered_stays_answered() {
+        let names = |n: usize| ("github.com/a/shop".to_owned(), format!("github.com/a/store-{n}"));
+        let mut kept = Kept::default();
+        assert!(kept.to_json().get("never").is_none(), "not a word where there is none");
+        for n in [0, 1, 0] {
+            kept.never_again(names(n));
+        }
+        assert_eq!(kept.never, [names(1), names(0)]);
+        kept.heard_of(names(7));
+        let load = |kept: &Kept| Kept::load(&config(json!({"ui": {"projects": kept.to_json()}})));
+        assert_eq!(load(&kept), kept);
+        (0..60).for_each(|n| kept.never_again(names(n)));
+        assert_eq!((kept.never.len(), &kept.never[49]), (NAMES_KEPT, &names(59)));
+        let odd = config(json!({"ui": {"projects": {"never": [["a"], 3, "ab", ["a", "b"]]}}}));
+        assert_eq!(Kept::load(&odd).never, [("a".to_owned(), "b".to_owned())]);
     }
 
     #[test]

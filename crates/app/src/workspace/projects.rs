@@ -44,6 +44,7 @@ mod new_worktree;
 mod pending;
 mod picture;
 mod remove;
+mod renamed;
 mod there;
 mod topics;
 mod watch;
@@ -92,6 +93,8 @@ pub(super) struct Projects {
     /// The config has the worktrees of projects on servers from the last run.
     keeps_worktrees: bool,
     pictures: picture::Pictures,
+    /// The repositories that go by another name at GitHub now.
+    names: renamed::Names,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.

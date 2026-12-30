@@ -287,6 +287,7 @@ impl Workspace {
             self.look_at_project(&folder, false, cx);
         }
         self.look_for_pictures(cx);
+        self.watch_name(cx);
     }
 
     /// Looks at the project on `folder`; with `list` git lists its worktrees whatever the look says.
