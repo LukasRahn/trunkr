@@ -208,7 +208,10 @@ impl Rename {
         if self.git.is_trusted(&new) && has_git(Path::new(&new)) {
             mend_worktrees(&self.git, &new, &self.past, &moves);
         }
-        Some(Done { carried: self.carry(&moves, &self.known), moves, unlinked: None })
+        let linked: Vec<String> =
+            linked_worktrees(Path::new(&new)).into_iter().map(|it| moves.now(&it.folder)).collect();
+        let known = [&self.known[..], &names_before(&linked, &moves)].concat();
+        Some(Done { carried: self.carry(&moves, &known), moves, unlinked: None })
     }
 
     /// What the agents keep goes to the new names, and what an Undo takes back before that.
@@ -333,6 +336,12 @@ fn there_now(journal: &Journal) -> Option<Moves> {
     Some(if along { journal.moves.clone() } else { own })
 }
 
+/// How the folders `now` were called before `moves`: what hangs on them is found by that.
+fn names_before(now: &[String], moves: &Moves) -> Vec<String> {
+    let before = moves.back();
+    now.iter().map(|folder| before.now(folder)).collect()
+}
+
 /// The worktrees that lost the repository on `main`, or that it lost, as one of them went elsewhere, find
 /// each other again, going by the renames of before and `moves`. In a repository the user vouched for.
 /// Blocks.
@@ -363,6 +372,8 @@ pub fn is_in_the_way(old: &Path, new: &Path) -> bool {
 pub enum CutOff {
     /// It is finished.
     Finished(Moves),
+    /// What hangs on a folder the user had found again came along.
+    Found(Moves),
     /// Two folders are there, and nobody can tell which is which: nothing was touched.
     Unclear(Moves),
 }
@@ -379,7 +390,9 @@ pub fn finish_cut_off(
     if all.is_empty() {
         return Vec::new();
     }
-    let trust = TrustStore::open(Some(data.join(TRUST_FILE)), Platform::current());
+    let mut trust = TrustStore::open(Some(data.join(TRUST_FILE)), Platform::current());
+    // One that is not there under its old name is not gone: its trust goes along.
+    trust.take_read();
     let git = Git::new(Box::new(run_git), trust);
     all.iter().filter_map(|journal| finish(data, file, &git, kept, journal)).collect()
 }
@@ -402,7 +415,9 @@ fn finish(
         plan => {
             git.leave_folders(&journal.moves.back());
             clear();
-            return (plan == Plan::Leave).then(|| CutOff::Unclear(journal.moves.clone()));
+            // Nobody asked for another name of one that was only found.
+            let unclear = plan == Plan::Leave && !journal.picked;
+            return unclear.then(|| CutOff::Unclear(journal.moves.clone()));
         }
     };
     let forward = moves == journal.moves;
@@ -433,7 +448,7 @@ fn finish(
         log::error!("what was discarded in a renamed project cannot be brought back: {e}");
     }
     let past = Past::load(&file.config, WINDOWS);
-    let mut known = linked;
+    let mut known = names_before(&linked, &moves);
     file.config.values().for_each(|value| names_in(value, &moves, &mut known));
     let left = kept(&file.config).follow(&moves, &known, &past, &[]).left;
     if left > 0 {
@@ -461,7 +476,7 @@ fn finish(
         Ok(false) => log::warn!("a rename is not finished: the config is not ours to write"),
         Err(e) => log::error!("a rename is not finished: {e}"),
     }
-    Some(CutOff::Finished(moves))
+    Some(if journal.picked { CutOff::Found(moves) } else { CutOff::Finished(moves) })
 }
 
 /// The commit messages and notes that were written for the checkouts are for them under the new names, in
@@ -511,6 +526,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use trunkr_config::rename::config_path;
+    use trunkr_core::path_links::effective_path;
     use trunkr_git::drafts::Commit;
     use trunkr_pulse::memory::extract_cwd;
 
@@ -519,6 +535,11 @@ mod tests {
         let identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
         let mut git = std::process::Command::new("git");
         let out = git.args(identity).args(args).current_dir(folder).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?} in {folder}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
@@ -618,7 +639,10 @@ mod tests {
             let mut file = self.start();
             let ended = finish_cut_off(&self.data(), &mut file, &|config| self.kept(config));
             assert_eq!(self.start().config, file.config, "it is on the disk");
-            (ended, file.config["workspaces"][0]["rootCwd"].clone())
+            let synced = self.at("shop");
+            assert_eq!(file.config["workspaces"][0]["rootCwd"], json!(synced), "it syncs");
+            let root = effective_path(&file.config, &synced, "workspace:shop");
+            (ended, json!(root))
         }
 
         /// Everything is under `name`, and nothing under `not`.
@@ -685,11 +709,11 @@ mod tests {
         let shop = Shop::new();
         let rename = shop.rename();
         rename.note().unwrap();
-        fs::create_dir(shop.at("store")).unwrap();
+        fs::create_dir_all(shop.at("store/.git")).unwrap();
         let (ended, root) = shop.finish();
         assert_eq!(ended, [CutOff::Unclear(rename.journal.moves.clone())]);
         assert_eq!(root, json!(shop.at("shop")));
-        fs::remove_dir(shop.at("store")).unwrap();
+        fs::remove_dir_all(shop.at("store")).unwrap();
         shop.is_whole("shop", "store");
 
         let shop = Shop::new();

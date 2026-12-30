@@ -4,14 +4,19 @@
 use std::sync::Mutex;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use serde_json::{Value, json};
+use serde_json::json;
+use trunkr_git::drafts::{Commit, Drafts};
 use trunkr_git::github::Repository;
+use trunkr_git::notes::{Lines, Note, Notes};
 use trunkr_pulse::Agent;
 use trunkr_pulse::memory::mangle_project_dir;
 
 use super::super::clone::tests::{click, draw, title, until};
-use super::super::tests::{change, folders, plain, real_repository, shown, tab, window_in};
+use super::super::tests::{
+    change, folders, forget_ends, plain, real_repository, shown, tab, window_in,
+};
 use super::*;
+use crate::folder_move::{DRAFTS_FILE, NOTES_FILE};
 use crate::workspace::failover::tests::{SID, Start, claude_in, noted_starts, write};
 
 type Cx = VisualTestContext;
@@ -34,6 +39,38 @@ impl Shop {
     /// Where the conversation about the folder `path` is kept.
     fn log(&self, path: &str) -> PathBuf {
         self.claude.join(mangle_project_dir(&self.at(path))).join(format!("{SID}.jsonl"))
+    }
+
+    /// A commit message that was begun in each of `folders`, and a note on a line there.
+    fn write_texts(&self, folders: &[&String]) {
+        let folders = || folders.iter().map(|folder| folder.replace('\\', "/"));
+        let commit = |root: String| Commit { text: format!("Of {root}"), root, amend: None };
+        let drafts = Drafts { commits: folders().map(commit).collect(), ..Drafts::default() };
+        fs::write(self.data.join(DRAFTS_FILE), drafts.to_json()).unwrap();
+        let mut notes = Notes::default();
+        for root in folders() {
+            let lines = Lines { old_side: false, first: 1, last: 1, quote: vec!["a".into()] };
+            let (path, text) = ("a.txt".to_owned(), format!("Of {root}"));
+            let note = Note { id: 0, root, path, commit: None, lines, text, sent_at: None };
+            notes.add(note, epoch_now_ms()).unwrap();
+        }
+        fs::write(self.data.join(NOTES_FILE), notes.to_json()).unwrap();
+    }
+
+    /// By the files those are of the checkouts of the project `name`, and nothing else is there.
+    fn texts_are_in(&self, name: &str) {
+        let read = |file: &str| fs::read_to_string(self.data.join(file)).unwrap();
+        let drafts = Drafts::parse(&read(DRAFTS_FILE)).unwrap();
+        let notes = Notes::parse(&read(NOTES_FILE)).unwrap();
+        assert_eq!(drafts.commits.len(), 2);
+        for checkout in ["", ".worktrees/fix"] {
+            let [now, was] = [name, "shop"].map(|it| self.at(&format!("{it}{checkout}")));
+            let (now, text) = (now.replace('\\', "/"), format!("Of {}", was.replace('\\', "/")));
+            let own = drafts.commits.iter().find(|it| it.root == now);
+            assert_eq!(own.map(|it| &it.text), Some(&text), "{:?}", drafts.commits);
+            let own: Vec<_> = notes.of(&now).map(|note| &note.text).collect();
+            assert_eq!(own, [&text]);
+        }
     }
 
     fn wish(&self, name: &str) -> Wish {
@@ -78,9 +115,11 @@ fn open(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Shop) {
     let entries = json!([
         {"id": "shop", "name": "shop", "rootCwd": main, "grid": {"rows": 1, "cols": 1}},
     ]);
+    shop.write_texts(&[&main, &fix]);
     let tabs = vec![tab(1, "1", &main, Some("shop")), tab(2, "2", &fix, None)];
     let (view, cx) = window_in(&shop.data, entries, tabs, cx);
     shop.starts = noted_starts(&view, cx);
+    forget_ends(&view, cx);
     change(&view, cx, |ws, window, cx| {
         ws.launcher.set_home(home.into());
         for pane in [1, 2] {
@@ -161,7 +200,9 @@ fn is_linked(shop: &Shop, name: &str) {
     let fix = shop.at(&format!("{name}.worktrees/fix"));
     assert_eq!(plain(&fix, &["rev-parse", "--abbrev-ref", "HEAD"]), "fix");
     let listed = plain(&shop.at(name), &["worktree", "list", "--porcelain"]);
-    assert!(listed.replace('\\', "/").contains(&fix.replace('\\', "/")), "{listed}");
+    // One whose case alone is another it names as before.
+    let plainly = |text: &str| text.replace('\\', "/").to_lowercase();
+    assert!(plainly(&listed).contains(&plainly(&fix)), "{listed}");
     assert!(!listed.contains("prunable"), "{listed}");
 }
 
@@ -198,9 +239,13 @@ fn a_folder_gets_its_name_with_all_that_hangs_on_it(cx: &mut TestAppContext) {
     let journals = |shop: &Shop| trunkr_config::folder_move::read(&shop.data, WINDOWS).len();
     until(&view, cx, |_| journals(&shop) == 0);
     let config = trunkr_config::rename::config_path(&shop.data);
-    let config: Value = serde_json::from_str(&fs::read_to_string(config).unwrap()).unwrap();
-    assert_eq!(config["workspaces"][0]["rootCwd"], json!(shop.at("store")));
-    assert_eq!(config["workspaces"][0]["name"], json!("store"));
+    let written =
+        || -> Config { serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap() };
+    let linked = || written()["pathLinks"]["links"].clone();
+    // The path that other devices look for it under stays.
+    assert_eq!(written()["workspaces"][0]["rootCwd"], json!(shop.at("shop")));
+    assert_eq!(linked(), json!({"workspace:shop": shop.at("store")}));
+    assert_eq!(written()["workspaces"][0]["name"], json!("store"));
 
     press_message(&view, cx);
     until(&view, cx, |ws| ws.projects.renaming.is_none() && ws.projects.built[0].name == "shop");
@@ -212,6 +257,76 @@ fn a_folder_gets_its_name_with_all_that_hangs_on_it(cx: &mut TestAppContext) {
     assert!(shop.log("shop.worktrees/fix").is_file() && !shop.log("store.worktrees/fix").exists());
     assert!(!Path::new(&shop.at("store")).exists());
     assert_eq!(project(&view, cx), main("shop"));
+    assert_eq!(linked(), json!({}));
+}
+
+/// What the user wrote is of the same checkouts under their new names, and theirs still once git listed
+/// them anew: the name they gave the worktree, a commit message, a note on a line, a memory note, and a file
+/// that is not saved yet, which is saved where it is now.
+#[gpui::test]
+fn what_the_user_wrote_goes_along(cx: &mut TestAppContext) {
+    let (view, cx, shop) = open(cx);
+    let memory = |name: &str| {
+        let project = shop.claude.join(mangle_project_dir(&shop.at(name)));
+        project.join("memory").join("MEMORY.md")
+    };
+    write(&memory("shop"), "- [Tax](tax.md)\n");
+    let doc = cx.update(|_, cx| view.read(cx).files.as_ref().unwrap().read(cx).doc_for_test());
+    change(&view, cx, |ws, window, cx| {
+        ws.projects.kept.set_name(&shop.at("shop.worktrees/fix"), "Mine", WINDOWS);
+        ws.refresh_projects(cx);
+        let id = ws.files_id(1).unwrap();
+        ws.open_path(1, &id, "a.txt".into(), None, None, window, cx);
+    });
+    cx.update(|_, cx| {
+        assert_eq!(doc.read(cx).path(), Some("a.txt"));
+        doc.update(cx, |doc, cx| doc.type_text("mine ", cx));
+    });
+    let names = |cx: &mut Cx| {
+        cx.update(|_, cx| {
+            let checkouts = &view.read(cx).projects.built[0].checkouts;
+            checkouts.iter().map(|it| it.name.clone()).collect::<Vec<_>>()
+        })
+    };
+    let unsaved = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).unsaved_docs(cx));
+    let named = names(cx);
+    assert!(named.contains(&Some("Mine".to_owned())), "{named:?}");
+    assert_eq!(unsaved(cx), ["a.txt"]);
+    for (name, was) in [("store", "shop"), ("shop", "store")] {
+        match name {
+            "store" => {
+                rename(&view, shop.wish(name), cx);
+                agree(&view, cx);
+                is_over(&view, cx);
+            }
+            _ => press_message(&view, cx),
+        }
+        until(&view, cx, |ws| {
+            ws.projects.renaming.is_none() && ws.projects.built[0].folder == shop.at(name)
+        });
+        // git lists anew: nothing is a worktree that went.
+        let key = projects::listing_key(&shop.at(name), WINDOWS);
+        change(&view, cx, |ws, _, cx| {
+            let rows = &mut ws.projects.listings.get_mut(&key).unwrap().rows;
+            rows.iter_mut().for_each(|row| row.branch = None);
+            ws.project_changed(&shop.at(name), cx);
+        });
+        until(&view, cx, |ws| ws.projects.listings[&key].rows.iter().any(|it| it.branch.is_some()));
+        shop.texts_are_in(name);
+        assert_eq!(names(cx), named);
+        assert!(memory(name).is_file() && !memory(was).exists());
+        assert_eq!(unsaved(cx), ["a.txt"]);
+    }
+    rename(&view, shop.wish("store"), cx);
+    agree(&view, cx);
+    until(&view, cx, |ws| ws.projects.built[0].folder == shop.at("store"));
+    is_over(&view, cx);
+    doc.update_in(cx, |doc, window, cx| doc.save_then(window, cx, |_, _| {}));
+    until(&view, cx, |_| {
+        fs::read_to_string(shop.at("store/a.txt")).is_ok_and(|text| text == "mine a\n")
+    });
+    assert_eq!(unsaved(cx), Vec::<String>::new());
+    assert!(!Path::new(&shop.at("shop")).exists());
 }
 
 /// Cancel, Escape and a name that nothing can have leave everything alone.

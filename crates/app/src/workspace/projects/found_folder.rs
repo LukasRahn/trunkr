@@ -4,6 +4,7 @@
 //! somebody's, with all it has. Nothing in the picked folder is trusted for it, and git runs there only
 //! once the user vouches for it: then its worktrees find it again.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, Window};
@@ -17,29 +18,36 @@ use trunkr_core::projects::Project;
 use super::moved::new_names;
 use super::{WINDOWS, is_linked};
 use crate::config::{self, AppConfig};
-use crate::folder_move::{Done, Rename, follow_in};
+use crate::folder_move::{Done, Rename, follow_in, has_git};
 use crate::launch::NOT_HERE;
 use crate::workspace::Workspace;
 use crate::workspace::git::service;
 
 impl Workspace {
     /// What is to come along as `project` is on `path` from now on, noted for the next start, if this one
-    /// does not get to it. `None`: its old folder is there still, or never was here.
+    /// does not get to it. `None`: its old folder is there still, or never was here, or `path` cannot be
+    /// it: then it waits for the folder the user picks next.
     pub(super) fn notes_found(
-        &self,
+        &mut self,
         project: &Project,
         path: &str,
         cx: &mut Context<Self>,
     ) -> Option<Rename> {
-        let from = project.folder.as_str();
         let gone = self.saved.missing.contains(&ws_link_key(&project.id));
-        let far = is_network_path(from) || is_network_path(path);
-        if !gone || from.is_empty() || far || same_path(from, path, WINDOWS) {
+        let left = self.projects.left_behind.remove(&project.id);
+        let from = left.or_else(|| gone.then(|| project.folder.clone()))?;
+        let far = is_network_path(&from) || is_network_path(path);
+        if from.is_empty() || far || same_path(&from, path, WINDOWS) {
             return None;
         }
-        let moves = Moves::elsewhere(from, path, true, WINDOWS);
-        moves.folders().next()?;
         let git = service(cx);
+        // It was a repository: this is a folder beside, over or in it, picked by mistake.
+        if git.was_trusted(&from) && !has_git(Path::new(path)) {
+            self.projects.left_behind.insert(project.id.clone(), from);
+            return None;
+        }
+        let moves = Moves::elsewhere(&from, path, true, WINDOWS);
+        moves.folders().next()?;
         let config = &cx.try_global::<AppConfig>()?.0.config;
         let rename = Rename {
             git,
@@ -132,6 +140,7 @@ impl Workspace {
                         // Closed or started by the user meanwhile.
                         let waits = ws.panes.get(&pane).filter(|it| is_away(it));
                         if let Some(launch) = waits.map(|it| it.launch.clone()) {
+                            ws.ssh_panes.remove(&pane);
                             ws.start_pane(pane, launch, window, cx);
                         }
                     }
@@ -181,15 +190,20 @@ mod tests {
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
+    use trunkr_config::repair::Platform;
     use trunkr_core::layout::PaneId;
+    use trunkr_git::run::run_git;
+    use trunkr_git::service::Git;
+    use trunkr_git::trust::TrustStore;
     use trunkr_pulse::Agent;
     use trunkr_pulse::memory::mangle_project_dir;
 
     use super::super::clone::tests::{title, until};
-    use super::super::tests::{change, folders, tab, window_in};
+    use super::super::tests::{change, folders, forget_ends, plain, tab, window_in};
     use crate::launch::NOT_HERE;
     use crate::workspace::Workspace;
     use crate::workspace::failover::tests::{Start, noted_starts, write};
+    use crate::workspace::git::use_git;
 
     /// A project "shop" whose folder went to "store" while the app was closed, with a saved tab, a loose
     /// one and one elsewhere, a conversation and a memory note.
@@ -232,6 +246,7 @@ mod tests {
         let (view, cx) = window_in(std::path::Path::new(&data), entries, tabs, cx);
         let mut gone = Gone { dir, old, new, claude: PathBuf::new(), starts: Default::default() };
         gone.starts = noted_starts(&view, cx);
+        forget_ends(&view, cx);
         change(&view, cx, |ws, window, cx| {
             ws.launcher.set_home(home.into());
             let side = ws.launcher.side(Agent::Claude, None).unwrap();
@@ -290,6 +305,34 @@ mod tests {
         assert!(title(&view, cx).is_some(), "it asks about the open tab, as before");
         assert!(gone.of(&gone.old).join("one.jsonl").is_file() && !gone.of(&gone.new).exists());
         assert_eq!(gone.started(), Vec::<PathBuf>::new());
+    }
+
+    /// The folder beside it was picked by mistake: a repository is no folder without one. What hangs on it
+    /// waits for the right one.
+    #[gpui::test]
+    fn what_hangs_on_a_repository_waits_for_the_right_folder(cx: &mut TestAppContext) {
+        let (view, cx, gone) = open(cx);
+        plain(&gone.new, &["init", "-q"]);
+        // As at the last start, before its folder was gone.
+        let file = gone.dir.path().join("trust.json");
+        TrustStore::open(Some(file.clone()), Platform::current()).trust(&gone.old);
+        let store = TrustStore::open(Some(file), Platform::current());
+        cx.update(|_, cx| use_git(Git::new(Box::new(run_git), store), cx));
+        let beside = PathBuf::from(&gone.new).with_file_name("beside");
+        std::fs::create_dir(&beside).unwrap();
+        let beside = beside.to_string_lossy().into_owned();
+        for (picked, comes) in [(&beside, false), (&gone.new, true)] {
+            change(&view, cx, |ws, window, cx| {
+                ws.move_project_folder("shop", picked, window, cx);
+                assert_eq!(ws.projects.built[0].folder, *picked);
+            });
+            cx.run_until_parked();
+            if comes {
+                until(&view, cx, |ws| ws.is_live(1) && ws.is_live(2));
+            }
+            assert_eq!(gone.of(picked).join("one.jsonl").is_file(), comes);
+            assert_eq!(gone.of(&gone.old).join("one.jsonl").is_file(), !comes);
+        }
     }
 
     /// Something still runs in the saved tab, as only a pane that left its folder can: that is asked about,

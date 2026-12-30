@@ -172,6 +172,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ssh_panes.remove(&pane);
         let palette = crate::theme::palette(cx);
         let shell = Shell::resting(cwd, palette).resumed(thread);
         self.new_pane(pane, shell, launch, window, cx);

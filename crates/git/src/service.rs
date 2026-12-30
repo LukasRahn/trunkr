@@ -294,6 +294,8 @@ pub struct Git {
     run: Run,
     disk: Disk,
     trust: Arc<Mutex<TrustStore>>,
+    /// The keys that were on the trust list at the start, those since forgotten too.
+    at_start: Vec<String>,
     /// Locked before `trust` where both are needed.
     pub(crate) linked: Mutex<Linked>,
     /// What each root's last status said.
@@ -359,10 +361,10 @@ impl Git {
         let read = trust.take_read();
         let trust = Arc::new(Mutex::new(trust));
         if !read.is_empty() {
-            let store = trust.clone();
+            let (store, read) = (trust.clone(), read.clone());
             thread::spawn(move || forget_gone(&store, &read));
         }
-        Git::make(run, Disk::Here, trust)
+        Git { at_start: read, ..Git::make(run, Disk::Here, trust) }
     }
 
     /// The git of the server SSH profile `profile` names, over a [`Run`] that reaches it. `trust`
@@ -377,6 +379,7 @@ impl Git {
             run,
             disk,
             trust,
+            at_start: Vec::new(),
             linked: Mutex::default(),
             said: Mutex::default(),
             whole_folders: Mutex::default(),
@@ -502,6 +505,12 @@ impl Git {
     /// they vouched for ([`Self::adopt_linked`]).
     pub fn is_trusted(&self, root: &str) -> bool {
         self.trusted_by(root).is_some()
+    }
+
+    /// Whether `root` is a repository the user vouched for, or was one at the start and its folder is
+    /// gone since. No reason to run anything there.
+    pub fn was_trusted(&self, root: &str) -> bool {
+        self.is_trusted(root) || self.key(root).is_some_and(|key| self.at_start.contains(&key))
     }
 
     /// The key the trust list keeps `path` under.
@@ -2483,7 +2492,8 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(git.is_trusted(&roots[0]) && git.is_trusted(&roots[1]));
-        assert!(!git.is_trusted(&roots[2]));
+        assert!(!git.is_trusted(&roots[2]) && git.was_trusted(&roots[2]));
+        assert!(!git.was_trusted(&at("other")));
     }
 
     #[test]

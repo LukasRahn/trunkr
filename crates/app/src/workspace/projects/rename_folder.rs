@@ -42,7 +42,7 @@ use super::new_worktree::NO_GIT;
 use super::{Projects, WINDOWS, home, shown_folder};
 use crate::config::{self, AppConfig};
 use crate::folder_move::{
-    self, Done, Rename, Why, has_git, is_in_the_way, is_under_way, names_in, set_under_way,
+    self, CutOff, Done, Rename, Why, has_git, is_in_the_way, is_under_way, names_in, set_under_way,
 };
 use crate::workspace::failover::Continue;
 use crate::workspace::failover::rest::{Ending, Rested};
@@ -162,6 +162,9 @@ impl Look {
         }
         if is_network_path(&folder) {
             return Err("It is on a network drive".into());
+        }
+        if !Path::new(&folder).exists() {
+            return Err("It is not there".into());
         }
         let at = match git.repo_at(&folder) {
             Ok(at) => Some(at),
@@ -737,7 +740,8 @@ impl Workspace {
                 left: carried.left,
                 unlinked,
                 addresses: settled.addresses,
-                worktrees: found.worktrees,
+                // Their folder may have been held where it was: they still are its worktrees.
+                worktrees: if moves == found.moves { found.worktrees } else { 0 },
                 packages: found.packages,
                 project: called.map(|(id, was, _)| (id, was)),
                 at: found.at,
@@ -906,17 +910,20 @@ impl Workspace {
     }
 
     /// The config of a start had a rename in it that was cut off: `ended`, what became of it.
-    pub(crate) fn tell_cut_off(&mut self, ended: Vec<folder_move::CutOff>, cx: &mut Context<Self>) {
+    pub(crate) fn tell_cut_off(&mut self, ended: Vec<CutOff>, cx: &mut Context<Self>) {
         for end in ended {
-            let (moves, finished) = match end {
-                folder_move::CutOff::Finished(moves) => (moves, true),
-                folder_move::CutOff::Unclear(moves) => (moves, false),
-            };
-            if finished {
-                let names = new_names(&moves, &[]);
+            let (CutOff::Finished(moves) | CutOff::Found(moves) | CutOff::Unclear(moves)) = &end;
+            if !matches!(end, CutOff::Unclear(_)) {
+                let names = new_names(moves, &[]);
                 crate::sync::run(cx, move |sync| sync.memory_went(&|path| names.notes(path)))
                     .detach();
             }
+            let finished = match end {
+                // It is where they said.
+                CutOff::Found(_) => continue,
+                CutOff::Finished(_) => true,
+                CutOff::Unclear(_) => false,
+            };
             let (old, new) = moves.folders().next().unwrap_or_default();
             let (old, new) = (visible_name(last_name(&old)), visible_name(last_name(&new)));
             let said = if finished {

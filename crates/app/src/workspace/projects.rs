@@ -101,6 +101,9 @@ pub(super) struct Projects {
     names: renamed::Names,
     /// The folder that gets another name, or is looked at for that.
     renaming: Option<rename_folder::Renaming>,
+    /// The folder a project had, by its id, where what hangs on it did not come along yet, as the
+    /// one the user picked was not it ([`found_folder`]).
+    left_behind: HashMap<String, String>,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.
@@ -860,6 +863,13 @@ pub(super) mod tests {
         out
     }
 
+    /// None of the panes counts as one whose shell ended, as those of [`window`] do, which have none.
+    pub(in crate::workspace) fn forget_ends(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        let heard = |ws: &Workspace| ws.panes.keys().all(|pane| ws.ssh_panes.contains_key(pane));
+        clone::tests::until(view, cx, heard);
+        change(view, cx, |ws, _, _| ws.ssh_panes.clear());
+    }
+
     /// The project folder each tab belongs to.
     fn places(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Option<String>> {
         cx.update(|_, cx| {
@@ -1162,7 +1172,12 @@ pub(super) mod tests {
             assert_eq!(ws.trouble((0, 0)), None);
         });
         assert_eq!(asked(cx), 0, "none of its saved tabs is open");
-        change(&view, cx, |ws, window, cx| ws.move_project_folder("docs", other, window, cx));
+        // A pane of the other's still runs.
+        forget_ends(&view, cx);
+        change(&view, cx, |ws, window, cx| {
+            ws.panes.get_mut(&2).unwrap().refusal = None;
+            ws.move_project_folder("docs", other, window, cx);
+        });
         assert_eq!(asked(cx), 1);
     }
 
