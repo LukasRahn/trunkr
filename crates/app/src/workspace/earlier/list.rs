@@ -533,6 +533,7 @@ impl EarlierList {
                 div()
                     .text_size(px(tokens::UI_FONT_MD))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hsla(t.text))
                     .line_clamp(2)
                     .text_ellipsis()
                     .child(row.talk.title.clone()),

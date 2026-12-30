@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use trunkr_core::own_login::OWN_LOGIN;
 
 use super::super::failover::tests::{Cx, SID, Two, setup, until, write};
+use super::super::pulse::tests::draw;
 use super::*;
 use crate::agents::Agents;
 use crate::config::AppConfig;
@@ -164,6 +165,8 @@ fn a_projects_conversations_are_over_all_accounts(cx: &mut TestAppContext) {
     ];
     assert_eq!(lines(&view, cx), want);
     // Esc closes it, and the keys are the pane's again.
+    cx.update(|_, cx| cx.bind_keys(crate::picker::bindings(None)));
+    draw(cx);
     cx.simulate_keystrokes("escape");
     assert!(list(&view, cx).is_none(), "Esc leaves it open");
 }
