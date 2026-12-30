@@ -15,6 +15,7 @@ pub mod diff;
 pub mod discard;
 pub mod drafts;
 mod folder_links;
+pub mod folder_move;
 pub mod github;
 pub mod graph;
 pub mod history;

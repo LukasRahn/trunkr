@@ -20,6 +20,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::workspace_files::read_file;
 
 use crate::checks::{Check, Job, Log, State, Tally, checks};
+use crate::folder_move::RENAMING;
 use crate::graph::Oid;
 use crate::remote::{Standing, There};
 use crate::run::{
@@ -750,6 +751,7 @@ impl Gh {
             Failed::Broken => Trouble::Failed("gh could not be started".into()),
             Failed::TimedOut | Failed::Lost => Trouble::Offline,
             Failed::Cancelled => Trouble::Cancelled,
+            Failed::Held => Trouble::Failed(RENAMING.into()),
         })
     }
 

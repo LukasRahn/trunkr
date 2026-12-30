@@ -21,6 +21,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{Value, json};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::same_path;
 use trunkr_core::workspace_files::same_file;
 
@@ -899,6 +900,27 @@ fn ids(store: &Path) -> Vec<u64> {
     let mut ids: Vec<u64> = names.filter_map(id).collect();
     ids.sort_unstable_by(|a, b| b.cmp(a));
     ids
+}
+
+/// The discards of the checkouts in the folders of `moves` are theirs under the new names too, in the
+/// repository whose git folder is at `common` by now. `Err`: one could not be written, and is not offered
+/// until it is; its files are where they were.
+pub fn move_roots(common: &Path, moves: &Moves) -> io::Result<()> {
+    let _one = lock(&IN_USE);
+    let store = common.join(STORE);
+    let mut all = Ok(());
+    for id in ids(&store) {
+        let file = store.join(id.to_string()).join(LIST);
+        // What does not read is no list, and offered to nobody.
+        let Ok(text) = preflight::read(&file, MAX_LIST) else { continue };
+        let Ok(mut list) = serde_json::from_slice::<Value>(&text) else { continue };
+        let Some(root) = list["root"].as_str().and_then(|root| moves.to(root)) else { continue };
+        list["root"] = root.into();
+        if let Err(e) = write_atomic(&file, list.to_string().as_bytes()) {
+            all = Err(e);
+        }
+    }
+    all
 }
 
 /// Deletes the discards older than [`KEEP_MS`]. No other goes, however large the store is: the app

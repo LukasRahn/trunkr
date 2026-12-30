@@ -292,6 +292,11 @@ impl Notes {
         self.0.retain(|note| note.id != id);
     }
 
+    /// The checkout of each.
+    pub(crate) fn roots(&mut self) -> impl Iterator<Item = &mut String> {
+        self.0.iter_mut().map(|note| &mut note.root)
+    }
+
     /// Drops the notes of the checkout `root`.
     pub fn clear(&mut self, root: &str) {
         self.0.retain(|note| !note.is_of(root));
