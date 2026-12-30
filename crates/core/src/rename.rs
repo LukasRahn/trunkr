@@ -207,12 +207,9 @@ pub fn follow_folders(config: &mut Map<String, Value>, now: &dyn Fn(&str) -> Str
         }
     }
     // Their own paths sync, so this device's link to them says where they are now.
-    for entry in path_links::path_issues(config, |_| true) {
-        let mut path = Value::from(entry.path);
-        if text(&mut path, now) {
-            *config = path_links::set_path_link(config, &entry.key, path.as_str());
-            any = true;
-        }
+    if let Some(linked) = path_links::follow_links(config, now) {
+        *config = linked;
+        any = true;
     }
     any
 }
