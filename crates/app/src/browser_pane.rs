@@ -1256,9 +1256,9 @@ impl BrowserPane {
         rests.then_some(self.shown.url.as_str())
     }
 
-    /// It shows that its page did not come.
+    /// It shows that its page did not come, and waits for no other.
     pub(crate) fn has_failed(&self) -> bool {
-        self.shown.error.is_some()
+        self.shown.error.is_some() && self.asked.is_none()
     }
 
     /// The load asked for finds no server.

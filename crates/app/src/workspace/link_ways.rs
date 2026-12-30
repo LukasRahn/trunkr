@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(follow(&view, (1, "http://localhost:3001/"), cx), (other, 2), "its next port");
         assert!(
             follow(&view, (1, "http://localhost:3002/"), cx).0 != other,
-            "a page that came stays"
+            "a page on its way stays"
         );
     }
 
