@@ -652,8 +652,14 @@ impl Git {
             return Err(HAS_ONE.into());
         }
         // Git files without a HEAD are no repository to git, but git init keeps their config and hooks
-        // and does not say so. A server's files are not looked at from here.
-        if self.is_here() && Path::new(real).join(".git").symlink_metadata().is_ok() {
+        // and does not say so. On a server a folder of them is seen; a file git cannot read as one of
+        // its own fails git init itself.
+        let left = if self.is_here() {
+            Path::new(real).join(".git").symlink_metadata().is_ok()
+        } else {
+            self.is_there(&format!("{}/.git", real.trim_end_matches('/')), None).map_err(not_run)?
+        };
+        if left {
             return Err("This folder has git files already".into());
         }
         let out = self.run(&Call::new(&["init"], real, &WRITE)).map_err(not_run)?;

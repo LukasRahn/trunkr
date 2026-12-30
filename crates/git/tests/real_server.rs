@@ -15,7 +15,7 @@ use trunkr_git::service::{Disk, Git, NoRepo, NoRoot, RepoAt};
 use trunkr_git::ticks::{Ticked, Ticks};
 use trunkr_git::trust::ServerTrust;
 
-use common::{filter, new_worktree, plain, repo, spelled, trap};
+use common::{filter, new_worktree, plain, real, repo, spelled, trap};
 
 /// `C:/x` as `/c/x`.
 fn there(path: &str) -> String {
@@ -94,6 +94,32 @@ fn a_repository_on_a_server_runs_nothing_of_its_own_before_it_is_trusted() {
     changes(&git, &at);
     assert!(marker.exists(), "trusted, git runs as it always does");
     assert_eq!(git.repo_at(&format!("{root}/none")), Err(NoRepo::No(NoRoot::NoFolder)));
+}
+
+/// As on this disk: git init would keep the config and hooks somebody left, and not say so.
+#[test]
+fn a_repository_on_a_server_takes_up_no_git_files_somebody_left() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = |name: &str| {
+        let dir = tmp.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        // On a Mac the temporary folder is behind a link.
+        real(&dir)
+    };
+    let (empty, hooks, file) = (folder("empty"), folder("hooks"), folder("file"));
+    let (git, root) = server(&empty);
+    assert_eq!(git.init(&root), Ok(()));
+    assert!(empty.join(".git/HEAD").exists());
+
+    fs::create_dir_all(hooks.join(".git/hooks")).unwrap();
+    let (git, root) = server(&hooks);
+    assert_eq!(git.init(&root), Err("This folder has git files already".into()));
+    assert!(!hooks.join(".git/HEAD").exists());
+
+    fs::write(file.join(".git"), "left\n").unwrap();
+    let (git, root) = server(&file);
+    assert!(git.init(&root).is_err());
+    assert_eq!(fs::read_to_string(file.join(".git")).unwrap(), "left\n");
 }
 
 #[test]
