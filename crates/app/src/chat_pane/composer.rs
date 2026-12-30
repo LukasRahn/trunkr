@@ -1,7 +1,6 @@
 //! What stands under the conversation: what runs beside it, what the agent asks, what waits to be
 //! sent, and the message field with its `/` and `@`, its pictures and its switches.
 
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -33,8 +32,6 @@ use crate::pane::ChatAsks;
 
 /// The room under the text for the buttons.
 const FOOT: f32 = 30.0;
-/// Rows of a `/` or `@` list.
-const HITS: usize = 8;
 /// Pictures in one message.
 const SHOTS: usize = 10;
 /// A picture's longer side at most: larger ones are read no better, and some are refused.
@@ -57,89 +54,9 @@ pub(super) struct Shot {
     pub small: Arc<Picture>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Offer {
-    Command,
-    File,
-}
-
-/// The list over the field while a `/` or an `@` is typed.
-pub(super) struct Popup {
-    offer: Offer,
-    /// What a pick replaces.
-    range: Range<usize>,
-    /// What goes in, and what it is about.
-    hits: Vec<(String, String)>,
-    at: usize,
-}
-
 impl ChatView {
     pub(super) fn at_composer(&self, window: &Window, cx: &Context<Self>) -> bool {
         self.composer.focus_handle(cx).is_focused(window)
-    }
-
-    /// The text changed: whether a `/` or an `@` is being typed at the caret.
-    pub(super) fn typed(&mut self, cx: &mut Context<Self>) {
-        let was = self.popup.take();
-        let (all, caret) = {
-            let input = self.composer.read(cx).input().read(cx);
-            (input.text(), input.selection())
-        };
-        if self.recalled.is_some_and(|i| self.said.get(i).is_none_or(|s| s.text != *all)) {
-            self.recalled = None;
-        }
-        self.note_face(cx);
-        cx.emit(ChatEvent::Looked);
-        cx.notify();
-        if self.recalled.is_some() {
-            return;
-        }
-        let Some(before) = all.get(..caret.start).filter(|_| caret.is_empty()) else { return };
-        let Some((offer, from)) = being_typed(before) else { return };
-        let find = &before[from + 1..];
-        let hits = match offer {
-            Offer::Command => {
-                let low = find.to_lowercase();
-                let all = &self.chat().commands;
-                let starts = all.iter().filter(|c| c.name.to_lowercase().starts_with(&low));
-                let holds = all.iter().filter(|c| {
-                    let name = c.name.to_lowercase();
-                    !name.starts_with(&low) && name.contains(&low)
-                });
-                starts
-                    .chain(holds)
-                    .take(HITS)
-                    .map(|c| (format!("/{}", c.name), c.about.clone()))
-                    .collect()
-            }
-            Offer::File => {
-                self.walk_files(cx);
-                let hits = self.files.matching(find, HITS).unwrap_or_default();
-                hits.into_iter().map(|path| (path, String::new())).collect::<Vec<_>>()
-            }
-        };
-        if !hits.is_empty() {
-            let at = was.filter(|w| w.offer == offer && w.hits == hits).map_or(0, |w| w.at);
-            self.popup = Some(Popup { offer, range: from..caret.start, hits, at });
-        }
-    }
-
-    /// Takes row `at` of the list into the text.
-    fn take_hit(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(popup) = self.popup.take() else { return };
-        let Some((word, _)) = popup.hits.get(at) else { return };
-        let word = match popup.offer {
-            Offer::Command => format!("{word} "),
-            Offer::File => format!("{} ", mention(word)),
-        };
-        let input = self.composer.read(cx).input().clone();
-        input.update(cx, |input, cx| {
-            input.select(popup.range, cx);
-            input.insert(&word, cx);
-        });
-        window.focus(&self.composer.focus_handle(cx), cx);
-        self.popup = None;
-        cx.notify();
     }
 
     pub(super) fn enter(&mut self, _: &text::Enter, window: &mut Window, cx: &mut Context<Self>) {
@@ -147,22 +64,15 @@ impl ChatView {
             return;
         }
         cx.stop_propagation();
-        if let Some(popup) = &self.popup {
-            let typed = self.composer.read(cx).text(cx);
-            let done = popup.hits.get(popup.at).is_some_and(|(word, _)| {
-                popup.offer == Offer::Command && word.as_str() == typed.trim()
-            });
-            if !done {
-                return self.take_hit(popup.at, window, cx);
-            }
+        if !self.enter_takes(window, cx) {
+            self.submit(false, window, cx);
         }
-        self.submit(false, window, cx);
     }
 
     /// Sends what stands in the field. `now`: into what the agent does right now, else it waits.
     fn submit(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).text(cx).trim().to_owned();
-        if text.is_empty() && self.shots.is_empty() {
+        if text.is_empty() && self.shots.is_empty() && self.pasted.is_empty() {
             if now {
                 self.send_next(cx);
             }
@@ -173,8 +83,11 @@ impl ChatView {
             return flash_refused(window, cx, words);
         }
         let images = self.shots.drain(..).map(|shot| shot.image).collect();
-        if !text.is_empty() && self.said.last().is_none_or(|s| s.text != text) {
-            self.said.push(Said { text: text.clone(), at: Some(epoch_now_ms()) });
+        let pasted = self.pasted.drain(..).map(|pasted| pasted.text).collect();
+        let message = Message { text, images, pasted };
+        let whole = message.whole();
+        if !whole.is_empty() && self.said.last().is_none_or(|s| s.text != whole) {
+            self.said.push(Said { text: whole, at: Some(epoch_now_ms()) });
         }
         // What came meanwhile was read.
         self.away.since = None;
@@ -183,7 +96,6 @@ impl ChatView {
         self.forget_files();
         self.composer.update(cx, |area, cx| area.set_text("", cx));
         self.place = None;
-        let message = Message { text, images, pasted: Vec::new() };
         self.talk.submit(message, now, epoch_now_ms());
         cx.emit(ChatEvent::Typed);
         cx.emit(ChatEvent::Prompted);
@@ -203,7 +115,7 @@ impl ChatView {
             return;
         }
         if let Some(popup) = &mut self.popup {
-            popup.at = (popup.at + popup.hits.len() - 1) % popup.hits.len();
+            popup.step(true);
             cx.stop_propagation();
             return cx.notify();
         }
@@ -228,7 +140,7 @@ impl ChatView {
             return;
         }
         if let Some(popup) = &mut self.popup {
-            popup.at = (popup.at + 1) % popup.hits.len();
+            popup.step(false);
             cx.stop_propagation();
             return cx.notify();
         }
@@ -247,7 +159,7 @@ impl ChatView {
 
     /// Message `id` stands in the field once more, with its pictures. A draft is never written over.
     pub(super) fn use_again(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let empty = self.composer.read(cx).text(cx).trim().is_empty() && self.shots.is_empty();
+        let empty = self.has_no_draft(cx);
         let place = self.place.clone();
         let entry = self.chat().thread_of(place.as_deref()).and_then(|t| t.entry(id));
         let Some((text, at, pictures)) = entry.filter(|_| empty).and_then(|e| match &e.kind {
@@ -301,13 +213,18 @@ impl ChatView {
         Some(head.into_any_element())
     }
 
-    /// A picture on the clipboard goes along; text goes where it always goes.
+    /// A picture on the clipboard goes along, and so does a long text; any other goes where it
+    /// always goes.
     pub(super) fn paste(&mut self, _: &text::Paste, window: &mut Window, cx: &mut Context<Self>) {
         if !self.at_composer(window, cx) {
             return;
         }
         let Some(item) = cx.read_from_clipboard() else { return };
-        if crate::pane::clipboard_text(&item).is_some() {
+        if let Some(text) = crate::pane::clipboard_text(&item) {
+            if super::pasted::is_long(&text) {
+                cx.stop_propagation();
+                self.add_pasted(text, cx);
+            }
             return;
         }
         for entry in item.into_entries() {
@@ -379,7 +296,7 @@ impl ChatView {
                 let base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
                 let image = Image { mime: mime.to_owned(), base64: base64.into(), path };
                 let small = Arc::new(Picture::from_bytes(format, bytes));
-                let id = this.shots.last().map_or(0, |s| s.id + 1);
+                let id = this.next_id();
                 this.shots.push(Shot { id, image, small });
                 this.note_face(cx);
                 cx.notify();
@@ -441,9 +358,8 @@ impl ChatView {
                 cx.notify();
             }
             "tab" if here && !held.modified() => {
-                if let Some(popup) = &self.popup {
+                if self.tab_takes(window, cx) {
                     cx.stop_propagation();
-                    self.take_hit(popup.at, window, cx);
                 }
             }
             "tab" if here && held.shift && !held.alt && !held.control && !held.platform => {
@@ -473,9 +389,15 @@ impl ChatView {
     /// long, so they go through the chat.
     pub(super) fn pages(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let over = self.card.is_some() || self.viewer.is_some() || self.rail.reel.open;
-        if self.at_composer(window, cx) && self.popup.is_none() && !over {
-            self.scroll_page(key, cx);
+        if !self.at_composer(window, cx) || over {
+            return;
         }
+        if let Some(popup) = &mut self.popup {
+            popup.page(key == "pageup");
+            cx.stop_propagation();
+            return cx.notify();
+        }
+        self.scroll_page(key, cx);
     }
 
     fn scroll_page(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -505,9 +427,12 @@ impl ChatView {
             .min_h(px(0.0))
             .flex_shrink(1.0)
             .overflow_y_scroll()
+            .track_scroll(&self.above)
             .flex()
             .flex_col()
             .gap(px(tokens::SPACE_SM))
+            // First, so that nothing opened beside it pushes it out of sight.
+            .children(ask)
             .when(self.tasks_open && tasks::words(self.chat()).is_some(), |d| {
                 d.child(self.render_tasks(t, cx))
             })
@@ -516,7 +441,6 @@ impl ChatView {
             })
             .children(self.render_flows(t, cx))
             .children(state)
-            .children(ask)
             .children(queue);
         div()
             .flex_none()
@@ -675,10 +599,11 @@ impl ChatView {
                     .into_any_element(),
             );
         }
-        if let Some(limit) = &chat.limit {
+        if let Some(limit) = chat.limit.as_ref().filter(|_| !self.face.limit.get()) {
             let left = limit.until.and_then(|at| at.checked_sub(epoch_now_ms()));
-            let about = left.map(|ms| format!("Goes on in {}", time_words(ms)));
             let waits = !self.talk.queue().is_empty();
+            let what = if waits { "Goes on in" } else { "Resets in" };
+            let about = left.map(|ms| format!("{what} {}", time_words(ms)));
             return Some(
                 line("The plan's limit is reached".into(), about, warning)
                     .children(waits.then(|| self.go_on_button("Try now", cx)))
@@ -700,13 +625,15 @@ impl ChatView {
 
     /// Lets go what waits.
     fn go_on_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
-        Button::new("chat-go-on", label).size(Size::Compact).on_press(cx.listener(
-            |this, _, _, cx| {
-                cx.emit(ChatEvent::Typed);
-                this.talk.go_on(epoch_now_ms());
-                this.changed(cx);
-            },
-        ))
+        let go_on = cx.listener(|this, _, _, cx| this.let_go(cx));
+        Button::new("chat-go-on", label).size(Size::Compact).on_press(go_on)
+    }
+
+    /// What waits goes out now: after a stop, or to try whether a limit still holds.
+    pub(crate) fn let_go(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ChatEvent::Typed);
+        self.talk.go_on(epoch_now_ms());
+        self.changed(cx);
     }
 
     fn render_queue(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -720,12 +647,7 @@ impl ChatView {
             panel("chat-queue", t)
                 .children(queue.iter().enumerate().map(|(i, queued)| {
                     let id = queued.id;
-                    let first = queued.message.text.lines().next().unwrap_or_default().to_owned();
-                    let words = match queued.message.images.len() {
-                        0 => first,
-                        n if first.is_empty() => format!("{n} pictures"),
-                        n => format!("{first} (+{n})"),
-                    };
+                    let words = in_a_line(&queued.message);
                     div()
                         .flex()
                         .items_center()
@@ -801,42 +723,6 @@ impl ChatView {
         cx.notify();
     }
 
-    fn render_popup(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let popup = self.popup.as_ref()?;
-        let file = popup.offer == Offer::File;
-        Some(
-            panel("chat-popup", t)
-                .flex_none()
-                .p(px(4.0))
-                .children(popup.hits.iter().enumerate().map(|(i, (word, about))| {
-                    div()
-                        .id(("chat-hit", i))
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::SPACE_MD))
-                        .h(px(26.0))
-                        .px(px(tokens::SPACE_SM))
-                        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-                        .when(i == popup.at, |d| d.bg(hsla(t.bg_active)))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hsla(t.hover)))
-                        .child(
-                            cut_text(("chat-hit-word", i), word.clone())
-                                .when(!file, |d| d.flex_none()),
-                        )
-                        .child(
-                            cut_text(("chat-hit-about", i), first_line(about))
-                                .flex_1()
-                                .text_color(hsla(t.text_dim)),
-                        )
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.take_hit(i, window, cx)),
-                        )
-                }))
-                .into_any_element(),
-        )
-    }
-
     fn render_field(
         &mut self,
         window: &mut Window,
@@ -845,7 +731,7 @@ impl ChatView {
     ) -> AnyElement {
         self.composer.update(cx, |area, _| area.set_foot(FOOT, 1));
         let working = self.chat().working();
-        let empty = self.shots.is_empty() && self.composer.read(cx).text(cx).trim().is_empty();
+        let empty = self.has_no_draft(cx);
         let small = |icon, colour| icons::icon(icon, 13.0).text_color(hsla(colour));
         let foot = div()
             .absolute()
@@ -858,9 +744,15 @@ impl ChatView {
             .text_size(px(tokens::UI_FONT_XS))
             .child(Tip::new(
                 "chat-attach-tip",
-                "Add files or pictures",
-                IconButton::svg("chat-attach", IconKind::Nav, icons::PLUS)
-                    .on_press(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
+                "Add files, pictures or a prompt",
+                div()
+                    .relative()
+                    .child(
+                        IconButton::svg("chat-attach", IconKind::Nav, icons::PLUS).on_press(
+                            cx.listener(|this, _, window, cx| this.open_adds(window, cx)),
+                        ),
+                    )
+                    .child(trunkr_ui::menu_anchor(trunkr_core::placement::Align::Left)),
             ))
             .child(self.render_pick(window, t, cx))
             .child(div().flex_1())
@@ -890,7 +782,10 @@ impl ChatView {
         let at = self.field_at.clone();
         div()
             .flex_none()
-            .children((!self.shots.is_empty()).then(|| self.render_shots(t, cx)))
+            .children(
+                (!self.shots.is_empty() || !self.pasted.is_empty())
+                    .then(|| self.render_shots(t, cx)),
+            )
             .children(self.render_again(t, cx))
             .child(
                 div()
@@ -908,56 +803,82 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// The pictures that go along, as they are and not cut.
-    fn render_shots(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    /// The cross on what goes along, which shows while the pointer is over that.
+    pub(super) fn drop_mark(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        t: &ChromeTheme,
+    ) -> gpui::Stateful<gpui::Div> {
         div()
+            .id(id)
+            .absolute()
+            .top(px(-6.0))
+            .right(px(-6.0))
+            .size(px(18.0))
             .flex()
-            .flex_wrap()
-            .gap(px(tokens::SPACE_SM))
-            .pb(px(tokens::SPACE_SM))
-            .children(self.shots.iter().map(|shot| {
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(hsla(t.bg_elev))
+            .border_1()
+            .border_color(hsla(t.border_active))
+            .cursor_pointer()
+            .hover(|s| s.bg(hsla(t.bg_active)))
+            .child(icons::icon(icons::CLOSE, 9.0).text_color(hsla(t.text)))
+    }
+
+    /// What goes along: the pictures, as they are and not cut, and the pasted texts.
+    fn render_shots(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        let shots: Vec<AnyElement> = self
+            .shots
+            .iter()
+            .map(|shot| {
                 let id = shot.id;
                 let group = SharedString::from(format!("shot-{id}"));
-                let drop = div()
-                    .id(("shot-drop", id))
+                let drop = self
+                    .drop_mark(("shot-drop", id), t)
                     .debug_selector(|| "shot-drop".into())
-                    .absolute()
-                    .top(px(-6.0))
-                    .right(px(-6.0))
-                    .size(px(18.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(hsla(t.bg_elev))
-                    .border_1()
-                    .border_color(hsla(t.border_active))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hsla(t.bg_active)))
-                    .child(icons::icon(icons::CLOSE, 9.0).text_color(hsla(t.text)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.shots.retain(|s| s.id != id);
                         this.note_face(cx);
                         cx.notify();
                     }));
+                let picture = img(shot.small.clone())
+                    .h(px(56.0))
+                    .max_w(px(160.0))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                    .border_1()
+                    .border_color(hsla(t.border))
+                    .object_fit(gpui::ObjectFit::Cover);
                 div()
                     .group(group.clone())
                     .relative()
                     .child(
-                        img(shot.small.clone())
-                            .h(px(56.0))
-                            .max_w(px(160.0))
-                            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-                            .border_1()
-                            .border_color(hsla(t.border))
-                            .object_fit(gpui::ObjectFit::Cover),
+                        div()
+                            .id(("shot", id))
+                            .debug_selector(|| "chat-shot".into())
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.88))
+                            .child(picture)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_viewer(&Which::Shot(id), window, cx)
+                            })),
                     )
-                    .child(div().invisible().group_hover(group, |s| s.visible()).child(drop))
-            }))
+                    .child(drop.invisible().group_hover(group, |s| s.visible()))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(tokens::SPACE_SM))
+            .pb(px(tokens::SPACE_SM))
+            .children(shots)
+            .children(self.render_pasted(t, cx))
             .into_any_element()
     }
 
-    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -971,6 +892,20 @@ impl ChatView {
             }
         })
         .detach();
+    }
+}
+
+/// `message` as its line in the queue: its first words, and how much goes along with it.
+fn in_a_line(message: &Message) -> String {
+    let more = message.images.len() + message.pasted.len();
+    let first = message.text.lines().next().unwrap_or_default();
+    match (more, message.images.len(), message.pasted.first()) {
+        (0, ..) => first.to_owned(),
+        (1, _, Some(pasted)) if first.is_empty() => super::pasted::name(pasted),
+        (1, 1, _) if first.is_empty() => "1 picture".to_owned(),
+        (n, m, _) if first.is_empty() && n == m => format!("{n} pictures"),
+        (n, ..) if first.is_empty() => format!("{n} texts and pictures"),
+        (n, ..) => format!("{first} (+{n})"),
     }
 }
 
@@ -1017,30 +952,15 @@ impl Round {
     }
 }
 
-/// `/word` as the whole text so far, or `@word` after a gap: which, and where it begins.
-fn being_typed(before: &str) -> Option<(Offer, usize)> {
-    if before.starts_with('/') && !before.contains(char::is_whitespace) {
-        return Some((Offer::Command, 0));
-    }
-    let word = before
-        .rfind(char::is_whitespace)
-        .map_or(0, |i| i + before[i..].chars().next().map_or(1, char::len_utf8));
-    before[word..].starts_with('@').then_some((Offer::File, word))
-}
-
 /// A file as a message names it.
-fn mention(path: &str) -> String {
+pub(super) fn mention(path: &str) -> String {
     match path.contains(char::is_whitespace) {
         true => format!("@\"{path}\""),
         false => format!("@{path}"),
     }
 }
 
-fn first_line(text: &str) -> String {
-    text.lines().next().unwrap_or_default().to_owned()
-}
-
-fn is_picture(path: &Path) -> bool {
+pub(super) fn is_picture(path: &Path) -> bool {
     let end = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     matches!(end.as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "webp"))
 }
@@ -1088,16 +1008,68 @@ fn fit(bytes: &[u8]) -> Option<(&'static str, ImageFormat, Vec<u8>)> {
 mod tests {
     use super::*;
 
+    /// WHEN the pane's own line says that the plan's limit is reached THEN the chat does not say it
+    /// too; alone it does, and "Goes on" only where something waits.
+    #[gpui::test]
+    fn a_limit_is_told_once(cx: &mut gpui::TestAppContext) {
+        let mut chat = super::super::standing::chat(cx);
+        let told = |chat: &mut super::super::standing::Standing| {
+            chat.with(|_, window, _| window.refresh());
+            chat.cx.debug_bounds("chat-state").is_some()
+        };
+        chat.with(|view, _, cx| {
+            let until = Some(epoch_now_ms() + 3_600_000);
+            view.talk.engine.chat_mut().limit = Some(trunkr_chat::model::Limit { until });
+            cx.notify();
+        });
+        assert!(told(&mut chat));
+        chat.with(|view, _, cx| {
+            view.face.limit.set(true);
+            cx.notify();
+        });
+        assert!(!told(&mut chat));
+    }
+
+    /// WHEN a question comes THEN it is in sight, whatever stands open over the field.
+    #[gpui::test]
+    fn a_question_is_in_sight(cx: &mut gpui::TestAppContext) {
+        let mut chat = super::super::standing::chat(cx);
+        chat.cx.simulate_resize(gpui::size(px(700.0), px(500.0)));
+        chat.with(|view, _, cx| {
+            let todo = |n: usize| trunkr_chat::model::Todo {
+                id: n.to_string(),
+                text: format!("step {n}"),
+                state: trunkr_chat::model::TodoState::Open,
+            };
+            view.talk.engine.chat_mut().todos = (0..60).map(todo).collect();
+            view.todos_open = true;
+            cx.notify();
+        });
+        let input = serde_json::json!({"command": "cargo test"});
+        chat.hears(&serde_json::json!({"type": "control_request", "request_id": "r1", "request":
+            {"subtype": "can_use_tool", "tool_name": "Bash", "input": input}}));
+        chat.with(|_, window, _| window.refresh());
+        let ask = chat.cx.debug_bounds("chat-ask").expect("the question");
+        assert!(ask.top() >= px(0.0) && ask.bottom() < px(500.0), "{ask:?}");
+        chat.with(|view, _, _| assert!(!view.todos_open, "the list gave way"));
+    }
+
     #[test]
-    fn a_slash_counts_only_at_the_start_and_an_at_only_after_a_gap() {
-        let typed = |text| being_typed(text).map(|(offer, at)| (offer == Offer::Command, at));
-        assert_eq!(typed("/com"), Some((true, 0)));
-        assert_eq!(typed("/compact now"), None);
-        assert_eq!(typed("see /com"), None);
-        assert_eq!(typed("@"), Some((false, 0)));
-        assert_eq!(typed("look at\n@src/ma"), Some((false, 8)));
-        assert_eq!(typed("me@example.org"), None);
-        assert_eq!(typed(""), None);
+    fn a_waiting_message_is_one_line() {
+        let picture = || Image { mime: "image/png".into(), base64: "".into(), path: None };
+        let says = |text: &str, images: usize, pasted: &[&str]| {
+            let images = (0..images).map(|_| picture()).collect();
+            let pasted = pasted.iter().map(|text| text.to_string()).collect();
+            in_a_line(&Message { text: text.into(), images, pasted })
+        };
+        assert_eq!(says("Fix it\nnow", 0, &[]), "Fix it");
+        assert_eq!(says("Fix it", 1, &["a\nb"]), "Fix it (+2)");
+        assert_eq!(says("", 0, &["a\nb"]), "Pasted, 2 lines");
+        assert_eq!(
+            (says("", 1, &[]).as_str(), says("", 3, &[]).as_str()),
+            ("1 picture", "3 pictures")
+        );
+        assert_eq!(says("", 1, &["a", "b"]), "3 texts and pictures");
     }
 
     #[test]

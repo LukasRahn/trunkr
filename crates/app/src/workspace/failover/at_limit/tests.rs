@@ -553,3 +553,23 @@ fn a_printed_limit_ends_no_program(cx: &mut TestAppContext) {
     assert_eq!(count(&view, 2, cx).map(|(name, _)| name).as_deref(), Some("Other"));
     assert!(is_full("opencode:system", cx));
 }
+
+/// WHEN the agent of a chat waits for its plan THEN the line under the pane says it, and the chat
+/// does not.
+#[gpui::test]
+fn a_chat_leaves_its_limit_to_the_line(cx: &mut TestAppContext) {
+    use super::super::super::chat_unsent::tests::{shop, started};
+    use super::super::super::projects::tests::change;
+    let (_root, data, folder) = shop();
+    let key = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
+    let (view, chat, cx) = started(data.path(), &folder, &key, cx);
+    let says = |met: Option<Option<u64>>, cx: &mut Cx| {
+        change(&view, cx, |ws, _, cx| {
+            ws.panes.get_mut(&1).unwrap().limit.wait_at(met);
+            let bar = ws.limit_bar(1, trunkr_ui::chrome(cx), cx).is_some();
+            (bar, chat.read(cx).face().limit.get())
+        })
+    };
+    assert_eq!(says(Some(Some(epoch_now_ms() + 3_600_000)), cx), (true, true));
+    assert_eq!(says(None, cx), (false, false));
+}

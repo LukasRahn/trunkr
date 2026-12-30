@@ -541,7 +541,7 @@ impl ChatView {
         else {
             return self.ground_menu(cx);
         };
-        let free = self.composer.read(cx).text(cx).trim().is_empty();
+        let free = self.has_no_draft(cx);
         let again = self.entry("Use again", icons::AGAIN, cx, move |this, window, cx| {
             this.use_again(id, window, cx)
         });
@@ -549,6 +549,7 @@ impl ChatView {
             self.copies(text.clone(), cx),
             // A draft is never written over.
             if free { again } else { again.disabled() },
+            self.saves_prompt(text.clone(), cx),
         ];
         if self.place.is_none() {
             items.push(self.pins(id, cx));
@@ -728,8 +729,10 @@ impl ChatView {
     pub(super) fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(card) = self.card.take() {
             // It is still seen on its way back into the field.
-            if let Card::Picker(picker) = card {
-                self.chip.leaves = Some(picker.closes());
+            match card {
+                Card::Picker(picker) => self.chip.leaves = Some(picker.closes()),
+                Card::Pasted(sheet) => self.sheet_closed(&sheet, cx),
+                Card::Way(_) | Card::Context => {}
             }
             window.focus(&self.composer.focus_handle(cx), cx);
             cx.notify();
@@ -746,12 +749,16 @@ impl ChatView {
         if matches!(self.card, Some(Card::Picker(_))) {
             return self.picker_key(e, window, cx);
         }
+        // The letters of a pasted text go on to it.
+        if matches!(self.card, Some(Card::Pasted(_))) && e.keystroke.key != "escape" {
+            return;
+        }
         cx.stop_propagation();
         match &self.card {
             _ if e.keystroke.key == "escape" => self.close_card(window, cx),
             Some(Card::Way(_)) => self.way_key(e, window, cx),
             Some(Card::Context) => self.context_key(e, window, cx),
-            Some(Card::Picker(_)) | None => {}
+            Some(Card::Picker(_) | Card::Pasted(_)) | None => {}
         }
     }
 }

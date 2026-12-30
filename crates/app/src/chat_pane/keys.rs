@@ -5,14 +5,14 @@
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt, AnyElement, App, Context, IntoElement, ParentElement, Styled, Task, Window, div,
-    px, relative,
+    AnimationExt, AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Styled,
+    Task, Window, div, px, relative,
 };
 use trunkr_chat::claude::ULTRACODE;
 use trunkr_chat::model::Phase;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
-use trunkr_ui::motion::{self, Curve};
+use trunkr_ui::motion::Curve;
 use trunkr_ui::{flash_refused, hsla, shadow, text_input_actions as text};
 
 use super::{ChatEvent, ChatView};
@@ -31,7 +31,7 @@ pub(super) struct Esc {
 impl ChatView {
     /// Whether nothing is written: then some keys are for what stands around the field.
     pub(super) fn field_is_empty(&self, cx: &App) -> bool {
-        self.composer.read(cx).text(cx).is_empty() && self.shots.is_empty()
+        self.composer.read(cx).text(cx).is_empty() && self.has_no_draft(cx)
     }
 
     /// Whether a key in the empty field is the chat's.

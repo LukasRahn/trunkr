@@ -20,7 +20,7 @@ use trunkr_core::diff_lines::DiffKind;
 use trunkr_core::markdown::{Link, Rich};
 use trunkr_core::syntax::Lang;
 use trunkr_core::terminal_paths::parse_terminal_path;
-use trunkr_ui::{IconButton, IconKind, Pressed, Tip, hsla, mono_font, ui_font};
+use trunkr_ui::{IconButton, IconKind, LinkTip, Pressed, Tip, hsla, mono_font, ui_font};
 
 use super::ChatView;
 use super::pictures::{Tile, gallery};
@@ -232,12 +232,12 @@ impl Paper<'_> {
             styled.into_any_element()
         } else {
             let tip = |to: &To| match to {
-                To::Url(url) => Some(SharedString::from(url.trim().to_owned())),
-                To::File(..) => None,
+                To::Url(url) => LinkTip::Text(url.trim().to_owned().into()),
+                To::File(path, _) => super::look::tip_of(path, &self.view),
             };
             let ranges = links.iter().map(|(range, to, _)| (range.clone(), tip(to))).collect();
             let view = self.view.clone();
-            trunkr_ui::link_text(("text", part), styled, ranges, move |i, window, cx| {
+            trunkr_ui::link_text_with(("text", part), styled, ranges, move |i, window, cx| {
                 if let Some((_, to, label)) = links.get(i) {
                     let _ = view.update(cx, |v, cx| v.follow(to, label, window, cx));
                 }

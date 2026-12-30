@@ -19,7 +19,7 @@ use trunkr_core::workspace_files::terminal_path_resolver;
 use trunkr_pulse::agent_session::Say;
 use trunkr_pulse::carry::{self, Side};
 use trunkr_pulse::{Agent, context, queue};
-use trunkr_ui::MenuItem;
+use trunkr_ui::{MenuItem, flash_result};
 
 use super::Workspace;
 use crate::agent_sign_in::{self, AgentSignIn, Who};
@@ -305,6 +305,16 @@ impl Workspace {
             }
             ChatAsks::HandTo(def, choice) => self.hand_chat_to(id, def, choice.clone(), window, cx),
             ChatAsks::Step { flow, id: step } => self.read_step(id, flow, step, window, cx),
+            ChatAsks::Prompts => self.show_prompts(id, window, cx),
+            ChatAsks::Prompt(prompt) => self.prompt_for(id, prompt, window, cx),
+            ChatAsks::SavePrompt(text) => {
+                let saved = |id: Option<&str>, window: &mut Window, cx: &mut App| {
+                    if id.is_some() {
+                        flash_result(window, cx, Ok::<_, &str>("Saved as prompt"));
+                    }
+                };
+                crate::prompt_form::new_prompt(None, text, saved, window, cx);
+            }
             ChatAsks::Restart => self.restart_chat(id, window, cx),
             ChatAsks::FullAccess => self.ask_full_access(id, window, cx),
             ChatAsks::AsTerminal => self.ask_view(id, false, window, cx),

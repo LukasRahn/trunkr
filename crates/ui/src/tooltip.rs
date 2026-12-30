@@ -22,7 +22,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AnyView, App, Bounds, ElementId, Entity, EntityId, InteractiveText, KeyContext,
-    Pixels, SharedString, StyleRefinement, StyledText, Window, canvas, div, prelude::*, px, svg,
+    Pixels, SharedString, StyleRefinement, StyledText, TextLayout, Window, canvas, div, point,
+    prelude::*, px, svg,
 };
 use trunkr_core::chrome::ChromeTheme;
 use trunkr_core::timers::{LookClock, TooltipClock};
@@ -70,12 +71,26 @@ type MakeLook = Rc<dyn Fn(&mut Window, &mut App) -> Option<AnyView>>;
 pub(crate) type Column = Rc<Cell<Bounds<Pixels>>>;
 
 /// When a tooltip shows and where: only while its text does not fit (`cut`), beside a `column`,
-/// `above` its element.
+/// `above` its element, at a `word` of it.
 #[derive(Default)]
 struct How {
     cut: bool,
     column: Option<Column>,
     above: bool,
+    word: Option<(TextLayout, Range<usize>)>,
+}
+
+/// Where `range` of a text drawn in `all` stands; of one that goes on in the next line, what is in
+/// its first.
+fn word_in(
+    layout: &TextLayout,
+    range: &Range<usize>,
+    all: Bounds<Pixels>,
+) -> Option<Bounds<Pixels>> {
+    let from = layout.position_for_index(range.start)?;
+    let to = layout.position_for_index(range.end).filter(|to| (to.y - from.y).abs() < px(1.0));
+    let right = to.map_or(all.right(), |to| to.x);
+    Some(Bounds::from_corners(from, point(right, from.y + layout.line_height())))
 }
 
 /// What a tooltip says.
@@ -117,12 +132,14 @@ fn reporter(
     said: Said,
     state: Entity<TipState>,
     keyboard_focus: bool,
-    How { cut, column, above }: How,
+    How { cut, column, above, word }: How,
     chrome: Option<ChromeTheme>,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window, cx| {
+            let at = word.as_ref().and_then(|(layout, range)| word_in(layout, range, bounds));
+            let bounds = at.unwrap_or(bounds);
             let now = mono_ms();
             let delay = said.delay(now, window, cx);
             let visible = state.update(cx, |s, _| {
@@ -411,8 +428,32 @@ impl RenderOnce for Tip {
 pub struct LinkText {
     id: ElementId,
     text: StyledText,
-    links: Vec<(Range<usize>, Option<SharedString>)>,
+    links: Vec<(Range<usize>, LinkTip)>,
     on_click: OnLinkClick,
+}
+
+/// What shows while the pointer is on a link.
+#[derive(Clone, Default)]
+pub enum LinkTip {
+    #[default]
+    None,
+    Text(SharedString),
+    /// As [`Tip::look`].
+    Look(MakeLook),
+}
+
+impl LinkTip {
+    pub fn look(look: impl Fn(&mut Window, &mut App) -> Option<AnyView> + 'static) -> Self {
+        LinkTip::Look(Rc::new(look))
+    }
+
+    fn said(&self) -> Option<Said> {
+        match self {
+            LinkTip::None => None,
+            LinkTip::Text(text) => Some(Said::Text(text.clone())),
+            LinkTip::Look(look) => Some(Said::Look(look.clone())),
+        }
+    }
 }
 
 /// What a click on a link does, given its place in [`LinkText`]'s links.
@@ -422,6 +463,18 @@ pub fn link_text(
     id: impl Into<ElementId>,
     text: StyledText,
     links: Vec<(Range<usize>, Option<SharedString>)>,
+    on_click: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> LinkText {
+    let tip = |says: Option<SharedString>| says.map_or(LinkTip::None, LinkTip::Text);
+    let links = links.into_iter().map(|(range, says)| (range, tip(says))).collect();
+    link_text_with(id, text, links, on_click)
+}
+
+/// [`link_text`] whose links may show what they lead to.
+pub fn link_text_with(
+    id: impl Into<ElementId>,
+    text: StyledText,
+    links: Vec<(Range<usize>, LinkTip)>,
     on_click: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> LinkText {
     LinkText { id: id.into(), text, links, on_click: Box::new(on_click) }
@@ -435,7 +488,8 @@ impl RenderOnce for LinkText {
         let under = window.use_keyed_state(named("under".into()), cx, |_, _| None::<usize>);
         let at = *under.read(cx);
         let link = at.and_then(|ix| self.links.iter().position(|(r, _)| r.contains(&ix)));
-        let tip = link.and_then(|n| Some((n, self.links[n].1.clone()?)));
+        let tip = link.and_then(|n| Some((n, self.links[n].1.said()?)));
+        let word = link.map(|n| (self.text.layout().clone(), self.links[n].0.clone()));
         let ranges = self.links.into_iter().map(|(range, _)| range).collect();
         let (moved, left) = (under.clone(), under);
         let text = InteractiveText::new(self.id, self.text)
@@ -444,8 +498,11 @@ impl RenderOnce for LinkText {
         // Only the link under the pointer has a tooltip, one of its own: moved to another link,
         // the tooltip waits its delay again.
         let text = match tip {
-            Some((n, target)) => {
-                Tip::new(named(format!("tip-{n}").into()), target, text).into_any_element()
+            Some((n, said)) => {
+                let id = named(format!("tip-{n}").into());
+                let mut tip = Tip::says(id, said, text.into_any_element());
+                tip.how.word = word;
+                tip.into_any_element()
             }
             None => text.into_any_element(),
         };

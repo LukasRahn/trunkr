@@ -88,7 +88,7 @@ pub mod select_actions {
 pub mod text_input_actions {
     pub use crate::text_input::{
         Backspace, Copy, Cut, Delete, Down, End, Enter, Left, Newline, PageDown, PageUp, Paste,
-        Redo, Right, SelectAll, Undo, Up,
+        Redo, Right, SelectAll, SelectDown, SelectUp, Undo, Up,
     };
 }
 pub use style::{
@@ -101,7 +101,8 @@ pub use theme::{
     mono_font, set_chrome, shadow, term_font, ui_font,
 };
 pub use tooltip::{
-    InfoTip, LinkText, Tip, cut_text, explained_row, info_tip, link_text, overflows,
+    InfoTip, LinkText, LinkTip, Tip, cut_text, explained_row, info_tip, link_text, link_text_with,
+    overflows,
 };
 
 /// The two control tiers: regular (34 px, dialogs and the wizard) and compact (30 px, the

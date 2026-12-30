@@ -14,7 +14,9 @@ use gpui::{
     IntoElement, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Window, canvas, div, px,
 };
-use trunkr_chat::model::{Answer, Ask, AskKind, Chat, Choice, FileChange, Question, ToolKind};
+use trunkr_chat::model::{
+    Answer, Ask, AskKind, Chat, Choice, FileChange, Kind, Question, ToolKind,
+};
 use trunkr_chat::text;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::seen_text::SeenText;
@@ -403,7 +405,20 @@ impl ChatView {
         let blocks = text::parse(&plain_lines(plan));
         div()
             .child(
-                div().mb(px(tokens::SPACE_SM)).font_weight(FontWeight::SEMIBOLD).child("Its plan"),
+                div()
+                    .flex()
+                    .items_center()
+                    .mb(px(tokens::SPACE_SM))
+                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Its plan"))
+                    // The words above may be scrolled away.
+                    .when(plan.is_empty(), |d| {
+                        d.child(
+                            Button::new("ask-show-plan", "Show it")
+                                .variant(ButtonVariant::Text)
+                                .chrome(*t)
+                                .on_press(cx.listener(|this, _, _, cx| this.show_plan(cx))),
+                        )
+                    }),
             )
             // Without one, the plan is the message right above.
             .children((!plan.is_empty()).then(|| {
@@ -434,6 +449,18 @@ impl ChatView {
                 cx,
             ))
             .into_any_element()
+    }
+
+    /// Its last words, where a plan without a text of its own stands.
+    fn show_plan(&mut self, cx: &mut Context<Self>) {
+        if self.place.is_some() {
+            self.go_to(None, cx);
+        }
+        let mut all = self.chat().thread.entries().iter().rev();
+        let last = all.find(|e| matches!(e.kind, Kind::Text { .. })).map(|e| e.id);
+        if last.and_then(|id| self.reveal(id)).is_some() {
+            cx.notify();
+        }
     }
 
     fn render_sign_in(

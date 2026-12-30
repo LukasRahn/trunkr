@@ -10,14 +10,16 @@ use super::ChatView;
 pub(super) struct Standing<'a> {
     pub view: Entity<ChatView>,
     pub folder: tempfile::TempDir,
+    /// The app's data folder.
+    pub data: tempfile::TempDir,
     pub cx: &'a mut VisualTestContext,
 }
 
 /// Claude Code with the models `opus` (four efforts) and `haiku` (none), and three commands. The
 /// keys are in the message field.
 pub(super) fn chat(cx: &mut TestAppContext) -> Standing<'_> {
-    let config =
-        trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
+    let data = tempfile::tempdir().unwrap();
+    let config = crate::config::load_isolated(data.path());
     cx.update(|cx| {
         trunkr_ui::init(cx);
         cx.set_global(crate::config::AppConfig(config));
@@ -39,7 +41,7 @@ pub(super) fn chat(cx: &mut TestAppContext) -> Standing<'_> {
         "commands": commands.map(command),
         "current_permission_mode": "default",
     });
-    let mut chat = Standing { view, folder, cx };
+    let mut chat = Standing { view, folder, data, cx };
     chat.with(|view, _, cx| {
         view.meets(Box::new(Claude::new(None, false)));
         view.changed(cx);

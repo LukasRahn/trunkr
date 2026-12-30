@@ -18,6 +18,8 @@ pub(crate) struct Face {
     pub draft: Cell<bool>,
     /// The same, or messages wait in its queue.
     pub unsent: Cell<bool>,
+    /// The line under the pane says that its plan's limit is reached: the chat does not say it too.
+    pub limit: Cell<bool>,
 }
 
 pub(super) struct Shown {
@@ -78,6 +80,12 @@ pub enum ChatAsks {
         flow: String,
         id: String,
     },
+    /// The saved prompts, to pick one for the field.
+    Prompts,
+    /// The saved prompt with this id goes into the field.
+    Prompt(String),
+    /// These words become a saved prompt, once the user named it.
+    SavePrompt(String),
     /// Start the agent again, with its conversation.
     Restart,
     /// Start it again with Full access, which the user turned on.

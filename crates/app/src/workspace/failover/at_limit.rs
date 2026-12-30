@@ -35,6 +35,7 @@ use super::super::settings::FAILOVER;
 use super::super::{Message, Workspace};
 use super::Phase;
 use crate::agents;
+use crate::chat_pane::ChatView;
 use crate::config::{AppConfig, setting};
 
 /// How long the line counts.
@@ -525,11 +526,24 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let workspace = cx.weak_entity();
-        if let Some(Phase::Counting(count)) = self.failover.get(&pane) {
-            return Some(render_count(count, pane, workspace, t, cx));
+        let bar = match self.failover.get(&pane) {
+            Some(Phase::Counting(count)) => {
+                Some(render_count(count, pane, cx.weak_entity(), t, cx))
+            }
+            _ => self.waits_line(pane, cx).map(|line| {
+                let chat = self.chat_in(pane, cx).filter(|chat| chat.read(cx).has_queue());
+                render_waits(line, pane, chat.map(|chat| chat.downgrade()), cx.weak_entity(), t)
+            }),
+        };
+        if let Some(chat) = self.chat_in(pane, cx) {
+            let said = chat.read(cx).face().limit.replace(bar.is_some());
+            if said != bar.is_some() {
+                // It may be drawn already, with a line of its own for the same.
+                let chat = chat.downgrade();
+                cx.spawn(async move |_, cx| chat.update(cx, |_, cx| cx.notify())).detach();
+            }
         }
-        Some(render_waits(self.waits_line(pane, cx)?, pane, workspace, t))
+        bar
     }
 
     /// What that line says while the agent waits for its plan: until when, and whether another
@@ -631,9 +645,19 @@ fn render_count(
 fn render_waits(
     line: String,
     id: PaneId,
+    queue: Option<WeakEntity<ChatView>>,
     workspace: WeakEntity<Workspace>,
     t: &ChromeTheme,
 ) -> AnyElement {
+    // Messages wait in the chat until then.
+    let try_now = queue.map(|chat| {
+        Button::new(("waits-try", id), "Try now")
+            .size(Size::Compact)
+            .variant(ButtonVariant::Ghost)
+            .on_press(move |_, _, cx| {
+                let _ = chat.update(cx, |chat, cx| chat.let_go(cx));
+            })
+    });
     let accounts = Button::new(("waits-accounts", id), "Accounts")
         .size(Size::Compact)
         .variant(ButtonVariant::Ghost)
@@ -658,6 +682,7 @@ fn render_waits(
     bar(t)
         .debug_selector(move || format!("waits-{id}"))
         .child(cut_text(("waits-line", id), line).flex_1())
+        .children(try_now)
         .child(accounts)
         .into_any_element()
 }

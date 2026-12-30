@@ -35,11 +35,13 @@ const LOOKS: Duration = Duration::from_secs(2);
 /// So many small ones are kept.
 const KEPT: usize = 200;
 
-/// Which picture: one of an entry's, or a file the agent's words name.
+/// Which picture: one of an entry's, a file the agent's words name, or one that goes along with the
+/// next message.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Which {
     Of { place: Option<String>, entry: u64, n: usize },
     File(String),
+    Shot(u64),
 }
 
 #[derive(Clone)]
@@ -172,7 +174,7 @@ pub(super) fn whole(bytes: &[u8]) -> Option<(Arc<Image>, u32, u32)> {
 }
 
 /// `bytes` as a small picture. The size is the whole one's.
-fn small(bytes: &[u8]) -> Option<Shown> {
+pub(super) fn small(bytes: &[u8]) -> Option<Shown> {
     let (format, kind, width, height) = look(bytes)?;
     let small = if width.max(height) <= SMALL && !may_move(format) {
         Image::from_bytes(kind, bytes.to_vec())
@@ -198,7 +200,7 @@ pub(super) struct Tile {
 const GAP: f32 = 8.0;
 
 /// The size a picture of `width` × `height` is drawn at within `most`: never larger than it is.
-fn fitted((width, height): (u32, u32), most: (f32, f32)) -> (f32, f32) {
+pub(super) fn fitted((width, height): (u32, u32), most: (f32, f32)) -> (f32, f32) {
     let (w, h) = (width.max(1) as f32, height.max(1) as f32);
     let by = (most.0 / w).min(most.1 / h).min(1.0);
     ((w * by).max(24.0), (h * by).max(24.0))

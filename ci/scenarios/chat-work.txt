@@ -37,7 +37,9 @@ picture output
 keys escape
 pause 500ms
 
-# A stop holds back what waits.
+# A stop takes two Esc, and holds back what waits.
+keys escape
+wait "Esc again to stop" 5s
 keys escape
 wait "What waits is not sent yet" 10s
 picture stopped

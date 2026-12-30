@@ -799,10 +799,23 @@ impl Picker {
         let down = if plan.narrow { 5.0 } else { 7.0 };
         let align = if plan.narrow { TextAlign::Left } else { TextAlign::Right };
         let mut say = |(words, red): (SharedString, bool), (x, size): (f32, f32), fade: f32| {
-            if size > 40.0 {
-                let colour = if red { p.danger } else { p.dim }.a(1.0);
-                let words = text(words, (x, y + down), (12.0, 16.0), colour);
+            if size <= 40.0 {
+                return;
+            }
+            let colour = if red { p.danger } else { p.dim }.a(1.0);
+            let mut line = |words: SharedString, down: f32, high: f32| {
+                let words = text(words, (x, y + down), (12.0, high), colour);
                 sheet.text(words.wide(size).align(align).fade(fade));
+            };
+            // All of what warns can be read: what does not fit beside the button takes two lines.
+            let two = red && wide(&words, 12.0, false, s.window) > size;
+            match words.split_once("; ").filter(|_| two) {
+                Some((first, then)) => {
+                    let top = high / 2.0 - 15.0;
+                    line(first.to_owned().into(), top, 15.0);
+                    line(then.replacen("the", "The", 1).into(), top + 15.0, 15.0);
+                }
+                None => line(words, down, 16.0),
             }
         };
         if let Some((words, at)) = was.filter(|_| done < 1.0) {

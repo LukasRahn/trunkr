@@ -78,8 +78,24 @@ impl ChatView {
         all
     }
 
+    /// The pictures `which` stands among: those that go along with the next message are apart.
+    fn all_with(&self, which: &Which) -> Vec<One> {
+        if !matches!(which, Which::Shot(_)) {
+            return self.all_pictures();
+        }
+        let one = |shot: &super::composer::Shot| {
+            let which = Which::Shot(shot.id);
+            self.data_of(&which).map(|data| One { which, data, entry: 0 })
+        };
+        self.shots.iter().filter_map(one).collect()
+    }
+
     fn data_of(&self, which: &Which) -> Option<Data> {
         match which {
+            Which::Shot(id) => {
+                let shot = self.shots.iter().find(|shot| shot.id == *id)?;
+                Some(Data::Bytes(shot.small.bytes().into()))
+            }
             Which::File(path) => Some(Data::File(path.clone())),
             Which::Of { place, entry, n } => {
                 let thread = self.chat().thread_of(place.as_deref())?;
@@ -102,7 +118,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let all = self.all_pictures();
+        let all = self.all_with(which);
         let Some(at) = all.iter().position(|one| one.which == *which) else { return };
         let none = Point::default();
         self.viewer = Some(Viewer { all, at, large: None, zoom: None, moved: none, held: None });
@@ -582,5 +598,41 @@ impl ChatView {
                 .child(foot)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext};
+
+    use super::super::standing::chat;
+
+    /// WHEN a picture that goes along is clicked THEN it shows large, and the arrows go through the
+    /// others that do.
+    #[gpui::test]
+    fn an_attached_picture_opens(cx: &mut TestAppContext) {
+        let mut chat = chat(cx);
+        for name in ["one.png", "two.png"] {
+            let path = chat.folder.path().join(name);
+            image::DynamicImage::new_rgb8(40, 30).save(&path).unwrap();
+            chat.with(|view, window, cx| {
+                view.add_shot(move || std::fs::read(path).ok(), None, window, cx)
+            });
+        }
+        chat.with(|view, window, _| {
+            assert_eq!(view.shots.len(), 2);
+            window.refresh();
+        });
+        // The last one drawn.
+        let at = chat.cx.debug_bounds("chat-shot").expect("the picture");
+        chat.cx.simulate_click(at.center(), Modifiers::none());
+        chat.cx.run_until_parked();
+        assert!(chat.cx.debug_bounds("chat-viewer").is_some(), "it opened");
+        chat.with(|view, _, _| {
+            let viewer = view.viewer.as_ref().unwrap();
+            assert_eq!((viewer.all.len(), viewer.at), (2, 1));
+        });
+        chat.keys("escape");
+        assert!(chat.with(|view, _, _| view.viewer.is_none() && view.shots.len() == 2));
     }
 }

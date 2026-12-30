@@ -16,13 +16,17 @@ mod files;
 mod flow;
 mod foot;
 mod keys;
+mod library;
+mod look;
 mod marks;
 pub(crate) mod menus;
 mod offers;
+mod pasted;
 mod picker;
 mod picks;
 pub(crate) mod pictures;
 mod pins;
+mod popup;
 mod rail;
 mod reel;
 mod rich;
@@ -176,11 +180,17 @@ pub(crate) struct ChatView {
     accounts: Option<Accounts>,
     composer: Entity<TextArea>,
     shots: Vec<composer::Shot>,
+    pasted: Vec<pasted::Pasted>,
+    /// How many pictures and texts went along so far.
+    along: u64,
     /// The messages sent from here, for Up in the empty field; how far back it is.
     said: Vec<Said>,
     recalled: Option<usize>,
-    popup: Option<composer::Popup>,
+    popup: Option<popup::Popup>,
     files: files::Files,
+    library: library::Library,
+    /// The picture whose path the pointer was on last.
+    look: Option<look::Seen>,
     list: ListState,
     shown: Vec<(Row, u64)>,
     folds: HashMap<Option<String>, Folds>,
@@ -233,6 +243,8 @@ pub(crate) struct ChatView {
     pump: Option<Task<()>>,
     size: f32,
     output_scroll: gpui::ScrollHandle,
+    /// What stands over the field.
+    above: gpui::ScrollHandle,
     _typed: Subscription,
 }
 
@@ -244,6 +256,8 @@ enum Card {
     Picker(Box<picker::Picker>),
     /// How full the context is.
     Context,
+    /// A long text that was pasted.
+    Pasted(pasted::Sheet),
 }
 
 /// A message sent from here.
@@ -306,9 +320,13 @@ impl ChatView {
             folder,
             composer,
             shots: Vec::new(),
+            pasted: Vec::new(),
+            along: 0,
             said: Vec::new(),
             recalled: None,
             popup: None,
+            library: library::Library::default(),
+            look: None,
             list,
             shown: Vec::new(),
             folds: HashMap::new(),
@@ -348,6 +366,7 @@ impl ChatView {
             pump: None,
             size: 14.0 + (size - trunkr_core::zoom::DEFAULT_FONT_SIZE as f32),
             output_scroll: gpui::ScrollHandle::new(),
+            above: gpui::ScrollHandle::new(),
             _typed: typed,
         }
     }
@@ -435,7 +454,7 @@ impl ChatView {
 
     /// What is asked of the pane where the chat cannot be read.
     fn note_face(&mut self, cx: &mut Context<Self>) {
-        let draft = !self.composer.read(cx).text(cx).trim().is_empty() || !self.shots.is_empty();
+        let draft = !self.has_no_draft(cx);
         self.face.runs.set(self.runs());
         self.face.draft.set(draft);
         let unsent = draft || !self.talk.queue().is_empty();
@@ -690,6 +709,11 @@ impl ChatView {
         self.talk.free()
     }
 
+    /// Whether messages wait here for the agent, which gets them once it takes any.
+    pub(crate) fn has_queue(&self) -> bool {
+        !self.talk.queue().is_empty()
+    }
+
     /// Sends `text` as a message that is not typed here; it waits its turn while the agent works.
     /// `false`: nobody is there to get it.
     pub(crate) fn tell(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
@@ -806,7 +830,8 @@ impl ChatView {
     }
 
     fn copy(&mut self, _: &text::Copy, _: &mut Window, cx: &mut Context<Self>) {
-        let own = !self.composer.read(cx).input().read(cx).selection().is_empty();
+        let own = !self.composer.read(cx).input().read(cx).selection().is_empty()
+            || matches!(self.card, Some(Card::Pasted(_)));
         if let Some(text) = self.picked().filter(|_| !own) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             cx.emit(ChatEvent::Copied);
@@ -1030,6 +1055,8 @@ impl Render for ChatView {
             self.chip.leaves = None;
             self.close_viewer(window, cx);
             self.close_rail(window, cx);
+            (self.tasks_open, self.todos_open) = (false, false);
+            self.above.set_offset(gpui::Point::default());
         }
         if self.rail_in_the_way() {
             self.close_rail(window, cx);
@@ -1052,6 +1079,7 @@ impl Render for ChatView {
         let card = match &self.card {
             Some(Card::Way(way)) => Some(self.render_way(way, &t, cx)),
             Some(Card::Context) => Some(self.render_context(&t, cx)),
+            Some(Card::Pasted(sheet)) => Some(self.render_sheet(sheet, &t, cx)),
             Some(Card::Picker(_)) | None => picker,
         };
         let (area, this) = (self.body.clone(), cx.entity());
