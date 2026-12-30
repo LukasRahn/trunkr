@@ -6,6 +6,9 @@
 //! pull requests of a repository are one question to GitHub for all of its worktrees, no more often
 //! than the tab Git asks for one ([`Pace`]). What was found stays until the next answer.
 //!
+//! Of a repository with several checkouts also which of them change the same lines ([`super::clash`]),
+//! after something moved there, and which are behind the main branch, once that did ([`super::follow`]).
+//!
 //! Only of repositories on this computer: on a server each of these calls would be a trip there.
 
 use std::collections::{HashMap, HashSet};
@@ -14,16 +17,19 @@ use std::time::{Duration, Instant};
 use gpui::{Context, Window};
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::path_links::is_network_path;
-use trunkr_core::projects::{GitState, Project, listing_key};
+use trunkr_core::projects::{Checkout, GitState, Project, listing_key};
+use trunkr_git::clash::Clash;
+use trunkr_git::follow::Trunk;
 use trunkr_git::github::{Moves, Pace, Spot, Trouble};
-use trunkr_git::pulls::{Mark, RowPull, moves};
+use trunkr_git::pulls::{Mark, News, RowPull, Watched, moves};
 use trunkr_git::remote::Apart;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_git::work::{Stands, Uncommitted};
-use trunkr_ui::{mono_ms, motion};
+use trunkr_ui::{flash_refused, mono_ms, motion};
 
-use super::{Projects, WINDOWS, from_disk};
+use super::follow::{Behind, News as TrunkNews};
+use super::{Projects, WINDOWS, from_disk, on_disk};
 use crate::git_panel::gh_on;
 use crate::workspace::git::service_on;
 use crate::workspace::parts::Part;
@@ -33,6 +39,10 @@ use crate::workspace::{GitPullRequest, Pane, Workspace};
 const EVERY: Duration = Duration::from_secs(60);
 /// The least after something did: more of the same may come.
 const SOON: Duration = Duration::from_secs(2);
+/// The least between two looks at who changes the same lines: that is several calls for each checkout.
+const BESIDE: Duration = Duration::from_secs(10);
+/// As many checkouts are compared at most.
+const COMPARED: usize = 40;
 /// An answer this old is asked for anew once the window is in front again.
 const BACK: Duration = Duration::from_secs(10);
 /// What a look took, this many times, is the least until the next one of its own accord.
@@ -57,6 +67,12 @@ impl Due {
         let Some(asked) = self.asked else { return true };
         let old = asked.elapsed();
         old >= EVERY.max(self.took * SHARE) || self.moved && old >= SOON.max(self.took * 5)
+    }
+
+    /// The same for what changes only when something happens.
+    fn is_due_after_a_move(&self) -> bool {
+        let Some(asked) = self.asked else { return true };
+        self.moved && asked.elapsed() >= BESIDE.max(self.took * SHARE)
     }
 
     fn answered(&mut self, began: Instant) {
@@ -88,6 +104,16 @@ struct Branches {
     wanted: Vec<String>,
     said: Vec<Option<RowPull>>,
     pulls: HashMap<String, RowPull>,
+    /// What is told of them.
+    watched: Watched,
+    /// Something was pushed since checks were seen running: they begin a moment after that.
+    pushed: bool,
+    /// The branch everybody's work goes to, and what the user knows of it.
+    trunk: Option<Trunk>,
+    news: TrunkNews,
+    /// The checkouts that change the same lines.
+    beside: Due,
+    clashes: Vec<Clash>,
 }
 
 #[derive(Default)]
@@ -99,6 +125,21 @@ pub(super) struct Works {
     /// One look at a time.
     running: bool,
     turning: bool,
+}
+
+impl Works {
+    /// What the user knows of the main branch of the project kept under `key`.
+    pub(super) fn trunk_news(&mut self, key: &str) -> Option<&mut TrunkNews> {
+        self.branches.get_mut(key).map(|known| &mut known.news)
+    }
+
+    pub(super) fn trunk_of(&self, key: &str) -> Option<&Trunk> {
+        self.branches.get(key)?.trunk.as_ref()
+    }
+
+    pub(super) fn clashes(&self, key: &str) -> &[Clash] {
+        self.branches.get(key).map(|known| known.clashes.as_slice()).unwrap_or_default()
+    }
 }
 
 /// What a checkout's row says of the work in it.
@@ -113,11 +154,23 @@ pub(in crate::workspace) struct Work<'a> {
 enum Look {
     Files { key: String, folder: String, at: Option<RepoAt> },
     Branches { key: String, root: String, branches: Vec<(String, String)> },
+    Beside(Beside),
+}
+
+/// The checkouts of a project held against each other, and against the main branch where that moved
+/// on from the commit `since`.
+struct Beside {
+    key: String,
+    root: String,
+    trunk: Trunk,
+    folders: Vec<String>,
+    since: Option<String>,
 }
 
 enum Answer {
     Files(String, Option<RepoAt>, Option<Uncommitted>),
-    Branches(String, Vec<(String, String)>, Option<Vec<Stands>>),
+    Branches(String, Vec<(String, String)>, Option<Vec<Stands>>, Option<Trunk>),
+    Beside(String, Option<Vec<Clash>>, Option<Behind>),
 }
 
 impl Look {
@@ -130,7 +183,17 @@ impl Look {
             }
             Look::Branches { key, root, branches } => {
                 let stands = git.branches_stand(&root, &branches).ok();
-                Answer::Branches(key, branches, stands)
+                Answer::Branches(key, branches, stands, git.trunk(&root).ok().flatten())
+            }
+            Look::Beside(Beside { key, root, trunk, folders, since }) => {
+                let watch = Watch::default();
+                let clashes = git.clashes(&root, &trunk, &folders, &watch).ok();
+                let behind = since.and_then(|since| {
+                    let new = git.new_in(&root, &trunk, &since).ok()?;
+                    let all = git.who_is_behind(&root, &trunk, &folders, &watch).ok()?;
+                    Some(Behind { trunk, new, all })
+                });
+                Answer::Beside(key, clashes, behind)
             }
         }
     }
@@ -154,13 +217,28 @@ impl Workspace {
         seen
     }
 
+    /// Those of the projects in which checks ran when somebody looked last: how they end is told also
+    /// where no row shows it.
+    fn watched_checkouts(&self) -> Vec<(usize, usize)> {
+        let Projects { built, works, .. } = &self.projects;
+        let waits = |project: &Project| {
+            let known = works.branches.get(&listing_key(&project.folder, WINDOWS));
+            known.is_some_and(|known| known.watched.waits())
+        };
+        let waiting = built.iter().enumerate().filter(|(_, project)| waits(project));
+        waiting.flat_map(|(at, p)| (0..p.checkouts.len()).map(move |row| (at, row))).collect()
+    }
+
     /// Asks what is due of the rows that show, and goes on until nothing is.
     pub(in crate::workspace) fn look_at_work(&mut self, cx: &mut Context<Self>) {
-        if cx.active_window().is_none() || !self.sidebar.visible {
-            return;
+        self.follow_on(cx);
+        if !self.sidebar.visible || cx.active_window().is_none() {
+            return self.ask_pulls(&self.watched_checkouts(), cx);
         }
         let seen = self.seen_checkouts();
-        self.ask_pulls(&seen, cx);
+        let mut asked = seen.clone();
+        asked.extend(self.watched_checkouts().into_iter().filter(|spot| !seen.contains(spot)));
+        self.ask_pulls(&asked, cx);
         self.turn_rings(cx);
         if self.projects.works.running {
             return;
@@ -213,7 +291,21 @@ impl Workspace {
                 return Some(Look::Files { key, folder: folder.clone(), at: files.at.clone() });
             }
         }
-        None
+        projects.into_iter().find_map(|at| {
+            let project = &built[at];
+            let key = listing_key(&project.folder, WINDOWS);
+            let (root, known) = (watch.root(&key)?, works.branches.get_mut(&key)?);
+            let since = known.news.due().map(str::to_owned);
+            let due = since.is_some() || known.beside.is_due_after_a_move();
+            let rows = project.checkouts.iter();
+            let rows = rows.filter(|row| !row.gone && !is_network_path(&row.folder));
+            let folders: Vec<String> =
+                rows.take(COMPARED).map(|row| on_disk(&row.folder).1).collect();
+            let trunk = known.trunk.clone().filter(|_| due && folders.len() > 1)?;
+            known.beside.moved = false;
+            known.news.looked();
+            Some(Look::Beside(Beside { key, root, trunk, folders, since }))
+        })
     }
 
     fn take_work(&mut self, began: Instant, answer: Answer, cx: &mut Context<Self>) {
@@ -224,15 +316,42 @@ impl Workspace {
                 files.due.answered(began);
                 files.at = at;
                 let now = now.unwrap_or_default();
-                std::mem::replace(&mut files.now, now) != now
+                let changed = std::mem::replace(&mut files.now, now) != now;
+                if changed {
+                    self.beside_moved(&key);
+                }
+                changed
             }
-            Answer::Branches(key, asked, stands) => {
+            Answer::Beside(key, clashes, behind) => {
+                let Some(known) = works.branches.get_mut(&key) else { return };
+                known.beside.answered(began);
+                let clashes = clashes.unwrap_or_else(|| std::mem::take(&mut known.clashes));
+                let changed = known.clashes != clashes;
+                known.clashes = clashes;
+                if let Some(behind) = behind {
+                    self.trunk_moved(&key, behind, cx);
+                }
+                changed
+            }
+            Answer::Branches(key, asked, stands, trunk) => {
                 let Some(known) = works.branches.get_mut(&key) else { return };
                 known.due.answered(began);
+                known.beside.moved |= known.asked != asked || known.trunk != trunk;
                 known.asked = asked;
+                if let Some(trunk) = &trunk {
+                    known.news.is_at(&trunk.tip);
+                }
+                known.trunk = trunk;
                 let Some(stands) = stands else { return };
                 let of = |stands: Stands| (stands.branch.clone(), stands);
                 let stands: HashMap<_, _> = stands.into_iter().map(of).collect();
+                let pushed = |(branch, now): (&String, &Stands)| {
+                    known.stands.get(branch).is_some_and(|before| before.is_elsewhere(now))
+                };
+                if stands.iter().any(pushed) {
+                    known.pushed = true;
+                    known.pace.hint();
+                }
                 let changed = known.stands != stands;
                 known.stands = stands;
                 changed
@@ -240,6 +359,19 @@ impl Workspace {
         };
         if changed {
             self.notify_part(Part::Sidebar, cx);
+        }
+    }
+
+    /// Something else is in the checkout kept under `key` now: it may clash with another one, or not
+    /// any more.
+    fn beside_moved(&mut self, key: &str) {
+        let Projects { built, works, .. } = &mut self.projects;
+        let is = |row: &Checkout| listing_key(&row.folder, WINDOWS) == key;
+        let Some(project) = built.iter().find(|project| project.checkouts.iter().any(is)) else {
+            return;
+        };
+        if let Some(known) = works.branches.get_mut(&listing_key(&project.folder, WINDOWS)) {
+            known.beside.moved = true;
         }
     }
 
@@ -304,30 +436,89 @@ impl Workspace {
     ) {
         let Some(known) = self.projects.works.branches.get_mut(key) else { return };
         // The tab Git says why there is no answer, where somebody asks for one.
-        let Ok(found) = found else { return known.pace.answered(mono_ms(), Moves::default()) };
-        known.pace.answered(mono_ms(), moves(&known.said, &found));
+        let Ok(found) = found else {
+            let runs = known.watched.waits();
+            return known.pace.answered(mono_ms(), Moves { runs, ..Moves::default() });
+        };
         let mut changed = false;
+        let mut happened = Vec::new();
         for (name, pull) in names.into_iter().zip(&found) {
-            changed |= known.pulls.get(&name) != pull.as_ref();
+            let last = known.pulls.get(&name);
+            changed |= last != pull.as_ref();
+            if let Some(pull) = pull {
+                let news = known.watched.news(last, pull);
+                happened.extend(news.map(|news| (name.clone(), pull.clone(), news)));
+            }
             match pull {
                 Some(pull) => known.pulls.insert(name, pull.clone()),
                 None => known.pulls.remove(&name),
             };
         }
+        known.watched.keep(&found);
+        let mut next = moves(&known.said, &found);
+        next.runs |= known.watched.waits();
+        known.pushed &= !next.runs;
+        next.unsettled = known.pushed;
+        known.pace.answered(mono_ms(), next);
         known.said = found;
         if changed {
             self.notify_part(Part::Sidebar, cx);
         }
         self.turn_rings(cx);
+        self.pulls_moved(key, happened, cx);
+    }
+
+    /// What `happened` to the pull requests of the branches of the project kept under `key`.
+    fn pulls_moved(
+        &mut self,
+        key: &str,
+        happened: Vec<(String, RowPull, News)>,
+        cx: &mut Context<Self>,
+    ) {
+        if happened.is_empty() {
+            return;
+        }
+        let is = |project: &&Project| listing_key(&project.folder, WINDOWS) == *key;
+        let Some(project) = self.projects.built.iter().find(is) else { return };
+        let of = |(branch, pull, news): (String, RowPull, News)| {
+            let on = |row: &&Checkout| row.branch.as_ref() == Some(&branch);
+            let row = project.checkouts.iter().find(on)?;
+            // With commits since, it is not what was merged.
+            let holds = pull.merged_at().is_none_or(|tip| row.head.as_deref() == Some(tip));
+            let tells = holds && !self.shows_pull(&row.folder, cx);
+            tells.then(|| (row.folder.clone(), pull, news))
+        };
+        let happened: Vec<_> = happened.into_iter().filter_map(of).collect();
+        let id = project.id.clone();
+        self.tell_pulls(&id, happened, cx);
+    }
+
+    /// The checks of `pull` did not all end yet: how they do is told then.
+    pub(super) fn watch_pull(&mut self, project: &str, pull: &RowPull) {
+        let folder = self.project_of_entry(project).map(|project| project.folder.clone());
+        let key = folder.map(|folder| listing_key(&folder, WINDOWS)).unwrap_or_default();
+        if let Some(known) = self.projects.works.branches.get_mut(&key) {
+            known.watched.go_on(pull);
+        }
+    }
+
+    /// Whether what happens to the pull request of `branch` in the checkout at `root` is told by its
+    /// row's look.
+    pub(crate) fn tells_of_pull(&self, root: &str, branch: &str) -> bool {
+        let Some(spot) = self.spot_in(root) else { return false };
+        let key = listing_key(&self.projects.built[spot.0].folder, WINDOWS);
+        let known = self.projects.works.branches.get(&key);
+        known.is_some_and(|known| known.pulls.contains_key(branch))
     }
 
     /// The tab Git read the pull request of `branch` in the checkout at `root`: its row says the
-    /// same from then on.
+    /// same from then on. `shown`: it is on screen there.
     pub(crate) fn pull_was_read(
         &mut self,
         root: &str,
         branch: &str,
         pull: RowPull,
+        shown: bool,
         cx: &mut Context<Self>,
     ) {
         if let Some(tip) = pull.merged_at() {
@@ -336,12 +527,16 @@ impl Workspace {
         let Some(folder) = from_disk(&Disk::Here, root) else { return };
         let of = |p: &&Project| p.checkouts.iter().any(|c| same_path(&c.folder, &folder, WINDOWS));
         let Some(project) = self.projects.built.iter().find(of) else { return };
-        let key = listing_key(&project.folder, WINDOWS);
+        let (key, project_id) = (listing_key(&project.folder, WINDOWS), project.id.clone());
         let Some(known) = self.projects.works.branches.get_mut(&key) else { return };
+        let news = known.watched.news(known.pulls.get(branch), &pull);
         if known.pulls.get(branch) != Some(&pull) {
-            known.pulls.insert(branch.to_owned(), pull);
+            known.pulls.insert(branch.to_owned(), pull.clone());
             self.notify_part(Part::Sidebar, cx);
             self.turn_rings(cx);
+        }
+        if let Some(news) = news.filter(|_| !shown) {
+            self.tell_pulls(&project_id, vec![(folder, pull, news)], cx);
         }
     }
 
@@ -362,7 +557,7 @@ impl Workspace {
                 files.due.moved = true;
             }
             if let Some(known) = works.branches.get_mut(&listing_key(&project.folder, WINDOWS)) {
-                known.due.moved = true;
+                (known.due.moved, known.beside.moved) = (true, true);
             }
         }
     }
@@ -371,7 +566,23 @@ impl Workspace {
     pub(in crate::workspace) fn work_is_seen_again(&mut self) {
         let works = &mut self.projects.works;
         works.files.values_mut().for_each(|files| files.due.back());
-        works.branches.values_mut().for_each(|known| known.due.back());
+        for known in works.branches.values_mut() {
+            known.due.back();
+            // They may come from the page where they merged it.
+            known.pace.show(mono_ms());
+        }
+    }
+
+    /// All of it is asked about anew, whenever that was last.
+    #[cfg(test)]
+    pub(in crate::workspace) fn look_at_work_anew(&mut self, cx: &mut Context<Self>) {
+        let works = &mut self.projects.works;
+        works.files.values_mut().for_each(|files| files.due.asked = None);
+        for known in works.branches.values_mut() {
+            (known.due.asked, known.beside.asked) = (None, None);
+            known.pace.hint();
+        }
+        self.look_at_work(cx);
     }
 
     /// Forgets the rows that are gone.
@@ -426,6 +637,34 @@ impl Workspace {
             self.choose(place, window, cx);
         }
         self.git_pull_request(&GitPullRequest, window, cx);
+    }
+
+    /// The same of the checkout in `folder`, while it is listed.
+    pub(in crate::workspace) fn show_pull_in(
+        &mut self,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.spot_in(folder) {
+            Some(spot) => self.show_pull(spot, window, cx),
+            None => flash_refused(window, cx, "Its worktree is gone"),
+        }
+    }
+
+    /// What is not committed in the checkout in `folder`, and its conflicts, in the tab Git.
+    pub(super) fn show_changes_in(
+        &mut self,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(spot) = self.spot_in(folder) else { return };
+        let Some(place) = self.place_at(spot) else { return };
+        if self.chosen_spot() != Some(spot) || self.page.is_some() {
+            self.choose(place, window, cx);
+        }
+        self.git_changes(window, cx);
     }
 
     /// How far a turning ring is, in turns: the same for every one.

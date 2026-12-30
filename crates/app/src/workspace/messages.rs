@@ -477,6 +477,7 @@ impl Workspace {
             Target::Page(name) => self.open_settings_page(name, window, cx),
             Target::About(id) => drop(super::about::ask_about(id, window, cx)),
             Target::Update => self.open_update_notice(cx),
+            Target::Pull(folder) => self.show_pull_in(folder, window, cx),
         }
     }
 

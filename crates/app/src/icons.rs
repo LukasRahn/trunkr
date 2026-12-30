@@ -699,6 +699,18 @@ pub const BRING_BACK: &[u8] = line_icon!(
     r#"<path d="M20 4l-9 9M11 6.5V13h6.5"/>"#,
     r#"<path d="M20 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4"/>"#
 );
+/// A broom, for what is tidied up.
+pub const BROOM: &[u8] = line_icon!(
+    r#"<path d="M20 4l-6.5 6.5"/>"#,
+    r#"<path d="m10.5 7.5 6 6-3 6.5H8.5L4 15.5v-5Z"/>"#,
+    r#"<path d="m8.5 20 2-4M4 15.5l4-2"/>"#
+);
+/// Two that run into each other.
+pub const CLASH: &[u8] = line_icon!(
+    r#"<path d="M3 12h6M6 8.500 9.500 12 6 15.500"/>"#,
+    r#"<path d="M21 12h-6M18 8.500 14.500 12l3.500 3.500"/>"#,
+    r#"<path d="M12 5v14"/>"#
+);
 /// A tab with others behind it.
 pub const TABS: &[u8] =
     line_icon!(r#"<rect x="3" y="8" width="18" height="12" rx="2"/>"#, r#"<path d="M6 4.5h12"/>"#);

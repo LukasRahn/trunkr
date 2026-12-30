@@ -20,11 +20,11 @@ use trunkr_git::steps::{
 };
 use trunkr_ui::{
     Button, IconButton, IconKind, MenuFamily, MenuItem, Pressed, PromptOptions, Size, Tip,
-    cut_text, flash_by, hsla, menu_anchor, motion, open_dropdown, open_dropdown_off, pressable,
-    prompt, rest_pointer, rpx,
+    cut_text, flash_by, flash_refused, hsla, menu_anchor, motion, open_dropdown, open_dropdown_off,
+    pressable, prompt, rest_pointer, rpx,
 };
 
-use super::remote::{both_sides, why_not_force};
+use super::remote::{PULL_FIRST, both_sides, why_not_force};
 use super::{Asked, CANCELLED, GitPanel, Job, NOT_READ, Open, Part, SAID_FOR, Shows, keeps_keys};
 use crate::icons::{self, icon};
 use crate::workspace::branch_check;
@@ -43,6 +43,9 @@ const OFFER_FOR: Duration = Duration::from_secs(12);
 /// Its own commits and theirs come together.
 const PULL: Asked = Asked { title: "Pull now?", what: "It changes files.", yes: "Pull" };
 
+/// The base comes into the branch of a pull request.
+const UPDATE: Asked = Asked { title: "Update now?", what: "It changes files.", yes: "Update" };
+
 const NO_MESSAGE: &str = "Write a message first";
 const NEW_BRANCH: &str = "On a new branch, whose name you give it";
 
@@ -52,12 +55,15 @@ pub(super) struct Press {
     pub(super) plan: Plan,
     /// It leads to a new pull request.
     pull_request: bool,
+    /// It takes in what is new in this branch, which the pull request goes into.
+    updates: Option<String>,
 }
 
 impl Press {
     /// What it is called, after the step it begins with.
     pub(super) fn name(&self) -> &'static str {
         match self.plan.first() {
+            _ if self.updates.is_some() => "Update",
             Stage::Branch | Stage::Commit => "Commit",
             Stage::Pull => "Pull",
             Stage::Push | Stage::Publish => "Push",
@@ -233,7 +239,7 @@ impl GitPanel {
             return open_dropdown_off(window, cx, MenuFamily::Floating, at, items);
         }
         let plan = Plan { join, ..Plan::new(order, &standing, commit) };
-        let press = Press { plan, pull_request: order.pull_request };
+        let press = Press { plan, pull_request: order.pull_request, updates: None };
         if order.branch {
             return self.ask_branch_for(at, press, window, cx);
         }
@@ -247,6 +253,36 @@ impl GitPanel {
             });
         }
         self.run_plan(at, press, window, cx);
+    }
+
+    /// "Update from main" on the pull request of the branch checked out: takes in what is new in the
+    /// branch it goes into, and pushes that.
+    pub(super) fn update_from(&mut self, from: There, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.checkout().cloned() else { return };
+        if !self.may_start(&at, window, cx) {
+            return;
+        }
+        let Some(open) = self.open() else { return };
+        let standing = &open.standing;
+        let behind =
+            standing.target.as_ref().and_then(|to| to.apart).is_some_and(|it| it.behind > 0);
+        if let Some(why) = open.in_the_way().or(behind.then_some(PULL_FIRST)) {
+            return flash_refused(window, cx, why);
+        }
+        let plan = Plan {
+            branch: standing.branch.clone(),
+            pull: Some(from.clone()),
+            join: Join::Merge,
+            push: standing.target.clone().map(|to| (to, standing.set_upstream)),
+            ..Plan::default()
+        };
+        let updates = Some(visible_name(&from.name));
+        let press = Press { plan, pull_request: false, updates };
+        self.past_agent(&at.clone(), UPDATE, window, cx, move |this, window, cx| {
+            if this.may_start(&at, window, cx) {
+                this.run_plan(at, press, window, cx)
+            }
+        });
     }
 
     /// Asks for the branch that `press` is done on, instead of the one everybody's work goes to.
@@ -340,7 +376,8 @@ impl GitPanel {
         let what = press.name();
         let (done, trouble) = (report.done(), report.trouble());
         let Some(Stopped { why, ahead, at: stage, conflicts }) = report.stopped else {
-            if let Some(done) = done {
+            let updated = press.updates.map(|base| format!("Up to date with {base}"));
+            if let Some(done) = updated.or(done) {
                 self.worked(what, done, here, window, cx);
             }
             if press.pull_request && here && self.in_panel {
@@ -365,6 +402,10 @@ impl GitPanel {
             Stage::Branch | Stage::Commit => Until::Closed,
         };
         self.failed_until(until, what, trouble.unwrap_or(why), here, window, cx);
+        if conflicts && here && press.updates.is_some() {
+            // The bar over them says what there is to do.
+            self.show_part(Part::Changes, cx);
+        }
         // What the push met was not known here: it is taken in first, and then it goes out.
         let Some((to, set_upstream)) = press.plan.push.filter(|_| ahead) else { return };
         let plan = Plan {
@@ -373,7 +414,7 @@ impl GitPanel {
             push: Some((to, set_upstream)),
             ..Plan::default()
         };
-        let again = Press { plan, pull_request: press.pull_request };
+        let again = Press { plan, pull_request: press.pull_request, updates: None };
         let go = Offer::new("Pull and push again", move |this, window, cx| {
             let (at, again) = (at.clone(), again.clone());
             if !this.still_at(&at, window, cx) {

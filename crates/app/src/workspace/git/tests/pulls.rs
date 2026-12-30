@@ -11,11 +11,11 @@ const APP: &str = "https://github.com/jane/app.git";
 
 /// A GitHub with one repository and at most one pull request, and how it was asked.
 #[derive(Default)]
-struct Hub {
-    pull: Option<Value>,
+pub(super) struct Hub {
+    pub(super) pull: Option<Value>,
     calls: Vec<String>,
     /// The end of the log of every job.
-    log: String,
+    pub(super) log: String,
     /// Why nothing is answered.
     down: Option<&'static str>,
 }
@@ -69,7 +69,7 @@ impl Hub {
     }
 }
 
-fn pull(number: u64, branch: &str, head: &str) -> Value {
+pub(super) fn pull(number: u64, branch: &str, head: &str) -> Value {
     json!({
         "number": number, "title": "Add b", "state": "OPEN", "isDraft": false, "headRefOid": head,
         "headRefName": branch, "baseRefName": "main", "mergeable": "MERGEABLE",
@@ -78,7 +78,7 @@ fn pull(number: u64, branch: &str, head: &str) -> Value {
     })
 }
 
-fn check(name: &str, conclusion: &str, job: u64) -> Value {
+pub(super) fn check(name: &str, conclusion: &str, job: u64) -> Value {
     let status = if conclusion.is_empty() { "IN_PROGRESS" } else { "COMPLETED" };
     json!({
         "__typename": "CheckRun", "name": name, "workflowName": "ci", "status": status,
@@ -89,7 +89,7 @@ fn check(name: &str, conclusion: &str, job: u64) -> Value {
 }
 
 /// `shop` on the new branch `login` with one commit more than `main`, and `far` for GitHub.
-fn at_github(all: &[String; 3], cx: &mut TestAppContext) -> Arc<Mutex<Hub>> {
+pub(super) fn at_github(all: &[String; 3], cx: &mut TestAppContext) -> Arc<Mutex<Hub>> {
     with_remote(all, cx);
     let [shop, far, _] = all;
     git(shop, &["push", "-q", "origin", "main"]);
@@ -115,7 +115,7 @@ fn at_github(all: &[String; 3], cx: &mut TestAppContext) -> Arc<Mutex<Hub>> {
 }
 
 /// The tab Git of `shop`, in a window the user is in.
-fn in_front<'a>(
+pub(super) fn in_front<'a>(
     shop: &String,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
@@ -133,7 +133,7 @@ fn asked(hub: &Arc<Mutex<Hub>>) -> Vec<String> {
     calls.iter().map(words).collect()
 }
 
-fn seen(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+pub(super) fn seen(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
     draw(cx);
     cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).pull_says(cx).0)
 }

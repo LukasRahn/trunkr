@@ -225,7 +225,7 @@ fn is_link(file: &fs::Metadata) -> bool {
 }
 
 /// `root` and `name` below it, where no folder on the way there is a link. `Ok(None)`: it is not there.
-fn below(root: &Path, name: &str) -> Result<Option<(PathBuf, fs::Metadata)>, Why> {
+pub(crate) fn below(root: &Path, name: &str) -> Result<Option<(PathBuf, fs::Metadata)>, Why> {
     let mut path = root.to_path_buf();
     let mut found = None;
     for part in name.trim_end_matches('/').split('/') {

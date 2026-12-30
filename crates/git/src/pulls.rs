@@ -1,10 +1,13 @@
 //! The pull requests of many branches at once, as short as the row of each shows them: one question
 //! for all of a repository's worktrees, where [`Gh::look`] takes several for the branch on screen.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 use trunkr_core::sftp::visible_name;
 
-use crate::checks::{State, Tally};
+use crate::checks::{State, TOLD, Tally, failures};
+use crate::finish::Merged;
 use crate::github::{Gh, Moves, PullRequest, Repository, Spot, Stage, Trouble, listed, pick};
 use crate::run::Watch;
 
@@ -76,6 +79,13 @@ impl RowPull {
         (self.stage == Stage::Merged && !self.head.is_empty()).then_some(&self.head)
     }
 
+    /// What finishing it here goes by. `None`: it was not merged.
+    pub fn merged(&self) -> Option<Merged> {
+        let (repository, base) = (self.repository.clone(), self.base.clone());
+        let merged = Merged { repository, base, head: self.head.clone() };
+        (self.stage == Stage::Merged).then_some(merged)
+    }
+
     fn runs(&self) -> bool {
         self.stage == Stage::Open && self.checks == Some(State::Running)
     }
@@ -100,6 +110,70 @@ impl From<&PullRequest> for RowPull {
             },
             head: pull.head.clone(),
         }
+    }
+}
+
+/// What happened to a pull request that somebody who was not looking wants to know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    Merged,
+    /// All of its checks ended.
+    Passed,
+    /// One did not pass. Others may still run.
+    Failed,
+}
+
+/// Tells of the pull requests that were seen open what happened to them since: one that was merged, or
+/// whose checks ended, before it was first seen is no news.
+#[derive(Default)]
+pub struct Watched {
+    /// Those whose checks were seen running, by their address.
+    run: HashSet<String>,
+}
+
+impl Watched {
+    /// `now` is what was found, and `last` what was before.
+    pub fn news(&mut self, last: Option<&RowPull>, now: &RowPull) -> Option<News> {
+        let address = now.repository.pull_url(now.number);
+        let same =
+            last.filter(|last| last.number == now.number && last.repository == now.repository);
+        match (now.stage, now.checks) {
+            (Stage::Open, Some(State::Running)) => {
+                self.run.insert(address);
+                None
+            }
+            (Stage::Open, checks) => {
+                let ran = self.run.remove(&address);
+                let news = match checks? {
+                    State::Passed => News::Passed,
+                    State::Failed => News::Failed,
+                    _ => return None,
+                };
+                ran.then_some(news)
+            }
+            (stage, _) => {
+                self.run.remove(&address);
+                let was_open = same.is_some_and(|last| last.stage == Stage::Open);
+                (stage == Stage::Merged && was_open).then_some(News::Merged)
+            }
+        }
+    }
+
+    /// Other checks of `pull` still run: how they end is what there is to tell.
+    pub fn go_on(&mut self, pull: &RowPull) {
+        self.run.insert(pull.repository.pull_url(pull.number));
+    }
+
+    /// Whether the end of any checks is waited for.
+    pub fn waits(&self) -> bool {
+        !self.run.is_empty()
+    }
+
+    /// Only those among `found` are listed any more.
+    pub fn keep(&mut self, found: &[Option<RowPull>]) {
+        let listed: HashSet<String> =
+            found.iter().flatten().map(|it| it.repository.pull_url(it.number)).collect();
+        self.run.retain(|address| listed.contains(address));
     }
 }
 
@@ -150,6 +224,30 @@ fn pull_of(nodes: &Value, spot: &Spot, repository: &Repository) -> Option<RowPul
 }
 
 impl Gh {
+    /// All there is to know of `pull`.
+    pub fn whole(&self, pull: &RowPull, watch: &Watch) -> Result<PullRequest, Trouble> {
+        self.view(&pull.repository, pull.number, watch)
+    }
+
+    /// What an agent is told of the checks of `pull` that failed: their names, and the ends of the logs
+    /// of the first ones.
+    pub fn told(&self, pull: &PullRequest, watch: &Watch) -> Result<String, Trouble> {
+        let failed = pull.failed();
+        let mut logs = Vec::new();
+        for check in failed.iter().take(TOLD) {
+            logs.push(match check.job {
+                Some(job) => match self.log(&pull.repository, job, watch) {
+                    Ok(log) => Some(log),
+                    // Its name says something too.
+                    Err(Trouble::Failed(_) | Trouble::NoAccess(_)) => None,
+                    Err(why) => return Err(why),
+                },
+                None => None,
+            });
+        }
+        Ok(failures(pull.number, &pull.branch, &failed, &logs))
+    }
+
     /// The pull request of each of `spots`, `None` where it has none. One call for a repository
     /// with up to [`AT_ONCE`] of them.
     pub fn pulls(&self, spots: &[Spot], watch: &Watch) -> Result<Vec<Option<RowPull>>, Trouble> {
@@ -241,6 +339,37 @@ mod tests {
         let of =
             |name: &&str| spot(&addresses(remotes), "origin", name, vec!["1a".into()]).unwrap();
         names.iter().map(of).collect()
+    }
+
+    /// What happened while it was watched is told once: its merge, and the end of checks seen running.
+    #[test]
+    fn only_what_happened_since_is_news() {
+        let of = |state: &str, checks: Option<&str>| {
+            let nodes = json!([node(3, state, "1a", "acme", checks)]);
+            pull_of(&nodes, &spots(&["x"])[0], &spots(&["x"])[0].head).unwrap()
+        };
+        let runs = of("OPEN", Some("PENDING"));
+        let (passed, failed) = (of("OPEN", Some("SUCCESS")), of("OPEN", Some("FAILURE")));
+        let merged = of("MERGED", Some("SUCCESS"));
+        let mut watched = Watched::default();
+        assert_eq!(watched.news(None, &merged), None, "merged before the first look");
+        assert_eq!(watched.news(None, &passed), None);
+        assert_eq!(watched.news(Some(&passed), &runs), None);
+        assert!(watched.waits());
+        assert_eq!(watched.news(Some(&runs), &passed), Some(News::Passed));
+        assert_eq!(watched.news(Some(&passed), &passed), None, "once");
+        assert_eq!(watched.news(Some(&passed), &runs), None);
+        assert_eq!(watched.news(Some(&runs), &failed), Some(News::Failed));
+        watched.go_on(&failed);
+        assert_eq!(watched.news(Some(&failed), &failed), Some(News::Failed), "others still ran");
+        assert_eq!(watched.news(Some(&failed), &merged), Some(News::Merged));
+        watched.go_on(&failed);
+        watched.keep(&[None, Some(passed)]);
+        assert!(watched.waits());
+        watched.keep(&[None]);
+        assert!(!watched.waits());
+        assert_eq!(merged.merged().unwrap().head, "1a");
+        assert_eq!(runs.merged(), None);
     }
 
     /// All of a repository's branches go into one question, a name never into its text, and each has

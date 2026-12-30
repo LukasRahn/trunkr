@@ -1,6 +1,8 @@
 //! The end of a failed check's log, as a document over the panes: read step by step, copied, or handed
 //! to an agent. It is asked for once, and its text is only ever shown.
 
+use trunkr_git::checks::failures;
+
 use super::*;
 
 actions!(git_log, [CloseLog, LineUp, LineDown, PageUp, PageDown, ToStart, ToEnd]);

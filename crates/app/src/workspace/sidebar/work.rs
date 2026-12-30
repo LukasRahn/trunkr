@@ -1,6 +1,7 @@
 //! What the row of a checkout says at its end of the work in it: `+120 -14` of what is not committed,
-//! how far the branch is from the one it follows, and a mark for its pull request. All of it as faint
-//! as the rest of the row's end; its tooltip says it in words.
+//! how far the branch is from the one it follows, a mark for its pull request, and one where another
+//! checkout changes the same lines. All of it as faint as the rest of the row's end; its tooltip says it
+//! in words.
 
 use gpui::{Transformation, radians, svg};
 use trunkr_core::sftp::visible_name;
@@ -93,6 +94,30 @@ fn glyph(pull: &RowPull, t: &ChromeTheme) -> Option<AnyElement> {
 }
 
 impl Workspace {
+    /// The mark of a checkout that changes the same lines as another: a press shows both. It is as
+    /// faint as the rest once somebody looked.
+    pub(super) fn clash_mark(
+        &self,
+        spot: (usize, usize),
+        key: &str,
+        rail: &Rail,
+        cx: &mut Context<Self>,
+    ) -> Option<Tip> {
+        let words = self.clash_words(spot);
+        if words.is_empty() {
+            return None;
+        }
+        let t = &rail.t;
+        let colour = if self.clash_was_seen(spot) { t.text_faint } else { t.warning };
+        let glyph = icon(icons::CLASH, GLYPH).text_color(hsla(colour));
+        let show = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            ws.show_clash(spot, window, cx)
+        };
+        let says = words.into_iter().map(Said::always).collect();
+        let id = SharedString::from(format!("row-clash-{key}"));
+        Some(self.row_mark(id, glyph.into_any_element(), says, show, rail, cx))
+    }
+
     /// The mark of the pull request of the checkout at `spot`: a press shows it in the tab Git.
     pub(super) fn pull_mark(
         &self,
@@ -103,7 +128,26 @@ impl Workspace {
     ) -> Option<Tip> {
         let pull = self.work_at(spot).pull?;
         let glyph = glyph(pull, &rail.t)?;
+        let title = visible_name(&pull.title);
+        let says = [title, format!("Pull request {}", pull.line())];
+        let says = says.into_iter().filter(|line| !line.is_empty()).map(Said::always).collect();
+        let show = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            ws.show_pull(spot, window, cx)
+        };
         let id = SharedString::from(format!("row-pull-{key}"));
+        Some(self.row_mark(id, glyph, says, show, rail, cx))
+    }
+
+    /// A mark at a row's end that can be pressed.
+    fn row_mark(
+        &self,
+        id: SharedString,
+        glyph: AnyElement,
+        says: Vec<Said>,
+        show: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        rail: &Rail,
+        cx: &mut Context<Self>,
+    ) -> Tip {
         let selector = id.clone();
         let mark = div()
             .id(id.clone())
@@ -119,13 +163,10 @@ impl Workspace {
             .hover(|s| s.bg(hsla(rail.t.button())))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.show_pull(spot, window, cx);
+                show(this, window, cx);
             }))
             .child(glyph);
-        let title = visible_name(&pull.title);
-        let says = [title, format!("Pull request {}", pull.line())];
-        let says = says.into_iter().filter(|line| !line.is_empty()).map(Said::always).collect();
-        Some(rail.tip(SharedString::from(format!("{id}-tip")), says, mark).flex_none())
+        rail.tip(SharedString::from(format!("{id}-tip")), says, mark).flex_none()
     }
 }
 

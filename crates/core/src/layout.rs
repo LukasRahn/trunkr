@@ -329,7 +329,7 @@ impl TabKey {
 
 /// What the user closed, as Alt+T brings it back.
 #[derive(Clone)]
-struct Closed {
+pub struct Closed {
     key: TabKey,
     /// The tab as it was; of a pane that closed out of one, that pane alone in it.
     tab: Tab,
@@ -338,6 +338,10 @@ struct Closed {
 }
 
 impl Closed {
+    pub fn key(&self) -> TabKey {
+        self.key
+    }
+
     fn had(&self) -> (TabKey, Vec<PaneId>) {
         (self.key, panes(&self.tab.tree))
     }
@@ -1188,11 +1192,14 @@ impl Tabs {
     }
 
     /// Alt+T brings back nothing of the closed tabs `gone` takes: the folder they were in is no
-    /// more. Whether there was any.
-    pub fn forget_closed(&mut self, gone: impl Fn(&Tab) -> bool) -> bool {
-        let before = self.closed.len();
-        self.closed.retain(|closed| !gone(&closed.tab));
-        self.closed.len() < before
+    /// more. Those, in the order they closed, for the day it is there again.
+    pub fn take_closed(&mut self, gone: impl Fn(&Tab) -> bool) -> Vec<Closed> {
+        self.closed.extract_if(.., |closed| gone(&closed.tab)).collect()
+    }
+
+    /// `closed` ([`Self::take_closed`]) is what Alt+T brings back next.
+    pub fn give_closed(&mut self, closed: Closed) {
+        self.closed.push(closed);
     }
 
     /// Opens the tab closed last again, active, with its title and layout (names, folders and sizes
@@ -2128,7 +2135,7 @@ mod tests {
     }
 
     #[test]
-    fn a_forgotten_tab_is_not_reopened() {
+    fn a_closed_tab_can_be_taken_and_given_back() {
         let mut tabs = Tabs::new(&plain(&[1]));
         for _ in 0..2 {
             let pane = tabs.next_pane_id();
@@ -2137,10 +2144,12 @@ mod tests {
         let titles = [1, 2].map(|index| tabs.title(index).to_string());
         tabs.close_tab(2);
         tabs.close_tab(1);
-        assert!(!tabs.forget_closed(|_| false));
-        assert!(tabs.forget_closed(|tab| tab.title == titles[0]));
+        assert!(tabs.take_closed(|_| false).is_empty());
+        let mut taken = tabs.take_closed(|tab| tab.title == titles[0]);
         assert!(tabs.reopen().is_some() && tabs.title(1) == titles[1]);
-        assert!(!tabs.has_closed());
+        assert!(!tabs.has_closed() && taken.len() == 1);
+        tabs.give_closed(taken.remove(0));
+        assert!(tabs.reopen().is_some() && tabs.title(2) == titles[0]);
     }
 
     #[test]

@@ -1104,14 +1104,19 @@ impl Workspace {
     }
 
     /// The new worktree has its row at once; git's own word on it comes with the next listing.
-    fn list_checkout(&mut self, project: &str, new: &NewWorktree, cx: &mut Context<Self>) {
+    pub(super) fn list_checkout(
+        &mut self,
+        project: &str,
+        new: &NewWorktree,
+        cx: &mut Context<Self>,
+    ) {
         let listing = self.projects.listings.get_mut(&listing_key(project, WINDOWS));
         if let Some(listing) = listing.filter(|listing| listing.state == GitState::Repo)
             && !listing.rows.iter().any(|row| same_path(&row.folder, &new.path, WINDOWS))
         {
             listing.rows.push(Checkout {
                 folder: new.path.clone(),
-                branch: Some(new.branch.clone()),
+                branch: Some(new.branch.clone()).filter(|branch| !branch.is_empty()),
                 ..Checkout::default()
             });
         }

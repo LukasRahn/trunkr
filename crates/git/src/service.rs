@@ -305,13 +305,13 @@ pub struct Git {
 }
 
 /// What [`Git::add_worktree`] leaves when it does not finish.
-struct Unfinished {
-    root: String,
-    path: String,
+pub(crate) struct Unfinished {
+    pub(crate) root: String,
+    pub(crate) path: String,
     /// The branch it is on.
-    name: String,
+    pub(crate) name: String,
     /// git's arguments that delete the branch. Empty for one that was there before.
-    undo: Vec<String>,
+    pub(crate) undo: Vec<String>,
 }
 
 /// A status, when it ran, and what the files it depends on looked like before; `None`: nobody knew
@@ -815,42 +815,54 @@ impl Git {
             }
             _ => vec!["worktree", "add", "--", &path, name],
         };
+        let full = format!("refs/heads/{name}");
+        let undo = match (new, id.as_deref()) {
+            (NewBranch::From { .. }, Some(id)) => vec!["update-ref", "-d", &full, id],
+            (NewBranch::Remote { .. }, _) => vec!["branch", "-d", "--", name],
+            _ => Vec::new(),
+        };
+        let left = Unfinished {
+            root: root.to_owned(),
+            path: path.clone(),
+            name: name.to_owned(),
+            undo: undo.into_iter().map(str::to_owned).collect(),
+        };
+        note = self.make_worktree(&args, left, watch)?.or(note);
+        Ok(NewWorktree { path, branch: name.to_owned(), note })
+    }
+
+    /// Runs the `git worktree add` in `args`, and gives what it makes the repository's trust. Not
+    /// finished, or cancelled through `watch`: `left` is taken back. Answers what there is to say of a
+    /// worktree that is there all the same.
+    pub(crate) fn make_worktree(
+        &self,
+        args: &[&str],
+        left: Unfinished,
+        watch: &Watch,
+    ) -> Result<Option<String>, String> {
+        let Unfinished { root, path, .. } = &left;
         // The repository's hooks run, and a large one takes its time.
-        let call = Call { watch: Some(watch), ..Call::new(&args, root, &HOOKS) };
-        let failed = match self.write(&call) {
-            Ok(out) if out.code == 0 => None,
+        let call = Call { watch: Some(watch), ..Call::new(args, root, &HOOKS) };
+        let (why, last) = match self.write(&call) {
+            Ok(out) if out.code == 0 => (String::new(), None),
             // Git leaves nothing behind where one of the two was there already.
             Ok(out) if out.stderr.contains("already exists") => {
                 return Err(failure(&out.stderr, NOT_ADDED));
             }
-            Ok(out) => Some((failure(&out.stderr, NOT_ADDED), last_line(&out.stderr))),
-            Err(failed) => Some((not_run(failed), None)),
+            Ok(out) => (failure(&out.stderr, NOT_ADDED), last_line(&out.stderr)),
+            Err(failed) => (not_run(failed), None),
         };
-        if let Some((why, last)) = failed {
-            // git makes the worktree first, then runs a hook, and fails as that one does.
-            let (Some(last), true) = (last, self.is_made(root, &path)) else {
-                let full = format!("refs/heads/{name}");
-                let undo = match (new, id.as_deref()) {
-                    (NewBranch::From { .. }, Some(id)) => vec!["update-ref", "-d", &full, id],
-                    (NewBranch::Remote { .. }, _) => vec!["branch", "-d", "--", name],
-                    _ => Vec::new(),
-                };
-                let left = Unfinished {
-                    root: root.to_owned(),
-                    path: path.clone(),
-                    name: name.to_owned(),
-                    undo: undo.into_iter().map(str::to_owned).collect(),
-                };
-                if !self.take_back(&left, false) {
-                    lock(&self.unfinished).push(left);
-                }
-                return Err(why);
-            };
-            note = Some(format!("A hook of the repository failed: {last}"));
+        // git makes the worktree first, then runs a hook, and fails as that one does.
+        let made = why.is_empty() || last.is_some() && self.is_made(root, path);
+        if !made {
+            if !self.take_back(&left, false) {
+                lock(&self.unfinished).push(left);
+            }
+            return Err(why);
         }
         self.list_worktrees(root, &[])?;
-        self.adopt_linked(root, &path);
-        Ok(NewWorktree { path, branch: name.to_owned(), note })
+        self.adopt_linked(root, path);
+        Ok(last.map(|last| format!("A hook of the repository failed: {last}")))
     }
 
     /// Fetches one branch of a remote, and writes nothing but what is known of it ([`Git::reach`]).
@@ -1302,7 +1314,7 @@ impl Git {
 /// takes a moment. On Windows git deletes file by file and stops at the first a program holds, with
 /// half of the worktree gone and its own record of it too. A folder renamed to the name it has stays
 /// as it is, and Windows refuses that while something in it is open. Elsewhere a file in use can go.
-fn gets_free(folder: &Path) -> bool {
+pub(crate) fn gets_free(folder: &Path) -> bool {
     let until = Instant::now() + ENDS_WITHIN;
     while cfg!(windows) && fs::rename(folder, folder).is_err() {
         if Instant::now() >= until {

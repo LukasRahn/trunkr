@@ -277,6 +277,8 @@ pub enum Wanted {
     /// The history, with the keyboard in it.
     History,
     PullRequest,
+    /// What is not committed, and the conflicts.
+    Changes,
 }
 
 /// A checkout with a job, and what was pressed meanwhile.
@@ -666,6 +668,7 @@ impl GitPanel {
                 window.focus(&self.history.read(cx).focus(), cx);
             }
             Wanted::PullRequest => self.show_pull(window, cx),
+            Wanted::Changes => self.show_part(Part::Changes, cx),
         }
     }
 

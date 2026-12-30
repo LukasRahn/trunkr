@@ -553,6 +553,9 @@ impl Workspace {
         tip.extend(words(&work).into_iter().map(Said::always));
         let menu = RowMenu::Checkout(project.id.clone(), checkout.folder.clone());
         let goes = self.removal_says(&checkout.folder);
+        let goes = goes.or_else(|| self.updated_says(&checkout.folder));
+        tip.extend(self.follows_later(&checkout.folder).map(Said::always));
+        tip.extend(self.clash_words(spot).into_iter().map(Said::always));
         let waits = goes.and_then(|_| self.waits_in(&checkout.folder, cx));
         let goes = if waits.is_some() { Some(WAITS) } else { goes };
         tip.extend(waits.map(Said::always));
@@ -619,13 +622,16 @@ impl Workspace {
         let act = act.map(Word::Trouble).or(end.failed.then_some(Word::SetupFailed));
         let word = act.map(|act| self.word(spot, act, &key, t, cx));
         let alone = self.projects.built[spot.0].checkouts.len() == 1;
-        let shows_work = line.place == Place::Worktree || alone;
+        // While something is done there, only that is of interest.
+        let shows_work = (line.place == Place::Worktree || alone) && !end.now;
         let pull = shows_work.then(|| self.pull_mark(spot, &key, rail, cx)).flatten();
+        let clash = shows_work.then(|| self.clash_mark(spot, &key, rail, cx)).flatten();
         let taken = act.map_or(0.0, |act| {
             let word = text_width(act.text(), tokens::UI_FONT_SM, FontWeight::NORMAL, cx);
             word + 2.0 * AROUND_WORD
         });
-        let taken = taken + if pull.is_some() { MARK_W } else { 0.0 };
+        let marks = usize::from(pull.is_some()) + usize::from(clash.is_some());
+        let taken = taken + MARK_W * marks as f32;
         // What is behind the icon, less what the name keeps of it.
         let room = rail.room(inset) - wide - GAP - AROUND_WORD - taken;
         let keeps = label.width.min(NAME_MIN);
@@ -712,6 +718,7 @@ impl Workspace {
             )
             .child(left.flex_1().min_w(px(0.0)).h_full())
             .children(word)
+            .children(clash)
             .children(pull)
             .children(chips)
     }
@@ -1049,7 +1056,7 @@ pub(super) enum RowMenu {
 }
 
 /// Why git keeps a worktree someone locked.
-pub(super) fn locked(why: &str) -> String {
+pub(in crate::workspace) fn locked(why: &str) -> String {
     match visible_name(why.trim()) {
         why if why.is_empty() => "Locked".to_owned(),
         why => format!("Locked: {why}"),

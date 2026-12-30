@@ -508,6 +508,11 @@ impl Workspace {
         self.want_git(Wanted::PullRequest, window, cx);
     }
 
+    /// What is not committed in the checkout the user is in, and its conflicts.
+    pub(super) fn git_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.want_git(Wanted::Changes, window, cx);
+    }
+
     pub(super) fn switch_branch(
         &mut self,
         _: &SwitchBranch,
@@ -914,6 +919,7 @@ mod tests {
 
     mod files;
     mod pulls;
+    mod worktrees;
 
     type Calls = Arc<Mutex<Vec<String>>>;
 
@@ -2352,7 +2358,7 @@ mod tests {
         let yes = cx.debug_bounds("button:dialog-choice-1")?;
         cx.update(|window, _| {
             let on = |line: &&gpui::PaintedText| yes.contains(&line.bounds.center());
-            window.painted_text().iter().find(on).map(|line| line.text.to_string())
+            window.painted_text().iter().rev().find(on).map(|line| line.text.to_string())
         })
     }
 

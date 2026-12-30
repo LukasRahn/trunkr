@@ -17,7 +17,7 @@ const KEPT: usize = 512;
 #[derive(Default)]
 pub(crate) struct Taken {
     /// Those GitHub merged a pull request at.
-    at_github: HashSet<String>,
+    pub(crate) at_github: HashSet<String>,
     /// Whether nothing of the second is missing in the first.
     asked: HashMap<(String, String), bool>,
 }
@@ -74,7 +74,7 @@ impl Git {
     }
 
     /// Whether nothing of the commit `tip` is missing in `base`.
-    fn is_in(&self, at: &str, base: &str, tip: &str) -> bool {
+    pub(crate) fn is_in(&self, at: &str, base: &str, tip: &str) -> bool {
         if base == tip {
             return true;
         }

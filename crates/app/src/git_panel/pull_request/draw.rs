@@ -287,13 +287,56 @@ impl PullRequests {
             .children(review)
             .children(self.render_stale(kept, t));
         let head = div().px(px(tokens::SPACE_MD)).child(title).child(about);
-        let steps = open.then(|| self.render_steps(here, kept, shown, t, cx));
+        let steps = match pull.stage {
+            Stage::Open => Some(self.render_steps(here, kept, shown, t, cx)),
+            Stage::Merged => self.render_finish(here, pull, cx),
+            Stage::Closed => None,
+        };
         div()
             .flex()
             .flex_col()
             .child(head)
             .child(self.render_checks(pull, kept, t, cx))
             .children(steps)
+    }
+
+    /// "Update from main", where that is what it waits for.
+    fn render_update(&self, shown: &Shown, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let from = shown.from.clone().filter(|_| shown.pull.is_behind())?;
+        let base = visible_name(&shown.pull.base);
+        let running = self.panel.upgrade().is_some_and(|panel| panel.read(cx).job().is_some());
+        let button = Button::new("pull-update", format!("Update from {base}"))
+            .variant(ButtonVariant::Primary)
+            .size(Size::Compact)
+            .disabled(running)
+            .on_press(cx.listener(move |_, _: &Pressed, _, cx| {
+                cx.emit(PullOut::Update(from.clone()));
+            }));
+        let tip = format!("Merges {base} into this branch and pushes it");
+        Some(Tip::new("pull-update-tip", tip, button).into_any_element())
+    }
+
+    /// What is left to do here for a pull request that was merged.
+    fn render_finish(
+        &self,
+        here: &Here,
+        pull: &PullRequest,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let workspace = self.panel.upgrade()?.read(cx).workspace.upgrade()?;
+        let (disk, root) = (&here.at.disk, &here.at.root);
+        let tip = workspace.read(cx).finish_tip(disk, root, &pull.base)?;
+        let busy = workspace.read(cx).is_finishing(disk, root);
+        let (key, pull) = (here.key()?, RowPull::from(pull));
+        let button = Button::new("pull-done", "Finish")
+            .variant(ButtonVariant::Primary)
+            .size(Size::Compact)
+            .busy(busy)
+            .on_press(cx.listener(move |_, _: &Pressed, _, cx| {
+                cx.emit(PullOut::Finish(key.clone(), pull.clone()))
+            }));
+        let button = Tip::new("pull-done-tip", tip, button);
+        Some(div().flex().px(px(tokens::SPACE_MD)).pt(px(tokens::SPACE_SM)).child(button))
     }
 
     fn render_checks(
@@ -498,7 +541,7 @@ impl PullRequests {
                         .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(PullOut::Push)))
                         .into_any_element()
                 });
-                (push, Some(why))
+                (push.or_else(|| self.render_update(shown, cx)), Some(why))
             }
         };
         let why = why.map(|why| {

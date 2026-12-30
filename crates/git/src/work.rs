@@ -29,6 +29,14 @@ pub struct Stands {
     pub spot: Option<Spot>,
 }
 
+impl Stands {
+    /// Whether the branch is at another commit at its remote `now`, or there for the first time.
+    pub fn is_elsewhere(&self, now: &Stands) -> bool {
+        let there = |stands: &Stands| Some(stands.spot.as_ref()?.at_remote()?.to_owned());
+        now.spot.is_some() && there(self) != there(now)
+    }
+}
+
 /// How many branches are asked about in one go: more would not fit a command line.
 const MOST: usize = 100;
 

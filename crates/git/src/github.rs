@@ -135,6 +135,19 @@ impl Git {
         Ok(remotes(self.addresses(at)?))
     }
 
+    /// The remote `repository` is known by here, `origin` before another.
+    pub(crate) fn remote_of(
+        &self,
+        at: &RepoAt,
+        repository: &Repository,
+    ) -> Result<Option<String>, String> {
+        let is = |it: &Addresses| it.fetch.as_ref().is_some_and(|it| it.same(repository));
+        let mut found = self.addresses(at)?;
+        found.retain(is);
+        found.sort_by_key(|it| it.remote != "origin");
+        Ok(found.into_iter().next().map(|it| it.remote))
+    }
+
     fn addresses(&self, at: &RepoAt) -> Result<Vec<Addresses>, String> {
         self.gate(&at.root)?;
         let out = self.run(&Call::new(&["remote", "-v"], &at.root, &LOCAL)).map_err(not_run)?;
@@ -241,6 +254,13 @@ pub struct Spot {
     tips: Vec<String>,
     /// Where it would be taken in, the first choice first.
     pub bases: Vec<Base>,
+}
+
+impl Spot {
+    /// The commit the branch is at at the remote, as far as known here.
+    pub(crate) fn at_remote(&self) -> Option<&str> {
+        self.tips.get(1).map(String::as_str)
+    }
 }
 
 /// A repository a branch is taken in at.
@@ -526,6 +546,11 @@ impl PullRequest {
         }
     }
 
+    /// Whether it waits for what is new in its base.
+    pub fn is_behind(&self) -> bool {
+        self.stage == Stage::Open && matches!(self.ready, Ready::Behind | Ready::Conflicts)
+    }
+
     /// What speaks against merging it now, though GitHub would.
     pub fn doubts(&self) -> Option<String> {
         let tally = Tally::of(&self.checks);
@@ -677,6 +702,8 @@ pub struct Blank {
 pub struct Shown {
     pub pull: PullRequest,
     pub rules: Rules,
+    /// The branch it goes into, at the remote that is known by here. `None`: not looked up yet.
+    pub from: Option<There>,
 }
 
 /// How long what a repository allows is kept.
@@ -811,7 +838,7 @@ impl Gh {
         Ok(pick(&listed(&self.json(base, &args, watch)?), spot))
     }
 
-    fn view(
+    pub(crate) fn view(
         &self,
         repository: &Repository,
         number: u64,
@@ -871,12 +898,14 @@ impl Gh {
             if let Some(last) = open.filter(|it| it.repository == base.repository) {
                 let pull = self.view(&base.repository, last.number, watch)?;
                 if pull.stage == Stage::Open {
-                    return Ok(Found::Pull(Box::new(Shown { pull, rules })));
+                    let from = Some(There::new(&base.remote, &pull.base));
+                    return Ok(Found::Pull(Box::new(Shown { pull, rules, from })));
                 }
             }
             if let Some(number) = self.find(&spot, &base.repository, watch)? {
                 let pull = self.view(&base.repository, number, watch)?;
-                return Ok(Found::Pull(Box::new(Shown { pull, rules })));
+                let from = Some(There::new(&base.remote, &pull.base));
+                return Ok(Found::Pull(Box::new(Shown { pull, rules, from })));
             }
             first.get_or_insert((base.clone(), rules));
         }

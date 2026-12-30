@@ -48,6 +48,7 @@ mod work;
 
 use keys::{Keys, RowIs};
 pub(super) use menus::item;
+pub(super) use projects::locked;
 
 /// Below this window width the sidebar and the right panel step aside on their own: the sidebar
 /// left two panes side by side too little room for their names (#532).

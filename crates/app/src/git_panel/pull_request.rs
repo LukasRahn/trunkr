@@ -23,7 +23,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::PaneId;
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
-use trunkr_git::checks::{Check, Job, Log, State, TOLD, Tally, duration, failures};
+use trunkr_git::checks::{Check, Job, Log, State, Tally, duration};
 use trunkr_git::drafts::Pull;
 use trunkr_git::github::{
     Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Shown, Stage, Taken, Trouble, Way,
@@ -32,7 +32,7 @@ use trunkr_git::github::{
 use trunkr_git::graph::Oid;
 use trunkr_git::notes::same_checkout;
 use trunkr_git::pulls::RowPull;
-use trunkr_git::remote::Standing;
+use trunkr_git::remote::{Standing, There};
 use trunkr_git::run::{Watch, gh_program};
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_git::steps;
@@ -181,6 +181,16 @@ pub(super) enum PullOut {
         why: String,
         here: bool,
     },
+    /// A pull request was merged from here.
+    Merged {
+        of: Key,
+        said: String,
+        here: bool,
+    },
+    /// "Finish": what is left to do here for one that was merged.
+    Finish(Key, RowPull),
+    /// "Update from main": takes in what is new there.
+    Update(There),
     /// The keyboard goes back to the panes.
     Leave,
     /// What GitHub has for a branch now, for the row of its checkout.
@@ -709,7 +719,7 @@ impl PullRequests {
             move |this, key, pull, here, cx| {
                 let said = format!("Created #{}", pull.number);
                 if let Some(kept) = this.kept.get_mut(key) {
-                    kept.take(Ok(Found::Pull(Box::new(Shown { pull, rules }))));
+                    kept.take(Ok(Found::Pull(Box::new(Shown { pull, rules, from: None }))));
                 }
                 this.tell_row(key.clone(), cx);
                 cx.emit(PullOut::Worked { what: "Pull request", said, here });
@@ -778,7 +788,10 @@ impl PullRequests {
                 this.tell_row(key.clone(), cx);
             }
             let said = match taken {
-                Taken::Merged => format!("Merged #{number} into {base}"),
+                Taken::Merged => {
+                    let said = format!("Merged #{number} into {base}");
+                    return cx.emit(PullOut::Merged { of: key.clone(), said, here });
+                }
                 Taken::Queued => format!("Sent #{number} to the merge queue"),
                 Taken::Sent => format!("Sent #{number} to GitHub"),
             };
@@ -815,22 +828,7 @@ impl PullRequests {
         let Some(pull) = self.now().and_then(Kept::shown).map(|shown| shown.pull.clone()) else {
             return;
         };
-        let work = move |gh: &Gh| {
-            let failed = pull.failed();
-            let mut logs = Vec::new();
-            for check in failed.iter().take(TOLD) {
-                logs.push(match check.job {
-                    Some(job) => match gh.log(&pull.repository, job, &Watch::default()) {
-                        Ok(log) => Some(log),
-                        // Its name says something too.
-                        Err(Trouble::Failed(_) | Trouble::NoAccess(_)) => None,
-                        Err(why) => return Err(why),
-                    },
-                    None => None,
-                });
-            }
-            Ok(failures(pull.number, &pull.branch, &failed, &logs))
-        };
+        let work = move |gh: &Gh| gh.told(&pull, &Watch::default());
         self.start(target, Does::Logs, "Send failures", cx, work, move |_, _, text, _, cx| {
             cx.emit(PullOut::Tell(pane, text))
         });
@@ -928,6 +926,11 @@ impl GitPanel {
         self.pulls.update(cx, |pulls, cx| pulls.follow(here, shown, cx));
     }
 
+    /// Whether the pull request of the checkout it is at is on screen.
+    pub(crate) fn shows_pull(&self) -> bool {
+        self.part == Part::PullRequest && self.in_panel && self.front
+    }
+
     pub(super) fn hear_pull(&mut self, out: &PullOut, window: &mut Window, cx: &mut Context<Self>) {
         match out {
             PullOut::Push => self.push(window, cx),
@@ -953,9 +956,31 @@ impl GitPanel {
                 self.failed(what, why.clone(), *here, window, cx);
                 cx.notify();
             }
+            PullOut::Merged { of: (root, branch), said, here } => {
+                // Where its row tells of it, one word is enough.
+                let told = self.workspace.update(cx, |ws, _| ws.tells_of_pull(root, branch));
+                if *here && self.in_panel || !told.unwrap_or(false) {
+                    self.worked("Pull request", said.clone(), *here, window, cx);
+                }
+            }
+            PullOut::Update(from) => self.update_from(from.clone(), window, cx),
+            PullOut::Finish((root, branch), pull) => {
+                let Some(at) = self.checkout().filter(|at| at.key() == *root).cloned() else {
+                    return;
+                };
+                let (workspace, pull) = (self.workspace.clone(), pull.clone());
+                let branch = branch.clone();
+                // It asks this view what is not saved.
+                window.defer(cx, move |window, cx| {
+                    let _ = workspace
+                        .update(cx, |ws, cx| ws.finish_at(&at, &branch, &pull, window, cx));
+                });
+            }
             PullOut::Read((root, branch), pull) => {
+                let of = (root.clone(), branch.clone());
+                let shown = self.shows_pull() && self.pulls.read(cx).key() == Some(of);
                 let _ = self.workspace.update(cx, |ws, cx| {
-                    ws.pull_was_read(root, branch, pull.clone(), cx);
+                    ws.pull_was_read(root, branch, pull.clone(), shown, cx);
                 });
             }
             PullOut::Leave => {

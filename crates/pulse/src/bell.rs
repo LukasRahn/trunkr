@@ -31,6 +31,8 @@ pub enum Target {
     About(String),
     /// The card of the update that is ready.
     Update,
+    /// The pull request of a checkout, by its folder.
+    Pull(String),
 }
 
 /// The longest title and line shown, in UTF-16 units; the views cut to what fits.
