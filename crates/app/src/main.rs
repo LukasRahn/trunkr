@@ -869,7 +869,7 @@ fn main() {
                             ws.follow_start(id, starting, cx);
                         }
                         if !chats.is_empty() {
-                            ws.begin_chats(chats, cx);
+                            ws.begin_chats(chats, window, cx);
                         }
                         ws
                     })

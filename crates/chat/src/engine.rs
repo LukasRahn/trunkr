@@ -33,9 +33,11 @@ impl Message {
         self.images.is_empty() && self.whole().is_empty()
     }
 
-    /// All its words, as the agent gets them.
+    /// All its words, as the agent gets them. A pasted text keeps how its first line stands in.
     pub fn whole(&self) -> String {
-        let parts = std::iter::once(&self.text).chain(&self.pasted).map(|part| part.trim());
+        let pasted =
+            self.pasted.iter().map(|text| text.trim_end().trim_start_matches(['\r', '\n']));
+        let parts = std::iter::once(self.text.trim()).chain(pasted);
         parts.filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
     }
 }

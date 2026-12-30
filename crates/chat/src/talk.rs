@@ -612,11 +612,11 @@ mod tests {
     fn an_unread_message_comes_back_whole() {
         let image =
             crate::engine::Image { mime: "image/png".into(), base64: "aa".into(), path: None };
-        let pasted = vec!["a\nb".to_owned()];
+        let pasted = vec!["\n  a\nb\n".to_owned()];
         let message = Message { text: "look".into(), pasted, images: vec![image] };
         let mut talk = Talk::new(up());
         talk.submit(message.clone(), false, 0);
-        assert_eq!(talk.engine.take_out(), ["look\n\na\nb"]);
+        assert_eq!(talk.engine.take_out(), ["look\n\n  a\nb"]);
         talk.pause();
         talk.adopt(up());
         assert_eq!(talk.queue()[0].message, message);

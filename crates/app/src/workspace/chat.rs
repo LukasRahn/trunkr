@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, AppContext as _, Context, Entity, EntityId, Window};
+use gpui::{App, AppContext as _, Context, Entity, EntityId, Focusable as _, Window};
 use trunkr_chat::acp::Acp;
 use trunkr_chat::claude::{Claude, has_own_rules};
 use trunkr_chat::codex::Codex;
@@ -177,10 +177,16 @@ impl Workspace {
     pub(crate) fn begin_chats(
         &mut self,
         chats: Vec<(PaneId, Launch, ChatStart)>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         for (id, launch, chat) in chats {
+            // They were on its terminal: the first word typed goes into the field.
+            let keys = self.has_keys(id, window, cx);
             self.begin_chat(id, launch, chat, cx);
+            if let Some(chat) = self.chat_in(id, cx).filter(|_| keys) {
+                window.focus(&chat.focus_handle(cx), cx);
+            }
         }
         // No shell of theirs says that the first pane is up.
         self.end_boot(cx);
@@ -564,6 +570,30 @@ mod tests {
         });
         cx.run_until_parked();
         (view, cx)
+    }
+
+    /// WHEN the app starts with a chat in front THEN what is typed goes into its field.
+    #[gpui::test]
+    fn the_first_word_after_a_start_goes_into_the_field(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (view, cx) = window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.activate(1, window, cx);
+                let (launch, workspace) =
+                    (chat("claude", folder.path()), ws.workspace_launch(1, cx));
+                let launched = ws.launcher.launch_pane(1, &launch, &workspace, &[]);
+                let start = chat_start(&launch, ShellKind::Cmd, &launched);
+                let Some(Ok(start)) = start else { panic!("no chat") };
+                ws.begin_chats(vec![(1, launched.unwrap(), start)], window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("go on");
+        cx.update(|_, cx| {
+            let chat = view.read(cx).chat_in(1, cx).expect("no chat").read(cx);
+            assert_eq!(chat.unsent(cx).draft.text, "go on");
+        });
     }
 
     /// WHEN a pane opens as a chat in a folder nobody said yes to THEN nothing starts before the
