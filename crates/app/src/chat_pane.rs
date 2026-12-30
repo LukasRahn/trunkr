@@ -15,10 +15,12 @@ mod entry;
 mod files;
 mod flow;
 mod foot;
+mod keys;
 mod marks;
 pub(crate) mod menus;
 mod offers;
 mod picker;
+mod picks;
 pub(crate) mod pictures;
 mod pins;
 mod rail;
@@ -26,6 +28,8 @@ mod reel;
 mod rich;
 mod sign_in;
 mod stage;
+#[cfg(test)]
+mod standing;
 pub(crate) mod stills;
 mod tasks;
 mod unsent;
@@ -86,6 +90,8 @@ pub(crate) enum ChatEvent {
     Looked,
     /// What the user wrote and no agent has read is another now, or may be.
     Unsent,
+    /// What the agent was picked to be changed ([`ChatView::picks`]).
+    Picked,
     /// Something its workspace does.
     Asks(ChatAsks),
     Zoom(ZoomIntent),
@@ -161,6 +167,7 @@ pub(crate) struct ChatView {
     first: Option<String>,
     /// What was chosen for it before it starts.
     choice: Option<Choice>,
+    picks: picks::Picks,
     /// What the agent offered when it was looked at last.
     offered: Option<Offer>,
     /// The folder it works in.
@@ -220,6 +227,8 @@ pub(crate) struct ChatView {
     face: Rc<Face>,
     /// There was something the agent had not read when that was looked at last.
     leaves_unsent: bool,
+    /// Esc was pressed once while the agent works.
+    esc: Option<keys::Esc>,
     tick: Option<Task<()>>,
     pump: Option<Task<()>>,
     size: f32,
@@ -289,6 +298,7 @@ impl ChatView {
             starts: Arc::default(),
             first,
             choice: None,
+            picks: picks::Picks::default(),
             offered: None,
             files: files::Files::of(folder.clone()),
             ground: Ground { folder: folder.clone(), checkout: None },
@@ -333,6 +343,7 @@ impl ChatView {
             last: None,
             face: Rc::default(),
             leaves_unsent: false,
+            esc: None,
             tick: None,
             pump: None,
             size: 14.0 + (size - trunkr_core::zoom::DEFAULT_FONT_SIZE as f32),
@@ -388,11 +399,6 @@ impl ChatView {
         }
     }
 
-    /// The agent takes `choice` before it hears anything.
-    pub(crate) fn begins_with(&mut self, choice: Choice) {
-        self.choice = Some(choice);
-    }
-
     /// `text` is the first the agent hears, once it is up.
     pub(crate) fn hears_first(&mut self, text: String) {
         self.first = Some(text);
@@ -440,16 +446,29 @@ impl ChatView {
         }
     }
 
+    /// `engine` speaks for the agent from now on: what was chosen and what it is told first comes
+    /// before all that waits.
+    fn meets(&mut self, engine: Box<dyn Engine>) {
+        self.talk.adopt(engine);
+        // It counts its questions and its entries anew.
+        self.asked = None;
+        self.rail.down.anew();
+        self.picks.anew();
+        if let Some(choice) = self.choice.take() {
+            self.talk.begin_with(choice);
+        }
+        if let Some(text) = self.first.take() {
+            self.talk.open_with(Message::says(text), epoch_now_ms());
+        }
+    }
+
     /// The agent is up.
     pub(crate) fn started(&mut self, started: Started, cx: &mut Context<Self>) {
         let events = started.running.events.clone();
         self.running = Some(started.running);
-        self.talk.adopt(started.engine);
-        // It counts its questions and its entries anew.
-        self.asked = None;
-        self.rail.down.anew();
         self.shelf.clear();
         self.stills.clear(cx);
+        self.meets(started.engine);
         self.said = self
             .chat()
             .thread
@@ -460,12 +479,6 @@ impl ChatView {
                 _ => None,
             })
             .collect();
-        if let Some(choice) = self.choice.take() {
-            self.talk.begin_with(choice);
-        }
-        if let Some(text) = self.first.take() {
-            self.talk.open_with(Message::says(text), epoch_now_ms());
-        }
         self.pump = Some(cx.spawn(async move |this, cx| {
             while let Ok(first) = events.recv().await {
                 let mut batch = vec![first];
@@ -539,6 +552,7 @@ impl ChatView {
             cx.emit(ChatEvent::Status(Box::new(info)));
         }
         self.note_face(cx);
+        self.note_picks(cx);
         self.keep_time(cx);
         cx.notify();
     }
@@ -693,6 +707,9 @@ impl ChatView {
     }
 
     pub(crate) fn set_model(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.chat().models.iter().any(|model| model.id == id) {
+            self.keep_pick(|picks| picks.model = Some(id.to_owned()), cx);
+        }
         self.talk.engine.set_now(epoch_now_ms());
         self.talk.engine.set_model(id);
         self.changed(cx);
@@ -873,6 +890,7 @@ impl ChatView {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
+        self.esc = None;
         if self.chat().working() {
             cx.emit(ChatEvent::Typed);
             self.talk.interrupt(epoch_now_ms());
@@ -1066,6 +1084,8 @@ impl Render for ChatView {
             .capture_action(cx.listener(Self::enter))
             .capture_action(cx.listener(Self::up))
             .capture_action(cx.listener(Self::down))
+            .capture_action(cx.listener(Self::harder))
+            .capture_action(cx.listener(Self::easier))
             .capture_action(cx.listener(Self::paste))
             .capture_action(cx.listener(|this, _: &text::Backspace, window, cx| {
                 this.rail_takes("backspace", window, cx)

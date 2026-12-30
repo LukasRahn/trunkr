@@ -120,6 +120,7 @@ impl Codex {
                 name: name.into(),
                 about: about.into(),
                 full,
+                restarts: false,
             })
             .collect();
         let mut codex = Codex {

@@ -242,7 +242,7 @@ impl Talk {
     }
 
     /// What was chosen or meant for its start still comes first.
-    fn begins(&self) -> bool {
+    pub fn begins(&self) -> bool {
         self.choice.is_some() || self.opening.is_some()
     }
 
@@ -415,12 +415,15 @@ impl Talk {
 
     /// Takes what was chosen before the start. `false`: the agent has not named its models yet.
     fn chooses(&mut self) -> bool {
-        let Some((choice, since)) = self.choice.take() else { return true };
-        if self.chat().models.is_empty() {
+        let Some((mut choice, since)) = self.choice.take() else { return true };
+        let named = choice.model.is_some() || choice.effort.is_some();
+        if named && self.chat().models.is_empty() {
             let since = since.unwrap_or(self.now);
-            let waits = self.now.saturating_sub(since) < NAMES;
-            self.choice = waits.then_some((choice, Some(since)));
-            return !waits;
+            if self.now.saturating_sub(since) < NAMES {
+                self.choice = Some((choice, Some(since)));
+                return false;
+            }
+            (choice.model, choice.effort) = (None, None);
         }
         let used = self.chat().model_now().map(|m| m.id.clone());
         if let Some(model) = choice.model.filter(|model| used.as_ref() != Some(model)) {
@@ -428,6 +431,12 @@ impl Talk {
         }
         if let Some(effort) = choice.effort.filter(|e| self.chat().effort.as_ref() != Some(e)) {
             self.engine.set_effort(&effort);
+        }
+        if let Some(mode) = choice.mode.filter(|mode| self.chat().mode.as_ref() != Some(mode)) {
+            // The freest one is only ever a click's.
+            if self.chat().modes.iter().any(|m| m.id == mode && !m.full) {
+                self.engine.set_mode(&mode);
+            }
         }
         true
     }
@@ -536,7 +545,7 @@ mod tests {
         let begins = || {
             let mut talk = Talk::new(up());
             let some = |text: &str| Some(text.to_owned());
-            talk.begin_with(Choice { model: some("b"), effort: some("high") });
+            talk.begin_with(Choice { model: some("b"), effort: some("high"), mode: None });
             talk.open_with(says("go on"), 1_000);
             assert_eq!(talk.engine.take_out(), Vec::<String>::new());
             assert!(talk.waits_for_models());

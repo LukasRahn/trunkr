@@ -1,6 +1,6 @@
 //! What an agent had to choose from when it last ran here: its models, how hard each of them can
 //! think, and which of these it took. Kept so that all of it can be chosen before the agent runs
-//! again. What it may do is no part of it: an agent always starts with its own setting for that.
+//! again. What it may do is no part of it: a new chat starts with the agent's own setting for that.
 
 use serde_json::{Value, json};
 
@@ -23,6 +23,8 @@ pub struct Offer {
 pub struct Choice {
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// What it may do. Never the freest mode.
+    pub mode: Option<String>,
 }
 
 impl Offer {
@@ -108,7 +110,7 @@ pub fn take_model(draft: &mut Chat, id: &str) {
 impl Choice {
     pub fn of(draft: &Chat) -> Choice {
         let model = draft.model_now().map(|m| m.id.clone());
-        Choice { model, effort: draft.effort.clone() }
+        Choice { model, effort: draft.effort.clone(), mode: None }
     }
 }
 
@@ -165,9 +167,14 @@ mod tests {
         take_model(&mut draft, "b");
         assert_eq!(draft.effort.as_deref(), Some("medium"));
         take_model(&mut draft, "nowhere");
-        let chosen = Choice { model: Some("b".into()), effort: Some("medium".into()) };
+        let of = |id: &str, effort: Option<&str>| Choice {
+            model: Some(id.into()),
+            effort: effort.map(str::to_owned),
+            mode: None,
+        };
+        let chosen = of("b", Some("medium"));
         assert_eq!(Choice::of(&draft), chosen);
         take_model(&mut draft, "c");
-        assert_eq!(Choice::of(&draft), Choice { model: Some("c".into()), effort: None });
+        assert_eq!(Choice::of(&draft), of("c", None));
     }
 }

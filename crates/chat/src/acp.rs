@@ -795,6 +795,7 @@ fn mode(id: &str, v: &Value) -> Option<Mode> {
         name: line(tool::text(v, "name").unwrap_or(id)),
         about: line(str_of(v, "description")),
         full: full.iter().any(|f| plain.contains(f)),
+        restarts: false,
     })
 }
 

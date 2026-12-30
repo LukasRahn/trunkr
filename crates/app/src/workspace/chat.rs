@@ -211,11 +211,13 @@ impl Workspace {
             None => {
                 let new = cx.new(|cx| ChatView::new(chat.def, cwd.clone(), first, size, cx));
                 self.heeds_unsent(&new, cx);
+                self.heeds_picks(&new, cx);
                 new
             }
         };
         self.chats.insert(id, view.clone());
         self.give_back(id, talk.as_deref(), cx);
+        self.begin_as_picked(id, &view, talk.as_deref(), cx);
         self.tell_ground(id, cx);
         self.tell_accounts(id, cx);
         let Some(pane) = self.panes.get(&id) else { return };
@@ -304,6 +306,7 @@ impl Workspace {
             ChatAsks::HandTo(def, choice) => self.hand_chat_to(id, def, choice.clone(), window, cx),
             ChatAsks::Step { flow, id: step } => self.read_step(id, flow, step, window, cx),
             ChatAsks::Restart => self.restart_chat(id, window, cx),
+            ChatAsks::FullAccess => self.ask_full_access(id, window, cx),
             ChatAsks::AsTerminal => self.ask_view(id, false, window, cx),
             ChatAsks::SignIn => self.chat_signs_in(id, window, cx),
             ChatAsks::Trusted => {
@@ -381,7 +384,7 @@ impl Workspace {
     }
 
     /// The agent of the chat in pane `id` starts again and goes on with its conversation.
-    fn restart_chat(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn restart_chat(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.panes.get(&id).filter(|_| !self.moving(id)) else { return };
         let keys = self.has_keys(id, window, cx);
         let waits = pane.agent.waits.clone().or_else(|| pane.agent.remembered.clone());

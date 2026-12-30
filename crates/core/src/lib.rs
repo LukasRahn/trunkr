@@ -38,6 +38,7 @@ pub mod agents;
 pub mod askpass;
 pub mod browser_pane;
 pub mod cat;
+pub mod chat_keys;
 pub mod chord_hints;
 pub mod chrome;
 pub mod claude_models;

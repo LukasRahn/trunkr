@@ -1,0 +1,84 @@
+//! For the tests: a chat in a window of its own whose agent is up, with nobody behind it.
+
+use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+use trunkr_chat::claude::Claude;
+use trunkr_core::clock::epoch_now_ms;
+
+use super::ChatView;
+
+pub(super) struct Standing<'a> {
+    pub view: Entity<ChatView>,
+    pub folder: tempfile::TempDir,
+    pub cx: &'a mut VisualTestContext,
+}
+
+/// Claude Code with the models `opus` (four efforts) and `haiku` (none), and three commands. The
+/// keys are in the message field.
+pub(super) fn chat(cx: &mut TestAppContext) -> Standing<'_> {
+    let config =
+        trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
+    cx.update(|cx| {
+        trunkr_ui::init(cx);
+        cx.set_global(crate::config::AppConfig(config));
+    });
+    cx.executor().allow_parking();
+    let folder = tempfile::tempdir().unwrap();
+    let agent = trunkr_core::agents::find("claude").unwrap();
+    let (view, cx) =
+        cx.add_window_view(|_, cx| ChatView::new(agent, folder.path().into(), None, 13.0, cx));
+    let model = |id: &str, efforts: &[&str]| {
+        json!({"value": id, "resolvedModel": id, "displayName": id, "description": "",
+            "supportedEffortLevels": efforts})
+    };
+    let commands =
+        [("compact", "Sums up", "<what to keep>"), ("review", "Reads", ""), ("init", "", "")];
+    let command = |(name, about, hint): (&str, &str, &str)| json!({"name": name, "description": about, "argumentHint": hint});
+    let up = json!({
+        "models": [model("opus", &["low", "medium", "high", "max"]), model("haiku", &[])],
+        "commands": commands.map(command),
+        "current_permission_mode": "default",
+    });
+    let mut chat = Standing { view, folder, cx };
+    chat.with(|view, _, cx| {
+        view.meets(Box::new(Claude::new(None, false)));
+        view.changed(cx);
+    });
+    chat.hears(&json!({"type": "control_response", "response":
+        {"subtype": "success", "request_id": "t1", "response": up}}));
+    chat.with(|view, window, cx| {
+        view.set_model("opus", cx);
+        window.focus(&view.composer.focus_handle(cx), cx);
+    });
+    chat
+}
+
+impl Standing<'_> {
+    pub(super) fn with<R>(
+        &mut self,
+        does: impl FnOnce(&mut ChatView, &mut gpui::Window, &mut gpui::Context<ChatView>) -> R,
+    ) -> R {
+        let view = self.view.clone();
+        let out = self.cx.update(|window, cx| view.update(cx, |view, cx| does(view, window, cx)));
+        self.cx.run_until_parked();
+        out
+    }
+
+    /// One line from the agent.
+    pub(super) fn hears(&mut self, line: &Value) {
+        let line = line.to_string();
+        self.with(|view, _, cx| {
+            view.talk.receive(&line, epoch_now_ms());
+            view.changed(cx);
+        });
+    }
+
+    pub(super) fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+    }
+
+    pub(super) fn field(&mut self) -> String {
+        self.with(|view, _, cx| view.composer.read(cx).text(cx).to_string())
+    }
+}

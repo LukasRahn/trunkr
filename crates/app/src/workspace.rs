@@ -17,6 +17,7 @@ mod card;
 mod cat;
 pub(crate) mod chat;
 mod chat_ground;
+mod chat_picks;
 mod chat_unsent;
 pub(crate) mod chat_ways;
 mod chord_hud;
@@ -433,6 +434,7 @@ pub struct Workspace {
     /// The chats of the panes that show one: over a restart too, with what waits in them.
     chats: HashMap<PaneId, Entity<crate::chat_pane::ChatView>>,
     unsent: chat_unsent::Unsents,
+    picks: chat_picks::ChatPicks,
     /// The folders the user said an agent may work in, for this run.
     trusted: HashSet<std::path::PathBuf>,
     /// Panes living in their own OS window.
@@ -905,6 +907,7 @@ impl Workspace {
             drags: Drags::default(),
             chats: HashMap::new(),
             unsent: chat_unsent::Unsents::default(),
+            picks: chat_picks::ChatPicks::default(),
             trusted: HashSet::new(),
             detached: tearoff::Detached::default(),
             main_window: window.window_handle(),
@@ -2314,8 +2317,9 @@ impl Workspace {
         }
         // Two programs in one conversation would tear it apart.
         self.rest_chat(id, cx);
-        if let Ok(launch) = &mut launched {
-            launch.after = self.leaves_chat(id, cx);
+        if let Ok(started) = &mut launched {
+            started.after = self.leaves_chat(id, cx);
+            self.start_as_picked(id, &launch, started, cx);
         }
         let kind = self.launcher.shell_kind(&launch, &workspace);
         let (chat, in_terminal) = match chat::chat_start(&launch, kind, &launched) {

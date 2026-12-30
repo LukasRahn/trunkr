@@ -80,6 +80,8 @@ pub enum ChatAsks {
     },
     /// Start the agent again, with its conversation.
     Restart,
+    /// Start it again with Full access, which the user turned on.
+    FullAccess,
     /// Go on with the same conversation in the terminal.
     AsTerminal,
     /// Sign in to the agent, on the pane's account.
@@ -100,7 +102,7 @@ impl TerminalView {
             ChatEvent::Copied => {
                 cx.emit(PaneEvent::Hint { text: "Copied".into(), refused: false });
             }
-            ChatEvent::Unsent => {}
+            ChatEvent::Unsent | ChatEvent::Picked => {}
             ChatEvent::Asks(asks) => cx.emit(PaneEvent::Chat(asks.clone())),
         });
         self.focus = chat.focus_handle(cx);

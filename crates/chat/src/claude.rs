@@ -92,8 +92,9 @@ const MODES: [(&str, &str, &str, bool); 5] = [
     ("acceptEdits", "Accept edits", "Edits files; asks before it runs a command", false),
     ("plan", "Plan", "Reads and plans; changes nothing", false),
     ("auto", "Auto", "Works alone; only risky steps are checked", false),
-    ("bypassPermissions", "Full access", "Runs everything and never asks", true),
+    (FULL, "Full access", "Runs everything and never asks", true),
 ];
+const FULL: &str = "bypassPermissions";
 
 /// Whether the user's start line adds words of their own to Claude Code's instructions.
 pub fn has_own_rules(args: &[String]) -> bool {
@@ -111,15 +112,16 @@ impl Claude {
     /// what its command line has for that ([`has_own_rules`]).
     pub fn told(mode: Option<&str>, resumes: bool, words: Option<&str>) -> Claude {
         let mut chat = Chat { mode: mode.map(str::to_owned), ..Chat::default() };
-        // Claude Code only switches to it where it was started with it.
-        let full = mode == Some("bypassPermissions");
-        let modes = MODES.iter().filter(|m| full || !m.3);
-        chat.modes = modes
+        let started = mode == Some(FULL);
+        chat.modes = MODES
+            .iter()
             .map(|&(id, name, about, full)| Mode {
                 id: id.into(),
                 name: name.into(),
                 about: about.into(),
                 full,
+                // Claude Code only switches to it where it was started with it.
+                restarts: full && !started,
             })
             .collect();
         let mut claude = Claude {
@@ -1439,7 +1441,7 @@ impl Engine for Claude {
     }
 
     fn set_mode(&mut self, id: &str) {
-        if !self.chat.modes.iter().any(|m| m.id == id) {
+        if !self.chat.modes.iter().any(|m| m.id == id && !m.restarts) {
             return;
         }
         let was = self.chat.mode.replace(id.to_owned());

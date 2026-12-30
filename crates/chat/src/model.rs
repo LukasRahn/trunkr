@@ -578,6 +578,8 @@ pub struct Mode {
     pub about: String,
     /// Nothing is asked any more.
     pub full: bool,
+    /// Only an agent that was started with it can be in it.
+    pub restarts: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -115,8 +115,25 @@ impl Engine for Starting {
     fn agreed(&mut self) -> bool {
         std::mem::take(&mut self.agreed)
     }
-    fn set_model(&mut self, _: &str) {}
-    fn set_mode(&mut self, _: &str) {}
+    // What is picked meanwhile shows at once; the agent takes it as it comes up.
+    fn set_model(&mut self, id: &str) {
+        if self.chat.models.iter().any(|m| m.id == id) {
+            crate::offer::take_model(&mut self.chat, id);
+            self.chat.revision += 1;
+        }
+    }
+    fn set_effort(&mut self, effort: &str) {
+        if self.chat.model_now().is_some_and(|m| m.efforts.iter().any(|e| e == effort)) {
+            self.chat.effort = Some(effort.to_owned());
+            self.chat.revision += 1;
+        }
+    }
+    fn set_mode(&mut self, id: &str) {
+        if self.chat.modes.iter().any(|m| m.id == id && !m.full) {
+            self.chat.mode = Some(id.to_owned());
+            self.chat.revision += 1;
+        }
+    }
     fn exited(&mut self, why: &str) {
         self.chat.over(None, why);
         self.chat.revision += 1;

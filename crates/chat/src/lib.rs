@@ -16,6 +16,7 @@ pub mod history;
 pub mod model;
 pub mod offer;
 pub mod page;
+pub mod picks;
 pub mod picture;
 pub mod rows;
 pub mod status;

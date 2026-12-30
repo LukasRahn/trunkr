@@ -468,7 +468,8 @@ impl Picker {
     fn says(&self, f: &Facts) -> (SharedString, bool) {
         let mode = |at: usize| {
             let mode = &f.modes[at];
-            (SharedString::from(mode.about.clone()), mode.full)
+            let also = if mode.restarts { "; the agent restarts for it" } else { "" };
+            (SharedString::from(format!("{}{also}", mode.about)), mode.full)
         };
         if let Some(at) = self.full.as_ref().and_then(|id| f.modes.iter().position(|m| m.id == *id))
         {
@@ -638,7 +639,7 @@ impl ChatView {
         self.ring_on_the_chosen(cx);
     }
 
-    fn pick_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
+    pub(super) fn pick_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
         if self.sees_nothing() {
             return;
         }
@@ -648,12 +649,13 @@ impl ChatView {
         } else if self.chat().effort.as_deref() != Some(effort) {
             self.talk.engine.set_now(epoch_now_ms());
             self.talk.engine.set_effort(effort);
+            self.keep_pick(|picks| picks.effort = Some(effort.to_owned()), cx);
             self.changed(cx);
         }
     }
 
     /// The efforts of the model in use, without Ultracode; whether it has that; whether it is on.
-    fn levels(&self) -> (Vec<String>, bool, bool) {
+    pub(super) fn levels(&self) -> (Vec<String>, bool, bool) {
         let mut all = self.seen().model_now().map(|m| m.efforts.clone()).unwrap_or_default();
         let before = all.len();
         all.retain(|effort| effort != ULTRACODE);
@@ -671,7 +673,7 @@ impl ChatView {
         &mut self.chip.before
     }
 
-    fn toggle_ultracode(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_ultracode(&mut self, cx: &mut Context<Self>) {
         let (levels, can, on) = self.levels();
         if on {
             let to = back_to(self.before().as_deref(), &levels);
@@ -684,7 +686,7 @@ impl ChatView {
     }
 
     /// `sure`: this is the click on "Turn on".
-    fn pick_mode(&mut self, id: &str, sure: bool, cx: &mut Context<Self>) {
+    pub(super) fn pick_mode(&mut self, id: &str, sure: bool, cx: &mut Context<Self>) {
         let Some(mode) = self.chat().modes.iter().find(|m| m.id == id).cloned() else { return };
         let on = self.chat().mode.as_deref() == Some(id);
         if let Some(picker) = self.picker() {
@@ -694,6 +696,9 @@ impl ChatView {
                 picker.full = (!waits).then_some(mode.id);
                 return cx.notify();
             }
+        }
+        if !on && mode.restarts {
+            return cx.emit(ChatEvent::Asks(ChatAsks::FullAccess));
         }
         if !on {
             self.talk.engine.set_now(epoch_now_ms());
@@ -1282,7 +1287,8 @@ mod tests {
                 assert!(view.card.is_none());
             });
         });
-        let choice = Choice { model: Some("gpt-5.4".into()), effort: Some("low".into()) };
+        let choice =
+            Choice { model: Some("gpt-5.4".into()), effort: Some("low".into()), mode: None };
         assert_eq!(*asked.borrow(), [("codex", Some(choice))]);
         // Among many, Enter after a click leaves the one clicked, and the arrows go on from it.
         let names: Vec<String> = (0..30).map(|i| format!("Model{i} 1")).collect();

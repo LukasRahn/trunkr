@@ -3,6 +3,13 @@
 //! terminal: nothing here runs a shell or guesses at one.
 
 use trunkr_core::agents::{AgentDef, Mode};
+use trunkr_core::permission_mode;
+
+use crate::claude::{ULTRA_LEVEL, ULTRACODE};
+use crate::offer::Choice;
+
+/// How hard a model thinks, as the command lines of the agents take it.
+const LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {
@@ -102,6 +109,97 @@ pub fn read(def: &'static AgentDef, lines: &[String]) -> Result<Start, &'static 
         Protocol::Acp => acp(def, &words, &mut start)?,
     }
     Ok(start)
+}
+
+/// `line` starts Claude Code with Full access, which it cannot be switched to once it runs. `None`:
+/// the line stands for more than the agent, or for another one, which takes it as it runs.
+pub fn in_full(def: &'static AgentDef, line: &str) -> Option<String> {
+    let start = read(def, &[line.to_owned()]).ok()?;
+    let line = without(def, line, &["--permission-mode"], true);
+    let mode = format!("--permission-mode {}", permission_mode::BYPASS);
+    (start.protocol == Protocol::Claude).then(|| with(&line, &[mode]))
+}
+
+/// `line` with what was picked in its chat, for the agent's own terminal. What stands there of the
+/// same kind goes: some agents take a flag only once.
+pub fn picked(def: &'static AgentDef, line: &str, choice: &Choice) -> String {
+    let Ok(Start { protocol, .. }) = read(def, &[line.to_owned()]) else { return line.to_owned() };
+    let model = choice.model.as_deref().filter(|model| *model != "default" && name_ok(model));
+    let effort = match choice.effort.as_deref() {
+        // That one is no level of the command line's.
+        Some(ULTRACODE) => Some(ULTRA_LEVEL),
+        effort => effort.filter(|effort| LEVELS.contains(effort)),
+    };
+    let mode = choice.mode.as_deref();
+    let (mut line, mut words) = (line.to_owned(), Vec::new());
+    match protocol {
+        Protocol::Claude => {
+            let mode = mode.map(|mode| if mode == "default" { "manual" } else { mode });
+            let known = |mode: &&str| permission_mode::MODES.iter().any(|(id, _)| id == mode);
+            let mode = mode.filter(known).filter(|m| !["", permission_mode::BYPASS].contains(m));
+            if mode.is_some() {
+                line = without(def, &line, &["--dangerously-skip-permissions"], false);
+            }
+            let all = [("--model", model), ("--effort", effort), ("--permission-mode", mode)];
+            for (flag, value) in all {
+                if let Some(value) = value {
+                    line = without(def, &line, &[flag], true);
+                    words.push(format!("{flag} {}", quoted(value)));
+                }
+            }
+        }
+        Protocol::Codex => {
+            if let Some(model) = model {
+                line = without(def, &line, &["-m", "--model"], true);
+                words.push(format!("-m {}", quoted(model)));
+            }
+            if let Some(effort) = effort {
+                words.push(format!("-c model_reasoning_effort={effort}"));
+            }
+            if mode.is_some() {
+                let flags: Vec<&str> = def.modes.iter().map(|(_, flag)| *flag).collect();
+                line = without(def, &line, &flags, false);
+            }
+            let auto = def.modes.iter().find(|(m, _)| *m == Mode::Auto && mode == Some("auto"));
+            words.extend(auto.map(|(_, flag)| (*flag).to_owned()));
+        }
+        // They start in their terminal as they are set there.
+        Protocol::Acp => {}
+    }
+    with(&line, &words)
+}
+
+/// Whether every shell takes `name`, in double quotes, as it stands.
+fn name_ok(name: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_.:/-[]".contains(&b);
+    !name.is_empty() && !name.starts_with('-') && name.bytes().all(plain)
+}
+
+fn quoted(name: &str) -> String {
+    if name.contains(['[', ']']) { format!("\"{name}\"") } else { name.to_owned() }
+}
+
+/// `words` in `line` right behind the program: before its subcommand, and a message at the end.
+fn with(line: &str, words: &[String]) -> String {
+    let (command, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+    let words = std::iter::once(command).chain(words.iter().map(String::as_str)).chain([rest]);
+    words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// `line` without `flags`, and without what each of them says (`valued`).
+fn without(def: &AgentDef, line: &str, flags: &[&str], valued: bool) -> String {
+    let (head, _) = first_message(def, line);
+    let tail = &line[head.len()..];
+    let mut words = head.split([' ', '\t']).filter(|w| !w.is_empty());
+    let mut out: Vec<&str> = Vec::new();
+    while let Some(word) = words.next() {
+        if !flags.contains(&flag(word)) {
+            out.push(word);
+        } else if valued && !word.contains('=') {
+            words.next();
+        }
+    }
+    out.join(" ") + tail
 }
 
 /// The message in double quotes at the end of a line, as `agent_session` puts one there, and the
@@ -303,6 +401,56 @@ mod tests {
         assert_eq!((s.args.join(" ").as_str(), s.resume.as_deref()), ("acp", Some("ses_1")));
         assert_eq!(line("copilot", "copilot --resume=c1").unwrap().resume.as_deref(), Some("c1"));
         assert_eq!(line("gemini", "gemini --debug"), Err(OTHER_FLAGS));
+    }
+
+    /// WHEN a chat goes on in the agent's terminal THEN it starts with what was picked, each flag
+    /// once and before the message, and never with Full access.
+    #[test]
+    fn a_terminal_takes_over_what_was_picked() {
+        let of = |id: &str, line: &str, [model, effort, mode]: [&str; 3]| {
+            let some = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
+            let choice = Choice { model: some(model), effort: some(effort), mode: some(mode) };
+            picked(find(id).unwrap(), line, &choice)
+        };
+        for (id, line, picks, now) in [
+            (
+                "claude",
+                "claude --model x --permission-mode=plan --resume a-1 \"Go on.\"",
+                ["opus[1m]", "ultracode", "default"],
+                "claude --model \"opus[1m]\" --effort xhigh --permission-mode manual --resume a-1 \
+                 \"Go on.\"",
+            ),
+            ("claude", "claude --add-dir ../b", ["default", "", ""], "claude --add-dir ../b"),
+            (
+                "claude",
+                "claude --dangerously-skip-permissions",
+                ["", "", "auto"],
+                "claude --permission-mode auto",
+            ),
+            ("claude", "claude", ["$(x)", "a b", "bypassPermissions"], "claude"),
+            (
+                "codex",
+                "codex --dangerously-bypass-approvals-and-sandbox -m a resume t-9",
+                ["gpt-x", "high", "auto"],
+                "codex -m gpt-x -c model_reasoning_effort=high --approve-for-me resume t-9",
+            ),
+            ("codex", "codex", ["", "", "full"], "codex"),
+            ("opencode", "opencode --session s", ["a", "high", "plan"], "opencode --session s"),
+            // More than the agent: nobody knows what a flag would do there.
+            ("claude", "claude && rm x", ["opus", "", ""], "claude && rm x"),
+        ] {
+            assert_eq!(of(id, line, picks), now);
+        }
+    }
+
+    #[test]
+    fn full_access_is_a_start_of_its_own() {
+        let claude = find("claude").unwrap();
+        let line = "claude --permission-mode plan --resume a-1";
+        let full = in_full(claude, line).unwrap();
+        assert_eq!(full, "claude --permission-mode bypassPermissions --resume a-1");
+        assert_eq!(in_full(claude, "claude | tee x"), None);
+        assert_eq!(in_full(find("codex").unwrap(), "codex"), None);
     }
 
     #[test]

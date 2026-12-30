@@ -277,6 +277,7 @@ impl Workspace {
             self.queue_again(id, &queued);
             if let Some(was) = was {
                 self.unsent.moved(was, id);
+                self.picks.moved(was, id);
             }
             self.start_pane_on(id, launch, None, talk, window, cx);
             if !queued.is_empty() {

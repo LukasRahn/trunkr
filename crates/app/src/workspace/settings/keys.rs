@@ -3,6 +3,7 @@
 
 use gpui::{AnyElement, App, Context, Div, KeyDownEvent, Window, div, prelude::*, px};
 use serde_json::{Map, Value, json};
+use trunkr_core::chat_keys::{ChatKey, chat_keys};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::keybindings::{
     Action as KeyAction, Group, PaneModifier, Refusal, ResolvedBindings, Verdict, Warning,
@@ -70,6 +71,8 @@ impl SettingsPanel {
                 .collect();
             page = page.child(heading(title, false, t)).child(card(rows, t));
         }
+        let rows = chat_keys(MAC).into_iter().map(|key| chat_row(key, t));
+        page = page.child(heading("Chat", false, t)).child(card(rows.collect(), t));
         let fixed = fixed_chords(MAC).into_iter();
         let rows = fixed.filter_map(|(chord, does)| Some(fixed_row(does.name()?, chord, t)));
         page = page.child(heading("Fixed", false, t)).child(card(rows.collect(), t));
@@ -309,6 +312,30 @@ fn fixed_row(name: &'static str, chord: &'static str, t: &ChromeTheme) -> AnyEle
         .debug_selector(move || format!("set-key-{name}"))
         .child(div().flex_1().child(name))
         .child(keys.text_color(hsla(t.text_dim)).child(chord))
+        .child(back_slot())
+        .into_any_element()
+}
+
+/// A key of a chat's message field.
+fn chat_row(key: ChatKey, t: &ChromeTheme) -> AnyElement {
+    let keys = div().px(px(tokens::SPACE_SM)).text_size(px(tokens::UI_FONT_SM));
+    let when = key.empty.then(|| {
+        div()
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text_faint))
+            .child("in an empty field")
+    });
+    let name = div()
+        .flex_1()
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_SM))
+        .child(key.name)
+        .children(when);
+    key_line(t)
+        .debug_selector(move || format!("set-key-{}", key.name))
+        .child(name)
+        .child(keys.text_color(hsla(t.text_dim)).child(key.keys))
         .child(back_slot())
         .into_any_element()
 }

@@ -267,7 +267,7 @@ impl Workspace {
     }
 
     /// The conversation of the chat in pane `pane`.
-    fn talk_of(&self, pane: PaneId, cx: &App) -> Option<String> {
+    pub(super) fn talk_of(&self, pane: PaneId, cx: &App) -> Option<String> {
         let own = self.chats.get(&pane)?.read(cx).chat().session.clone();
         let agent = self.panes.get(&pane).map(|pane| &pane.agent);
         let known = agent.and_then(|a| a.remembered.as_ref().or(a.waits.as_ref()));
@@ -305,7 +305,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
     use trunkr_chat::engine::{Image, Message};
@@ -317,7 +317,7 @@ mod tests {
 
     /// The app on the data folder `data`, with a chat in its one pane in `folder`. The folder is
     /// asked about first, so no agent starts.
-    fn started<'a>(
+    pub(in crate::workspace) fn started<'a>(
         data: &Path,
         folder: &str,
         key: &Arc<SafeStorage>,
@@ -338,7 +338,7 @@ mod tests {
         (view, shown, cx)
     }
 
-    fn chat(folder: &str) -> PaneLaunch {
+    pub(in crate::workspace) fn chat(folder: &str) -> PaneLaunch {
         PaneLaunch {
             start_command: Some("claude".into()),
             cwd: Some(folder.into()),
@@ -347,7 +347,7 @@ mod tests {
         }
     }
 
-    fn shop() -> (tempfile::TempDir, tempfile::TempDir, String) {
+    pub(in crate::workspace) fn shop() -> (tempfile::TempDir, tempfile::TempDir, String) {
         let root = tempfile::tempdir().unwrap();
         let [folder] = folders(&root, ["shop"]);
         (root, tempfile::tempdir().unwrap(), folder)

@@ -8,6 +8,7 @@ use gpui::{
     AnimationExt, AnyElement, App, Context, Div, KeyUpEvent, Keystroke, Modifiers,
     ModifiersChangedEvent, MouseDownEvent, SharedString, Task, Window, div, prelude::*, px,
 };
+use trunkr_core::chat_keys::with_chat;
 use trunkr_core::chord_hints::{ChordHud, HudLine, Mods, held_modifier};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_ui::motion::{self, Curve, Side};
@@ -47,6 +48,13 @@ pub(super) struct HudState {
 pub(super) fn mods_of(k: &Modifiers, window: &Window) -> Mods {
     let shift = k.shift || window.modifiers().shift;
     Mods { ctrl: k.control, alt: k.alt, shift, meta: k.platform }
+}
+
+/// The keys are in a chat's message field, where the app's chords fire as in a terminal.
+fn in_chat(window: &Window) -> bool {
+    let stack = window.context_stack();
+    let blocks = |c: &gpui::KeyContext| BLOCKING[1..].iter().any(|b| c.contains(b));
+    stack.iter().any(|c| c.contains("Chat")) && !stack.iter().any(blocks)
 }
 
 impl Workspace {
@@ -113,7 +121,11 @@ impl Workspace {
                     shift: after.shift,
                     meta: after.platform,
                 };
-                self.hud.hud.press(held_modifier(held, MAC, &bindings), now);
+                let mut names = held_modifier(held, MAC, &bindings);
+                if in_chat(window) {
+                    names = with_chat(names, held, MAC);
+                }
+                self.hud.hud.press(names, now);
             }
         }
         self.hud_follow(cx);
@@ -149,6 +161,7 @@ impl Workspace {
             || self.overlay.read(cx).dialog_count() > 0
             || self.side.front().is_some()
             || window.context_stack().iter().any(|c| BLOCKING.iter().any(|b| c.contains(b)))
+                && !in_chat(window)
     }
 
     /// Redraws now and when what shows changes next.

@@ -44,6 +44,12 @@ const SHOT_BYTES: usize = 3_500_000;
 /// A picture file larger than this is not read.
 const SHOT_FILE: u64 = 40_000_000;
 
+const NOW_TIP: &str = if cfg!(target_os = "macos") {
+    "Cmd+Enter in an empty field"
+} else {
+    "Ctrl+Enter in an empty field"
+};
+
 /// A picture that goes along with the next message.
 pub(super) struct Shot {
     pub id: u64,
@@ -157,6 +163,9 @@ impl ChatView {
     fn submit(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).text(cx).trim().to_owned();
         if text.is_empty() && self.shots.is_empty() {
+            if now {
+                self.send_next(cx);
+            }
             return;
         }
         if !self.shots.is_empty() && !self.talk.engine.takes_images() {
@@ -197,6 +206,9 @@ impl ChatView {
             popup.at = (popup.at + popup.hits.len() - 1) % popup.hits.len();
             cx.stop_propagation();
             return cx.notify();
+        }
+        if self.takes_last_back(window, cx) {
+            return cx.stop_propagation();
         }
         let empty = self.composer.read(cx).text(cx).is_empty();
         let to = match self.recalled {
@@ -418,7 +430,10 @@ impl ChatView {
                     self.go_to(None, cx);
                 } else if self.pick.take().is_some() {
                 } else if self.chat().working() {
-                    self.stop(cx);
+                    // Held down it is still the first.
+                    if !e.is_held {
+                        self.esc_stops(cx);
+                    }
                 } else {
                     return;
                 }
@@ -430,6 +445,10 @@ impl ChatView {
                     cx.stop_propagation();
                     self.take_hit(popup.at, window, cx);
                 }
+            }
+            "tab" if here && held.shift && !held.alt && !held.control && !held.platform => {
+                cx.stop_propagation();
+                self.next_mode(cx);
             }
             "enter" if here && held.secondary() && !held.alt && !held.shift => {
                 cx.stop_propagation();
@@ -724,15 +743,19 @@ impl ChatView {
                         )
                         .child(div().flex_1().min_w(px(0.0)).child(cut_text(("queued", id), words)))
                         .when(steers && self.chat().working(), |d| {
-                            d.child(
-                                Button::new(("queued-now", id), "Send now")
-                                    .variant(ButtonVariant::Text)
-                                    .on_press(cx.listener(move |this, _, _, cx| {
-                                        cx.emit(ChatEvent::Typed);
-                                        this.talk.send_now(id, epoch_now_ms());
-                                        this.changed(cx);
-                                    })),
-                            )
+                            let now = Button::new(("queued-now", id), "Send now")
+                                .variant(ButtonVariant::Text)
+                                .on_press(cx.listener(move |this, _, _, cx| {
+                                    cx.emit(ChatEvent::Typed);
+                                    this.talk.send_now(id, epoch_now_ms());
+                                    this.changed(cx);
+                                }));
+                            d.child(match i {
+                                0 => Tip::new(("queued-now-tip", id), NOW_TIP, now)
+                                    .above()
+                                    .into_any_element(),
+                                _ => now.into_any_element(),
+                            })
                         })
                         .when(many > 1 && i > 0, |d| {
                             d.child(Tip::new(
@@ -748,7 +771,7 @@ impl ChatView {
                         })
                         .child(Tip::new(
                             ("queued-edit-tip", id),
-                            "Edit",
+                            if i + 1 == many { "Edit (Up in an empty field)" } else { "Edit" },
                             IconButton::svg(("queued-edit", id), IconKind::Nav, icons::PENCIL)
                                 .on_press(cx.listener(move |this, _, window, cx| {
                                     this.edit_queued(id, window, cx)
@@ -771,7 +794,7 @@ impl ChatView {
     }
 
     /// Takes a waiting message back into the field, in front of what stands there.
-    fn edit_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(message) = self.talk.take(id) else { return };
         self.into_field(message, cx);
         window.focus(&self.composer.focus_handle(cx), cx);
@@ -846,7 +869,7 @@ impl ChatView {
                 d.child(
                     round("chat-stop", t.bg_active, t)
                         .child(div().size(px(9.0)).rounded(trunkr_ui::rpx(2.0)).bg(hsla(t.text)))
-                        .tooltip_of("Stop (Esc)")
+                        .tooltip_of("Stop (Esc, Esc)")
                         .on_press(cx.listener(|this, _: &ClickEvent, _, cx| this.stop(cx))),
                 )
             })
@@ -869,9 +892,18 @@ impl ChatView {
             .flex_none()
             .children((!self.shots.is_empty()).then(|| self.render_shots(t, cx)))
             .children(self.render_again(t, cx))
-            .child(div().relative().child(self.composer.clone()).child(foot).child(
-                gpui::canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().inset_0(),
-            ))
+            .child(
+                div()
+                    .relative()
+                    .child(self.composer.clone())
+                    .child(foot)
+                    .child(
+                        gpui::canvas(move |b, _, _| at.set(b), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    )
+                    .children(self.render_esc(t, cx)),
+            )
             .child(self.render_ground(t, cx))
             .into_any_element()
     }
