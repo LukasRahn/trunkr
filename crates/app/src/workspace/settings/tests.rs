@@ -628,6 +628,14 @@ fn a_day_and_its_night_are_one_tile(cx: &mut gpui::TestAppContext) {
         assert_eq!(setting_value(cx, "theme"), theirs, "what the other devices read stays");
         assert!(!chrome(cx).is_light());
     });
+    // A click on their name takes the one that is like the window: a night, then a day.
+    let fathom = named("Fathom Day");
+    let name: &'static str = format!("set-theme-named-{fathom}").leak();
+    press_at(name, cx);
+    assert_eq!(marked_tile(cx), Some(fathom + 1));
+    press_at(tile(0), cx);
+    press_at(name, cx);
+    assert_eq!(marked_tile(cx), Some(fathom));
 }
 
 /// WHEN a theme is looked for by its name or by a colour THEN it is found, and its tile is where the

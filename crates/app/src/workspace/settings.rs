@@ -71,7 +71,7 @@ pub(super) use rows::{
 };
 pub(crate) use search::found_settings;
 pub(super) use terminal::{font_row, keep_row, keeps_terminals};
-pub(super) use theme_tiles::{columns, theme_groups};
+pub(super) use theme_tiles::{Take, columns, theme_groups};
 #[cfg(test)]
 pub(super) use tools::seal_allow;
 pub(super) use tools::{allow_sealed, servers_trusted, trust_servers};

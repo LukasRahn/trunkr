@@ -50,20 +50,33 @@ impl Ground {
 
     /// The colour at `x`, `y`, as shares of the window.
     pub fn at(&self, x: f32, y: f32) -> Lab {
-        let own = self.own(if self.across { x } else { y });
-        self.light.iter().fold(own, |under, light| {
-            let share = falls(light, 0, x) * falls(light, 1, y) * light.strength;
-            oklab::mix(under, oklab::of(light.colour), share)
-        })
+        self.laid(&[x], &[y]).at(0, 0)
+    }
+
+    /// The ground at every crossing of `across` and `down`, shares of the window: what is the same
+    /// all along a line is worked out once.
+    fn laid(&self, across: &[f32], down: &[f32]) -> Laid {
+        let along = |light: &Light, axis: usize, at: &[f32], share: f32| -> Vec<f32> {
+            at.iter().map(|at| falls(light, axis, *at) * share).collect()
+        };
+        let one = |l: &Light| {
+            (along(l, 0, across, l.strength), along(l, 1, down, 1.0), oklab::of(l.colour))
+        };
+        Laid {
+            across: self.across,
+            own: if self.across { across } else { down }.iter().map(|at| self.own(*at)).collect(),
+            lights: self.light.iter().map(one).collect(),
+        }
     }
 
     /// Whether every one of `words` keeps on the ground what it needs, or what the ground's own
     /// colours leave it.
     fn holds(&self, words: &[(f64, f64)]) -> bool {
-        let (across, down) = (40, 25);
-        (0..=across * down + across + down).all(|i| {
-            let (x, y) = (i % (across + 1), i / (across + 1));
-            let there = self.at(x as f32 / across as f32, y as f32 / down as f32);
+        let shares = |of: u32| (0..=of).map(|i| i as f32 / of as f32).collect::<Vec<_>>();
+        let (across, down) = (shares(40), shares(25));
+        let laid = self.laid(&across, &down);
+        (0..across.len() * down.len()).all(|i| {
+            let there = laid.at(i % across.len(), i / across.len());
             let light = luminance(oklab::to_light(there));
             words.iter().all(|(word, least)| contrast_ratio(*word, light) >= *least)
         })
@@ -73,28 +86,14 @@ impl Ground {
     /// beside it in a texture shines in: rows of blue, green, red and alpha.
     pub fn picture(&self, (wide, high): (u32, u32)) -> Vec<u8> {
         // The middle of a texel, the rim's as its neighbour's.
-        let share = |i: u32, of: u32| (i.clamp(1, of) as f32 - 0.5) / of as f32;
-        let along = |light: &Light, axis: usize, of: u32| -> Vec<f32> {
-            (0..of + 2).map(|i| falls(light, axis, share(i, of))).collect()
+        let shares = |of: u32| -> Vec<f32> {
+            (0..of + 2).map(|i| (i.clamp(1, of) as f32 - 0.5) / of as f32).collect()
         };
-        let lights: Vec<(Vec<f32>, Vec<f32>, Lab)> = self
-            .light
-            .iter()
-            .map(|l| {
-                let across = along(l, 0, wide).into_iter().map(|k| k * l.strength).collect();
-                (across, along(l, 1, high), oklab::of(l.colour))
-            })
-            .collect();
-        let own_of = if self.across { wide } else { high };
-        let own: Vec<Lab> = (0..own_of + 2).map(|i| self.own(share(i, own_of))).collect();
+        let laid = self.laid(&shares(wide), &shares(high));
         let mut out = Vec::with_capacity(((wide + 2) * (high + 2) * 4) as usize);
         for y in 0..high + 2 {
             for x in 0..wide + 2 {
-                let mut lab = own[if self.across { x } else { y } as usize];
-                for (across, down, colour) in &lights {
-                    lab = oklab::mix(lab, *colour, across[x as usize] * down[y as usize]);
-                }
-                let [r, g, b] = oklab::to_channels(lab);
+                let [r, g, b] = oklab::to_channels(laid.at(x as usize, y as usize));
                 // A grain under one step of a channel: without it the dark ones show in bands.
                 let grain = grain(x.clamp(1, wide), y.clamp(1, high));
                 let ch = |v: f32| (v + grain).clamp(0.0, 255.0) as u8;
@@ -102,6 +101,23 @@ impl Ground {
             }
         }
         out
+    }
+}
+
+/// [`Ground::laid`].
+struct Laid {
+    across: bool,
+    own: Vec<Lab>,
+    /// How much of each light is left along the window's width and its height, and its colour.
+    lights: Vec<(Vec<f32>, Vec<f32>, Lab)>,
+}
+
+impl Laid {
+    fn at(&self, x: usize, y: usize) -> Lab {
+        let own = self.own[if self.across { x } else { y }];
+        self.lights.iter().fold(own, |under, (across, down, colour)| {
+            oklab::mix(under, *colour, across[x] * down[y])
+        })
     }
 }
 

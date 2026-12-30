@@ -102,21 +102,25 @@ fn with_corners<E: Styled>(el: E, c: Corners<Pixels>) -> E {
         .rounded_br(c.bottom_right)
 }
 
+/// Takes a theme that was clicked.
+pub(in crate::workspace) type Take = Rc<dyn Fn(ThemePick, &mut App)>;
+
 /// The first `shown` of `rows` as tiles under their groups' titles, `columns` beside each other.
-/// `dress` makes the small window of a row pressable.
+/// `dress` makes the small window of a row pressable; `take` is for a click on a tile's name.
 pub(in crate::workspace) fn theme_groups(
     id: &'static str,
     (rows, now): &ThemeRows,
     shown: usize,
     columns: usize,
     dress: impl Fn(usize, Stateful<Div>) -> AnyElement,
+    take: &Take,
     t: &ChromeTheme,
     cx: &mut App,
 ) -> Vec<Div> {
     let mut groups = GROUPS.map(|_| Vec::new());
     for unit in units(&rows[..shown], cx) {
         let group = group_of(&rows[unit.rows.start].1, cx);
-        groups[group].push(theme_tile(id, &unit, rows, *now, &dress, t, cx));
+        groups[group].push(theme_tile(id, &unit, rows, *now, &dress, take, t, cx));
     }
     let groups = GROUPS.into_iter().zip(groups).filter(|(_, tiles)| !tiles.is_empty());
     let groups = groups.map(|(title, tiles)| {
@@ -136,14 +140,21 @@ pub(in crate::workspace) fn theme_groups(
     groups.collect()
 }
 
+/// The side of `unit` that is like what the window shows, the day or the night; its one row.
+fn like_window(unit: &Unit, cx: &App) -> usize {
+    unit.rows.start + usize::from(unit.rows.len() > 1 && !chrome(cx).is_light())
+}
+
 /// The tile of `unit`, one or two columns wide: the small window of each of its themes over their
-/// name. `now` is the row in use.
+/// name, which takes the side that is like the window. `now` is the row in use.
+#[allow(clippy::too_many_arguments)]
 fn theme_tile(
     id: &'static str,
     unit: &Unit,
     rows: &[(SharedString, ThemePick)],
     now: usize,
     dress: &impl Fn(usize, Stateful<Div>) -> AnyElement,
+    take: &Take,
     t: &ChromeTheme,
     cx: &mut App,
 ) -> Div {
@@ -165,13 +176,18 @@ fn theme_tile(
         .collect();
     let on = unit.rows.contains(&now);
     let at = unit.rows.start;
+    let (take, named) = (take.clone(), rows[like_window(unit, cx)].1.clone());
     div()
         .min_w(px(0.0))
         .when(unit.rows.len() > 1, |d| d.col_span(2))
         .child(div().flex().children(pictures))
         .child(
             div()
-                .mt(px(6.0))
+                .id((SharedString::from(format!("{id}-named")), at))
+                .debug_selector(move || format!("{id}-named-{at}"))
+                .cursor_pointer()
+                .on_click(move |_, _, cx| take(named.clone(), cx))
+                .pt(px(6.0))
                 .px(px(2.0))
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(if on { t.text } else { t.text_dim }))
@@ -289,8 +305,7 @@ impl SettingsPanel {
         self.all_themes = true;
         let rows = theme_rows(cx).0;
         let unit = units(&rows, cx).into_iter().find(|unit| unit.title.as_ref() == name)?;
-        let night = unit.rows.len() > 1 && !chrome(cx).is_light();
-        let pick = rows[unit.rows.start + usize::from(night)].1.clone();
+        let pick = rows[like_window(&unit, cx)].1.clone();
         self.theme_key = Some(pick.clone());
         self.theme_found = Some(pick);
         Some(FOUND)
@@ -359,18 +374,19 @@ impl SettingsPanel {
         let keys = self.theme_at(&rows, shown);
         let ringed = focus_visible(&self.themes, window);
         let me = cx.weak_entity();
+        let take: Take = Rc::new(move |pick, cx| {
+            let _ = me.update(cx, |this, cx| this.pick_theme(pick, cx));
+        });
         let dress = |i: usize, picture: Stateful<Div>| {
-            let (pick, me) = (rows.0[i].1.clone(), me.clone());
+            let (pick, take) = (rows.0[i].1.clone(), take.clone());
             let found = self.theme_found.as_ref() == Some(&pick);
-            let press = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                let _ = me.update(cx, |this, cx| this.pick_theme(pick.clone(), cx));
-            };
+            let press = move |_: &ClickEvent, _: &mut Window, cx: &mut App| take(pick.clone(), cx);
             let picture = picture
                 .on_click(press)
                 .when(ringed && i == keys, |d| d.child(list_ring(i, tokens::RADIUS_SM, t)));
             if found { spot(FOUND, picture) } else { picture.into_any_element() }
         };
-        let groups = theme_groups("set-theme", &rows, shown, columns, dress, t, cx);
+        let groups = theme_groups("set-theme", &rows, shown, columns, dress, &take, t, cx);
         let tiles = div()
             .track_focus(&self.themes)
             .on_key_down(cx.listener(move |this, e, _, cx| this.theme_keys(e, columns, cx)))

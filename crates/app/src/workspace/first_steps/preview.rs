@@ -2,10 +2,11 @@
 //! has the agent, the bell and the account as they are set now; the part a step is about has a ring.
 //! What stands in it otherwise is made up.
 
-use gpui::{AnyElement, App, Div, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, App, Corners, Div, FontWeight, Pixels, SharedString, div, prelude::*, px};
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::palette::Rgb;
+use trunkr_core::theme_style::Fill;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::{MarkShape, cut_text, hsla, mark};
 
@@ -57,7 +58,9 @@ pub(super) fn window(lit: Option<Part>, project: Option<String>, t: &ChromeTheme
         .child(sidebar(&ring, project, waits, t, cx))
         .child(ring(Part::Pane, agent_pane(agent, waits, t, cx)).flex_1())
         .child(shell_pane(t, cx).flex_1());
+    let corners = Corners::all(trunkr_ui::rpx(10.0));
     let small = div()
+        .relative()
         .h(px(HEIGHT))
         .flex()
         .flex_col()
@@ -68,7 +71,8 @@ pub(super) fn window(lit: Option<Part>, project: Option<String>, t: &ChromeTheme
         .bg(hsla(t.ground))
         .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
         .text_size(px(TEXT))
-        .child(title_bar(ring(Part::Bell, bell(waits, needs, t)), waits, t))
+        .children(crate::ground::layer(false, corners, None, cx))
+        .child(title_bar(ring(Part::Bell, bell(waits, needs, t)), waits, t, cx))
         .child(body);
     // The cat sits on the window's edge, as she does in the title bar of the real one.
     let cat = crate::workspace::cat::sitting(cx);
@@ -77,7 +81,14 @@ pub(super) fn window(lit: Option<Part>, project: Option<String>, t: &ChromeTheme
         .child(small)
 }
 
-fn title_bar(bell: Div, waits: bool, t: &ChromeTheme) -> Div {
+/// What the theme fills a part with, under it; `corners` as the part's.
+fn filled(fill: &Option<Fill>, corners: Corners<Pixels>) -> Option<Div> {
+    fill.as_ref().map(|fill| trunkr_ui::fill_layer(fill, corners))
+}
+
+fn title_bar(bell: Div, waits: bool, t: &ChromeTheme, cx: &App) -> Div {
+    let top = trunkr_ui::rpx(10.0);
+    let corners = Corners { top_left: top, top_right: top, ..Corners::all(px(0.0)) };
     let search = div()
         .w(px(110.0))
         .h(px(18.0))
@@ -95,6 +106,8 @@ fn title_bar(bell: Div, waits: bool, t: &ChromeTheme) -> Div {
         .flex()
         .items_center()
         .gap(px(8.0))
+        .relative()
+        .children(filled(&crate::theme::style(cx).title_bar, corners))
         .child(icons::mark(13.0))
         .child(div().font_weight(FontWeight::SEMIBOLD).child("Trunkr"))
         .child(search)
@@ -140,7 +153,7 @@ fn sidebar(
     let name = SharedString::from(project.unwrap_or_else(|| "shop".to_owned()));
     let project = row()
         .rounded(trunkr_ui::rpx(ROUND))
-        .bg(hsla(t.bg_active))
+        .bg(hsla(crate::theme::style(cx).active_tab.unwrap_or(t.bg_active)))
         .child(icon(icons::FOLDER, 12.0).text_color(hsla(t.text_dim)))
         .child(cut_text("first-steps-small-project", name).flex_1().min_w(px(0.0)));
     let m = crate::account::button_model(cx);
@@ -157,6 +170,8 @@ fn sidebar(
         .gap(px(2.0))
         .rounded(trunkr_ui::rpx(ROUND))
         .bg(hsla(t.bg))
+        .relative()
+        .children(filled(&crate::theme::style(cx).sidebar, Corners::all(trunkr_ui::rpx(ROUND))))
         .child(ring(Part::Project, project))
         .child(first)
         .child(ring(Part::Branch, branch("fix/header", AgentState::Done, MarkShape::Dot)))
@@ -174,6 +189,8 @@ fn pane(
 ) -> Div {
     let (themes, now) = settings::theme_rows(cx);
     let term = settings::colours(&themes[now].1, cx).map_or(t.bg, |p| ink(p.terminal.background));
+    let top = trunkr_ui::rpx(ROUND);
+    let corners = Corners { top_left: top, top_right: top, ..Corners::all(px(0.0)) };
     let header = div()
         .h(px(24.0))
         .px(px(7.0))
@@ -182,6 +199,8 @@ fn pane(
         .items_center()
         .gap(px(5.0))
         .bg(hsla(t.bg))
+        .relative()
+        .children(filled(&crate::theme::style(cx).pane_header, corners))
         .child(lead)
         .child(div().truncate().child(name));
     let lines = lines.into_iter().map(|(colour, text)| {

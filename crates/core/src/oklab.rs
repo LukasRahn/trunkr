@@ -2,6 +2,8 @@
 //! distance says how far apart they look. The light in a theme's ground is laid in it
 //! (`theme_ground`), and the shipped themes are measured in it (`theme_ours`).
 
+use std::sync::LazyLock;
+
 use crate::chrome::Rgba;
 
 /// Lightness (0 to 1) and the two colour axes.
@@ -11,10 +13,19 @@ fn linear(v: f32) -> f32 {
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
-/// Linear light as a channel of 0 to 255, not rounded.
+/// The screen's curve from linear light to a channel of 0 to 255, at even steps: a power for every
+/// channel of a picture is what makes one slow.
+static CURVE: LazyLock<Vec<f32>> = LazyLock::new(|| {
+    let at = |v: f32| if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    (0..=STEPS + 1).map(|i| 255.0 * at(i as f32 / STEPS as f32)).collect()
+});
+const STEPS: usize = 4096;
+
+/// Linear light as a channel of 0 to 255, not rounded; to a hundredth of a step.
 fn channel(v: f32) -> f32 {
-    let v = v.clamp(0.0, 1.0);
-    255.0 * if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+    let at = v.clamp(0.0, 1.0) * STEPS as f32;
+    let (i, curve) = (at as usize, &*CURVE);
+    curve[i] + (curve[i + 1] - curve[i]) * (at - i as f32)
 }
 
 /// `c`'s channels in linear light, its alpha left aside.

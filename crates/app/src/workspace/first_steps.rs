@@ -7,6 +7,8 @@
 //! Any step can be passed over, and whatever leads away from the page (a tab, Home) ends it. After the
 //! last step comes the tour ([`super::tour`]). The account menu, Ctrl+K and Settings open it again.
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ScrollHandle,
     SharedString, Stateful, Subscription, WeakEntity, Window, actions, div, prelude::*, px,
@@ -351,16 +353,18 @@ impl FirstSteps {
     /// Every theme as a small window in its colours, and what else the window looks like.
     fn look(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let rows = settings::theme_rows(cx);
+        let workspace = self.workspace.clone();
+        let take: settings::Take =
+            Rc::new(move |pick, cx| settings::use_theme(pick, &workspace, cx));
         let dress = |i: usize, tile: Stateful<Div>| {
-            let (pick, workspace) = (rows.0[i].1.clone(), self.workspace.clone());
-            let press = move |_: &Pressed, _: &mut Window, cx: &mut App| {
-                settings::use_theme(pick.clone(), &workspace, cx)
-            };
+            let (pick, take) = (rows.0[i].1.clone(), take.clone());
+            let press = move |_: &Pressed, _: &mut Window, cx: &mut App| take(pick.clone(), cx);
             pressable(("first-steps-theme", i), tile, tokens::RADIUS_SM, press).into_any_element()
         };
         let columns = settings::columns(ASKS);
         let all = rows.0.len();
-        let tiles = settings::theme_groups("first-steps-theme", &rows, all, columns, dress, t, cx);
+        let id = "first-steps-theme";
+        let tiles = settings::theme_groups(id, &rows, all, columns, dress, &take, t, cx);
         let tiles = div().flex().flex_col().gap(px(tokens::SPACE_LG)).children(tiles);
         let mut rows = vec![settings::font_row(t, cx)];
         let cat = Flags::this_build().title_bar_cat;
