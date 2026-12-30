@@ -614,6 +614,16 @@ impl OverlayHost {
         self.menu.as_ref().map(|_| self.menu_seq)
     }
 
+    /// New rows for the menu that [`Self::open_menu_id`] called `id`, if that is still open.
+    pub(crate) fn refill_menu(&mut self, id: usize, items: Vec<MenuItem>, cx: &mut Context<Self>) {
+        if self.open_menu_id() == Some(id)
+            && let Some(menu) = &mut self.menu
+        {
+            menu.refill(items);
+            cx.notify();
+        }
+    }
+
     /// Whether a flash is up.
     pub fn flash_showing(&self) -> bool {
         self.flash.as_ref().is_some_and(Flash::showing)

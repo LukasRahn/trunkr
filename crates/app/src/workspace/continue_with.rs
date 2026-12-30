@@ -60,12 +60,16 @@ impl Workspace {
     pub(super) fn continue_item(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<MenuItem> {
         self.tabs.tab_of(pane)?;
         self.can_continue(pane, cx).then_some(())?;
+        let rows = move |ws: &Self, cx: &mut Context<Self>| ws.continue_rows(pane, cx);
+        let item = self.plans_submenu(CONTINUE, self.with_accounts(cx), rows, cx);
+        Some(item.icon(icons::HAND_OVER))
+    }
+
+    /// The agents here that have accounts to pick.
+    fn with_accounts(&self, cx: &mut Context<Self>) -> Vec<Agent> {
         let agents = self.agents_here(cx).unwrap_or_default();
         let several = agents.iter().filter(|def| !self.accounts_to_start(def).is_empty());
-        let several = several.filter_map(|def| Agent::from_name(def.id)).collect();
-        let rows = move |ws: &Self, cx: &mut Context<Self>| ws.continue_rows(pane, cx);
-        let item = self.plans_submenu(CONTINUE, several, rows, cx);
-        Some(item.icon(icons::HAND_OVER))
+        several.filter_map(|def| Agent::from_name(def.id)).collect()
     }
 
     /// "Continue with…" of Ctrl+K: who can go on, off the header of the pane with the keyboard.
@@ -75,8 +79,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panes_in_front() && self.can_continue(self.active, cx) {
-            self.list_off_header(window, cx, |ws, _, cx| ws.continue_rows(ws.active, cx));
+        let pane = self.active;
+        if self.panes_in_front()
+            && self.can_continue(pane, cx)
+            && self.list_off_header(window, cx, |ws, _, cx| ws.continue_rows(pane, cx))
+        {
+            let agents = self.with_accounts(cx);
+            let rows = move |ws: &Self, cx: &mut Context<Self>| ws.continue_rows(pane, cx);
+            self.show_with_plans(agents, rows, trunkr_ui::refill_menu(window, cx), window, cx);
         }
     }
 
@@ -87,8 +97,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panes_in_front() && self.can_switch(self.active, cx) {
-            self.list_off_header(window, cx, |ws, _, cx| ws.account_list(ws.active, cx));
+        let pane = self.active;
+        if self.panes_in_front()
+            && self.can_switch(pane, cx)
+            && self.list_off_header(window, cx, |ws, _, cx| ws.account_list(pane, cx))
+        {
+            self.show_accounts(pane, trunkr_ui::refill_menu(window, cx), window, cx);
         }
     }
 

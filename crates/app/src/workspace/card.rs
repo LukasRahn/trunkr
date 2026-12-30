@@ -612,24 +612,28 @@ impl Workspace {
         self.list_off_header(window, cx, |ws, at, cx| ws.header_menu_items(ws.active, at, cx));
     }
 
-    /// `items` as a list off the header of the pane with the keyboard, at its right.
+    /// `items` as a list off the header of the pane with the keyboard, at its right. Whether it
+    /// opened.
     pub(super) fn list_off_header(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         items: impl FnOnce(&Self, gpui::Point<Pixels>, &mut Context<Self>) -> Vec<MenuItem>,
-    ) {
+    ) -> bool {
         let spot = self.drags.pane_bounds.get(&self.active);
-        let Some(spot) = spot.filter(|_| self.on_screen.contains(&self.active)) else { return };
+        let Some(spot) = spot.filter(|_| self.on_screen.contains(&self.active)) else {
+            return false;
+        };
         let (card, high) = (spot.bounds.get(), px(crate::theme::frame(cx).header_h));
         let header = gpui::Bounds::new(card.origin, gpui::size(card.size.width, high));
         let items = items(self, header.bottom_right(), cx);
         if items.is_empty() {
-            return;
+            return false;
         }
         let under = (header, trunkr_ui::Align::Right);
         trunkr_ui::open_dropdown_off(window, cx, MenuFamily::Floating, under, items);
         self.note_header_menu(self.active, cx);
+        true
     }
 
     /// The pane's menu, under its More button or at a right-click on its header.

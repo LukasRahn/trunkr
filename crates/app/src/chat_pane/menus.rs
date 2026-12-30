@@ -515,6 +515,11 @@ impl ChatView {
         let row = MenuItem::submenu_lazy("Switch account", move |list, window, cx| {
             let rows = (accounts.list)(cx);
             list.ready(rows, window, cx);
+            (accounts.again)(
+                Box::new(move |rows, window, cx| list.ready(rows, window, cx)),
+                window,
+                cx,
+            );
         });
         Some(row.icon(icons::PERSON))
     }

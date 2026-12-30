@@ -822,6 +822,8 @@ impl ChatView {
         window.defer(cx, move |window, cx| {
             let rows = (accounts.list)(cx);
             open_dropdown(window, cx, MenuFamily::Floating, at, rows);
+            let show = Box::new(trunkr_ui::refill_menu(window, cx));
+            (accounts.again)(show, window, cx);
         });
     }
 

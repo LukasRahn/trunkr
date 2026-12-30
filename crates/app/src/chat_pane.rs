@@ -109,6 +109,8 @@ pub(crate) struct Ground {
 }
 
 type Rows = Rc<dyn Fn(&mut App) -> Vec<MenuItem>>;
+type Show = Box<dyn Fn(Vec<MenuItem>, &mut Window, &mut App)>;
+type Again = Rc<dyn Fn(Show, &mut Window, &mut App)>;
 
 /// The accounts a chat's agent has beside the one it is on.
 #[derive(Clone)]
@@ -118,6 +120,8 @@ pub(crate) struct Accounts {
     /// All of them to pick from, each with what is left of its plan. A pick takes the conversation
     /// there, after a question.
     pub list: Rows,
+    /// The same list is up: it is shown again once it was found out what is left.
+    pub again: Again,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

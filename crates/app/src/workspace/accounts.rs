@@ -157,18 +157,50 @@ impl Workspace {
         MenuItem::submenu_lazy(label, move |list, window, cx| {
             let shown = this.update(cx, |ws, cx| rows(ws, cx));
             list.ready(shown.unwrap_or_default(), window, cx);
-            let at = window.window_handle();
+            let (agents, rows) = (agents.clone(), rows.clone());
             let _ = this.update(cx, |ws, cx| {
-                for &agent in &agents {
-                    let (list, rows) = (list.clone(), rows.clone());
-                    let then = move |ws: &mut Self, _, window: &mut Window, cx: &mut Context<_>| {
-                        let shown = rows(ws, cx);
-                        list.ready(shown, window, cx);
-                    };
-                    ws.read_plans(agent, None, at, |account, _| account.signed_in, then, cx);
-                }
+                let rows = move |ws: &Self, cx: &mut Context<Self>| rows(ws, cx);
+                let show = move |rows, window: &mut Window, cx: &mut App| {
+                    list.ready(rows, window, cx);
+                };
+                ws.show_with_plans(agents, rows, show, window, cx);
             });
         })
+    }
+
+    /// Finds out what accounts of `agents` have left, and `show`s `rows`, a list of them that is up
+    /// in `window`, again with each answer.
+    pub(super) fn show_with_plans(
+        &self,
+        agents: Vec<Agent>,
+        rows: impl Fn(&Self, &mut Context<Self>) -> Vec<MenuItem> + 'static,
+        show: impl Fn(Vec<MenuItem>, &mut Window, &mut App) + 'static,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (at, shown) = (window.window_handle(), Rc::new((rows, show)));
+        for agent in agents {
+            let shown = shown.clone();
+            let then = move |ws: &mut Self, _, window: &mut Window, cx: &mut Context<_>| {
+                let (rows, show) = &*shown;
+                let rows = rows(ws, cx);
+                show(rows, window, cx);
+            };
+            self.read_plans(agent, None, at, |account, _| account.signed_in, then, cx);
+        }
+    }
+
+    /// The same for [`Self::account_list`] of pane `pane`.
+    pub(super) fn show_accounts(
+        &self,
+        pane: PaneId,
+        show: impl Fn(Vec<MenuItem>, &mut Window, &mut App) + 'static,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agent = self.accounts_agent(pane, cx).and_then(Agent::from_name);
+        let rows = move |ws: &Self, cx: &mut Context<Self>| ws.account_list(pane, cx);
+        self.show_with_plans(agent.into_iter().collect(), rows, show, window, cx);
     }
 
     /// [`Self::account_list`] as a list beside the pane's menu, on the row `label`.

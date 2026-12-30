@@ -3,7 +3,7 @@ use trunkr_pulse::state::AgentState;
 use trunkr_pulse::{Key, PulseInfo, Status};
 
 use super::super::super::super::limits::tests::{begin, end, reset};
-use super::super::super::super::pulse::tests::{click_on, set_info};
+use super::super::super::super::pulse::tests::{click_on, draw, set_info};
 use super::super::super::super::send::tests::CLAUDE;
 use super::super::super::tests::{Cx, SID, leaf_account, news, runs, until};
 use super::super::tests::{claude, meet, sign_in, window};
@@ -159,6 +159,7 @@ fn a_promise_is_off_when_it_is_taken_back(cx: &mut TestAppContext) {
     set_info(&view, 1, claude(Status::Working, false), cx);
     assert_eq!((promised(cx), says(&view, 1, cx)), (0, None));
     meet(&view, &file, "row-3", at, cx);
+    pass(trunkr_ui::PRESS_REST, cx);
     click_on("continue-at-1", cx);
     let over = PulseInfo { key: Some(Key::Idle), ..claude(Status::Idle, false) };
     set_info(&view, 1, over, cx);
@@ -259,6 +260,27 @@ fn always_is_a_tick_on_the_line(cx: &mut TestAppContext) {
     assert_eq!((promised(cx), state(&view, cx)), (1, None), "it needs nobody");
     let line = format!("Limit reached. Continues at {}", button(&resets).unwrap());
     assert_eq!(news(&view, cx)[0].1, line);
+}
+
+/// WHEN "Continue at" is clicked twice THEN the second click takes nothing back: Cancel stands there
+/// by then.
+#[gpui::test]
+fn a_second_click_takes_nothing_back(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    meet(&view, &two.log(&view, None, cx), "row-1", reset(2).0, cx);
+    draw(cx);
+    let button = cx.debug_bounds("continue-at-1").expect("the offer");
+    let at = button.right_center() - gpui::point(px(10.0), px(0.0));
+    let click = |cx: &mut Cx| {
+        cx.simulate_click(at, gpui::Modifiers::none());
+        draw(cx);
+        promised(cx)
+    };
+    assert_eq!(click(cx), 1);
+    assert!(cx.debug_bounds("continue-cancel-1").expect("Cancel").contains(&at));
+    assert_eq!(click(cx), 1, "the second click");
+    pass(trunkr_ui::PRESS_REST, cx);
+    assert_eq!(click(cx), 0, "one that is meant");
 }
 
 /// Claude Code that goes on by itself is let go: nothing is offered, and nothing typed.

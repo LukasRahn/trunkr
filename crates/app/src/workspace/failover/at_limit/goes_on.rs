@@ -506,8 +506,9 @@ impl Workspace {
     }
 
     /// The button on that line, or its Cancel, was pressed in `window`: it is gone, so the pane gets
-    /// the keys it had.
+    /// the keys it had, and what came up under the pointer is not what was meant ([`second_click`]).
     fn pressed_on_line(&self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        trunkr_ui::rest_pointer(window, cx);
         if let Some(p) = self.panes.get(&pane) {
             window.focus(&p.view.read(cx).focus_handle().clone(), cx);
         }
@@ -525,6 +526,9 @@ impl Workspace {
         let button = |id: &'static str, label: String, act: Act| {
             Button::new((id, pane), label).size(Size::Compact).on_press(cx.listener(
                 move |ws, _, window, cx| {
+                    if second_click(window, cx) {
+                        return;
+                    }
                     act(ws, pane, cx);
                     ws.pressed_on_line(pane, window, cx);
                 },
@@ -557,7 +561,11 @@ impl Workspace {
                 let always = Checkbox::new(("continue-always", pane), Self::always(cx))
                     .title("Always")
                     .dense()
-                    .on_toggle(|on, _, cx| set_setting(cx, ALWAYS, json!(*on)));
+                    .on_toggle(|on, window, cx| {
+                        if !second_click(window, cx) {
+                            set_setting(cx, ALWAYS, json!(*on));
+                        }
+                    });
                 let always = Tip::new(("continue-always-tip", pane), tip, always);
                 let always = part("continue-always", pane).px(px(6.0)).child(always);
                 (text, vec![part("continue-cancel", pane).child(stop), always])
@@ -605,7 +613,8 @@ impl Workspace {
                     return window.defer(cx, move |window, cx| page(window, cx));
                 }
                 let at = window.mouse_position();
-                open_dropdown(window, cx, MenuFamily::Floating, at, list)
+                open_dropdown(window, cx, MenuFamily::Floating, at, list);
+                ws.show_accounts(pane, trunkr_ui::refill_menu(window, cx), window, cx);
             }));
         part("waits-accounts", pane).relative().child(accounts).child(menu_anchor(Align::Right))
     }
@@ -616,6 +625,12 @@ impl Workspace {
 const PARTS: f32 = BAR - 12.0;
 const LINE_LEAST: f32 = 88.0;
 const SHRINKS_FIRST: f32 = 1000.0;
+
+/// Whether a press on the line is the second click of the one that changed it: Cancel stands where
+/// "Continue at" did.
+fn second_click(window: &Window, cx: &App) -> bool {
+    !window.last_input_was_keyboard() && trunkr_ui::press_rests(window, cx)
+}
 
 /// What the line says: whole, or in a pane too narrow for that its first part alone, and the whole
 /// on hover.

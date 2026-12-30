@@ -563,6 +563,17 @@ impl MenuState {
         }
     }
 
+    /// Its rows came anew: the mark stays where it is on a row that can have it.
+    pub(crate) fn refill(&mut self, items: Vec<MenuItem>) {
+        self.row_bounds.borrow_mut().resize(items.len(), None);
+        self.items = items;
+        self.hover.close();
+        self.sub_mark = None;
+        if self.mark.is_some_and(|at| !self.items.get(at).is_some_and(|i| i.markable(false))) {
+            self.mark_first();
+        }
+    }
+
     /// What `k` does, `now` in ms.
     pub(crate) fn key(&mut self, k: &Keystroke, now: u64) -> MenuKey {
         let nested = self.sub_mark.is_some();
@@ -720,6 +731,21 @@ pub fn open_dropdown_off(
             h.open_menu(family, Place::Dropdown(button, align), items, cx);
             h.hang_off(button);
         });
+    }
+}
+
+/// Fills the menu that is open in `window` anew, for as long as it is: what its rows say was still to
+/// be found out. For a list without submenus, which would close.
+pub fn refill_menu(
+    window: &Window,
+    cx: &App,
+) -> impl Fn(Vec<MenuItem>, &mut Window, &mut App) + 'static {
+    let host = OverlayHost::for_window(window, cx);
+    let open = host.and_then(|host| Some((host.read(cx).open_menu_id()?, host)));
+    move |items, _, cx| {
+        if let Some((id, host)) = &open {
+            host.update(cx, |host, cx| host.refill_menu(*id, items, cx));
+        }
     }
 }
 
@@ -1597,5 +1623,23 @@ mod tests {
         assert_eq!(key("enter"), Some(2));
         key("up");
         assert_eq!(key("enter"), Some(0));
+    }
+
+    /// WHEN the rows of an open list come anew THEN the mark stays on its row, and goes to the first
+    /// where that one is no longer to be had.
+    #[test]
+    fn rows_that_come_anew_keep_the_mark() {
+        let rows = |names: &[&'static str]| -> Vec<MenuItem> {
+            names.iter().map(|name| MenuItem::item(*name, |_, _| {})).collect()
+        };
+        let place = Place::from(gpui::point(px(0.0), px(0.0)));
+        let mut menu = MenuState::new(MenuFamily::Context, place, rows(&["a", "b", "c"]), 0);
+        menu.refill(rows(&["a", "b", "c", "d"]));
+        assert_eq!((menu.mark, menu.row_bounds.borrow().len()), (None, 4), "nothing was marked");
+        menu.mark = Some(2);
+        menu.refill(rows(&["a", "b", "c"]));
+        assert_eq!(menu.mark, Some(2));
+        menu.refill(rows(&["a", "b"]));
+        assert_eq!((menu.mark, menu.row_bounds.borrow().len()), (Some(0), 2));
     }
 }

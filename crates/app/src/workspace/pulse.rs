@@ -212,9 +212,9 @@ impl Workspace {
         }
         let pane = self.panes.get(&id)?;
         let info = pane.view.read(cx).pulse().filter(|_| pane.pulse.last.is_some());
-        // One that waits at its limit does not work, whatever it says.
+        // One that waits at its limit neither works nor is done, whatever it says.
         let state = shown_state(info, pane.pulse.seen);
-        state.filter(|state| *state != AgentState::Working || !pane.limit.is_met())
+        state.filter(|state| *state == AgentState::NeedsYou || !pane.limit.is_met())
     }
 
     /// Whether pane `id`'s agent is at work, also while a question of its tools waits for the user.
