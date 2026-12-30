@@ -5,19 +5,19 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, App, Bounds, Corners, ElementId, Global, Hsla, Pixels, Window, canvas, div, fill,
-    point, prelude::*, px, size,
+    AnimationExt, App, Bounds, ContentMask, Corners, ElementId, Global, Hsla, Pixels, Window,
+    canvas, div, fill, point, prelude::*, px, size,
 };
 use trunkr_core::chrome::Rgba;
 use trunkr_core::palette::Rgb;
 use trunkr_core::syntax::Kind;
 use trunkr_core::theme_file::Palette;
-use trunkr_core::theme_style::Style;
+use trunkr_core::theme_style::{Fill, Style};
 use trunkr_ui::hsla;
 use trunkr_ui::motion::{self, Curve};
 
 use super::appearance::ThemePick;
-use crate::ground::{Ground, paint_fill};
+use crate::ground::{Ground, paint_fill, paint_fill_of};
 
 /// A theme as its small window needs it.
 pub(in crate::workspace) struct Look {
@@ -139,8 +139,7 @@ impl Look {
         // The title bar: the search in its middle, what stands at its ends.
         let bar = place(0.0, 0.0, wide, u(BAR));
         if let Some(own) = &style.title_bar {
-            let top = Corners { bottom_left: zero, bottom_right: zero, ..corners };
-            paint_fill(own, bar, top, window);
+            paint_fill_of(own, bar, (area, corners), window);
         }
         let dash = |x: f32, y: f32, w: f32, colour: Hsla, window: &mut Window| {
             window.paint_quad(fill(place(x, y, w, u(INK)), colour).corner_radii(px(INK / 2.0)));
@@ -173,7 +172,7 @@ impl Look {
         window.paint_quad(fill(here, hsla(chosen)).corner_radii(round(2.0)));
         for (i, (state, long)) in [(0, 0.5), (1, 0.58), (2, 0.42)].into_iter().enumerate() {
             let y = words(i as f32 + 1.0);
-            let dot = place(left + u(3.0), y - snap(0.5), u(INK) + snap(1.0), u(INK) + snap(1.0));
+            let dot = place(left + u(3.0), y - snap(1.0), u(INK) + snap(2.0), u(INK) + snap(2.0));
             window.paint_quad(fill(dot, hsla(c.states[state])).corner_radii(px(2.0)));
             let ink = if state == 1 { c.text } else { c.text_dim };
             dash(left + u(8.0), y, (inner - u(12.0)) * (long + 0.3), hsla(ink), window);
@@ -197,16 +196,17 @@ impl Look {
                 spread_radius: zero,
                 inset: false,
             };
-            window.paint_drop_shadows(pane, radius, &[light]);
+            window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+                window.paint_drop_shadows(pane, radius, &[light]);
+            });
         }
         let ink = |colour: Rgb| Rgba::hex(colour.to_hex());
         let term = &self.palette.terminal;
         window.paint_quad(fill(pane, hsla(ink(term.background))).corner_radii(radius));
         let head = Bounds { size: size(pane.size.width, px(u(7.0))), ..pane };
-        let head_round = Corners { bottom_left: zero, bottom_right: zero, ..radius };
-        window.paint_quad(fill(head, hsla(c.bg)).corner_radii(head_round));
+        paint_fill_of(&Fill::Colour(c.bg), head, (pane, radius), window);
         if let Some(own) = &style.pane_header {
-            paint_fill(own, head, head_round, window);
+            paint_fill_of(own, head, (pane, radius), window);
         }
         let head_y = top + snap((u(7.0) - u(INK)) / 2.0);
         dash(x + u(4.0), head_y, u(16.0), hsla(c.text), window);

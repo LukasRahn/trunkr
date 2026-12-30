@@ -10,11 +10,11 @@ wait "Make it yours" 5s
 pause 1s
 picture look
 
-# A theme shows as soon as it is clicked, and Enter goes on.
-click "Solarized"
+# A theme shows as soon as it is clicked, by its name the side that is like the window; Enter goes on.
+click "Fathom"
 pause 1s
-picture look-light
-click "Graphite Dark"
+picture look-fathom
+click "Halflight"
 pause 1s
 keys enter
 wait "How it fits together" 5s

@@ -213,34 +213,49 @@ impl Ground {
 
 /// `own` over `area` with its `corners`, as `trunkr_ui::fill_layer` lays it as an element.
 pub fn paint_fill(own: &Fill, area: Bounds<Pixels>, corners: Corners<Pixels>, window: &mut Window) {
+    paint_fill_of(own, area, (area, corners), window);
+}
+
+/// `own` over `area`, which is a part of `whole` with those corners: a bar at the top of a small
+/// window is too low for the window's round corners.
+pub fn paint_fill_of(
+    own: &Fill,
+    area: Bounds<Pixels>,
+    (whole, corners): (Bounds<Pixels>, Corners<Pixels>),
+    window: &mut Window,
+) {
     let (across, stops) = match own {
         Fill::Colour(c) => {
-            return window.paint_quad(fill(area, hsla(*c)).corner_radii(corners));
+            return window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+                window.paint_quad(fill(whole, hsla(*c)).corner_radii(corners));
+            });
         }
         Fill::Gradient { across, stops } => (*across, stops),
     };
-    // Two colours a quad: only those at the ends have round corners.
+    // Two colours a quad: each is all of `whole`, shown where its two are.
     let pieces = (stops.len() - 1) as f32;
-    let (angle, last) = (if across { 90.0 } else { 180.0 }, stops.len() - 2);
+    let angle = if across { 90.0 } else { 180.0 };
+    let along = |x: Pixels, y: Pixels| {
+        let (at, from, long) = match across {
+            true => (x, whole.left(), whole.size.width),
+            false => (y, whole.top(), whole.size.height),
+        };
+        (at - from) / long
+    };
     for (i, pair) in stops.windows(2).enumerate() {
         let (from, to) = (i as f32 / pieces, (i + 1) as f32 / pieces);
         let at = |x: f32, y: f32| area.origin + point(area.size.width * x, area.size.height * y);
         let (a, b) =
             if across { (at(from, 0.0), at(to, 1.0)) } else { (at(0.0, from), at(1.0, to)) };
-        let round = |here: bool, corner: Pixels| if here { corner } else { px(0.0) };
-        let (first, end) = (i == 0, i == last);
-        let corners = Corners {
-            top_left: round(first, corners.top_left),
-            top_right: round(if across { end } else { first }, corners.top_right),
-            bottom_left: round(if across { first } else { end }, corners.bottom_left),
-            bottom_right: round(end, corners.bottom_right),
-        };
         let gradient = linear_gradient(
             angle,
-            linear_color_stop(hsla(pair[0]), 0.0),
-            linear_color_stop(hsla(pair[1]), 1.0),
+            linear_color_stop(hsla(pair[0]), along(a.x, a.y)),
+            linear_color_stop(hsla(pair[1]), along(b.x, b.y)),
         );
-        window.paint_quad(fill(Bounds::from_corners(a, b), gradient).corner_radii(corners));
+        let mask = ContentMask { bounds: Bounds::from_corners(a, b) };
+        window.with_content_mask(Some(mask), |window| {
+            window.paint_quad(fill(whole, gradient).corner_radii(corners));
+        });
     }
 }
 
