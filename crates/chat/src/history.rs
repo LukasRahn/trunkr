@@ -94,7 +94,23 @@ impl Claude {
             }
         }
         self.replayed(past.cut);
+        if let Some(input) = open_question(&past.rows) {
+            self.still_asks(input);
+        }
     }
+}
+
+/// The questions the conversation ends with: nobody answered or dismissed them, and nothing was said
+/// after them.
+fn open_question(rows: &[Value]) -> Option<&Value> {
+    let blocks = |row: &&Value| row.pointer("/message/content").is_some();
+    let last = line_of_talk(rows).into_iter().rev().find(blocks)?;
+    let mut blocks = last.pointer("/message/content")?.as_array()?.iter();
+    let asks = |b: &&Value| {
+        tool::text(b, "type") == Some("tool_use")
+            && tool::text(b, "name") == Some("AskUserQuestion")
+    };
+    blocks.find(asks)?.get("input")
 }
 
 /// The last `max` bytes of `file` from the start of a line, and whether that is not all.

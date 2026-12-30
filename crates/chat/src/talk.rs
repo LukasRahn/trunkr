@@ -2,8 +2,10 @@
 //! app, until the turn is over, so it can still be changed. After a stop or a failure it waits for
 //! the user's word: the next message may no longer fit.
 
+use trunkr_pulse::come_back::words;
+
 use crate::engine::{Engine, Message, Starting};
-use crate::model::{Answer, Chat, Kind, Outcome, Phase, Sent, cut};
+use crate::model::{Answer, Ask, AskKind, Chat, Kind, Outcome, Phase, Sent, cut};
 use crate::offer::Choice;
 
 /// How long an agent that is up may take to name its models, in milliseconds.
@@ -60,6 +62,14 @@ impl Out {
     }
 }
 
+/// How an agent goes on after a restart.
+struct Back {
+    /// What it hears first; `None`: only what waits for it goes out.
+    first: Option<Message>,
+    /// When the turn began that was cut off.
+    since: u64,
+}
+
 pub struct Talk {
     pub engine: Box<dyn Engine>,
     queue: Vec<Queued>,
@@ -79,6 +89,13 @@ pub struct Talk {
     last: Option<Message>,
     /// What went out and was not read yet, as far as anybody knows.
     out: Vec<Out>,
+    /// What went out to the agent before this one: whether it was read the next one says, once it is
+    /// up and has its conversation.
+    before: Vec<Out>,
+    /// Which of the queue were such messages, and when they had gone out.
+    lost: Vec<(u64, u64)>,
+    /// The agent goes on after a restart as soon as it is up.
+    back: Option<Back>,
     /// Since when the agent waits for an answer.
     asked: Option<u64>,
 }
@@ -99,6 +116,9 @@ impl Talk {
             ended,
             last: None,
             out: Vec::new(),
+            before: Vec::new(),
+            lost: Vec::new(),
+            back: None,
             asked: None,
         }
     }
@@ -106,19 +126,59 @@ impl Talk {
     /// The agent is up: `engine` talks to it from now on, and the queue stays. A message the last
     /// one never read waits in it again, for the user's word.
     pub fn adopt(&mut self, engine: Box<dyn Engine>) {
-        let mut lost = std::mem::take(&mut self.out);
-        lost.retain(|out| !out.read_in(engine.chat()));
+        self.before.append(&mut self.out);
         self.stand_in(engine);
+        self.settle();
+    }
+
+    /// Once the agent has its conversation: what of the messages from before that lacks waits again.
+    /// Then one that goes on after a restart does.
+    fn settle(&mut self) {
+        if self.chat().phase == Phase::Starting {
+            return;
+        }
+        let mut lost = std::mem::take(&mut self.before);
+        lost.retain(|out| !out.read_in(self.chat()));
+        // Where the user wrote first it is theirs, and so is what waits.
+        let ready = self.chat().phase == Phase::Ready;
+        let back = self.back.take_if(|_| !matches!(self.engine.chat().phase, Phase::Ended(_)));
+        let back = back.filter(|_| ready);
         for out in lost.into_iter().rev() {
             if !out.kept {
                 self.held = Some(Hold::Failed);
             }
             self.next += 1;
+            self.lost.push((self.next, out.at));
             let queued = Queued { id: self.next, message: out.message, kept: out.kept };
             // Before what waited behind it.
             let at = if out.kept { self.flowing() } else { 0 };
             self.queue.insert(at, queued);
         }
+        if let Some(back) = back {
+            // The agent never got what its turn was to begin with: that says all there is to say.
+            let begins = |&&(_, at): &&(u64, u64)| at.abs_diff(back.since) <= NEAR;
+            let waits = |&(id, _): &(u64, u64)| self.queue.iter().any(|q| q.id == id);
+            let unread = self.lost.iter().filter(begins).any(waits);
+            (self.held, self.halt) = (None, None);
+            self.queue.iter_mut().for_each(|q| q.kept = false);
+            self.opening = back.first.filter(|_| !unread).or(self.opening.take());
+        }
+    }
+
+    /// After a restart the agent goes on by itself, now or once it is up: `first` is what it hears,
+    /// and behind that all goes out that waited. Where it never got the message that the turn began
+    /// with, `since` when, that goes out again instead.
+    pub fn come_back(&mut self, first: Option<Message>, since: u64, time: u64) {
+        self.back = Some(Back { first, since });
+        self.now = time;
+        self.engine.set_now(time);
+        self.settle();
+        self.look();
+    }
+
+    /// The user wants it to rest after all: whether that was before it began.
+    pub fn stay(&mut self) -> bool {
+        self.back.take().is_some()
     }
 
     /// How many go out by themselves. They stand in front.
@@ -147,12 +207,13 @@ impl Talk {
             self.queue.push(Queued { id: self.next, message, kept: true });
         }
         let out = out.into_iter().map(|(at, message)| Out { message, at, kept: true });
-        self.out.splice(0..0, out);
+        self.before.splice(0..0, out);
+        self.settle();
     }
 
     /// What went out and when, that the agent did not read as far as anybody knows.
     pub fn unread(&self) -> impl Iterator<Item = (u64, &Message)> {
-        self.out.iter().map(|out| (out.at, &out.message))
+        self.before.iter().chain(&self.out).map(|out| (out.at, &out.message))
     }
 
     /// The agent takes `choice` before it hears anything.
@@ -198,6 +259,7 @@ impl Talk {
         self.now = now;
         self.engine.set_now(now);
         self.engine.receive(line);
+        self.settle();
         self.out.retain(|out| !out.read_in(self.engine.chat()));
         self.note_wait(now);
         self.look();
@@ -257,9 +319,45 @@ impl Talk {
 
     pub fn answer(&mut self, number: u64, answer: Answer, time: u64) {
         self.engine.set_now(time);
+        if self.engine.asked_before() == Some(number) {
+            return self.answer_from_before(number, answer, time);
+        }
         self.engine.answer(number, answer);
         self.note_wait(time);
         self.look();
+    }
+
+    /// Whether what is asked is asked at each start: who is signed in, and whether the agent may work
+    /// in its folder.
+    pub fn asks_at_start(&self) -> bool {
+        let sign_in = |ask: &Ask| matches!(ask.kind, AskKind::SignIn { .. });
+        self.chat().asks.first().is_some_and(sign_in)
+            || self.chat().phase == Phase::Starting && self.engine.asked_before().is_none()
+    }
+
+    /// The answer to a question of before the restart goes out as a message; dismissed, the agent
+    /// rests.
+    fn answer_from_before(&mut self, number: u64, answer: Answer, time: u64) {
+        let chat = self.engine.chat_mut();
+        let Some(at) = chat.asks.iter().position(|ask| ask.number == number) else { return };
+        let mut says = Vec::new();
+        if let (AskKind::Questions(all), Answer::Questions(given)) = (&chat.asks[at].kind, &answer)
+        {
+            if given.len() != all.len() || given.iter().all(Vec::is_empty) {
+                return;
+            }
+            let given = all.iter().zip(given).filter(|(_, given)| !given.is_empty());
+            says.extend(given.map(|(q, given)| (q.text.as_str(), given.join(", "))));
+        }
+        let text = words::answers(&says);
+        let answers = !says.is_empty();
+        chat.asks.remove(at);
+        chat.revision += 1;
+        self.note_wait(time);
+        match answers {
+            true => self.submit(Message::says(text), false, time),
+            false => self.look(),
+        }
     }
 
     /// Counts how long the turn stands still for the user.
@@ -361,6 +459,7 @@ impl Talk {
     pub fn exited(&mut self, why: &str, now: u64) {
         self.engine.set_now(now);
         self.engine.exited(why);
+        self.settle();
     }
 
     fn look(&mut self) {
@@ -604,6 +703,78 @@ mod tests {
         assert!(talk.free());
         talk.go_on(13_000);
         assert_eq!(talk.engine.take_out(), ["unread"]);
+    }
+
+    /// A chat that starts after a restart with the message `unread` sent at 9000 and one that waited,
+    /// and an agent on its way up; `read`: its conversation has that message.
+    fn restarted(read: bool) -> (Talk, Box<Fake>) {
+        let mut talk = Talk::new(Box::new(Starting::default()));
+        talk.restore(vec![says("later")], vec![(9_000, says("sent"))]);
+        let mut slow = Box::<Fake>::default();
+        if read {
+            slow.chat.thread.begin(Some(9_100));
+            let kind = Kind::User { text: "sent".into(), images: Vec::new(), sent: Sent::Read };
+            slow.chat.thread.push(Some(9_100), "", kind);
+            slow.chat.thread.end(Some(9_200), Outcome::Stopped);
+        }
+        (talk, slow)
+    }
+
+    /// WHEN an agent goes on after a restart THEN it hears that once it is up, and nothing twice:
+    /// a message it had read is no new one, and what waited goes out behind.
+    #[test]
+    fn one_that_goes_on_hears_it_first_and_nothing_twice() {
+        let (mut talk, slow) = restarted(true);
+        talk.come_back(Some(says("restarted")), 9_000, 20_000);
+        talk.adopt(slow);
+        // It has not said yet what it has read.
+        assert_eq!((talk.unread().count(), waits(&talk)), (1, vec!["later"]));
+        assert!(talk.engine.take_out().is_empty());
+        talk.receive("up", 21_000);
+        assert_eq!(talk.engine.take_out(), ["restarted"]);
+        assert_eq!((waits(&talk), talk.held()), (vec!["later"], None));
+        talk.receive("done", 22_000);
+        assert_eq!(talk.engine.take_out(), ["later"]);
+        assert!(!talk.stay());
+    }
+
+    /// WHEN the app went before the agent got the message its turn was to begin with THEN that goes
+    /// out, and nothing of a turn that was cut off is said.
+    #[test]
+    fn a_message_that_never_arrived_goes_out_instead() {
+        let (mut talk, slow) = restarted(false);
+        talk.adopt(slow);
+        talk.come_back(Some(says("restarted")), 9_500, 20_000);
+        talk.receive("up", 21_000);
+        assert_eq!(
+            (talk.engine.take_out(), waits(&talk)),
+            (vec!["sent".to_owned()], vec!["later"])
+        );
+        // One it was sent into a turn that ran goes behind the word on that turn.
+        let (mut talk, slow) = restarted(false);
+        talk.adopt(slow);
+        talk.receive("up", 21_000);
+        assert_eq!((waits(&talk), talk.held()), (vec!["sent", "later"], Some(Hold::Kept)));
+        talk.come_back(Some(says("restarted")), 5_000, 22_000);
+        assert_eq!(talk.engine.take_out(), ["restarted"]);
+        talk.receive("done", 23_000);
+        assert_eq!(talk.engine.take_out(), ["sent"]);
+    }
+
+    /// WHEN the user takes the word back, or writes first, THEN the agent does not go on by itself.
+    #[test]
+    fn the_user_comes_first_after_a_restart() {
+        let (mut talk, slow) = restarted(true);
+        talk.come_back(Some(says("restarted")), 9_000, 20_000);
+        assert!(talk.stay());
+        talk.adopt(slow);
+        talk.receive("up", 21_000);
+        assert!(talk.engine.take_out().is_empty());
+        talk.submit(says("mine"), false, 22_000);
+        talk.come_back(Some(says("restarted")), 9_000, 23_000);
+        talk.receive("done", 24_000);
+        assert_eq!(talk.engine.take_out(), ["mine"]);
+        assert_eq!((waits(&talk), talk.held()), (vec!["later"], Some(Hold::Kept)));
     }
 
     /// WHEN an agent ends before it read a message THEN that waits with its pictures and what was

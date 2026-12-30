@@ -53,6 +53,8 @@ pub struct Claude {
     next: u64,
     calls: HashMap<String, Call>,
     open: Vec<Open>,
+    /// The question that stood open when the last program in this conversation ended.
+    before: Option<u64>,
     /// The message each transcript (by the call that began it, "" for the main one) is in.
     message: HashMap<String, String>,
     /// Our messages by their uuid, until they were read: the entry each is.
@@ -131,6 +133,7 @@ impl Claude {
             next: 0,
             calls: HashMap::new(),
             open: Vec::new(),
+            before: None,
             message: HashMap::new(),
             sent: HashMap::new(),
             stopping: false,
@@ -1328,6 +1331,10 @@ impl Engine for Claude {
         self.request(Call::Interrupt, json!({"subtype": "interrupt", "cancel_queued": true}));
     }
 
+    fn asked_before(&self) -> Option<u64> {
+        self.before.filter(|number| self.chat.asks.iter().any(|ask| ask.number == *number))
+    }
+
     fn answer(&mut self, number: u64, answer: Answer) {
         let Some(at) = self.open.iter().position(|o| o.number == number) else { return };
         let Some(ask) = self.chat.asks.iter().find(|a| a.number == number).cloned() else { return };
@@ -1633,6 +1640,13 @@ impl Claude {
             }
         }
         self.chat.revision += 1;
+    }
+
+    /// The user has yet to answer the questions in `input`, which the last program asked.
+    pub(crate) fn still_asks(&mut self, input: &Value) {
+        if let Some(all) = questions(input) {
+            self.before = self.chat.ask(None, AskKind::Questions(all));
+        }
     }
 
     /// The past is read: what it left open did not finish.
