@@ -61,6 +61,14 @@ pub const FORWARDS: &str = "Port forwards";
 /// The page a row names that is no page of Settings: the window's Library.
 pub const LIBRARY: &str = "Library";
 
+/// What copies a terminal's text besides.
+const COPIES: &str = if cfg!(target_os = "macos") {
+    "Text you mark is on the clipboard at once. Cmd+C copies it either way."
+} else {
+    "Text you mark is on the clipboard at once. Ctrl+C copies it either way, and without marked \
+     text it stops the program as always."
+};
+
 pub const ROWS: &[Row] = &[
     // Terminal
     row(
@@ -70,22 +78,6 @@ pub const ROWS: &[Row] = &[
         "Shell",
         Some("For new terminals."),
         Some("Panes already open keep their current shell."),
-    ),
-    row(
-        "Terminal",
-        "Shell & rendering",
-        "set-font-size",
-        "Font size",
-        Some("Between 6 and 40 pixels."),
-        None,
-    ),
-    row(
-        "Terminal",
-        "Shell & rendering",
-        "set-zoom",
-        "Zoom",
-        Some(ctrl!("What ", " + and \u{2212} change.")),
-        Some("Global changes every pane, Per pane only the focused one."),
     ),
     row(
         "Terminal",
@@ -124,18 +116,60 @@ pub const ROWS: &[Row] = &[
     ),
     row(
         "Terminal",
-        "Clipboard",
-        "set-autocopy",
-        "Copy on select, paste on right-click",
+        "Text & cursor",
+        "set-term-font",
+        "Font",
         None,
-        Some(
-            "Off lets the app in the pane copy on its own, and a right-click no longer pastes. \
-             Copying and pasting with the keyboard always works.",
-        ),
+        Some("The monospace fonts of this computer. Other devices keep theirs."),
     ),
     row(
         "Terminal",
-        "Clipboard",
+        "Text & cursor",
+        "set-font-size",
+        "Font size",
+        Some("Between 6 and 40 pixels."),
+        None,
+    ),
+    row(
+        "Terminal",
+        "Text & cursor",
+        "set-zoom",
+        "Zoom",
+        Some(ctrl!("What ", " + and \u{2212} change.")),
+        Some("Global changes every pane, Per pane only the focused one."),
+    ),
+    row(
+        "Terminal",
+        "Text & cursor",
+        "set-cursor",
+        "Cursor",
+        None,
+        Some("A program that asks for another, as many editors do, gets it."),
+    ),
+    row("Terminal", "Text & cursor", "set-cursor-blink", "Blinking cursor", None, None),
+    row(
+        "Terminal",
+        "Mouse & clipboard",
+        "set-links",
+        "Links open in",
+        Some("In terminals and chats."),
+        Some(ctrl!(
+            "Hold ",
+            " for the other way. An address of this computer opens beside its terminal."
+        )),
+    ),
+    row(
+        "Terminal",
+        "Mouse & clipboard",
+        "set-right-click",
+        "Right-click pastes",
+        None,
+        Some("Off, a right-click opens a menu. With this on, Shift and right-click does."),
+    ),
+    row("Terminal", "Mouse & clipboard", "set-autocopy", "Copy on select", None, Some(COPIES)),
+    row(
+        "Terminal",
+        "Mouse & clipboard",
         "set-warn-multiline",
         "Ask before pasting multiple lines",
         None,
@@ -236,9 +270,9 @@ pub const ROWS: &[Row] = &[
         "Agents",
         "",
         "set-chat-links",
-        "Ask where links open",
+        "Ask where files open",
         None,
-        Some("A click on a link or a file in a chat asks where it goes. Off, all opens in Trunkr."),
+        Some("A click on a file in a chat asks where it goes. Off, it opens in Trunkr."),
     ),
     row(
         "Agents",
@@ -599,7 +633,12 @@ pub const ROWS: &[Row] = &[
 const WORDS: &[(&str, &str)] = &[
     ("set-theme", "dark mode light mode colour colours color colors look skin"),
     ("set-theme-folder", "colour colours color colors own custom"),
+    ("set-term-font", "typeface family monospace"),
     ("set-font-size", "text letters bigger smaller"),
+    ("set-cursor", "caret block bar underline"),
+    ("set-cursor-blink", "caret flash"),
+    ("set-links", "browser url web page address"),
+    ("set-right-click", "mouse menu paste context"),
     ("set-zoom", "text size bigger smaller"),
     ("set-framesize", "size bigger smaller"),
     ("set-scrollback", "history buffer"),
@@ -638,10 +677,14 @@ pub fn row_of(id: &str) -> &'static Row {
 }
 
 /// The settings by their name in the config, each with the row that shows it.
-const SETTING_ROWS: [(&str, &str); 21] = [
+const SETTING_ROWS: [(&str, &str); 25] = [
     ("fontSize", "set-font-size"),
     ("zoomScope", "set-zoom"),
     ("fullscreenWheel", "set-wheel"),
+    (crate::terminal_look::FONT_KEY, "set-term-font"),
+    (crate::terminal_look::CURSOR_KEY, "set-cursor"),
+    (crate::terminal_look::BLINK_KEY, "set-cursor-blink"),
+    ("rightClickPaste", "set-right-click"),
     ("autoCopyPaste", "set-autocopy"),
     ("warnMultilinePaste", "set-warn-multiline"),
     ("startCommand", "set-startcmd"),
@@ -773,7 +816,7 @@ mod tests {
             ("colour", "set-theme"),
             ("color", "set-theme"),
             ("nord", "set-theme"),
-            ("font", "set-font-size"),
+            ("font", "set-term-font"),
             ("size", "set-font-size"),
             ("text", "set-font-size"),
             ("sound", "set-sounds"),

@@ -115,7 +115,7 @@ fn appearance(
 fn a_long_description_is_cut_before_its_control(cx: &mut gpui::TestAppContext) {
     let (view, cx) = crate::workspace::onboarding::bare_window(cx);
     still(cx);
-    cx.simulate_resize(gpui::size(px(640.0), px(600.0)));
+    cx.simulate_resize(gpui::size(px(640.0), px(1000.0)));
     cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
     draw_now(cx);
     let desc = cx.debug_bounds("desc-Zoom").expect("the wheel's description");
@@ -1815,7 +1815,7 @@ fn a_search_goes_to_its_row_and_esc_empties_it_first(cx: &mut gpui::TestAppConte
     assert!(!open(cx), "the second Esc did not close Settings");
 }
 
-/// The row itself comes before the pages that only mention it: "font" and Enter go to Font size.
+/// The row itself comes before the pages that only mention it: "font" and Enter go to Font.
 /// The arrows go on to the next find, and with nothing found the page beside is empty.
 #[gpui::test]
 fn enter_goes_to_the_marked_find(cx: &mut gpui::TestAppContext) {
@@ -1837,7 +1837,7 @@ fn enter_goes_to_the_marked_find(cx: &mut gpui::TestAppContext) {
     let at = |cx: &mut gpui::VisualTestContext| {
         cx.update(|_, cx| (panel.read(cx).cat, cx.global::<Spots>().lit.get()))
     };
-    assert_eq!(at(cx), (Cat::Terminal, Some("set-font-size")));
+    assert_eq!(at(cx), (Cat::Terminal, Some("set-term-font")));
     type_and("size", "down", cx);
     let second = cx.update(|_, cx| hits("size", cx)).swap_remove(1);
     assert_eq!(cx.update(|_, cx| panel.read(cx).marked_hit(cx)), Some(second));

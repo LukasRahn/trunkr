@@ -32,6 +32,7 @@ use trunkr_core::paste::{has_paste_controls, needs_multiline_paste_warning};
 use trunkr_core::path_links::too_long_to_start_in;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh_guard::logged_in;
+use trunkr_core::terminal_look::CursorLook;
 use trunkr_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
 use trunkr_core::theme_file::Palette;
 use trunkr_core::timers::CursorBlink;
@@ -62,10 +63,12 @@ use crate::pane_start::GUESS;
 use crate::paste_confirm::{Answer, confirm_multiline_paste};
 use crate::timing;
 
+mod ask_link;
 mod chat;
 pub(crate) mod file_paste;
-mod glance;
+pub(crate) mod glance;
 mod links;
+pub(crate) mod menu;
 mod thumb;
 pub(crate) use chat::{ChatAsks, Face, FileWay, PageWay, WebWay};
 pub(crate) use file_paste::{clipboard_png, clipboard_text};
@@ -452,6 +455,10 @@ pub enum PaneEvent {
     /// A printed file path was clicked (#848): `rel` is a file under workspace `workspace`'s
     /// folder, checked when it was linked; the Files tab opens it at `line`, `col`.
     OpenPath { workspace: String, rel: String, line: Option<u32>, col: Option<u32> },
+    /// A web address in it opens, the way the user chose.
+    Web { url: String, way: WebWay },
+    /// These lines of it go as a quote into the prompt of the agent in pane `to`, not sent.
+    Quote { to: trunkr_core::layout::PaneId, text: String },
     /// A screenshot pasted into it while it runs ssh (#764): the workspace copies it to the host
     /// of the pane's profile, or refuses.
     PasteImageOnHost(std::sync::Arc<gpui::Image>),
@@ -686,6 +693,22 @@ const SIGN_FONTS: &[&str] = if cfg!(windows) {
 };
 
 impl Fonts {
+    /// Those of the terminals' font as it is set now.
+    fn now() -> Fonts {
+        let regular = font(trunkr_ui::term_font());
+        Fonts {
+            bold: Font { weight: FontWeight::BOLD, ..regular.clone() },
+            italic: Font { style: FontStyle::Italic, ..regular.clone() },
+            bold_italic: Font {
+                weight: FontWeight::BOLD,
+                style: FontStyle::Italic,
+                ..regular.clone()
+            },
+            signs: FontFallbacks::from_fonts(SIGN_FONTS.iter().map(|s| s.to_string()).collect()),
+            regular,
+        }
+    }
+
     fn for_style(&self, style: &Style) -> &Font {
         match (style.bold, style.italic) {
             (false, false) => &self.regular,
@@ -791,6 +814,10 @@ pub struct TerminalView {
     link_down: Option<Target>,
     /// Where printed paths lead; `None` until the workspace says (no path is linked then).
     paths: Option<PathSource>,
+    /// Who a selection can be quoted to; asked when the menu opens.
+    agents: Option<menu::AgentSource>,
+    /// The card that asks where a link opens.
+    ask: Option<ask_link::AskLink>,
     path_answers: PathAnswers,
     /// The disk being asked about printed paths, off the UI thread: one lookup at a time.
     path_lookup: Option<gpui::Task<()>>,
@@ -930,32 +957,36 @@ fn forces_local(modifiers: &gpui::Modifiers) -> bool {
     if cfg!(target_os = "macos") { modifiers.alt } else { modifiers.shift }
 }
 
-/// Whether a press goes to the program that has the mouse. Not the right-click paste of an SSH
-/// pane: a remote program cannot read this clipboard, and one that heard the click would take the
-/// paste as keys for its menu (tmux's: X kills the pane).
+/// What a right-click does where it is the terminal's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RightClick {
+    Menu,
+    /// `rightClickPaste`.
+    Pastes,
+}
+
+/// Whether a press goes to the program that has the mouse. Not a right-click in an SSH pane: a
+/// remote program cannot read this clipboard, and one that heard the click would take the paste as
+/// keys for its menu (tmux's: X kills the pane). Nor one that opens the menu over an agent, whose
+/// own right-click only pastes, as the menu does.
 fn press_goes_to_program(
     program_has_mouse: bool,
-    pastes: bool,
+    right: Option<RightClick>,
+    agent: bool,
     target: impl FnOnce() -> Result<PasteTarget, PathPasteRefusal>,
 ) -> bool {
-    program_has_mouse && !(pastes && target() == Ok(PasteTarget::Remote))
+    let ours = || match right {
+        None => false,
+        Some(RightClick::Menu) if agent => true,
+        Some(_) => target() == Ok(PasteTarget::Remote),
+    };
+    program_has_mouse && !ours()
 }
 
 impl TerminalView {
     /// A pane for `shell` in `font_size` points; its run-on-open lines are typed into it.
     pub fn new(shell: Shell, font_size: f32, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let regular = font(trunkr_ui::term_font());
-        let fonts = Fonts {
-            bold: Font { weight: FontWeight::BOLD, ..regular.clone() },
-            italic: Font { style: FontStyle::Italic, ..regular.clone() },
-            bold_italic: Font {
-                weight: FontWeight::BOLD,
-                style: FontStyle::Italic,
-                ..regular.clone()
-            },
-            signs: FontFallbacks::from_fonts(SIGN_FONTS.iter().map(|s| s.to_string()).collect()),
-            regular,
-        };
+        let fonts = Fonts::now();
         let cell = cell_size(font_size, window.text_system());
 
         let on_server = shell.ssh_label.is_some();
@@ -964,6 +995,7 @@ impl TerminalView {
         // `settings.scrollback`; the repair on load keeps it to the choices Settings has.
         let scrollback = crate::config::setting_value(cx, "scrollback").and_then(|v| v.as_u64());
         terminal.set_scrollback(scrollback.unwrap_or(10_000) as usize);
+        terminal.set_cursor(CursorLook::of(crate::config::settings(cx)));
         if let Some(woken) = woken {
             Self::run(&terminal, woken, on_holder, lines, Vec::new(), window, cx);
         }
@@ -1032,6 +1064,8 @@ impl TerminalView {
             pointer: None,
             link_down: None,
             paths: None,
+            agents: None,
+            ask: None,
             path_answers: PathAnswers::default(),
             path_lookup: None,
             last_link: None,
@@ -2005,6 +2039,18 @@ impl TerminalView {
         self.terminal.set_scrollback(lines);
     }
 
+    /// The cursor looks like this where the program asks for no other.
+    pub fn set_cursor(&self, look: CursorLook) {
+        self.terminal.set_cursor(look);
+    }
+
+    /// Draws in the terminals' font as it is set now; the grid and the shell follow.
+    pub fn follow_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fonts = Rc::new(Fonts::now());
+        self.cell = cell_size(self.font_size, window.text_system());
+        cx.notify();
+    }
+
     /// Draws in `size` points from the next frame on; the grid and the shell follow.
     pub fn set_font_size(&mut self, size: f32, window: &mut Window, cx: &mut Context<Self>) {
         if size == self.font_size {
@@ -2070,6 +2116,16 @@ impl TerminalView {
             return;
         }
         if self.ends_key(&key, cx) {
+            return cx.stop_propagation();
+        }
+        // Ctrl+C over a selection copies it, and it goes: the next one is the program's again. macOS
+        // copies with Cmd+C.
+        let copies = key.ctrl && !(key.alt || key.shift || key.platform || key.mac);
+        if copies && !held && key.name.eq_ignore_ascii_case("c") && self.copy_selection(cx) {
+            self.terminal.clear_selection();
+            // Held down it is still the same press, and none that ends the program.
+            self.pressed = None;
+            cx.notify();
             return cx.stop_propagation();
         }
         // What the layout simply types comes as text instead (`replace_text_in_range`): the
@@ -2151,7 +2207,7 @@ impl TerminalView {
     }
 
     /// A press of any button: to the program when it has the mouse; else the left button selects
-    /// and the right one pastes.
+    /// and the right one opens the menu, or pastes where the user wants that.
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         cx.emit(PaneEvent::Focused);
@@ -2162,9 +2218,14 @@ impl TerminalView {
             self.link_down = self.link.as_ref().map(|l| l.target.clone());
         }
         let Some(button) = report_button(event.button) else { return };
-        // Right-click pastes (`autoCopyPaste`; Ctrl+Shift+V works regardless).
-        let pastes = button == Button::Right && crate::config::setting(cx, "autoCopyPaste", true);
-        if press_goes_to_program(!self.press_local, pastes, || self.paste_target()) {
+        let right = (button == Button::Right).then(|| {
+            let pastes = crate::config::setting(cx, menu::RIGHT_CLICK_PASTES, false);
+            // With the key that keeps a click from the program the menu is always at hand.
+            let menu = !pastes || forces_local(&event.modifiers);
+            if menu { RightClick::Menu } else { RightClick::Pastes }
+        });
+        let agent = self.agent().is_some();
+        if press_goes_to_program(!self.press_local, right, agent, || self.paste_target()) {
             if self.report(event.position, button, Action::Down, &event.modifiers) {
                 self.reported = Some(button);
             }
@@ -2179,7 +2240,8 @@ impl TerminalView {
                 self.selecting = true;
                 cx.notify();
             }
-            Button::Right if pastes => self.paste(&Paste, window, cx),
+            Button::Right if right == Some(RightClick::Pastes) => self.paste(&Paste, window, cx),
+            Button::Right => self.open_menu(event.position, window, cx),
             _ => {}
         }
     }
@@ -2191,6 +2253,14 @@ impl TerminalView {
         let changed = link != self.link;
         self.link = link;
         changed
+    }
+
+    /// No link is underlined until the pointer moves again.
+    fn drop_link(&mut self, cx: &mut Context<Self>) {
+        self.last_link = None;
+        if self.link.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// The link under `at`: a web link, else a printed path that is a file of the pane's
@@ -2376,13 +2446,13 @@ impl TerminalView {
 
     /// Also called when the button comes up outside the pane: a drag-selection ends wherever it
     /// is let go, and the program hears the release of a press it got.
-    fn release(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A link opens on a release over the link the press was on (xterm's linkifier).
         if event.button == MouseButton::Left
             && let Some(target) = self.link_down.take()
-            && self.link_under(event.position, cx).is_some_and(|l| l.target == target)
+            && let Some(link) = self.link_under(event.position, cx).filter(|l| l.target == target)
         {
-            self.click_link(target, event, cx);
+            self.click_link(link, event, window, cx);
         }
         let button = report_button(event.button);
         if button.is_some() && self.reported == button {
@@ -2408,12 +2478,21 @@ impl TerminalView {
     /// A click on a link, a web link or a printed path: opens it unless the click went to a
     /// program, made a selection or is part of a double-click, which copies it (#892: web links
     /// too). The open waits out [`PATH_OPEN_DELAY_MS`] for that, and a press meanwhile drops it.
-    fn click_link(&mut self, target: Target, event: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn click_link(
+        &mut self,
+        link: Link,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let selected = self.terminal.selection_text().is_some_and(|s| !s.is_empty());
         let clicks = event.click_count as u32;
         if !should_open_path_click(0, clicks, self.press_local, selected) {
             return;
         }
+        let word = self.word_of(&link).unwrap_or(Bounds::new(event.position, Default::default()));
+        let other = event.modifiers.secondary();
+        let Link { target, label, .. } = link;
         let workspace = match &target {
             Target::Url(_) | Target::Outside(_) => None,
             Target::File { .. } => {
@@ -2423,15 +2502,17 @@ impl TerminalView {
                 Some(context.workspace)
             }
         };
-        self.path_open = Some(cx.spawn(async move |view, cx| {
+        self.path_open = Some(cx.spawn_in(window, async move |view, cx| {
             cx.background_executor().timer(Duration::from_millis(PATH_OPEN_DELAY_MS)).await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.path_open = None;
                 if view.terminal.selection_text().is_some_and(|s| !s.is_empty()) {
                     return;
                 }
                 match (target, workspace) {
-                    (Target::Url(url), _) => open_link(&url, cx),
+                    (Target::Url(url), _) => {
+                        view.follow_link(&url, label.as_deref(), other, word, window, cx)
+                    }
                     (Target::File { rel, line, col }, Some(workspace)) => {
                         cx.emit(PaneEvent::OpenPath { workspace, rel, line, col })
                     }
@@ -2440,6 +2521,14 @@ impl TerminalView {
                 }
             });
         }));
+    }
+
+    /// Where the first row of `link` lies in the window.
+    fn word_of(&self, link: &Link) -> Option<Bounds<Pixels>> {
+        let &(row, first, last) = link.spans.first()?;
+        let at = point(self.cell.width * first as f32, self.cell.height * row as f32);
+        let word = size(self.cell.width * (last + 1 - first) as f32, self.cell.height);
+        Some(Bounds::new(self.placement.get().origin + at, word))
     }
 
     /// The hover hint over a link ([`link_hint_text`]), on its first row.
@@ -2673,21 +2762,25 @@ impl TerminalView {
 
     /// The selection to the clipboard, which the pane's header confirms. One of nothing but blanks,
     /// as a drag over an empty part leaves it, keeps what is there. Not gated on `autoCopyPaste`:
-    /// Ctrl+Shift+C is an explicit copy.
-    fn copy_selection(&self, cx: &mut Context<Self>) {
+    /// a key or the menu is an explicit copy. Whether there was something to copy.
+    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
         let text = self.terminal.selection_text().filter(|text| !text.trim().is_empty());
-        let Some(text) = text else { return };
+        let Some(text) = text else { return false };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         cx.emit(PaneEvent::Hint { text: "Copied".into(), refused: false });
+        true
     }
 
-    /// Ctrl+Shift+V and the right-click: the clipboard's text, or, when it has none, its image
-    /// saved as a file and pasted as that file's path (`file_paste`). Files copied in Explorer are
-    /// no text: they paste nothing.
+    /// The paste of the keys and the menu: the clipboard's text, or, when it has none, the paths of
+    /// the files copied there, as if they were dropped here, or its image saved as a file and
+    /// pasted as that file's path (`file_paste`).
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         let item = cx.read_from_clipboard();
-        match item.as_ref().and_then(file_paste::clipboard_text) {
-            Some(text) => self.paste_text(text, window, cx),
+        if let Some(text) = item.as_ref().and_then(file_paste::clipboard_text) {
+            return self.paste_text(text, window, cx);
+        }
+        match item.as_ref().and_then(file_paste::clipboard_files) {
+            Some(files) => self.drop_paths(&files, window, cx),
             None => self.paste_image(item, window, cx),
         }
     }
@@ -2822,7 +2915,11 @@ impl Render for TerminalView {
         let find_bar = self.find_bar(cx);
         let link_spans = self.link.as_ref().map(|l| l.spans.clone()).unwrap_or_default();
         let pad = px(crate::theme::frame(cx).pad);
-        let link_hint = self.link_hint(pad);
+        let covered = self.ask.is_some()
+            || trunkr_ui::OverlayHost::for_window(window, cx)
+                .is_some_and(|host| host.read(cx).menu_open());
+        let link_hint = self.link_hint(pad).filter(|_| !covered);
+        let ask = self.ask_card(&trunkr_ui::chrome(cx).clone(), cx);
         let (input_focus, input_view) = (self.focus.clone(), cx.weak_entity());
         // A selection being dragged follows the pointer out of the pane too (#893): gpui tells an
         // element of moves only while it is hovered.
@@ -2902,7 +2999,14 @@ impl Render for TerminalView {
                         );
                         let mut p = placement.get();
                         match settle(&mut p, grid) {
-                            Settle::Resize => terminal.resize(window_size(grid, cell)),
+                            Settle::Resize => {
+                                terminal.resize(window_size(grid, cell));
+                                // Its text is in other cells now.
+                                let view = view.clone();
+                                cx.defer(move |cx| {
+                                    let _ = view.update(cx, |view, cx| view.drop_link(cx));
+                                });
+                            }
                             Settle::Wait => {
                                 let (placement, view) = (placement.clone(), view.clone());
                                 cx.spawn(async move |cx| {
@@ -2981,6 +3085,7 @@ impl Render for TerminalView {
             // Last: gpui draws a later child over an earlier one, so the cells' text and
             // backgrounds stay under the bar.
             .children(find_bar)
+            .children(ask)
             .into_any_element()
     }
 }
@@ -3476,8 +3581,8 @@ fn draft_after(bytes: &[u8], draft: bool, prompt: impl FnOnce() -> bool) -> bool
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_HINT_URL, PasteTarget, PathPasteRefusal, Placement, Settle, Target, draft_after,
-        into_cell, link_hint_text, press_goes_to_program, settle,
+        MAX_HINT_URL, PasteTarget, PathPasteRefusal, Placement, RightClick, Settle, Target,
+        draft_after, into_cell, link_hint_text, press_goes_to_program, settle,
     };
     use gpui::px;
 
@@ -3590,14 +3695,24 @@ mod tests {
     #[test]
     fn the_right_click_pastes_in_an_ssh_pane_whose_program_has_the_mouse() {
         let remote = || Ok(PasteTarget::Remote);
-        assert!(!press_goes_to_program(true, true, remote));
-        // A local program pastes on its own (Claude Code), so it gets the click.
-        assert!(press_goes_to_program(true, true, || Ok(PasteTarget::Shell(PasteShell::Posix))));
-        assert!(press_goes_to_program(true, true, || Err(PathPasteRefusal::NoPane)));
-        // Any other press (autoCopyPaste off, the left button) is the program's in any pane.
-        assert!(press_goes_to_program(true, false, remote));
-        assert!(!press_goes_to_program(false, false, remote));
-        assert!(!press_goes_to_program(false, true, || unreachable!("asked without the mouse")));
+        let shell = || Ok(PasteTarget::Shell(PasteShell::Posix));
+        for right in [RightClick::Menu, RightClick::Pastes] {
+            assert!(!press_goes_to_program(true, Some(right), false, remote));
+            // A program that asked for the mouse here gets it.
+            assert!(press_goes_to_program(true, Some(right), false, shell));
+            assert!(press_goes_to_program(true, Some(right), false, || Err(
+                PathPasteRefusal::NoPane
+            )));
+            assert!(!press_goes_to_program(false, Some(right), false, || unreachable!(
+                "asked without the mouse"
+            )));
+        }
+        // An agent pastes on its own: with pastes on it gets the click, else the menu is ours.
+        assert!(press_goes_to_program(true, Some(RightClick::Pastes), true, shell));
+        assert!(!press_goes_to_program(true, Some(RightClick::Menu), true, shell));
+        // The left button is the program's in any pane.
+        assert!(press_goes_to_program(true, None, true, remote));
+        assert!(!press_goes_to_program(false, None, true, remote));
     }
 
     /// #424: a shell this machine lacks (a synced workspace's fish) keeps its pane, which says why
@@ -4310,34 +4425,35 @@ mod window_tests {
                 })
             });
         };
+        // Which page it asks about, with nothing set; it asks no more.
         let settle = |cx: &mut VisualTestContext| {
             cx.executor().advance_clock(Duration::from_millis(PATH_OPEN_DELAY_MS * 3));
             cx.run_until_parked();
-            cx.update(|_, cx| pane.read(cx).terminal.clear_selection());
+            cx.update(|_, cx| {
+                pane.update(cx, |p, _| {
+                    p.terminal.clear_selection();
+                    p.ask.take().map(|ask| ask.url().to_owned())
+                })
+            })
         };
         let (x, y) = ("https://github.com/x", "https://github.com/y");
         // A double-click: its first click waits, its second press drops that.
         click(x, 1, plain, (at, at), cx);
         click(x, 2, plain, (at, at), cx);
-        settle(cx);
-        assert_eq!(cx.opened_url(), None, "a double-click opened the link");
+        assert_eq!(settle(cx), None, "a double-click opened the link");
         // A drag across part of it.
         click(x, 1, plain, (at, at + point(step * 6.0, px(0.0))), cx);
-        settle(cx);
-        assert_eq!(cx.opened_url(), None, "a drag opened the link");
+        assert_eq!(settle(cx), None, "a drag opened the link");
         // A program has the mouse: the plain click is its own, the modifier's opens.
         cx.update(|_, cx| pane.read(cx).terminal.feed_output(b"\x1b[?1000h"));
         click(x, 1, plain, (at, at), cx);
-        settle(cx);
-        assert_eq!(cx.opened_url(), None, "a click the program got opened the link");
+        assert_eq!(settle(cx), None, "a click the program got opened the link");
         click(y, 1, forced, (at, at), cx);
-        settle(cx);
-        assert_eq!(cx.opened_url().as_deref(), Some(y), "the modifier's click did not open it");
+        assert_eq!(settle(cx).as_deref(), Some(y), "the modifier's click did not open it");
         cx.update(|_, cx| pane.read(cx).terminal.feed_output(b"\x1b[?1000l"));
         // One plain click.
         click(x, 1, plain, (at, at), cx);
-        settle(cx);
-        assert_eq!(cx.opened_url().as_deref(), Some(x), "one click did not open the link");
+        assert_eq!(settle(cx).as_deref(), Some(x), "one click did not open the link");
     }
 
     /// #556: a paste asked about first is the user's input again once written: an SSH login's

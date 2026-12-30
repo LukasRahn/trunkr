@@ -33,6 +33,7 @@ mod host_paste;
 mod keyboard;
 pub(crate) mod library;
 mod limits;
+mod link_ways;
 mod memory;
 mod messages;
 mod names;
@@ -45,6 +46,7 @@ pub(crate) mod projects;
 mod prompts;
 mod pulse;
 mod quit;
+mod quote;
 mod saved;
 mod send;
 mod server_folder;
@@ -268,6 +270,8 @@ pub struct OpenFolder {
 
 // The picker's "Find": the active pane's find bar, as Ctrl+F there opens it.
 actions!(workspace, [FindInPane]);
+// The picker's "Clear terminal": as the terminal's own menu does it.
+actions!(workspace, [ClearTerminal]);
 
 /// A new tab with one SSH pane on `target` (a leaf's `ssh`), titled `name`: the picker's SSH rows.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
@@ -1628,8 +1632,13 @@ impl Workspace {
         let this = cx.weak_entity();
         let source: crate::pane::PathSource =
             Rc::new(move |cx: &gpui::App| this.upgrade()?.read(cx).path_context(id, cx));
+        let this = cx.weak_entity();
+        let agents: crate::pane::menu::AgentSource = Rc::new(move |cx: &gpui::App| {
+            this.upgrade().map(|ws| ws.read(cx).quote_targets(id, cx)).unwrap_or_default()
+        });
         view.update(cx, |view, _| {
             view.set_path_source(source);
+            view.set_agent_source(agents);
             view.font_override = own;
         });
         let events = Self::pane_events(id, &view, window, cx);
@@ -1751,6 +1760,8 @@ impl Workspace {
             PaneEvent::PasteImageOnHost(image) => {
                 this.paste_image_on_host(id, image.clone(), window, cx)
             }
+            PaneEvent::Web { url, way } => this.open_web_way(id, url, *way, window, cx),
+            PaneEvent::Quote { to, text } => this.quote_to(id, *to, text, window, cx),
             PaneEvent::Hint { text, refused } => this.hint(id, text.clone(), *refused, cx),
             PaneEvent::Chat(asks) => this.chat_asks(id, asks, window, cx),
         })
@@ -2376,6 +2387,12 @@ impl Workspace {
         }
     }
 
+    fn clear_terminal(&mut self, _: &ClearTerminal, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.active_docked().and_then(|id| self.panes.get(&id)) {
+            pane.view.update(cx, |view, cx| view.clear(cx));
+        }
+    }
+
     fn set_theme(&mut self, action: &SetTheme, _: &mut Window, cx: &mut Context<Self>) {
         let Some(theme) = ThemeId::from_id(&action.id) else {
             log::error!("workspace::SetTheme: there is no theme {:?}", action.id);
@@ -2910,6 +2927,9 @@ impl Workspace {
             has_worktree: self.page.is_none() && self.chosen_worktree().is_some(),
             restarts: ended == Some(false),
             reconnects: ended == Some(true),
+            clears: has_tab
+                && ended.is_none()
+                && self.panes.get(&self.active).is_some_and(|pane| pane.view.read(cx).clears()),
         };
         let panes = self.open_panes(cx);
         let projects = &self.projects.built;
@@ -3397,6 +3417,7 @@ impl Workspace {
             .on_action(cx.listener(Self::open_on_server))
             .on_action(cx.listener(Self::switch_pane_ssh))
             .on_action(cx.listener(Self::find_in_pane))
+            .on_action(cx.listener(Self::clear_terminal))
             .on_action(cx.listener(Self::split_browser))
             .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::set_frame_size))

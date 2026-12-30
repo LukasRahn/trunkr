@@ -47,6 +47,8 @@ pub(super) struct Browsers {
     /// The panes opened by an agent's `open_url` and that agent's pane, the last one last; and
     /// whether the user clicked for one not made yet.
     pub(super) by_agent: BTreeMap<PaneId, (PaneId, bool)>,
+    /// The browser panes a link of a terminal or a chat opened ([`super::link_ways`]).
+    pub(super) links: HashMap<PaneId, super::link_ways::FromLink>,
     /// The stores the user has emptied, until they are: no page is made in one meanwhile.
     clearing: Vec<Store>,
 }
@@ -125,6 +127,7 @@ impl Workspace {
         let tabs = &self.tabs;
         self.browsers.panes.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
         self.browsers.by_agent.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
+        self.browsers.links.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
         let is_new = |ws: &Self, id| ws.is_browser(id) && !ws.browsers.panes.contains_key(&id);
         let new: Vec<PaneId> = drawn.iter().copied().filter(|id| is_new(self, *id)).collect();
         for &id in &new {
@@ -358,6 +361,7 @@ impl Workspace {
         // The rows, the chips and the window's title say what the page is called.
         let mut named = None;
         let follow = move |this: &mut Self, _: Entity<BrowserPane>, cx: &mut Context<Self>| {
+            this.link_landed(id, cx);
             let name = Some(this.page_name(id, cx));
             if name != named {
                 named = name;
@@ -368,8 +372,8 @@ impl Workspace {
         self.browsers.panes.insert(id, Browser { view, slot, opener: None, _events: events });
     }
 
-    /// The page of browser pane `beside` opens `url` in a tab of its own, of the same place.
-    /// With `background` the tab that shows stays, and the page loads behind it.
+    /// The page of browser pane `beside` opens `url` in a tab of its own, of the same place, whose
+    /// pane this returns. With `background` the tab that shows stays, and the page loads behind it.
     pub(super) fn open_browser_tab(
         &mut self,
         url: &str,
@@ -377,7 +381,7 @@ impl Workspace {
         beside: PaneId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> PaneId {
         let tab = self.tab_index_of_pane(beside);
         let place = tab.and_then(|tab| self.place_of_tab(tab));
         let was = self.tabs.active_index();
@@ -388,7 +392,8 @@ impl Workspace {
         }
         if !background {
             // Its page is made as it is drawn.
-            return self.activate(id, window, cx);
+            self.activate(id, window, cx);
+            return id;
         }
         self.tabs.select(was);
         let project = self.browser_project(id, cx);
@@ -400,6 +405,7 @@ impl Workspace {
         }
         self.wake_browser(id, window, cx);
         cx.notify();
+        id
     }
 
     /// Browser pane `id` has a download and no page. One that a link opened for that goes, and

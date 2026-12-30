@@ -8,6 +8,7 @@ use trunkr_config::repair::Config;
 use trunkr_core::frame_size::FrameSize;
 use trunkr_core::keybindings::{chord_from_key, way_back_chord};
 use trunkr_core::palette::ThemeId;
+use trunkr_core::terminal_look::{self, CursorLook};
 use trunkr_core::theme_file::Palette;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_to_range};
 use trunkr_discord::presence_enabled;
@@ -36,6 +37,8 @@ pub(super) struct Applied {
     frame: FrameSize,
     font: f32,
     scrollback: u64,
+    family: Option<String>,
+    cursor: CursorLook,
     pulse: Value,
     discord: Options,
     /// `paneModifier` and `keybindings`: the chords.
@@ -58,6 +61,8 @@ impl Applied {
                 .and_then(Value::as_f64)
                 .map_or(DEFAULT_FONT_SIZE, clamp_to_range) as f32,
             scrollback: value("scrollback").and_then(Value::as_u64).unwrap_or(10_000),
+            family: terminal_look::font(settings).map(str::to_owned),
+            cursor: CursorLook::of(settings),
             pulse: value("pulse").cloned().unwrap_or(Value::Null),
             discord: Options {
                 enabled: presence_enabled(config),
@@ -119,6 +124,20 @@ impl Workspace {
         if now.scrollback != before.scrollback {
             for pane in self.panes.values() {
                 pane.view.read(cx).set_scrollback(now.scrollback as usize);
+            }
+        }
+        if now.family != before.family {
+            trunkr_ui::set_term_font(now.family.as_deref());
+            for pane in self.panes.values() {
+                pane.view.update(cx, |view, cx| view.follow_font(window, cx));
+            }
+        }
+        if now.cursor != before.cursor {
+            for pane in self.panes.values() {
+                pane.view.update(cx, |view, cx| {
+                    view.set_cursor(now.cursor);
+                    cx.notify();
+                });
             }
         }
         if now.pulse != before.pulse {

@@ -14,6 +14,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::input::Key;
 use trunkr_core::motion::{Curve, Tween};
 use trunkr_core::scroll_lane::{Lane, nearest};
+use trunkr_core::shell::command_of;
 use trunkr_term::{Landmarks, Place};
 use trunkr_ui::{Tip, hsla, mono_ms, motion};
 
@@ -44,8 +45,6 @@ const SCREENS: usize = 2;
 /// How much of a thumb shows that is only there to say where the view stands.
 const RESTS: f32 = 0.7;
 const DOWN: f32 = 30.0;
-/// The most characters of a line said beside its mark.
-const SAID: usize = 50;
 
 /// What a mark says.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -456,7 +455,8 @@ impl TerminalView {
             return None;
         }
         let (at, row, what) = nearest(&self.thumb_marks(lane), y, REACH, What::weighs)?;
-        let line = tail(&self.terminal.line_of(row)?);
+        let line = self.terminal.line_of(row)?;
+        let line = if what == What::Hit { line } else { command_of(&line).to_owned() };
         let wide = (f32::from(self.placement.get().width) - 40.0).clamp(0.0, 420.0);
         const HIGH: f32 = 26.0;
         let plate = div()
@@ -540,16 +540,6 @@ impl TerminalView {
             .child(Tip::new("term-down-tip", tip, button).above())
             .into_any_element()
     }
-}
-
-/// The end of a prompt's line, where the command stands: a long folder comes before it.
-fn tail(line: &str) -> String {
-    let long = line.chars().count();
-    if long <= SAID {
-        return line.to_owned();
-    }
-    let end: String = line.chars().skip(long - SAID + 1).collect();
-    format!("\u{2026}{end}")
 }
 
 /// Under what floats over the terminal, as under the chat's own button.
@@ -702,13 +692,5 @@ mod tests {
         let hits: Vec<_> = marks(cx).into_iter().filter(|m| m.2 == What::Hit).collect();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].1 - first, 210);
-    }
-
-    #[test]
-    fn a_long_prompt_shows_the_end_of_its_line() {
-        assert_eq!(tail("$ ls"), "$ ls");
-        let cut = tail(&format!("C:\\{}> git push", "folder\\".repeat(20)));
-        assert!(cut.starts_with('\u{2026}') && cut.ends_with("> git push"));
-        assert_eq!(cut.chars().count(), SAID);
     }
 }

@@ -1243,6 +1243,19 @@ impl BrowserPane {
         }
     }
 
+    /// The page is to show `url`: one that does stays as the user left it.
+    pub(crate) fn be_on(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_on(url) || self.shown.error.is_some() {
+            self.come_to(url, window, cx);
+        }
+    }
+
+    /// The address of a page that is there and goes nowhere else just now.
+    pub(crate) fn rests_at(&self) -> Option<&str> {
+        let rests = self.asked.is_none() && !self.shown.loading && !self.shown.url.is_empty();
+        rests.then_some(self.shown.url.as_str())
+    }
+
     /// Whether the page is on exactly `url`, or on its way there.
     pub(crate) fn is_on(&self, url: &str) -> bool {
         self.bar_url() == url

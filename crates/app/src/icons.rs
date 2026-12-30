@@ -604,6 +604,12 @@ pub const CUT: &[u8] = line_icon!(
 /// The mirror of [`DISCARD`]: do it again.
 pub const REDO: &[u8] =
     line_icon!(r#"<path d="m15 14 5-5-5-5"/>"#, r#"<path d="M20 9H10a5.5 5.5 0 0 0 0 11h3"/>"#);
+/// An arrow up to the top's line: the text goes up, out of sight.
+pub const CLEAR: &[u8] = line_icon!(
+    r#"<path d="M5 4.500h14"/>"#,
+    r#"<path d="M12 20V9"/>"#,
+    r#"<path d="m7.500 13.500 4.500-4.500 4.500 4.500"/>"#
+);
 /// A dashed frame round everything.
 pub const SELECT_ALL: &[u8] = line_icon!(
     r#"<rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3.2 3.2"/>"#,

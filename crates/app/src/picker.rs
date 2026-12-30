@@ -43,11 +43,11 @@ use crate::workspace::page_icon;
 use crate::workspace::projects::{Picture, ShowProject, ShowWorktree, shown_folder};
 use crate::workspace::tour::ShowTour;
 use crate::workspace::{
-    AddProject, AddServer, AddServerProject, CloneRepository, ConnectServer, FindInPane, GitFetch,
-    GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder,
-    OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane, RenameProject, RenameTab,
-    ShowPane, ShowSetting, ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh,
-    WriteCommit, row_button,
+    AddProject, AddServer, AddServerProject, ClearTerminal, CloneRepository, ConnectServer,
+    FindInPane, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent,
+    NewSavedTab, OpenFolder, OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane,
+    RenameProject, RenameTab, ShowPane, ShowSetting, ShowSideTab, SplitBrowser, StartAgain,
+    SwitchBranch, SwitchPaneSsh, WriteCommit, row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -610,6 +610,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "rename-pane" => Box::new(RenamePane),
         // Its shortcut is the terminal's alone.
         "find" => Box::new(FindInPane),
+        "clear-terminal" => Box::new(ClearTerminal),
         "git" => Box::new(ShowSideTab { tab: "git".into() }),
         "commit" => Box::new(WriteCommit),
         "git-pull" => Box::new(GitPull),
@@ -656,6 +657,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "flip-split" => icons::TURN,
         "browser-pane" => icons::GLOBE,
         "find" => icons::SEARCH,
+        "clear-terminal" => icons::CLEAR,
         "sidebar" => icons::PANEL_LEFT,
         "side-panel" | "panel-keys" => icons::PANEL_RIGHT,
         "commit" => icons::CHECK,
@@ -802,6 +804,7 @@ mod tests {
             has_worktree: true,
             restarts: true,
             reconnects: true,
+            clears: true,
         };
         let offered: Vec<&str> = available_actions(&state).iter().map(|a| a.id).collect();
         assert!(offered.contains(&"sftp"), "{offered:?}");

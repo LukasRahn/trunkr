@@ -123,10 +123,13 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 | Alt+G | Cmd+G | Even out all panes |
 | Alt+Shift+arrows | Ctrl+Cmd+arrows | Swap pane with its neighbour |
 | select | the same | Copy |
-| Ctrl+Shift+C / Ctrl+Shift+V, right-click | Cmd+C / Cmd+V, right-click | Copy / paste |
+| Ctrl+C with marked text / Ctrl+V | Cmd+C / Cmd+V | Copy / paste |
+| right-click | the same | Menu of the text or the link |
+| Ctrl+click a link | Cmd+click | Open it the other way: here, or in your browser |
 | drag a gap between panes or beside the sidebar | the same | Resize |
 | drag a tab | the same | Reorder tabs |
-| wheel | the same | Scrollback (10 000 lines) |
+| wheel, Shift+PgUp / Shift+PgDn | the same | Scrollback (10 000 lines) |
+| Shift+End / Shift+Home, scrolled up | the same | Newest / oldest line |
 
 Alt is the Option key of a Mac. Settings → Keyboard lists every shortcut, and changes it.
 

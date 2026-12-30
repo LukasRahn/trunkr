@@ -81,7 +81,8 @@ pub(crate) fn clipboard_png(image: &Image) -> Result<Vec<u8>, ImagePasteRefusal>
 }
 
 /// The clipboard's text: its text entries only, or `None`. gpui's own `text()` falls back to the
-/// paths of files copied in Explorer, which would reach the shell unquoted and run together.
+/// paths of files copied in Explorer, which would reach the shell unquoted and run together:
+/// [`clipboard_files`] has those.
 pub(crate) fn clipboard_text(item: &ClipboardItem) -> Option<String> {
     let text: String = item
         .entries()
@@ -92,6 +93,20 @@ pub(crate) fn clipboard_text(item: &ClipboardItem) -> Option<String> {
         })
         .collect();
     (!text.is_empty()).then_some(text)
+}
+
+/// The files copied to the clipboard, if it holds any.
+pub(crate) fn clipboard_files(item: &ClipboardItem) -> Option<Vec<PathBuf>> {
+    let files: Vec<PathBuf> = item
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            ClipboardEntry::ExternalPaths(files) => Some(files.paths().to_vec()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    (!files.is_empty()).then_some(files)
 }
 
 /// The clipboard's first image with pixels, if it holds one.
@@ -286,10 +301,13 @@ mod tests {
             ))],
         };
         assert_eq!(clipboard_text(&files), None);
+        let paths = clipboard_files(&files).unwrap_or_default();
+        assert_eq!(paths, [PathBuf::from("My Docs/a.txt"), PathBuf::from("b.txt")]);
         // Negative control: gpui's own text() would hand the paths over, unquoted.
         assert!(files.text().is_some());
         let text = ClipboardItem::new_string("echo hi".into());
         assert_eq!(clipboard_text(&text).as_deref(), Some("echo hi"));
+        assert_eq!(clipboard_files(&text), None);
         assert_eq!(clipboard_text(&ClipboardItem::new_string(String::new())), None);
     }
 

@@ -34,7 +34,8 @@ const TAKES_NONE: &str = "The agent does not take text now";
 pub(super) enum Put {
     /// Into the agent's input, for the user's Enter.
     Insert,
-    /// The same on a line of its own, under what waits there.
+    /// The same on a line of its own, under what waits there; behind it where a line break sends
+    /// ([`Workspace::takes_breaks`]).
     Below,
     /// Sent, where the app can see that it reaches the agent's prompt; inserted elsewhere.
     Send,
@@ -155,7 +156,8 @@ impl Workspace {
             if !view.bracketed_paste() {
                 return Err(TAKES_NONE);
             }
-            view.paste_whole(&format!("\n{text}"));
+            let gap = if self.takes_breaks(pane, cx) { '\n' } else { ' ' };
+            view.paste_whole(&format!("{gap}{text}"));
             return Ok(Delivered::Inserted);
         }
         view.paste_whole(&text);
@@ -169,6 +171,17 @@ impl Workspace {
         })
         .detach();
         Ok(Delivered::Sent)
+    }
+
+    /// Whether a line break pasted alone into the agent in `pane` is one of its text and no Enter.
+    /// On Windows a program that does not read the terminal's own sequences hears a paste as keys:
+    /// there only of the agent whose prompt is known.
+    pub(super) fn takes_breaks(&self, pane: PaneId, cx: &App) -> bool {
+        let known = || self.agent_of(pane, cx).is_some_and(|def| def.prompt_ready);
+        self.panes.get(&pane).is_some_and(|p| {
+            let view = p.view.read(cx);
+            view.chat().is_some() || view.bracketed_paste() && (!cfg!(windows) || known())
+        })
     }
 
     /// [`Self::deliver`], sent where that can be, for the parts of the app around the panes. The answer
@@ -647,6 +660,11 @@ pub(super) mod tests {
         let (said, sent) = delivered(&view, (on, ready()), ("a\nb", Put::Send), cx);
         assert_eq!(said, Ok(Delivered::Inserted));
         assert_eq!(sent.replace("\r", "\n"), "\x1b[200~a\nb\x1b[201~");
+        // A paste that begins with a line break could begin with the Enter there.
+        let (said, sent) = delivered(&view, (on, ready()), ("a", Put::Below), cx);
+        let gap = if cfg!(windows) { ' ' } else { '\n' };
+        assert_eq!(said, Ok(Delivered::Inserted));
+        assert_eq!(sent.replace("\r", "\n"), format!("\x1b[200~{gap}a\x1b[201~"));
         let (said, sent) = delivered(&view, ("", ready()), ("a", Put::Send), cx);
         assert_eq!((said, sent.as_str()), (Err(TAKES_NONE), ""), "it did not ask for pastes");
         let asks = reports(Agent::OpenCode, Status::Waiting, Key::Input);

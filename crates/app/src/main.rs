@@ -55,6 +55,7 @@ mod theme_history;
 mod theme_sync;
 mod timing;
 mod updates;
+mod way_card;
 mod window_chrome;
 mod window_picture;
 mod wizard;
@@ -448,6 +449,11 @@ fn stroke_of(
     trunkr_core::keybindings::keystroke_of(chord, cfg!(windows))
 }
 
+/// The terminals' font the settings name.
+fn term_font_of(config: &trunkr_config::repair::Config) -> Option<&str> {
+    trunkr_core::terminal_look::font(config.get("settings"))
+}
+
 /// Every key binding of the app, from scratch: the UI kit's, the views', and the chords. Again
 /// whenever Settings changes a chord or the pane modifier.
 fn bind_all_keys(cx: &mut App) {
@@ -786,6 +792,7 @@ fn main() {
         let line = themes.line(theme_file.as_deref());
         let text = app.text_system();
         trunkr_ui::init_fonts(&text);
+        trunkr_ui::set_term_font(term_font_of(&config.config));
         first.sized(&first_sizes(&first.tabs, &config.config, (w, h), line, &text));
     }
     // Whether the browser pane can show a page here (#487), refined by the window gpui opens.
@@ -814,6 +821,7 @@ fn main() {
         // The folder first: the file's style comes from it (#997).
         cx.set_global(themes);
         theme::activate(palette, theme_file, cx);
+        trunkr_ui::set_term_font(term_font_of(&cx.global::<config::AppConfig>().0.config));
         theme_files::watch(cx);
         theme_gallery::init(cx);
         cx.set_global(theme::ActiveFrame(frame_size));
