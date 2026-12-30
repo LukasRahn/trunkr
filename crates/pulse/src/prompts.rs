@@ -68,9 +68,9 @@ pub fn search(mut prompts: Vec<Prompt>, query: &str, recent: &[String]) -> Vec<P
     fuzzy_filter(prompts, query, |p| format!("{} {}", p.title, p.tags.join(" ")))
 }
 
-/// Saves a new prompt under `title` and answers its id. Never over another one, and no longer
-/// than the queue takes, so a prompt can always go that way.
-pub fn create(dir: &Path, title: &str, body: &str) -> Result<String, NoteError> {
+/// `body` as it is saved under `title`: no longer than the queue takes, so a prompt can always go
+/// that way.
+pub(crate) fn fits<'a>(title: &str, body: &'a str) -> Result<&'a str, NoteError> {
     let body = body.trim_matches(js_space);
     if title.trim_matches(js_space).is_empty() {
         return Err(failed("Name the prompt"));
@@ -81,6 +81,12 @@ pub fn create(dir: &Path, title: &str, body: &str) -> Result<String, NoteError> 
     if body.len() > MAX_PROMPT_BYTES {
         return Err(failed("That prompt is too long to save"));
     }
+    Ok(body)
+}
+
+/// Saves a new prompt under `title` and answers its id. Never over another one.
+pub fn create(dir: &Path, title: &str, body: &str) -> Result<String, NoteError> {
+    let body = fits(title, body)?;
     let id = normalize_slug(title);
     if note_path_in(dir, &id).is_some() {
         return Err(failed("A prompt with that name already exists"));

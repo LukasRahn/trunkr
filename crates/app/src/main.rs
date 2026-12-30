@@ -32,6 +32,7 @@ mod pane_start;
 mod paste_confirm;
 mod picker;
 mod port_forward;
+mod prompt_form;
 mod prompt_list;
 mod pulse;
 mod rename;

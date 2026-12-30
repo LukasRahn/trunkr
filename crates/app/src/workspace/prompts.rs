@@ -22,10 +22,11 @@ use trunkr_pulse::prompts::{
 use trunkr_pulse::send::Route;
 use trunkr_ui::{PickerRow, ScrollArea, flash_refused, hsla};
 
-use super::Workspace;
 use super::send::Put;
+use super::{Message, Workspace};
 use crate::pane::clipboard_text;
-use crate::prompt_list::{PromptList, PromptListEvent};
+use crate::prompt_form::{change_prompt, new_prompt};
+use crate::prompt_list::{Deleted, PromptList, PromptListEvent};
 
 // The prompt list for the active pane (#355), by its key.
 actions!(workspace, [OpenPrompts]);
@@ -92,14 +93,17 @@ impl Workspace {
     }
 
     /// Whether a prompt picked for `pane` is sent at once, not only put into its input: a working
-    /// Claude reads it at its next step.
+    /// Claude reads it at its next step. A chat's field takes it at any time.
     fn sends_prompt(&self, pane: PaneId, cx: &App) -> bool {
-        self.ran_agent(pane, cx) && self.send_route(pane, cx) == Some(Route::Queue)
+        self.chat_in(pane, cx).is_none()
+            && self.ran_agent(pane, cx)
+            && self.send_route(pane, cx) == Some(Route::Queue)
     }
 
     /// What an Enter on a prompt without gaps does in `pane`, for its row in the list.
     pub(crate) fn prompt_enter(&self, pane: PaneId, cx: &App) -> &'static str {
         match self.sends_prompt(pane, cx) {
+            _ if self.chat_in(pane, cx).is_some() => "Insert",
             _ if self.asks_user(pane, cx) => "Not now",
             true => "Send",
             false => "Insert",
@@ -195,6 +199,70 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The saved prompt `id` for `pane`, as a pick in the list: with gaps it asks for them there.
+    pub(super) fn prompt_for(
+        &mut self,
+        pane: PaneId,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_prompts(pane, window, cx);
+        if let Some((list, _)) = &self.open.prompts {
+            list.clone().update(cx, |list, cx| list.pick(id, window, cx));
+        }
+    }
+
+    /// The form for the prompt `of`, or for a new one called `name`; then the list again, on it.
+    fn write_prompt(
+        &mut self,
+        pane: PaneId,
+        (of, name): (Option<&str>, &str),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (this, was) = (cx.weak_entity(), of.map(str::to_owned));
+        let done = move |saved: Option<&str>, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |ws, cx| {
+                ws.prompt_column.forget();
+                ws.show_prompts(pane, window, cx);
+                let at = saved.or(was.as_deref());
+                if let (Some((list, _)), Some(at)) = (&ws.open.prompts, at) {
+                    list.clone().update(cx, |list, cx| list.stand_on(at, cx));
+                }
+            });
+        };
+        let Some(of) = of else {
+            new_prompt(Some(name), "", done, window, cx);
+            return;
+        };
+        if change_prompt(of, name, done, window, cx).is_none() {
+            flash_refused(window, cx, "It is gone already");
+        }
+    }
+
+    /// The list closed, and `gone` was deleted in it: Undo puts all of that back.
+    fn say_deleted(&mut self, gone: Vec<Deleted>, cx: &mut Context<Self>) {
+        let title = match gone.as_slice() {
+            [] => return,
+            [one] => one.title.clone(),
+            more => format!("{} prompts", more.len()),
+        };
+        let undo = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            for deleted in &gone {
+                if let Err(why) = deleted.put_back() {
+                    flash_refused(window, cx, why);
+                }
+            }
+            ws.prompt_column.forget();
+            if let Some((list, _)) = &ws.open.prompts {
+                list.clone().update(cx, |list, cx| list.read_again(cx));
+            }
+            cx.notify();
+        };
+        self.say(Message::news(title, "Deleted").action("Undo", undo), cx);
+    }
+
     /// Closes the list as Esc does: the keyboard back where it was.
     fn close_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((view, _)) = &self.open.prompts {
@@ -212,6 +280,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let write = match event {
+            PromptListEvent::Changed => return self.prompt_column.forget(),
+            PromptListEvent::Edit { id, title } => Some((Some(id.clone()), title.clone())),
+            PromptListEvent::New(name) => Some((None, name.clone())),
+            PromptListEvent::Closed(_) | PromptListEvent::Folder(_) => None,
+        };
         let pick = match event {
             PromptListEvent::Closed(pick) => pick.clone(),
             PromptListEvent::Folder(dir) => {
@@ -221,15 +295,22 @@ impl Workspace {
                 }
                 None
             }
+            _ => None,
         };
+        let pane = view.read(cx).pane();
+        let gone = view.update(cx, |list, _| list.take_deleted());
         let (view, root) = (view.clone(), self.focus.clone());
         let back = move |window: &Window, cx: &App| {
             let list = view.read(cx);
             list.has_focus(window, cx).then(|| list.focus_before().unwrap_or(root))
         };
         self.open.prompts = None;
+        self.say_deleted(gone, cx);
         let pick = pick.map(|p| Box::new(p) as Box<dyn Action>);
         self.card_closed(back, pick, window, cx);
+        if let Some((of, name)) = write {
+            self.write_prompt(pane, (of.as_deref(), &name), window, cx);
+        }
     }
 }
 
@@ -239,6 +320,13 @@ impl Workspace {
 pub(super) struct PromptColumn {
     rows: RefCell<Option<Vec<Prompt>>>,
     scroll: ScrollHandle,
+}
+
+impl PromptColumn {
+    /// It reads the library again when it draws next.
+    fn forget(&mut self) {
+        *self.rows.get_mut() = None;
+    }
 }
 
 impl Workspace {
@@ -313,10 +401,7 @@ impl Workspace {
         if !self.prompt_pane(self.context_pane()) {
             return flash_refused(window, cx, "Pane not on screen");
         }
-        self.show_prompts(self.context_pane(), window, cx);
-        if let Some((list, _)) = &self.open.prompts {
-            list.clone().update(cx, |list, cx| list.pick(id, window, cx));
-        }
+        self.prompt_for(self.context_pane(), id, window, cx);
     }
 }
 
@@ -761,8 +846,123 @@ mod tests {
         assert_eq!(recent(dir.path()), ["fix"]);
     }
 
+    /// Opens the list and presses `keys` in it.
+    fn list_and(
+        view: &Entity<Workspace>,
+        keys: &str,
+        cx: &mut VisualTestContext,
+    ) -> Entity<PromptList> {
+        let list = open_list(view, cx);
+        cx.simulate_keystrokes(keys);
+        draw(cx);
+        list
+    }
+
+    fn click(on: &'static str, cx: &mut VisualTestContext) {
+        draw(cx);
+        let at = cx.debug_bounds(on).unwrap_or_else(|| panic!("{on} is not drawn"));
+        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn chosen(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+        let list = list_of(view, cx).expect("the list is open");
+        cx.update(|_, cx| list.read(cx).chosen().map(str::to_owned))
+    }
+
+    /// WHEN F2 is pressed on a prompt THEN the form has it; saved it is changed, and the list is
+    /// back on it. Its place among the recent ones stays.
+    #[gpui::test]
+    fn a_prompt_is_changed_from_the_list(cx: &mut TestAppContext) {
+        let dir = TempDir::new().unwrap();
+        let lib = library_dir(dir.path());
+        create(&lib, "Alpha", "a").unwrap();
+        create(&lib, "Beta", "b").unwrap();
+        let (view, cx) = setup(dir.path(), cx);
+        cx.update(|_, cx| cx.bind_keys(crate::prompt_list::bindings(None)));
+        list_and(&view, "down f2", cx);
+        assert!(list_of(&view, cx).is_none(), "one card at a time");
+        assert_eq!(dialogs(&view, cx), 1);
+        // The keys are in the text.
+        cx.simulate_input("more ");
+        click("button:dialog-choice-1", cx);
+        assert_eq!(dialogs(&view, cx), 0);
+        assert_eq!(text_of(&lib, "beta").as_deref(), Some("more b"));
+        assert_eq!(chosen(&view, cx).as_deref(), Some("Beta"));
+    }
+
+    /// WHEN Delete is pressed on a prompt THEN it is gone from the list and the folder, and Undo
+    /// brings it back, in the list and once that is closed; in the field's text it deletes a letter.
+    #[gpui::test]
+    fn a_deleted_prompt_comes_back(cx: &mut TestAppContext) {
+        let dir = TempDir::new().unwrap();
+        let lib = library_dir(dir.path());
+        create(&lib, "Alpha", "a").unwrap();
+        create(&lib, "Beta", "b").unwrap();
+        let (view, cx) = setup(dir.path(), cx);
+        cx.update(|_, cx| cx.bind_keys(crate::prompt_list::bindings(None)));
+        let list = list_and(&view, "a home delete", cx);
+        cx.simulate_keystrokes("delete");
+        assert_eq!(titles(&list, cx).len(), 2, "the letter went, and the key was held on");
+        std::thread::sleep(Duration::from_millis(crate::prompt_list::HELD_MS));
+        cx.simulate_keystrokes("delete delete");
+        cx.run_until_parked();
+        assert_eq!(titles(&list, cx), ["Beta"]);
+        assert_eq!(text_of(&lib, "alpha"), None);
+        cx.simulate_keystrokes("secondary-z");
+        cx.run_until_parked();
+        assert_eq!(text_of(&lib, "alpha").as_deref(), Some("a"));
+        assert_eq!(titles(&list, cx), ["Alpha", "Beta"]);
+
+        click("prompt-row-1", cx);
+        assert!(list_of(&view, cx).is_none(), "a click takes one");
+        let list = open_list(&view, cx);
+        list.update_in(cx, |list, window, cx| {
+            list.delete_at(0, window, cx);
+            list.delete_at(0, window, cx);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(trunkr_pulse::prompts::list(&lib).is_empty());
+        let said = cx.update(|_, cx| view.read(cx).messages());
+        assert_eq!(said, [("2 prompts".to_owned(), "Deleted".to_owned())]);
+        let id = cx.update(|_, cx| view.read(cx).last_message()).unwrap();
+        click(format!("button:message-action-{id}").leak(), cx);
+        assert_eq!(trunkr_pulse::prompts::list(&lib).len(), 2);
+    }
+
+    /// WHEN nothing matches what is typed THEN Enter writes a new prompt called that.
+    #[gpui::test]
+    fn a_new_prompt_takes_what_was_typed_as_its_name(cx: &mut TestAppContext) {
+        let dir = TempDir::new().unwrap();
+        save(dir.path(), "Fix it");
+        let (view, cx) = setup(dir.path(), cx);
+        let list = open_list(&view, cx);
+        type_in(&list, "Review", cx);
+        enter(&list, cx);
+        draw(cx);
+        assert_eq!(dialogs(&view, cx), 1);
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("Look at the diff");
+        click("button:dialog-choice-1", cx);
+        assert_eq!(chosen(&view, cx).as_deref(), Some("Review"));
+        assert_eq!(
+            text_of(&library_dir(dir.path()), "review").as_deref(),
+            Some("Look at the diff")
+        );
+        // Left without a change it asks nothing, and the list is back.
+        cx.update(|_, cx| cx.bind_keys(crate::prompt_list::bindings(None)));
+        cx.simulate_keystrokes("f2");
+        draw(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!((dialogs(&view, cx), chosen(&view, cx).as_deref()), (0, Some("Review")));
+    }
+
     /// WHEN there are no saved prompts THEN the list says so in one line, with the folder's path
-    /// on hover, and Enter or a click on the row under it asks for that folder.
+    /// on hover; Enter writes the first one, and the row under that asks for the folder.
     #[gpui::test]
     fn an_empty_library_says_so_with_its_folder(cx: &mut TestAppContext) {
         let dir = TempDir::new().unwrap();
@@ -781,15 +981,20 @@ mod tests {
         });
         let _events = cx.update(|_, cx| {
             let (asked, folder) = (asked.clone(), library_dir(dir.path()));
-            cx.subscribe(&alone, move |_, event, _| {
-                assert!(matches!(event, PromptListEvent::Folder(dir) if *dir == folder));
-                asked.set(asked.get() + 1);
+            cx.subscribe(&alone, move |_, event, _| match event {
+                PromptListEvent::Folder(dir) if *dir == folder => asked.set(asked.get() + 1),
+                PromptListEvent::New(name) if name == "fix" => asked.set(asked.get() + 10),
+                _ => panic!("another event"),
             })
         });
-        enter(&alone, cx);
         type_in(&alone, "fix", cx);
         enter(&alone, cx);
-        assert_eq!(asked.get(), 2, "a search in an empty library leads there too");
+        assert_eq!(asked.get(), 10);
+        alone.update_in(cx, |list, window, cx| {
+            list.select_down(&crate::picker::SelectDown, window, cx)
+        });
+        enter(&alone, cx);
+        assert_eq!(asked.get(), 11, "a search in an empty library leads there too");
     }
 
     /// #746: what filled a gap by itself when the list opened goes with the pick; a

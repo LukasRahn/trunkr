@@ -38,6 +38,7 @@ pub mod notes;
 pub mod opencode;
 pub mod plugins_copy;
 pub mod program;
+pub mod prompt_edit;
 pub mod prompts;
 pub mod queue;
 pub mod remote_hooks;

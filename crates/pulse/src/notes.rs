@@ -521,7 +521,7 @@ fn open_for_save(path: &Path) -> io::Result<File> {
 
 /// One line for a frontmatter value that the flat parser reads back as written: line breaks
 /// folded to one space, `"` swapped for `'` (a backslash escape would come back as backslashes).
-fn clean_field(s: &str) -> String {
+pub(crate) fn clean_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_break = false;
     for c in s.chars() {
