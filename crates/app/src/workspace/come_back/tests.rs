@@ -11,7 +11,6 @@ use trunkr_pulse::Agent;
 use trunkr_pulse::come_back::note::FILE;
 use trunkr_pulse::come_back::record::Asked;
 use trunkr_pulse::come_back::{Ended, How};
-use trunkr_pulse::memory::mangle_project_dir;
 
 use super::*;
 use crate::config::AppConfig;
@@ -28,35 +27,42 @@ fn sid(id: PaneId) -> String {
     format!("7c1e5a3b-2d4f-4a6e-9b8c-{id:012}")
 }
 
-fn thread(id: PaneId) -> Thread {
-    Thread::new(Agent::Claude, &sid(id)).unwrap()
-}
-
-/// Pane `id`'s agent, cut off in its turn by a crash ten minutes ago, and what becomes of it.
-fn back(id: PaneId, fate: Fate) -> (PaneId, Back) {
-    let now = epoch_now_ms();
-    let at = if fate == Fate::Asked { At::Asks } else { At::Works };
-    let entry = Entry {
-        pane: leaf_id(id),
-        thread: thread(id),
-        at,
-        since: now - 20 * MIN,
-        agents: 0,
-        commands: 1,
-        kept: false,
-        waits: None,
-    };
-    let ended = Ended { how: How::Crash, at: now - 10 * MIN };
-    (id, Back { entry, fate, ended, asked: None })
-}
-
 struct World {
+    agent: Agent,
     tmp: tempfile::TempDir,
     folder: PathBuf,
     typed: Typed,
 }
 
 impl World {
+    fn thread(&self, id: PaneId) -> Thread {
+        Thread::new(self.agent, &sid(id)).unwrap()
+    }
+
+    /// Pane `id`'s agent, cut off in its turn by a crash ten minutes ago, and what becomes of it.
+    fn back(&self, id: PaneId, fate: Fate) -> (PaneId, Back) {
+        let now = epoch_now_ms();
+        let at = if fate == Fate::Asked { At::Asks } else { At::Works };
+        let entry = Entry {
+            pane: leaf_id(id),
+            thread: self.thread(id),
+            at,
+            since: now - 20 * MIN,
+            agents: 0,
+            commands: 1,
+            kept: false,
+            waits: None,
+        };
+        let ended = Ended { how: How::Crash, at: now - 10 * MIN };
+        (id, Back { entry, fate, ended, asked: None })
+    }
+
+    /// Pane `id`'s agent as it reports.
+    fn info(&self, status: Status, key: Key, id: PaneId) -> PulseInfo {
+        let (agent, sid) = (self.agent, Some(sid(id)));
+        PulseInfo { agent, status, key: Some(key), sid, ..PulseInfo::default() }
+    }
+
     /// The lines that went into the panes, since the last look, each as pane and line.
     fn typed(&self) -> Vec<(PaneId, String)> {
         std::mem::take(&mut *self.typed.lock().unwrap())
@@ -88,6 +94,15 @@ fn agent_line(folder: &Path, line: &str) -> PaneLaunch {
 /// A window with panes 1 to `count`, each in a tab of its own, their conversations known and their
 /// programs not started. What starts from here on runs nothing and is written down.
 fn window(count: PaneId, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, World) {
+    window_of(Agent::Claude, count, cx)
+}
+
+/// [`window`] with `agent` in its panes. OpenCode goes on with a conversation whatever is on disk.
+fn window_of(
+    agent: Agent,
+    count: PaneId,
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, &mut Cx, World) {
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("shop");
     std::fs::create_dir(&folder).unwrap();
@@ -105,7 +120,7 @@ fn window(count: PaneId, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx
     let at = folder.clone();
     let (view, cx) = cx.add_window_view(|window, cx| {
         let panes: Vec<(PaneId, PaneLaunch)> =
-            (1..=count).map(|id| (id, agent_line(&at, "claude"))).collect();
+            (1..=count).map(|id| (id, agent_line(&at, agent.name()))).collect();
         let shells = panes.iter().map(|(id, launch)| {
             let (mut shell, runs) = Shell::silent("");
             std::mem::forget(runs);
@@ -133,17 +148,12 @@ fn window(count: PaneId, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx
     change(&view, cx, |ws, window, cx| {
         window.activate_window();
         ws.starts.on_thread = Some(Arc::new(start));
-        let logs = ws.launcher.side(Agent::Claude, None).unwrap().folder.join("projects");
-        assert!(logs.starts_with(tmp.path()), "not the user's own");
-        let logs = logs.join(mangle_project_dir(&folder.to_string_lossy()));
-        std::fs::create_dir_all(&logs).unwrap();
         for id in 1..=count {
-            std::fs::write(logs.join(format!("{}.jsonl", sid(id))), "{}\n").unwrap();
-            ws.panes.get_mut(&id).unwrap().agent.remembered = Some(thread(id));
+            ws.panes.get_mut(&id).unwrap().agent.remembered = Thread::new(agent, &sid(id));
         }
         ws.activate(1, window, cx);
     });
-    (view, cx, World { tmp, folder, typed })
+    (view, cx, World { agent, tmp, folder, typed })
 }
 
 /// The last run left `who`. Those that go on by themselves have not started yet.
@@ -153,7 +163,7 @@ fn comes_back(view: &Entity<Workspace>, who: Vec<(PaneId, Back)>, world: &World,
     change(view, cx, |ws, window, cx| {
         let mut later = Vec::new();
         for (id, _) in who.iter().filter(|(_, back)| back.fate == Fate::GoesOn) {
-            let line = agent_line(&world.folder, "claude");
+            let line = agent_line(&world.folder, world.agent.name());
             let nothing = PaneLaunch::default();
             let mut launch = ws.launcher.launch_pane(*id, &line, &nothing, &[]).unwrap();
             launch.lines = vec![format!("claude --resume {}", sid(*id))];
@@ -178,10 +188,6 @@ fn after(time: Duration, cx: &mut Cx) {
     settle(cx);
 }
 
-fn info(status: Status, key: Option<Key>, id: PaneId) -> PulseInfo {
-    PulseInfo { status, key, sid: Some(sid(id)), ..PulseInfo::default() }
-}
-
 /// Pane `id`'s agent reports.
 fn says_it(view: &Entity<Workspace>, id: PaneId, info: PulseInfo, cx: &mut Cx) {
     change(view, cx, |ws, _, cx| {
@@ -190,12 +196,12 @@ fn says_it(view: &Entity<Workspace>, id: PaneId, info: PulseInfo, cx: &mut Cx) {
     settle(cx);
 }
 
-fn works(view: &Entity<Workspace>, id: PaneId, cx: &mut Cx) {
-    says_it(view, id, info(Status::Working, Some(Key::Thinking), id), cx);
+fn works(world: &World, view: &Entity<Workspace>, id: PaneId, cx: &mut Cx) {
+    says_it(view, id, world.info(Status::Working, Key::Thinking, id), cx);
 }
 
-fn rests(view: &Entity<Workspace>, id: PaneId, cx: &mut Cx) {
-    says_it(view, id, info(Status::Idle, Some(Key::Ready), id), cx);
+fn rests(world: &World, view: &Entity<Workspace>, id: PaneId, cx: &mut Cx) {
+    says_it(view, id, world.info(Status::Idle, Key::Ready, id), cx);
 }
 
 fn steps(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<(PaneId, Step)> {
@@ -220,7 +226,7 @@ fn line(view: &Entity<Workspace>, cx: &mut Cx) -> Option<(String, String)> {
 fn they_go_on_one_after_the_other(cx: &mut TestAppContext) {
     let (view, cx, world) = window(3, cx);
     change(&view, cx, |ws, window, cx| ws.activate(2, window, cx));
-    comes_back(&view, [1, 2, 3].map(|id| back(id, Fate::GoesOn)).into(), &world, cx);
+    comes_back(&view, [1, 2, 3].map(|id| world.back(id, Fate::GoesOn)).into(), &world, cx);
     let typed = world.typed();
     assert_eq!(typed.len(), 1, "all at once: {typed:?}");
     let (id, line) = &typed[0];
@@ -229,7 +235,8 @@ fn they_go_on_one_after_the_other(cx: &mut TestAppContext) {
     assert!(line.contains("stopped without a warning") && line.contains("1 background command of"));
     assert!(line.contains("do nothing twice"), "{line}");
     // It works: the next one's turn.
-    works(&view, 2, cx);
+    works(&world, &view, 2, cx);
+    after(PAUSE, cx);
     assert_eq!(world.started(), [1]);
     // That one says nothing: the last one does not wait for it for ever.
     after(TURN, cx);
@@ -244,7 +251,7 @@ fn they_go_on_one_after_the_other(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_pane_the_user_looks_at_does_not_wait_for_its_turn(cx: &mut TestAppContext) {
     let (view, cx, world) = window(3, cx);
-    comes_back(&view, [1, 2, 3].map(|id| back(id, Fate::GoesOn)).into(), &world, cx);
+    comes_back(&view, [1, 2, 3].map(|id| world.back(id, Fate::GoesOn)).into(), &world, cx);
     assert_eq!(world.started(), [1]);
     change(&view, cx, |ws, window, cx| ws.activate(3, window, cx));
     settle(cx);
@@ -260,7 +267,7 @@ fn one_that_never_stopped_is_told_nothing(cx: &mut TestAppContext) {
     change(&view, cx, |ws, _, cx| {
         ws.panes[&1].view.update(cx, |view, _| view.pretend_ran_on());
     });
-    let mut kept = back(1, Fate::GoesOn);
+    let mut kept = world.back(1, Fate::GoesOn);
     kept.1.entry.kept = true;
     let file = world.tmp.path().join(FILE);
     let came = CameBack { file, note: Note::default(), who: [kept].into() };
@@ -278,8 +285,8 @@ fn one_that_never_stopped_is_told_nothing(cx: &mut TestAppContext) {
 /// all go on, one after the other.
 #[gpui::test]
 fn twice_hard_holds_all_until_the_user_says_go(cx: &mut TestAppContext) {
-    let (view, cx, world) = window(3, cx);
-    let who = [1, 2, 3].map(|id| back(id, Fate::Waits(Why::Twice))).into();
+    let (view, cx, world) = window_of(Agent::OpenCode, 3, cx);
+    let who = [1, 2, 3].map(|id| world.back(id, Fate::Waits(Why::Twice))).into();
     comes_back(&view, who, &world, cx);
     after(TURN * 3, cx);
     assert!(world.started().is_empty(), "somebody went on");
@@ -292,13 +299,14 @@ fn twice_hard_holds_all_until_the_user_says_go(cx: &mut TestAppContext) {
     settle(cx);
     let typed = world.typed();
     assert!(typed.len() == 1 && typed[0].0 == 2 && typed[0].1.contains("[Trunkr restarted]"));
-    works(&view, 2, cx);
+    works(&world, &view, 2, cx);
     assert!(world.started().is_empty());
     change(&view, cx, |ws, window, cx| ws.go_on_all(window, cx));
     settle(cx);
     assert_eq!(world.started(), [1]);
     assert_eq!(line(&view, cx), None);
-    works(&view, 1, cx);
+    works(&world, &view, 1, cx);
+    after(PAUSE, cx);
     assert_eq!(world.started(), [3]);
 }
 
@@ -306,16 +314,15 @@ fn twice_hard_holds_all_until_the_user_says_go(cx: &mut TestAppContext) {
 /// lets it put it for itself, and nothing else.
 #[gpui::test]
 fn one_that_asked_comes_back_with_its_question(cx: &mut TestAppContext) {
-    let (view, cx, world) = window(2, cx);
+    let (view, cx, world) = window_of(Agent::OpenCode, 2, cx);
     let asked = Asked { wanted: "It wants to run", what: "git push origin main".into() };
-    let mut waits = back(1, Fate::Asked);
+    let mut waits = world.back(1, Fate::Asked);
     waits.1.asked = Some(asked);
-    comes_back(&view, vec![waits, back(2, Fate::Asked)], &world, cx);
+    comes_back(&view, vec![waits, world.back(2, Fate::Asked)], &world, cx);
     after(TURN * 3, cx);
     assert!(world.started().is_empty(), "it went on without an answer");
-    let card = |id, cx: &mut Cx| {
-        cx.update(|_, cx| view.read(cx).question_of(id).map(|(asks, _)| asks))
-    };
+    let card =
+        |id, cx: &mut Cx| cx.update(|_, cx| view.read(cx).question_of(id).map(|(asks, _)| asks));
     assert!(card(1, cx).is_some() && card(2, cx).is_some(), "no question");
     assert_eq!(steps(&view, cx), [(1, Step::Asked), (2, Step::Asked)]);
     assert_eq!(world.noted().iter().map(|n| n.1).collect::<Vec<_>>(), [At::Asks, At::Asks]);
@@ -336,8 +343,8 @@ fn one_that_asked_comes_back_with_its_question(cx: &mut TestAppContext) {
 /// only its folder held goes on when it starts again with its conversation.
 #[gpui::test]
 fn what_the_user_starts_is_the_users(cx: &mut TestAppContext) {
-    let (view, cx, world) = window(2, cx);
-    let who = vec![back(1, Fate::Waits(Why::Twice)), back(2, Fate::Waits(Why::Folder))];
+    let (view, cx, world) = window_of(Agent::OpenCode, 2, cx);
+    let who = vec![world.back(1, Fate::Waits(Why::Twice)), world.back(2, Fate::Waits(Why::Folder))];
     comes_back(&view, who, &world, cx);
     // Its conversation, as a start that came to nothing leaves it.
     change(&view, cx, |ws, window, cx| {
@@ -353,7 +360,7 @@ fn what_the_user_starts_is_the_users(cx: &mut TestAppContext) {
     settle(cx);
     let typed = world.typed();
     let of = |id: PaneId| typed.iter().find(|(one, _)| *one == id).map(|(_, line)| line.as_str());
-    assert_eq!(of(1), Some(format!("claude --resume {}", sid(1)).as_str()));
+    assert_eq!(of(1), Some(format!("opencode --session {}", sid(1)).as_str()));
     assert!(of(2).is_some_and(|line| line.contains("[Trunkr restarted]")), "{typed:?}");
     assert!(matches!(steps(&view, cx)[..], [(2, Step::Told(_))]));
 }
@@ -363,18 +370,19 @@ fn what_the_user_starts_is_the_users(cx: &mut TestAppContext) {
 #[gpui::test]
 fn one_that_does_not_get_on_says_why(cx: &mut TestAppContext) {
     let (view, cx, world) = window(2, cx);
-    comes_back(&view, [1, 2].map(|id| back(id, Fate::GoesOn)).into(), &world, cx);
-    works(&view, 1, cx);
-    let broke = PulseInfo { failed: true, ..info(Status::Idle, Some(Key::Ready), 1) };
+    comes_back(&view, [1, 2].map(|id| world.back(id, Fate::GoesOn)).into(), &world, cx);
+    works(&world, &view, 1, cx);
+    let broke = PulseInfo { failed: true, ..world.info(Status::Idle, Key::Ready, 1) };
     says_it(&view, 1, broke, cx);
     assert_eq!(steps(&view, cx)[0], (1, Step::Waits(Why::Failed)));
+    after(PAUSE, cx);
     after(SILENT, cx);
     assert_eq!(steps(&view, cx)[1], (2, Step::Waits(Why::Silent)));
     after(GAP, cx);
     let waits = |id, why| (leaf_id(id), At::Works, Some(why));
     assert_eq!(world.noted(), [waits(1, Why::Failed), waits(2, Why::Silent)]);
-    works(&view, 1, cx);
-    works(&view, 2, cx);
+    works(&world, &view, 1, cx);
+    works(&world, &view, 2, cx);
     assert!(steps(&view, cx).is_empty());
 }
 
@@ -384,24 +392,24 @@ fn one_that_does_not_get_on_says_why(cx: &mut TestAppContext) {
 fn who_is_at_work_is_written_down_as_it_changes(cx: &mut TestAppContext) {
     let (view, cx, world) = window(2, cx);
     comes_back(&view, Vec::new(), &world, cx);
-    works(&view, 1, cx);
+    works(&world, &view, 1, cx);
     after(GAP, cx);
     assert_eq!(world.noted(), [(leaf_id(1), At::Works, None)]);
     let entry = &world.note().agents[0];
-    assert_eq!((&entry.thread, entry.kept), (&thread(1), false));
+    assert_eq!((&entry.thread, entry.kept), (&world.thread(1), false));
     let was = std::fs::read(world.tmp.path().join(FILE)).unwrap();
     // It goes on, for a long time.
     for _ in 0..20 {
-        works(&view, 1, cx);
+        works(&world, &view, 1, cx);
         after(Duration::from_secs(5), cx);
     }
     assert_eq!(std::fs::read(world.tmp.path().join(FILE)).unwrap(), was, "it is written steadily");
-    says_it(&view, 1, info(Status::Waiting, Some(Key::Input), 1), cx);
-    works(&view, 2, cx);
+    says_it(&view, 1, world.info(Status::Waiting, Key::Input, 1), cx);
+    works(&world, &view, 2, cx);
     after(GAP, cx);
     assert_eq!(world.noted(), [(leaf_id(1), At::Asks, None), (leaf_id(2), At::Works, None)]);
-    rests(&view, 1, cx);
-    rests(&view, 2, cx);
+    rests(&world, &view, 1, cx);
+    rests(&world, &view, 2, cx);
     after(GAP, cx);
     assert_eq!(world.noted(), []);
     assert_eq!(world.note().end, None, "a kill now would read as a quit");
@@ -413,8 +421,8 @@ fn who_is_at_work_is_written_down_as_it_changes(cx: &mut TestAppContext) {
 fn a_quit_says_so_and_who_was_at_work(cx: &mut TestAppContext) {
     let (view, cx, world) = window(2, cx);
     comes_back(&view, Vec::new(), &world, cx);
-    works(&view, 1, cx);
-    works(&view, 2, cx);
+    works(&world, &view, 1, cx);
+    works(&world, &view, 2, cx);
     change(&view, cx, |ws, _, cx| {
         ws.panes[&2].view.update(cx, |view, _| view.pretend_on_holder());
         ws.quit.under_way = true;
@@ -423,7 +431,7 @@ fn a_quit_says_so_and_who_was_at_work(cx: &mut TestAppContext) {
     let note = world.note();
     assert_eq!(note.end.map(|(way, _)| way), Some(Way::Quit));
     assert_eq!(note.agents.iter().map(|e| e.kept).collect::<Vec<_>>(), [false, true]);
-    rests(&view, 1, cx);
+    rests(&world, &view, 1, cx);
     change(&view, cx, |ws, _, cx| {
         ws.note_work(cx);
         ws.note_end(true, cx);
@@ -437,7 +445,7 @@ fn a_quit_says_so_and_who_was_at_work(cx: &mut TestAppContext) {
 fn the_computers_end_is_the_computers(cx: &mut TestAppContext) {
     let (view, cx, world) = window(1, cx);
     comes_back(&view, Vec::new(), &world, cx);
-    works(&view, 1, cx);
+    works(&world, &view, 1, cx);
     change(&view, cx, |ws, _, cx| ws.note_end(false, cx));
     let note = world.note();
     assert_eq!(note.end.map(|(way, _)| way), Some(Way::Computer));
@@ -454,7 +462,8 @@ fn helpers_are_named_to_the_one_that_started_them(cx: &mut TestAppContext) {
             assert!(ws.tabs.rename(helper, name));
         }
     });
-    let who = vec![back(1, Fate::GoesOn), back(2, Fate::GoesOn), back(3, Fate::Asked)];
+    let who =
+        vec![world.back(1, Fate::GoesOn), world.back(2, Fate::GoesOn), world.back(3, Fate::Asked)];
     comes_back(&view, who, &world, cx);
     let (id, line) = world.typed().remove(0);
     assert_eq!(id, 1);
@@ -468,9 +477,9 @@ fn helpers_are_named_to_the_one_that_started_them(cx: &mut TestAppContext) {
 fn a_pane_that_closes_takes_its_word_along(cx: &mut TestAppContext) {
     let (view, cx, world) = window(3, cx);
     let who = vec![
-        back(1, Fate::GoesOn),
-        back(2, Fate::GoesOn),
-        back(3, Fate::Waits(Why::Setting)),
+        world.back(1, Fate::GoesOn),
+        world.back(2, Fate::GoesOn),
+        world.back(3, Fate::Waits(Why::Setting)),
     ];
     comes_back(&view, who, &world, cx);
     assert_eq!(world.started(), [1]);

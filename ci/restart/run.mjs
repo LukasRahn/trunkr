@@ -7,7 +7,7 @@
 //
 // Under a virtual display (xvfb-run) or on a desktop of its own: it opens windows. Writes
 // restart/<case>/ (each run's pictures and results); exits 1 when a case failed.
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -102,6 +102,15 @@ class World {
     await until('the agents to be gone', () => this.heard().every((h) => !lives(h.pid)))
   }
 
+  /** The window is closed, as a click on its cross does; there a scenario reaches it but on Windows. */
+  close() {
+    const post = `Add-Type 'using System; using System.Text; using System.Runtime.InteropServices; public static class W { delegate bool F(IntPtr h, IntPtr l);
+      [DllImport("user32.dll")] static extern bool EnumWindows(F f, IntPtr l); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+      [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+      public static void Close(uint pid) { EnumWindows((h, _) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero); return true; }, IntPtr.Zero); } }'; [W]::Close(${this.app.pid})`
+    execFileSync('powershell', ['-NoProfile', '-Command', post], { stdio: 'ignore' })
+  }
+
   /** The scenario runs to its end. */
   async done() {
     const code = await this.app.gone
@@ -135,6 +144,8 @@ const field = 'wait "Message Claude Code" 60s\npause 1s\nclick "Message Claude C
 const types = (text) => `type "${text}"\nkeys enter\npause 500ms\n`
 const both = `${field}${types('work on the cart')}click "Mails"\npause 1s\n${types('work on the mails')}pause 200s\n`
 const rest = 'pause 200s\n'
+/** To the chat's tab, which has the project's name. */
+const cart = 'click 350,60\npause 1s\n'
 
 /** Both agents work, and the app has written that down. */
 async function atWork(world) {
@@ -152,7 +163,7 @@ const cases = {
     const kept = world.heard().find((h) => h.how === 'terminal').pid
     await world.crash()
     holds(lives(kept), 'the terminal ended with the app')
-    world.start('wait "I looked" 60s\npause 3s\npicture back\nhover "Trunkr restarted"\npause 1s\npicture told\npause 10s\nclick "Mails"\npause 2s\npicture kept\n')
+    world.start(`wait "I begin with" 60s\npause 3s\npicture kept\n${cart}wait "I looked" 60s\npause 3s\npicture back\npause 10s\n`)
     await world.done()
     const [told, ...more] = world.told('chat')
     is(more, [], 'told more than once')
@@ -174,7 +185,7 @@ const cases = {
     is(world.heard().filter((h) => h.starts === 'again').length, 2, 'started again')
     holds(world.heard().every((h) => first.includes(h.session)), 'a conversation was lost')
     const [a, b] = world.heard().filter((h) => h.starts === 'again').map((h) => h.at)
-    holds(Math.abs(a - b) > 300, 'both came back at once')
+    holds(Math.abs(a - b) > 800, 'both came back at once')
     await until('nobody to be at work', () => !world.note().agents.length)
   },
 
@@ -197,9 +208,9 @@ const cases = {
     await until('both to ask', () => Object.values(world.at()).join() === 'asks,asks')
     await nap(1500)
     await world.cut()
-    world.start(`wait "Which currency" 60s\npause 10s\npicture question\nclick "Mails"\nwait "It waited for you" 10s\npause 1s\npicture card\n`
-      + 'click "Cart"\npause 1s\nclick "By country"\npause 500ms\npicture chosen\nkeys enter\npause 6s\npicture answered\n')
-    await until('the questions', () => /^ok .*picture card/m.test(read(path.join(world.last, 'script.txt'))))
+    world.start(`wait "It waited for you" 60s\npause 10s\npicture card\n${cart}wait "Which currency" 10s\npause 1s\npicture question\n`
+      + 'click "By country"\npause 500ms\npicture chosen\nkeys enter\npause 6s\npicture answered\n')
+    await until('the questions', () => /^ok .*picture question/m.test(read(path.join(world.last, 'script.txt'))))
     is([world.told('chat'), world.told('terminal')], [[], []], 'told')
     is(Object.values(world.at()), ['asks', 'asks'], 'at')
     await world.done()
@@ -237,7 +248,10 @@ const cases = {
 
   /** The window is closed while agents work: the chat goes on, and hears that it was a quit. */
   async quit(world) {
-    world.start(`${field}${types('work on the cart')}pause 2s\nclick 1256,18\npause 1500ms\npicture asks\nclick "Quit"\npause 20s\n`)
+    const cross = windows ? '' : 'click 1256,18\n'
+    world.start(`${field}${types('work on the cart')}pause 2s\npicture works\n${cross}wait "Quit Trunkr?" 30s\npause 500ms\npicture asks\nkeys enter\npause 20s\n`)
+    await until('the turn', () => /^ok .*picture works/m.test(read(path.join(world.last, 'script.txt'))))
+    if (windows) world.close()
     await world.app.gone
     is(world.note().end?.way, 'quit', 'the end')
     world.start(rest)
@@ -251,7 +265,7 @@ const cases = {
     await world.cut()
     const file = path.join(world.data, 'at-work.json')
     fs.writeFileSync(file, read(file).slice(0, 180))
-    world.start('wait "Message Claude Code" 60s\npause 8s\npicture half\n')
+    world.start('wait "A made-up agent" 60s\npause 8s\npicture half\n')
     await world.done()
     is([world.told('chat'), world.told('terminal')], [[], []], 'told')
     holds(world.note().version === 1, 'no new note')
