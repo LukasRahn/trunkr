@@ -361,10 +361,14 @@ impl FirstSteps {
             let press = move |_: &Pressed, _: &mut Window, cx: &mut App| take(pick.clone(), cx);
             pressable(("first-steps-theme", i), tile, tokens::RADIUS_SM, press).into_any_element()
         };
-        let columns = settings::columns(ASKS);
-        let all = rows.0.len();
-        let id = "first-steps-theme";
-        let tiles = settings::theme_groups(id, &rows, all, columns, dress, &take, t, cx);
+        let shelf = settings::Shelf {
+            id: "first-steps-theme",
+            rows: &rows,
+            shown: rows.0.len(),
+            columns: settings::columns(ASKS),
+            take: take.clone(),
+        };
+        let tiles = settings::theme_groups(&shelf, dress, t, cx);
         let tiles = div().flex().flex_col().gap(px(tokens::SPACE_LG)).children(tiles);
         let mut rows = vec![settings::font_row(t, cx)];
         let cat = Flags::this_build().title_bar_cat;

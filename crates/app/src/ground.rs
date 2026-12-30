@@ -297,9 +297,9 @@ pub fn layer(
 ) -> Option<Div> {
     let ground = cx.try_global::<crate::theme::ActiveTheme>()?.ground.clone()?;
     let parts = move |area: Bounds<Pixels>| -> Vec<Rect> {
-        let holes =
-            holes.as_ref().map(|holes| holes.borrow().iter().map(|h| rect_of(*h)).collect());
-        around(rect_of(area), holes.unwrap_or_else(Vec::new).as_slice())
+        let holes = holes.as_ref().map(|holes| holes.borrow());
+        let holes: Vec<Rect> = holes.iter().flat_map(|h| h.iter()).map(|h| rect_of(*h)).collect();
+        around(rect_of(area), &holes)
     };
     let whole = || div().absolute().top_0().left_0().size_full();
     let (under, colours) = (parts.clone(), ground.clone());
@@ -377,7 +377,11 @@ pub fn shine(
             for part in around(room, &holes) {
                 let mask = ContentMask { bounds: bounds_of(part) };
                 window.with_content_mask(Some(mask), |window| {
-                    window.paint_drop_shadows(area, Corners::all(radius), &[light.clone()]);
+                    window.paint_drop_shadows(
+                        area,
+                        Corners::all(radius),
+                        std::slice::from_ref(&light),
+                    );
                 });
             }
         },

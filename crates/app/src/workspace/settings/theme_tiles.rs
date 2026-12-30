@@ -105,22 +105,31 @@ fn with_corners<E: Styled>(el: E, c: Corners<Pixels>) -> E {
 /// Takes a theme that was clicked.
 pub(in crate::workspace) type Take = Rc<dyn Fn(ThemePick, &mut App)>;
 
-/// The first `shown` of `rows` as tiles under their groups' titles, `columns` beside each other.
-/// `dress` makes the small window of a row pressable; `take` is for a click on a tile's name.
+/// Themes to pick from, and how they stand.
+pub(in crate::workspace) struct Shelf<'a> {
+    pub(in crate::workspace) id: &'static str,
+    pub(in crate::workspace) rows: &'a ThemeRows,
+    /// How many of the rows show.
+    pub(in crate::workspace) shown: usize,
+    /// How many tiles beside each other.
+    pub(in crate::workspace) columns: usize,
+    /// For a click on a tile's name.
+    pub(in crate::workspace) take: Take,
+}
+
+/// The themes of `shelf` as tiles under their groups' titles. `dress` makes the small window of a row
+/// pressable.
 pub(in crate::workspace) fn theme_groups(
-    id: &'static str,
-    (rows, now): &ThemeRows,
-    shown: usize,
-    columns: usize,
+    shelf: &Shelf,
     dress: impl Fn(usize, Stateful<Div>) -> AnyElement,
-    take: &Take,
     t: &ChromeTheme,
     cx: &mut App,
 ) -> Vec<Div> {
     let mut groups = GROUPS.map(|_| Vec::new());
-    for unit in units(&rows[..shown], cx) {
+    let rows = &shelf.rows.0;
+    for unit in units(&rows[..shelf.shown], cx) {
         let group = group_of(&rows[unit.rows.start].1, cx);
-        groups[group].push(theme_tile(id, &unit, rows, *now, &dress, take, t, cx));
+        groups[group].push(theme_tile(shelf, &unit, &dress, t, cx));
     }
     let groups = GROUPS.into_iter().zip(groups).filter(|(_, tiles)| !tiles.is_empty());
     let groups = groups.map(|(title, tiles)| {
@@ -131,7 +140,7 @@ pub(in crate::workspace) fn theme_groups(
             .child(title);
         let tiles = div()
             .grid()
-            .grid_cols(columns as u16)
+            .grid_cols(shelf.columns as u16)
             .gap_x(px(GAP))
             .gap_y(px(tokens::SPACE_MD))
             .children(tiles);
@@ -146,18 +155,15 @@ fn like_window(unit: &Unit, cx: &App) -> usize {
 }
 
 /// The tile of `unit`, one or two columns wide: the small window of each of its themes over their
-/// name, which takes the side that is like the window. `now` is the row in use.
-#[allow(clippy::too_many_arguments)]
+/// name, which takes the side that is like the window.
 fn theme_tile(
-    id: &'static str,
+    shelf: &Shelf,
     unit: &Unit,
-    rows: &[(SharedString, ThemePick)],
-    now: usize,
     dress: &impl Fn(usize, Stateful<Div>) -> AnyElement,
-    take: &Take,
     t: &ChromeTheme,
     cx: &mut App,
 ) -> Div {
+    let (id, (rows, now)) = (shelf.id, shelf.rows);
     let pictures: Vec<Tip> = unit
         .rows
         .clone()
@@ -169,14 +175,14 @@ fn theme_tile(
                 Some(tip) => format!("{name}\n{tip}").into(),
                 None => name.clone(),
             };
-            let picture = dress(i, picture(id, i, look, corners, i == now, t));
+            let picture = dress(i, picture(id, i, look, corners, i == *now, t));
             let tip = Tip::new((SharedString::from(format!("{id}-tip")), i), says, picture);
             Some(tip.flex_1().min_w(px(0.0)))
         })
         .collect();
-    let on = unit.rows.contains(&now);
+    let on = unit.rows.contains(now);
     let at = unit.rows.start;
-    let (take, named) = (take.clone(), rows[like_window(unit, cx)].1.clone());
+    let (take, named) = (shelf.take.clone(), rows[like_window(unit, cx)].1.clone());
     div()
         .min_w(px(0.0))
         .when(unit.rows.len() > 1, |d| d.col_span(2))
@@ -386,7 +392,8 @@ impl SettingsPanel {
                 .when(ringed && i == keys, |d| d.child(list_ring(i, tokens::RADIUS_SM, t)));
             if found { spot(FOUND, picture) } else { picture.into_any_element() }
         };
-        let groups = theme_groups("set-theme", &rows, shown, columns, dress, &take, t, cx);
+        let shelf = Shelf { id: "set-theme", rows: &rows, shown, columns, take: take.clone() };
+        let groups = theme_groups(&shelf, dress, t, cx);
         let tiles = div()
             .track_focus(&self.themes)
             .on_key_down(cx.listener(move |this, e, _, cx| this.theme_keys(e, columns, cx)))

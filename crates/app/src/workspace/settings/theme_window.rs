@@ -60,6 +60,9 @@ pub(in crate::workspace) fn look_of(pick: &ThemePick, cx: &mut App) -> Option<Rc
     Some(look)
 }
 
+/// A line of the terminal: its ground, then its words, how long and in which colour.
+type Line<'a> = (Option<Rgba>, &'a [(f32, Rgba)]);
+
 /// How long the terminal takes to write itself.
 const WRITES_MS: u64 = 700;
 
@@ -106,6 +109,42 @@ const WIDE: f32 = 108.0;
 /// From one line of the terminal to the next, and how high its words are.
 const LINE: f32 = 5.0;
 const INK: f32 = 2.0;
+
+/// Paints inside `area` with its round `corners`: a mask has straight ones only, so there it goes
+/// line by line.
+fn within(
+    area: Bounds<Pixels>,
+    corners: Corners<Pixels>,
+    window: &mut Window,
+    paint: impl Fn(&mut Window),
+) {
+    let (wide, high) = (f32::from(area.size.width), f32::from(area.size.height));
+    let (top_left, top_right) = (f32::from(corners.top_left), f32::from(corners.top_right));
+    let (low_left, low_right) = (f32::from(corners.bottom_left), f32::from(corners.bottom_right));
+    let (top, low) = (top_left.max(top_right).ceil(), low_left.max(low_right).ceil());
+    let mut band = |y: f32, tall: f32, left: f32, right: f32| {
+        let bounds = Bounds {
+            origin: area.origin + point(px(left), px(y)),
+            size: size(px(wide - left - right), px(tall)),
+        };
+        window.with_content_mask(Some(ContentMask { bounds }), &paint);
+    };
+    band(top, high - top - low, 0.0, 0.0);
+    for line in 0..top as usize {
+        let y = line as f32;
+        band(y, 1.0, cut_in(top_left, y), cut_in(top_right, y));
+    }
+    for line in 0..low as usize {
+        let y = line as f32;
+        band(high - 1.0 - y, 1.0, cut_in(low_left, y), cut_in(low_right, y));
+    }
+}
+
+/// How far a corner of `radius` cuts into the line `y` away from its edge.
+fn cut_in(radius: f32, y: f32) -> f32 {
+    let up = (radius - y - 0.5).max(0.0);
+    radius - (radius * radius - up * up).max(0.0).sqrt()
+}
 
 impl Look {
     /// The window over `area`, its terminal `written` so far (0 to 1).
@@ -196,8 +235,8 @@ impl Look {
                 spread_radius: zero,
                 inset: false,
             };
-            window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-                window.paint_drop_shadows(pane, radius, &[light]);
+            within(area, corners, window, |window| {
+                window.paint_drop_shadows(pane, radius, std::slice::from_ref(&light));
             });
         }
         let ink = |colour: Rgb| Rgba::hex(colour.to_hex());
@@ -234,8 +273,7 @@ impl Look {
         let ansi = |i: usize| ink(term.ansi[i]);
         let code = |kind: Kind| self.palette.syntax_colour(kind);
         let words = ink(term.foreground);
-        // Its ground, then its words: how long and in which colour.
-        let lines: [(Option<Rgba>, &[(f32, Rgba)]); 8] = [
+        let lines: [Line; 8] = [
             (None, &[(3.0, c.accent), (15.0, words), (9.0, words)]),
             (None, &[(4.0, ansi(2)), (19.0, ansi(8))]),
             (None, &[(8.0, code(Kind::Keyword)), (12.0, code(Kind::Function)), (9.0, words)]),
@@ -279,5 +317,19 @@ impl Look {
         }
         let block = place(cursor.0, cursor.1 - u(1.0), u(2.5), u(4.0));
         window.paint_quad(fill(block, hsla(ink(term.cursor))));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_round_corner_cuts_in_only_near_its_edge() {
+        assert_eq!(cut_in(0.0, 0.0), 0.0);
+        assert_eq!(cut_in(8.0, 8.0), 0.0);
+        let cuts: Vec<f32> = (0..8).map(|y| cut_in(8.0, y as f32)).collect();
+        assert!(cuts.windows(2).all(|pair| pair[0] > pair[1]), "{cuts:?}");
+        assert!(cuts[0] > 4.0 && cuts[0] < 8.0, "{cuts:?}");
     }
 }
