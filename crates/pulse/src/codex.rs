@@ -27,6 +27,7 @@ use trunkr_config::paths::create_private_dir;
 use trunkr_core::home;
 
 use crate::accounts::{account_dir, agent_of};
+use crate::handoff::takes_over;
 use crate::limits::{self, Hit};
 use crate::plugins_copy::same_path;
 use crate::usage::date_parse;
@@ -640,7 +641,7 @@ fn title_line(text: &str) -> Option<String> {
 }
 
 /// What the user asked first in the conversation in `file`. A single word ("hi", "continue") names
-/// no work, so the next message is looked at then.
+/// no work, nor does what Trunkr says to one that takes over: the next message is looked at then.
 fn first_asked(file: &Path) -> Option<String> {
     let rows = BufReader::new(File::open(file).ok()?).take(FIRST_ROW_MAX).split(b'\n');
     let rows = rows.map_while(Result::ok).filter(|row| {
@@ -650,7 +651,7 @@ fn first_asked(file: &Path) -> Option<String> {
     let rows = rows.filter_map(|row| serde_json::from_slice::<Value>(&row).ok());
     rows.filter(|row| row["type"] == "event_msg" && row["payload"]["type"] == "user_message")
         .filter_map(|row| title_line(row["payload"]["message"].as_str()?))
-        .find(|line| line.split_whitespace().nth(1).is_some())
+        .find(|line| line.split_whitespace().nth(1).is_some() && !takes_over(line))
 }
 
 /// The folder the conversation in `file` went on in last, or began in: Codex asks which one to use
@@ -759,8 +760,9 @@ mod tests {
             says("and then the tests"),
         ];
         let file = day.join(format!("rollout-2026-12-25T01-00-00-{id}.jsonl"));
-        fs::write(&file, rows[..2].join("\n")).unwrap();
-        assert_eq!(title_of(home.path(), id), None, "one word is no work");
+        let ours = says(&crate::handoff::take_over_line("Claude Code", Path::new("a.md")));
+        fs::write(&file, [&rows[..2], &[ours]].concat().join("\n")).unwrap();
+        assert_eq!(title_of(home.path(), id), None, "one word is no work, nor are Trunkr's own");
         fs::write(&file, rows.join("\n")).unwrap();
         assert_eq!(title_of(home.path(), id).as_deref(), Some("Fix the login redirect"));
         // Another agent reads who said what, in order.

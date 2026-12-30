@@ -382,6 +382,8 @@ mod tests {
         answers(&mut chat, "````\ncode\n````");
         let told = hand_over(&chat, "Codex").unwrap();
         assert!(told.contains("> Now the mails") && told.ends_with("\n`````"));
+        let first = told.lines().next().unwrap();
+        assert!(trunkr_pulse::handoff::takes_over(first), "it names no conversation");
     }
 
     #[test]

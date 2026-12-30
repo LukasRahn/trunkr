@@ -67,6 +67,15 @@ pub fn take_over_line(name: &str, path: &Path) -> String {
     )
 }
 
+/// Whether the user's message that begins with `line` is one of these, which Trunkr wrote: it says
+/// not what the conversation is about.
+pub fn takes_over(line: &str) -> bool {
+    let one = line.starts_with("You take over from ")
+        && line.contains(", which worked with me in this folder until now.");
+    let begins = ["Read the handoff brief at ", "Continue the work of this handoff brief."];
+    one || begins.iter().any(|begin| line.starts_with(begin))
+}
+
 /// `line`, which starts `def`, with `words` as the first the agent hears. `None`: it takes none
 /// there, or a shell would not read them as they are. A path in them gets the slashes and quotes
 /// that every shell leaves alone.
@@ -150,6 +159,17 @@ mod tests {
             follow_up_line(Path::new("C:\\Users\\A B\\a.md")),
             "Read the handoff brief at \"C:\\Users\\A B\\a.md\" and continue the work."
         );
+    }
+
+    #[test]
+    fn what_trunkr_says_first_is_no_title() {
+        let path = Path::new("/d/a.md");
+        for line in
+            [take_over_line("Codex", path), follow_up_line(path), brief_in_full("Goal: x", "")]
+        {
+            assert!(takes_over(line.lines().next().unwrap()), "{line}");
+        }
+        assert!(!takes_over("You take over from the plumber: fix the leak"));
     }
 
     #[test]
