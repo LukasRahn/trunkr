@@ -101,6 +101,8 @@ pub struct Select {
     leads: Vec<SelectLead>,
     /// What stands behind an entry's name, each in its place.
     ends: Vec<Option<SharedString>>,
+    /// The font family each name is written in, where it is not the app's own.
+    fonts: Vec<Option<SharedString>>,
     /// What stands under each entry, for those that have a line.
     lines: Vec<OptionLine>,
     search: Option<Search>,
@@ -135,6 +137,7 @@ impl Select {
             options,
             leads: Vec::new(),
             ends: Vec::new(),
+            fonts: Vec::new(),
             lines: Vec::new(),
             search: None,
             selected,
@@ -160,6 +163,12 @@ impl Select {
     /// With something behind the names ("Work \u{b7} 40% left"): it stays whole where a name is cut.
     pub fn with_ends(mut self, ends: Vec<Option<SharedString>>) -> Self {
         self.ends = ends;
+        self
+    }
+
+    /// With each name in a font of its own: a list of fonts shows what they look like.
+    pub fn with_fonts(mut self, fonts: Vec<Option<SharedString>>) -> Self {
+        self.fonts = fonts;
         self
     }
 
@@ -215,6 +224,8 @@ impl Select {
         let lead = self.leads.get(i).map(|draw| draw(cx));
         let lead = lead.map(|lead| div().flex_none().mr(px(tokens::SPACE_SM)).child(lead));
         let name = crate::cut_text(id, self.options.get(i).cloned().unwrap_or_default());
+        let font = self.fonts.get(i).cloned().flatten();
+        let name = div().min_w(px(0.0)).when_some(font, |d, font| d.font_family(font)).child(name);
         let end = self.ends.get(i).cloned().flatten();
         let end = end.map(|end| div().flex_none().child(format!("\u{a0}\u{b7} {end}")));
         let row = div().min_w(px(0.0)).flex().items_center().whitespace_nowrap();

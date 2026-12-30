@@ -784,6 +784,7 @@ fn unreached(entry: &Entry) -> Remote {
         writer: Box::new(io::sink()),
         resize: Box::new(|_| {}),
         scrollback: Box::new(|_| {}),
+        clear: None,
         child: Box::new(Unreached(entry.process.map(|(pid, _)| pid))),
         before: Before::default(),
     }

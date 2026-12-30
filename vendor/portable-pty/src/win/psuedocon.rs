@@ -5,14 +5,14 @@ use anyhow::{bail, ensure, Error};
 use filedescriptor::{FileDescriptor, OwnedHandle};
 use lazy_static::lazy_static;
 use shared_library::shared_library;
-use std::ffi::OsString;
+use std::ffi::{c_void, OsString};
 use std::io::Error as IoError;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::{mem, ptr};
-use winapi::shared::minwindef::{DWORD, HMODULE};
+use winapi::shared::minwindef::{BOOL, DWORD, HMODULE};
 use winapi::shared::winerror::{HRESULT, S_OK};
 use winapi::um::handleapi::*;
 use winapi::um::processthreadsapi::*;
@@ -56,7 +56,12 @@ const SEARCH_DLL_DIR_AND_SYSTEM32: DWORD = 0x0000_0100 | 0x0000_0800;
 #[link(name = "kernel32")]
 extern "system" {
     fn LoadLibraryExW(name: *const u16, file: HANDLE, flags: DWORD) -> HMODULE;
+    fn GetProcAddress(module: HMODULE, name: *const u8) -> *const c_void;
 }
+
+/// Trunkr: `ConptyClearPseudoConsole` of the named DLL: the console empties its screen, the row of
+/// the cursor staying as the first one, without a word in its output.
+type Clear = unsafe extern "system" fn(HPCON, BOOL) -> HRESULT;
 
 /// Trunkr: which conpty.dll the pseudoconsoles of this process use: the one at `path` (an
 /// absolute path, and loaded by that path alone), or `None` for Windows' own. Only the first
@@ -65,8 +70,9 @@ pub fn use_conpty_dll(path: Option<PathBuf>) -> bool {
     CONPTY_DLL.set(path).is_ok()
 }
 
-/// Trunkr: with the functions, the flags only the named DLL takes (none for Windows' own).
-fn load_conpty() -> (ConPtyFuncs, DWORD) {
+/// Trunkr: with the functions, the flags only the named DLL takes and how it clears a screen
+/// (none of both for Windows' own).
+fn load_conpty() -> (ConPtyFuncs, DWORD, Option<Clear>) {
     // If the kernel doesn't export these functions then their system is
     // too old and we cannot run.
     let kernel = ConPtyFuncs::open(Path::new("kernel32.dll")).expect(
@@ -82,19 +88,22 @@ fn load_conpty() -> (ConPtyFuncs, DWORD) {
             let flags = SEARCH_DLL_DIR_AND_SYSTEM32;
             let module = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), flags) };
             if module.is_null() {
-                return (kernel, 0);
+                return (kernel, 0, None);
             }
+            let clear = unsafe { GetProcAddress(module, b"ConptyClearPseudoConsole\0".as_ptr()) };
+            let clear = (!clear.is_null())
+                .then(|| unsafe { mem::transmute::<*const c_void, Clear>(clear) });
             match ConPtyFuncs::open(path) {
-                Ok(named) => (named, PSEUDOCONSOLE_GLYPH_WIDTH_WCSWIDTH),
-                Err(_) => (kernel, 0),
+                Ok(named) => (named, PSEUDOCONSOLE_GLYPH_WIDTH_WCSWIDTH, clear),
+                Err(_) => (kernel, 0, None),
             }
         }
-        _ => (kernel, 0),
+        _ => (kernel, 0, None),
     }
 }
 
 lazy_static! {
-    static ref CONPTY: (ConPtyFuncs, DWORD) = load_conpty();
+    static ref CONPTY: (ConPtyFuncs, DWORD, Option<Clear>) = load_conpty();
 }
 
 pub struct PsuedoCon {
@@ -143,6 +152,18 @@ impl PsuedoCon {
             result
         );
         Ok(())
+    }
+
+    /// Trunkr: whether [`Self::clear`] does anything.
+    pub fn clears() -> bool {
+        CONPTY.2.is_some()
+    }
+
+    /// Trunkr: empties the console's screen but for the cursor's row, which becomes the first.
+    pub fn clear(&self) {
+        if let Some(clear) = CONPTY.2 {
+            unsafe { clear(self.con, 1) };
+        }
     }
 
     pub fn spawn_command(&self, cmd: CommandBuilder) -> anyhow::Result<WinChild> {

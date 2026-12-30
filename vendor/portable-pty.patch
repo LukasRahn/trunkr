@@ -1,3 +1,36 @@
+--- portable-pty/src/lib.rs
++++ portable-pty/src/lib.rs
+@@ -90,6 +90,13 @@
+     /// It will update the winsize information maintained by the kernel,
+     /// and generate a signal for the child to notice and update its state.
+     fn resize(&self, size: PtySize) -> Result<(), Error>;
++    /// Trunkr: whether the pty has a screen of its own that [`Self::clear`] empties.
++    fn clears(&self) -> bool {
++        false
++    }
++    /// Trunkr: empties that screen but for the cursor's row, which becomes the first. The output
++    /// says nothing of it: the terminal does the same with its own.
++    fn clear(&self) {}
+     /// Retrieves the size of the pty as known by the kernel
+     fn get_size(&self) -> Result<PtySize, Error>;
+     /// Obtain a readable handle; output from the slave(s) is readable
+--- portable-pty/src/win/conpty.rs
++++ portable-pty/src/win/conpty.rs
+@@ -92,6 +92,14 @@
+         Ok(inner.size.clone())
+     }
+ 
++    fn clears(&self) -> bool {
++        PsuedoCon::clears()
++    }
++
++    fn clear(&self) {
++        self.inner.lock().unwrap().con.clear();
++    }
++
+     fn try_clone_reader(&self) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
+         Ok(Box::new(self.inner.lock().unwrap().readable.try_clone()?))
+     }
 --- portable-pty/src/win/mod.rs
 +++ portable-pty/src/win/mod.rs
 @@ -15,6 +15,9 @@
@@ -12,9 +45,12 @@
  #[derive(Debug)]
 --- portable-pty/src/win/psuedocon.rs
 +++ portable-pty/src/win/psuedocon.rs
-@@ -7,12 +7,12 @@
+@@ -5,14 +5,14 @@
+ use filedescriptor::{FileDescriptor, OwnedHandle};
+ use lazy_static::lazy_static;
  use shared_library::shared_library;
- use std::ffi::OsString;
+-use std::ffi::OsString;
++use std::ffi::{c_void, OsString};
  use std::io::Error as IoError;
 -use std::os::windows::ffi::OsStringExt;
 +use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -25,7 +61,7 @@
 +use std::sync::{Mutex, OnceLock};
  use std::{mem, ptr};
 -use winapi::shared::minwindef::DWORD;
-+use winapi::shared::minwindef::{DWORD, HMODULE};
++use winapi::shared::minwindef::{BOOL, DWORD, HMODULE};
  use winapi::shared::winerror::{HRESULT, S_OK};
  use winapi::um::handleapi::*;
  use winapi::um::processthreadsapi::*;
@@ -39,7 +75,7 @@
  
  shared_library!(ConPtyFuncs,
      pub fn CreatePseudoConsole(
-@@ -42,25 +45,56 @@
+@@ -42,25 +45,65 @@
      pub fn ClosePseudoConsole(hpc: HPCON),
  );
  
@@ -55,7 +91,12 @@
 +#[link(name = "kernel32")]
 +extern "system" {
 +    fn LoadLibraryExW(name: *const u16, file: HANDLE, flags: DWORD) -> HMODULE;
++    fn GetProcAddress(module: HMODULE, name: *const u8) -> *const c_void;
 +}
++
++/// Trunkr: `ConptyClearPseudoConsole` of the named DLL: the console empties its screen, the row of
++/// the cursor staying as the first one, without a word in its output.
++type Clear = unsafe extern "system" fn(HPCON, BOOL) -> HRESULT;
 +
 +/// Trunkr: which conpty.dll the pseudoconsoles of this process use: the one at `path` (an
 +/// absolute path, and loaded by that path alone), or `None` for Windows' own. Only the first
@@ -64,8 +105,9 @@
 +    CONPTY_DLL.set(path).is_ok()
 +}
 +
-+/// Trunkr: with the functions, the flags only the named DLL takes (none for Windows' own).
-+fn load_conpty() -> (ConPtyFuncs, DWORD) {
++/// Trunkr: with the functions, the flags only the named DLL takes and how it clears a screen
++/// (none of both for Windows' own).
++fn load_conpty() -> (ConPtyFuncs, DWORD, Option<Clear>) {
      // If the kernel doesn't export these functions then their system is
      // too old and we cannot run.
      let kernel = ConPtyFuncs::open(Path::new("kernel32.dll")).expect(
@@ -88,24 +130,27 @@
 +            let flags = SEARCH_DLL_DIR_AND_SYSTEM32;
 +            let module = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), flags) };
 +            if module.is_null() {
-+                return (kernel, 0);
++                return (kernel, 0, None);
 +            }
++            let clear = unsafe { GetProcAddress(module, b"ConptyClearPseudoConsole\0".as_ptr()) };
++            let clear = (!clear.is_null())
++                .then(|| unsafe { mem::transmute::<*const c_void, Clear>(clear) });
 +            match ConPtyFuncs::open(path) {
-+                Ok(named) => (named, PSEUDOCONSOLE_GLYPH_WIDTH_WCSWIDTH),
-+                Err(_) => (kernel, 0),
++                Ok(named) => (named, PSEUDOCONSOLE_GLYPH_WIDTH_WCSWIDTH, clear),
++                Err(_) => (kernel, 0, None),
 +            }
 +        }
-+        _ => (kernel, 0),
++        _ => (kernel, 0, None),
      }
  }
  
  lazy_static! {
 -    static ref CONPTY: ConPtyFuncs = load_conpty();
-+    static ref CONPTY: (ConPtyFuncs, DWORD) = load_conpty();
++    static ref CONPTY: (ConPtyFuncs, DWORD, Option<Clear>) = load_conpty();
  }
  
  pub struct PsuedoCon {
-@@ -72,7 +106,7 @@
+@@ -72,7 +115,7 @@
  
  impl Drop for PsuedoCon {
      fn drop(&mut self) {
@@ -114,7 +159,7 @@
      }
  }
  
-@@ -80,13 +114,14 @@
+@@ -80,13 +123,14 @@
      pub fn new(size: COORD, input: FileDescriptor, output: FileDescriptor) -> Result<Self, Error> {
          let mut con: HPCON = INVALID_HANDLE_VALUE;
          let result = unsafe {
@@ -131,7 +176,7 @@
                  &mut con,
              )
          };
-@@ -99,7 +134,7 @@
+@@ -99,7 +143,7 @@
      }
  
      pub fn resize(&self, size: COORD) -> Result<(), Error> {
@@ -140,3 +185,22 @@
          ensure!(
              result == S_OK,
              "failed to resize console to {}x{}: HRESULT: {}",
+@@ -110,6 +154,18 @@
+         Ok(())
+     }
+ 
++    /// Trunkr: whether [`Self::clear`] does anything.
++    pub fn clears() -> bool {
++        CONPTY.2.is_some()
++    }
++
++    /// Trunkr: empties the console's screen but for the cursor's row, which becomes the first.
++    pub fn clear(&self) {
++        if let Some(clear) = CONPTY.2 {
++            unsafe { clear(self.con, 1) };
++        }
++    }
++
+     pub fn spawn_command(&self, cmd: CommandBuilder) -> anyhow::Result<WinChild> {
+         let mut si: STARTUPINFOEXW = unsafe { mem::zeroed() };
+         si.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;

@@ -13,6 +13,7 @@ use std::time::Duration;
 use portable_pty::{Child, ChildKiller, ExitStatus};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use trunkr_core::shell::Clear;
 use trunkr_term::{Before, Remote, WindowSize};
 use zeroize::Zeroizing;
 
@@ -67,7 +68,12 @@ pub fn attach(address: &str, holder: u32, token: &str) -> io::Result<Attached> {
         }
     })?;
     let ended = Arc::new(Ended::default());
-    let (sizes, lines) = (out.clone(), out.clone());
+    let (sizes, lines, clears) = (out.clone(), out.clone(), out.clone());
+    let clear = theirs.clears.then(|| {
+        Box::new(move |how| {
+            let _ = clears.send(wire::frame(wire::CLEAR, &[u8::from(how == Clear::Cls)]));
+        }) as Box<dyn Fn(Clear) + Send>
+    });
     let remote = Remote {
         reader: Box::new(Frames {
             reader,
@@ -84,6 +90,7 @@ pub fn attach(address: &str, holder: u32, token: &str) -> io::Result<Attached> {
             let keep = u32::try_from(keep).unwrap_or(u32::MAX);
             let _ = lines.send(wire::frame(wire::SCROLLBACK, &keep.to_le_bytes()));
         }),
+        clear,
         child: Box::new(Program { pid: theirs.pid, ended, killer: Killer(out) }),
         before: Before {
             cwd: state.cwd.as_ref().map(Into::into),

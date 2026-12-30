@@ -65,6 +65,9 @@ and every folder on `PATH`. Now it loads none unless the program names one.
 - A pseudoconsole of the named DLL gets `PSEUDOCONSOLE_GLYPH_WIDTH_WCSWIDTH`: it counts columns per
   character, as alacritty does, not per grapheme.
 - `trunkr_term::conpty` names the bundled one only once its bytes are the pinned ones.
+- `MasterPty::clear` empties the console's screen but for the cursor's row, by the named DLL's
+  `ConptyClearPseudoConsole`; `clears` says whether there is one (Windows' own has none, and a Unix
+  pty has no screen).
 - Each change in the code is marked with a `Trunkr:` comment.
 
 ### A portable-pty bump

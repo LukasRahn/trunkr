@@ -17,7 +17,7 @@ use alacritty_terminal::term::cell::{Flags, LineLength};
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{
-    Handler, NamedColor, NamedPrivateMode, Processor, Rgb as AnsiRgb,
+    self, CursorStyle, Handler, NamedColor, NamedPrivateMode, Processor, Rgb as AnsiRgb,
 };
 use anyhow::Result;
 use portable_pty::{
@@ -25,7 +25,8 @@ use portable_pty::{
 };
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::palette::Theme;
-use trunkr_core::shell::find_in_path;
+use trunkr_core::shell::{Clear, CursorAt, find_in_path};
+use trunkr_core::terminal_look::{CursorLook, CursorShape};
 use trunkr_pulse::asking;
 use trunkr_pulse::program::{self, Report, program_status};
 use trunkr_pulse::scan::{CAN, Cut, Osc, OscScanner};
@@ -117,9 +118,21 @@ struct Shared {
     changes: AtomicU64,
     /// What the output says beside its text: its links' addresses, its prompts.
     notes: Mutex<Notes>,
+    /// When the screen was cleared by a command that takes the scrollback with it ([`Clear::Cls`]):
+    /// what it says about that is left out once.
+    keeps: Mutex<Option<Instant>>,
+    /// The cursor of a program that asks for none ([`Terminal::set_cursor`]).
+    cursor: Mutex<CursorLook>,
 }
 
 impl Shared {
+    /// The options of its terminal, as the settings are now.
+    fn config(&self) -> Config {
+        let default_cursor_style = cursor_style(*self.cursor.lock().unwrap());
+        let lines = self.scrollback.load(Ordering::Relaxed);
+        Config { default_cursor_style, ..term_config(lines) }
+    }
+
     fn new(
         writer: PtyWriter,
         replies: mpsc::SyncSender<Vec<u8>>,
@@ -150,6 +163,8 @@ impl Shared {
             keys_of: AtomicU32::new(0),
             changes: AtomicU64::new(0),
             notes: Mutex::default(),
+            keeps: Mutex::default(),
+            cursor: Mutex::default(),
         }
     }
 
@@ -553,6 +568,33 @@ fn parser_bytes(
     marks.feed(&chunk[from..], bytes);
 }
 
+/// The style of a cursor that looks like `look`.
+pub(crate) fn cursor_style(look: CursorLook) -> CursorStyle {
+    let shape = match look.shape {
+        CursorShape::Block => ansi::CursorShape::Block,
+        CursorShape::Bar => ansi::CursorShape::Beam,
+        CursorShape::Underline => ansi::CursorShape::Underline,
+    };
+    CursorStyle { shape, blinking: look.blinks }
+}
+
+/// How long after [`Clear::Cls`] its output is waited for.
+const CLS_WAIT: Duration = Duration::from_secs(5);
+
+/// Takes the first "forget the scrollback" out of `bytes` that comes after `since`. The console
+/// writes it in one piece, right behind the emptying of the screen.
+fn keep_history(since: &Mutex<Option<Instant>>, bytes: &mut Vec<u8>) {
+    const FORGET: &[u8] = b"\x1b[3J";
+    let mut since = since.lock().unwrap();
+    let Some(at) = *since else { return };
+    if at.elapsed() > CLS_WAIT {
+        *since = None;
+    } else if let Some(found) = bytes.windows(FORGET.len()).position(|part| part == FORGET) {
+        bytes.drain(found..found + FORGET.len());
+        *since = None;
+    }
+}
+
 /// [`parser_bytes`] into the terminal.
 fn advance(parser: &mut Processor, term: &mut Term<Listener>, bytes: &[u8]) {
     // vte never checks a synchronized update's (DEC 2026) deadline itself: one a dead program
@@ -584,6 +626,9 @@ pub struct Remote {
     pub resize: Box<dyn Fn(WindowSize) + Send>,
     /// Whoever keeps the text for the next terminal keeps this many lines of history.
     pub scrollback: Box<dyn Fn(usize) + Send>,
+    /// The console between the program and this terminal does its part of
+    /// [`Terminal::clear_screen`]. `None`: it cannot, and would go on where it was.
+    pub clear: Option<Box<dyn Fn(Clear) + Send>>,
     /// The program: its pid, its end, and ending it.
     pub child: Box<dyn Child + Send + Sync>,
     /// What was so before this terminal.
@@ -609,11 +654,20 @@ impl Remote {
     ) -> Result<Self> {
         let (reader, writer) = (master.try_clone_reader()?, master.take_writer()?);
         // The pty goes with the terminal: closing ConPTY's ends the console's programs.
+        let master = Arc::new(Mutex::new(master));
+        let clears = !cfg!(windows) || master.lock().unwrap().clears();
+        let console = master.clone();
+        let clear = move |how| {
+            if how == Clear::Rows {
+                console.lock().unwrap().clear();
+            }
+        };
+        let clear = clears.then(|| Box::new(clear) as Box<dyn Fn(Clear) + Send>);
         let resize = Box::new(move |size| {
-            let _ = master.resize(pty_size(size));
+            let _ = master.lock().unwrap().resize(pty_size(size));
         });
         let scrollback = Box::new(|_| {});
-        Ok(Remote { reader, writer, resize, scrollback, child, before: Before::default() })
+        Ok(Remote { reader, writer, resize, scrollback, clear, child, before: Before::default() })
     }
 }
 
@@ -700,6 +754,8 @@ pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     shared: Arc<Shared>,
     sizer: Box<dyn Fn(WindowSize) + Send>,
+    /// [`Remote::clear`].
+    clearer: Option<Box<dyn Fn(Clear) + Send>>,
     keeper: Box<dyn Fn(usize) + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     /// The program's process id; `None` when it never started.
@@ -799,6 +855,7 @@ impl Terminal {
             term: Arc::new(FairMutex::new(term)),
             shared,
             sizer: Box::new(sized),
+            clearer: Some(Box::new(|_| {})),
             keeper: Box::new(|_| {}),
             killer: Box::new(NeverRan),
             pid: None,
@@ -831,8 +888,9 @@ impl Terminal {
         guards: Option<SshGuards>,
         quiet: bool,
     ) -> Result<Self> {
-        let Remote { mut reader, writer: input, resize: sizer, scrollback, mut child, before } =
-            pty;
+        let Remote { mut reader, writer: input, child, before, .. } = pty;
+        let (sizer, scrollback, clearer, mut child) =
+            (pty.resize, pty.scrollback, pty.clear, child);
         let killer = child.clone_killer();
         let pid = child.process_id();
         // The user's bytes and the terminal's replies queue apart, so that only replies are ever
@@ -896,9 +954,10 @@ impl Terminal {
                         }
                         let (cuts, notes) = (oscs.cuts(), &reporter.notes);
                         parser_bytes(&mut marks, notes, &buf[..n], cuts, &mut bytes);
+                        keep_history(&reporter.keeps, &mut bytes);
                         let keys_of = marks.take_asked().then(|| pid.and_then(own_keys));
                         let mut term = parsed.lock();
-                        let config = || term_config(reporter.scrollback.load(Ordering::Relaxed));
+                        let config = || reporter.config();
                         // A program that is gone left its keys behind: whoever prints now never
                         // asked for them, unless this chunk says so.
                         if keyboard_flags(*term.mode()) != 0 && reporter.keys(&term, pid) == 0 {
@@ -963,6 +1022,7 @@ impl Terminal {
             term,
             shared,
             sizer,
+            clearer,
             keeper: scrollback,
             killer,
             pid,
@@ -1017,6 +1077,7 @@ impl Terminal {
             writer: Box::new(std::io::sink()),
             resize: Box::new(|_| {}),
             scrollback: Box::new(|_| {}),
+            clear: Some(Box::new(|_| {})),
             child: Box::new(PrintedProgram(Mutex::new(ended))),
             before,
         };
@@ -1118,11 +1179,19 @@ impl Terminal {
     /// Keeps `lines` of history from now on (`settings.scrollback`), here and in the pane's holder.
     pub fn set_scrollback(&self, lines: usize) {
         let mut term = self.term.lock();
-        term.set_options(term_config(lines));
         self.shared.scrollback.store(lines, Ordering::Relaxed);
+        term.set_options(self.shared.config());
         self.shared.changed();
         drop(term);
         (self.keeper)(lines);
+    }
+
+    /// The cursor looks like this where the program asks for no other.
+    pub fn set_cursor(&self, look: CursorLook) {
+        let mut term = self.term.lock();
+        *self.shared.cursor.lock().unwrap() = look;
+        term.set_options(self.shared.config());
+        self.shared.changed();
     }
 
     /// How many lines of history it keeps.
@@ -1178,6 +1247,80 @@ impl Terminal {
         let now = term.grid().display_offset();
         let by = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
         self.move_view(&mut term, Scroll::Delta(by(offset).saturating_sub(by(now))));
+    }
+
+    /// Whether the rows of the screen can be cleared ([`Clear::Rows`]): a holder says so to its app.
+    pub fn clears_rows(&self) -> bool {
+        self.clearer.is_some()
+    }
+
+    /// Where the program is on the screen, for [`trunkr_core::shell::clear_by`]; `None` where
+    /// there is nothing to clear: under a full-screen program, and once it ended.
+    pub fn cursor_at(&self) -> Option<CursorAt> {
+        let ended = self.exit_code().is_some();
+        let term = self.term.lock();
+        if ended || term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let (start, prompt) = prompt_above(&term, &self.shared.notes.lock().unwrap());
+        let line_start = term.grid().cursor.point == Point::new(start, Column(0));
+        Some(CursorAt { line_start, prompt })
+    }
+
+    /// Empties the screen but for the line of the cursor, the prompt with what is typed there: that
+    /// one goes to the top. All of the text stays in the scrollback.
+    pub fn clear_screen(&self, how: Clear) {
+        self.clear_selection();
+        self.scroll_to(0);
+        match how {
+            Clear::CtrlL => self.input(b"\x0c"),
+            Clear::Cls => {
+                self.clears(how);
+                // End and Ctrl+Home empty the line (an Esc in front of a letter is Alt with it);
+                // what was typed there comes back behind the command.
+                let typed = self.typed_line();
+                self.input(format!("\x1b[F\x1b[1;5Hcls\r{typed}").as_bytes());
+            }
+            Clear::Rows => self.clears(how),
+        }
+    }
+
+    /// This terminal's part of `how`, and that of whoever is between it and the program.
+    pub fn clears(&self, how: Clear) {
+        if let Some(clearer) = &self.clearer {
+            clearer(how);
+        }
+        match how {
+            Clear::CtrlL => {}
+            Clear::Cls => *self.shared.keeps.lock().unwrap() = Some(Instant::now()),
+            Clear::Rows => {
+                let mut term = self.term.lock();
+                let (start, prompt) = prompt_above(&term, &self.shared.notes.lock().unwrap());
+                // The prompt above a program's lines is that of its own command.
+                let running = term.grid().cursor.point == Point::new(start, Column(0));
+                let up = prompt.filter(|_| !running).unwrap_or(0);
+                push_out(&mut term, (start.0 - up).max(0) as usize);
+                drop(term);
+                self.shared.changed();
+            }
+        }
+    }
+
+    /// What is typed behind the prompt of the cursor's line.
+    fn typed_line(&self) -> String {
+        let term = self.term.lock();
+        let (grid, cursor) = (term.grid(), term.grid().cursor.point);
+        let (start, _) = prompt_above(&term, &self.shared.notes.lock().unwrap());
+        let mut end = cursor.line;
+        while end < term.bottommost_line()
+            && grid[end][term.last_column()].flags.contains(Flags::WRAPLINE)
+        {
+            end += 1;
+        }
+        let line = term
+            .bounds_to_string(Point::new(start, Column(0)), Point::new(end, term.last_column()));
+        let line = line.replace(['\r', '\n'], "");
+        trunkr_core::shell::typed_at(&line).to_owned()
     }
 
     /// Where the view stands in the text, and how much came below it since it was scrolled up.
@@ -1515,6 +1658,21 @@ impl Terminal {
         }
     }
 
+    /// Selects all of the text, the scrollback's too, up to its last line.
+    pub fn select_all(&self) {
+        let mut term = self.term.lock();
+        let grid = term.grid();
+        let mut last = term.bottommost_line();
+        while last > grid.cursor.point.line && grid[last].is_clear() {
+            last = Line(last.0 - 1);
+        }
+        let ends =
+            (Point::new(term.topmost_line(), Column(0)), Point::new(last, term.last_column()));
+        let mut selection = Selection::new(SelectionType::Simple, ends.0, Side::Left);
+        selection.update(ends.1, Side::Right);
+        term.selection = Some(selection);
+    }
+
     /// The last `lines` rows of output, see [`tail_text`].
     pub fn tail_text(&self, lines: usize) -> String {
         tail_text(&self.term.lock(), lines)
@@ -1650,6 +1808,22 @@ fn console_row<T>(term: &Term<T>, size: WindowSize) -> i32 {
     screen.grid_mut().cursor = grid.cursor.clone();
     fit(&mut screen, size);
     screen.grid().cursor.point.line.0
+}
+
+/// How far above the line of the cursor its prompt may begin, for one of several rows.
+const PROMPT_ROWS: i32 = 3;
+
+/// The first row of the cursor's own line, and how many rows above it the shell marked the
+/// beginning of a prompt.
+fn prompt_above<T: EventListener>(term: &Term<T>, notes: &Notes) -> (Line, Option<i32>) {
+    let (grid, last) = (term.grid(), term.last_column());
+    let mut row = grid.cursor.point.line;
+    while row > Line(0) && grid[Line(row.0 - 1)][last].flags.contains(Flags::WRAPLINE) {
+        row = Line(row.0 - 1);
+    }
+    let up =
+        (0..=PROMPT_ROWS.min(row.0)).find(|up| prompt_in(term, notes, Line(row.0 - up)).is_some());
+    (row, up)
 }
 
 /// Moves the top `rows` rows into the scrollback, the cursor and the selection with the text.
@@ -2167,6 +2341,7 @@ mod tests {
                 writer: Box::new(Sink(sent)),
                 resize: Box::new(|_: WindowSize| {}),
                 scrollback: Box::new(|_| {}),
+                clear: Some(Box::new(|_| {})),
                 child: Box::new(NeverRan),
                 before: Before::default(),
             };
@@ -2189,6 +2364,7 @@ mod tests {
             writer: Box::new(std::io::sink()),
             resize: Box::new(|_: WindowSize| {}),
             scrollback: Box::new(|_| {}),
+            clear: Some(Box::new(|_| {})),
             child: Box::new(NeverRan),
             before: Before::default(),
         };
@@ -3051,6 +3227,7 @@ mod tests {
             writer: Box::new(std::io::sink()),
             resize: Box::new(|_| {}),
             scrollback: Box::new(|_| {}),
+            clear: Some(Box::new(|_| {})),
             child: Box::new(NeverRan),
             before: Before::default(),
         };

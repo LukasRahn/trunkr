@@ -347,3 +347,69 @@ fn pwsh_reports_its_folder_after_cd_when_installed() {
     }
     powershell_reports_its_folder(ShellKind::Pwsh);
 }
+
+/// The screen without its empty rows at the end, and how many rows are above it.
+fn rows_and_history(pane: &Pane) -> (Vec<String>, usize) {
+    let screen = pane.screen();
+    let mut rows: Vec<_> = screen.lines().map(|row| row.trim_end().to_owned()).collect();
+    while rows.last().is_some_and(String::is_empty) {
+        rows.pop();
+    }
+    (rows, pane.terminal.place().history)
+}
+
+/// "Clear" empties the screen in each shell, at its prompt and while a program runs: the text is
+/// in the scrollback, and what is typed after it stands where the shell thinks it does.
+#[test]
+fn a_cleared_screen_goes_on_from_its_first_row() {
+    use trunkr_core::shell::{Clear, clear_by};
+    let dir = tempfile::tempdir().unwrap();
+    for (kind, way) in [(ShellKind::Cmd, Clear::Cls), (ShellKind::Powershell, Clear::CtrlL)] {
+        let spec = shell(kind);
+        let program = spec.file.clone();
+        let pane = start(spec, dir.path(), Pulse::default());
+        let by = || {
+            let at = pane.terminal.cursor_at()?;
+            clear_by(true, Some(&program), false, pane.terminal.clears_rows(), at)
+        };
+        pane.type_line("echo first");
+        pane.wait_for("first\n");
+        let settle = || std::thread::sleep(Duration::from_millis(400));
+        settle();
+        pane.terminal.input(b"echo ha");
+        settle();
+        assert_eq!(by(), Some(way), "{kind:?}");
+        pane.terminal.clear_screen(way);
+        settle();
+        settle();
+        let (rows, above) = rows_and_history(&pane);
+        assert!(rows.len() <= 2 && rows.last().unwrap().ends_with("echo ha"), "{kind:?} {rows:?}");
+        assert!(above >= 3, "{kind:?} kept {above} rows");
+        // The line goes on where it is: its edits land on it.
+        pane.terminal.input(b"\x1b[Do");
+        settle();
+        pane.type_line("");
+        settle();
+        let (rows, _) = rows_and_history(&pane);
+        assert!(rows.iter().any(|row| row.ends_with("echo hoa")), "{kind:?} {rows:?}");
+        assert!(rows.iter().any(|row| row == "hoa"), "{kind:?} {rows:?}");
+
+        // A program that prints lines.
+        pane.type_line("ping -n 4 127.0.0.1");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(by(), Some(Clear::Rows), "{kind:?}");
+        let before = pane.terminal.place().history;
+        pane.terminal.clear_screen(Clear::Rows);
+        assert_eq!(rows_and_history(&pane).0, Vec::<String>::new(), "{kind:?}");
+        assert!(pane.terminal.place().history >= before + 5, "{kind:?}");
+        std::thread::sleep(Duration::from_millis(3000));
+        pane.terminal.input(b"echo hi\x1b[D\x1b[Do");
+        settle();
+        pane.type_line("");
+        settle();
+        let (rows, _) = rows_and_history(&pane);
+        assert!(rows.len() < 14, "{kind:?} {rows:?}");
+        assert!(rows.iter().any(|row| row.ends_with("echo ohi")), "{kind:?} {rows:?}");
+        assert!(rows.iter().any(|row| row == "ohi"), "{kind:?} {rows:?}");
+    }
+}

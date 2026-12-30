@@ -92,6 +92,14 @@ impl MasterPty for ConPtyMasterPty {
         Ok(inner.size.clone())
     }
 
+    fn clears(&self) -> bool {
+        PsuedoCon::clears()
+    }
+
+    fn clear(&self) {
+        self.inner.lock().unwrap().con.clear();
+    }
+
     fn try_clone_reader(&self) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
         Ok(Box::new(self.inner.lock().unwrap().readable.try_clone()?))
     }

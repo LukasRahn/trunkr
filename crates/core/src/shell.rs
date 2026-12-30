@@ -645,9 +645,112 @@ pub fn shell_switch_confirm(
     ("Switch shell".into(), body.trim_end().into(), "Restart terminal".into())
 }
 
+/// What was typed at a prompt, of its whole line `C:\\code> npm test`: what follows the prompt's
+/// sign, and nothing where there is none.
+pub fn typed_at(line: &str) -> &str {
+    let signs = [">", "$ ", "# ", "% ", "\u{276f} "];
+    let after = signs.iter().filter_map(|sign| Some(line.find(sign)? + sign.len())).min();
+    after.map_or("", |at| line[at..].trim())
+}
+
+/// The same for a title: the line itself where nothing was typed.
+pub fn command_of(line: &str) -> &str {
+    let command = typed_at(line);
+    if command.is_empty() { line.trim() } else { command }
+}
+
+/// How the screen of a terminal is emptied, the line of its prompt going to the top and all of the
+/// text into the scrollback. On Windows a console stands between the program and the terminal, with
+/// rows of its own that a prompt is drawn on: what clears it must know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clear {
+    /// Ctrl+L: the shell does it, and draws its prompt anew.
+    CtrlL,
+    /// The command `cls`, for cmd, which has no key for it. What was typed is typed again.
+    Cls,
+    /// The rows go, the program hears nothing of it.
+    Rows,
+}
+
+/// Where the cursor of a terminal is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorAt {
+    /// At the very start of a line: a program that prints lines, and nobody at a prompt.
+    pub line_start: bool,
+    /// How many rows above the cursor's line a prompt begins that the shell marked, if near.
+    pub prompt: Option<i32>,
+}
+
+/// How the terminal that runs `program` is cleared now, `None` where nothing would do it well: a
+/// program in the middle of a line that is no prompt we know keeps its rows. `remote`: the program
+/// is a login to another computer; `rows`: the console can clear its rows ([`Clear::Rows`]).
+pub fn clear_by(
+    windows: bool,
+    program: Option<&Path>,
+    remote: bool,
+    rows: bool,
+    at: CursorAt,
+) -> Option<Clear> {
+    if !windows || at.line_start {
+        return rows.then_some(Clear::Rows);
+    }
+    let name = program.and_then(Path::file_stem).map(|name| name.to_string_lossy().to_lowercase());
+    match name.as_deref() {
+        Some("powershell" | "pwsh") if !remote => at.prompt.map(|_| Clear::CtrlL),
+        // Its prompt may have several rows, but then it is not surely one.
+        Some("cmd") if !remote => at.prompt.filter(|up| *up == 0).map(|_| Clear::Cls),
+        // A shell of Linux or macOS, which all take the key at their prompt.
+        Some("wsl" | "bash" | "zsh" | "fish" | "sh") => Some(Clear::CtrlL),
+        _ => remote.then_some(Clear::CtrlL),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_read_off_its_prompts_line() {
+        for (line, command) in [
+            ("PS C:\\my code> git log > out.txt", "git log > out.txt"),
+            ("C:\\code>dir", "dir"),
+            ("mara@till:~/box$ echo '5 > 3 $ 2'", "echo '5 > 3 $ 2'"),
+            ("~/box \u{276f} npm test", "npm test"),
+            ("C:\\code> ", "C:\\code>"),
+            ("mysql", "mysql"),
+        ] {
+            assert_eq!(command_of(line), command);
+        }
+        assert_eq!((typed_at("C:\\code> "), typed_at("mysql")), ("", ""));
+    }
+
+    #[test]
+    fn a_screen_is_cleared_as_its_program_takes_it() {
+        let by = |windows, program: &str, remote, line_start, prompt| {
+            clear_by(
+                windows,
+                Some(Path::new(program)),
+                remote,
+                true,
+                CursorAt { line_start, prompt },
+            )
+        };
+        // Lines run through, whoever prints them.
+        for program in ["cmd.exe", "powershell.exe", "node.exe"] {
+            assert_eq!(by(true, program, false, true, Some(1)), Some(Clear::Rows), "{program}");
+        }
+        let at = CursorAt { line_start: true, prompt: None };
+        assert_eq!(clear_by(true, None, false, false, at), None, "a console that cannot");
+        // At a prompt each shell in its own way; in the middle of another program's line none.
+        assert_eq!(by(true, "powershell.exe", false, false, Some(1)), Some(Clear::CtrlL));
+        assert_eq!(by(true, "powershell.exe", false, false, None), None);
+        assert_eq!(by(true, "CMD.EXE", false, false, Some(0)), Some(Clear::Cls));
+        assert_eq!(by(true, "cmd.exe", false, false, Some(2)), None);
+        assert_eq!(by(true, "wsl.exe", false, false, None), Some(Clear::CtrlL));
+        assert_eq!(by(true, "cmd.exe", true, false, None), Some(Clear::CtrlL), "a server");
+        // No console in between: the rows are the terminal's own.
+        assert_eq!(by(false, "/bin/zsh", false, false, None), Some(Clear::Rows));
+    }
 
     #[test]
     fn a_shell_switch_names_the_shell_or_the_default() {
