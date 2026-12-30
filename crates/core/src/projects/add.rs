@@ -201,6 +201,7 @@ pub struct CloneAddress {
 }
 
 pub const NOT_AN_ADDRESS: &str = "An address begins with https:// or git@";
+pub const NO_REPOSITORY: &str = "The address names no repository";
 /// Said of a repository that others clone, a "bare" one: nobody can work in it.
 pub const NO_FILES: &str = "This repository has no files. Clone it from its server.";
 
@@ -230,7 +231,7 @@ pub fn clone_address(text: &str) -> Result<CloneAddress, &'static str> {
     if text.starts_with(['/', '~', '.', '\\']) || text.starts_with("file:") || drive() {
         return Err(A_FOLDER);
     }
-    let page = github_page(text);
+    let page = github_page(text).transpose()?;
     let text = page.as_deref().unwrap_or(text);
     let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '"' | '\'');
     if text.is_empty()
@@ -257,17 +258,23 @@ const NO_OWNER: [&str; 8] =
 
 /// The repository whose page at GitHub `text` is, whichever of its pages: what stands behind the
 /// repository's name is dropped, a branch, a tab or a query. Only there: elsewhere nobody knows how
-/// much of an address is the repository.
-fn github_page(text: &str) -> Option<String> {
+/// much of an address is the repository. `None`: it is no address there.
+fn github_page(text: &str) -> Option<Result<String, &'static str>> {
     let lower = text.to_ascii_lowercase();
     let host = lower.strip_prefix("https://").unwrap_or(&lower);
     let path = host.strip_prefix("www.").unwrap_or(host).strip_prefix("github.com/")?;
     let path = &text[text.len() - path.len()..];
     let path = path.split(['?', '#']).next().unwrap_or_default();
     let mut parts = path.split('/').filter(|part| !part.is_empty());
-    let (owner, name) = (parts.next()?, parts.next()?);
-    let known = is_plain(owner) && is_plain(name) && !NO_OWNER.contains(&owner);
-    known.then(|| format!("https://github.com/{owner}/{name}"))
+    let page = match (parts.next(), parts.next()) {
+        (Some(owner), _) if NO_OWNER.contains(&owner) => Err(NO_REPOSITORY),
+        (Some(owner), Some(name)) if is_plain(owner) && is_plain(name) => {
+            Ok(format!("https://github.com/{owner}/{name}"))
+        }
+        (_, Some(_)) => Err(NOT_AN_ADDRESS),
+        (_, None) => Err(NO_REPOSITORY),
+    };
+    Some(page)
 }
 
 /// A name of a host or a user, or of a repository's part on GitHub.
@@ -428,9 +435,7 @@ mod tests {
             "https://-oProxyCommand=calc/acme/shop",
             "https://example.test:x/acme/shop",
             "https://example.test/acme/shop?token=abc",
-            "https://github.com/acme",
-            "https://github.com/acme?tab=repositories",
-            "https://github.com/orgs/acme/repositories?q=x",
+            "https://github.com/acme/-shop",
             "ssh://-oProxyCommand=calc/x",
             "ssh://-x@example.test/x",
             "git@-oProxyCommand=calc:x",
@@ -443,6 +448,15 @@ mod tests {
             "acme/shop\n--config",
         ] {
             assert_eq!(of(bad), Err(NOT_AN_ADDRESS), "{bad:?}");
+        }
+        for page in [
+            "https://github.com/",
+            "https://github.com/acme",
+            "https://github.com/acme?tab=repositories",
+            "https://github.com/orgs/acme/repositories?q=x",
+            "github.com/acme",
+        ] {
+            assert_eq!(of(page), Err(NO_REPOSITORY), "{page}");
         }
         for folder in ["file:///tmp/shop", "/tmp/shop", "~/shop", "C:\\code\\shop", "../shop"] {
             assert_eq!(of(folder), Err(A_FOLDER), "{folder}");
