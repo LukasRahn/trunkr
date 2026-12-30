@@ -302,7 +302,8 @@ fn the_worktrees_follow_main(cx: &mut TestAppContext) {
     assert_eq!([cart, pay].map(|folder| git(folder, &["status", "--porcelain"])), ["", ""]);
 }
 
-/// One worktree is updated from its menu; the one that would clash can be merged there and resolved.
+/// One worktree is updated from its menu; the one that would clash can be merged there and resolved,
+/// by an agent that starts for it where none runs.
 #[gpui::test]
 fn one_worktree_is_updated_on_its_own(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -321,6 +322,20 @@ fn one_worktree_is_updated_on_its_own(cx: &mut TestAppContext) {
     press_on(&view, true, cx);
     assert!(says(&view, cx).contains(&"Conflicts 1".to_owned()), "{:?}", says(&view, cx));
     cx.update(|_, cx| assert_eq!(view.read(cx).chosen_spot(), Some((0, 2))));
+    // Nobody is there to be asked: an agent is started, and told once it is at its prompt.
+    let claude = trunkr_core::agents::find("claude").unwrap();
+    let looked_at = Some(trunkr_ui::mono_ms());
+    let found = vec![(claude, "echo claude")];
+    cx.update(|_, cx| cx.set_global(crate::agents::Agents { found, looked_at }));
+    change(&view, cx, |_, _, cx| cx.notify());
+    click("button:git-ask-agent", cx);
+    let (told, at) = change(&view, cx, |ws, _, _| {
+        let lines: Vec<String> = ws.briefs.iter().map(|brief| brief.line.clone()).collect();
+        (lines, ws.panes[&ws.active].cwd.clone())
+    });
+    assert_eq!(told, ["Resolve the merge conflicts in: a.txt. Do not commit."]);
+    assert_eq!(at, PathBuf::from(list));
+    change(&view, cx, |ws, window, cx| ws.close_pane(ws.active, window, cx));
 }
 
 /// Two worktrees change the same line: both rows are marked, a click shows both changes, and each

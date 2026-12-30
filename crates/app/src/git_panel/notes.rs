@@ -17,6 +17,7 @@ use gpui::{
     relative,
 };
 use trunkr_config::atomic::write_atomic;
+use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::PaneId;
@@ -36,7 +37,7 @@ use super::diff::{Columns, DiffDoc, DiffOut, LINE, Subject};
 use super::history::Picked;
 use super::{GitPanel, keeps_keys};
 use crate::icons;
-use crate::workspace::git_on;
+use crate::workspace::{Workspace, git_on};
 
 actions!(git_notes, [SaveNote, DropNote]);
 
@@ -68,6 +69,7 @@ const SHORT: usize = 60;
 const MAX_NAMED: usize = 50;
 
 pub(super) const NO_AGENT: &str = "Start an agent in this worktree";
+const NONE_LEFT: &str = "No conflicts left";
 
 /// The list of all notes, as it is in `git-notes.json`. Without a data folder, or when that file is
 /// not to be written over, it lives as long as the app.
@@ -671,35 +673,59 @@ impl GitPanel {
         sent.unwrap_or(Err(NO_AGENT))
     }
 
-    /// The operation bar's "Ask the agent".
+    /// The operation bar's "Ask the agent". Where none runs, one is started for it.
     pub(super) fn ask_agent_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const DOES: &str = "Resolves the conflicts, commits nothing";
         let agents = self.agents(cx);
-        let ask = Button::new("git-ask-agent", "Ask the agent")
+        let new = match agents[..] {
+            [] => self.agent_to_start(cx),
+            _ => None,
+        };
+        let (label, tip) = match new {
+            Some(def) => ("Ask an agent", format!("Starts {} here. {DOES}", def.name)),
+            None => ("Ask the agent", tip_of(&agents, DOES)),
+        };
+        let ask = Button::new("git-ask-agent", label)
             .menu(agents.len() > 1)
             .size(Size::Compact)
-            .disabled(agents.is_empty())
+            .disabled(agents.is_empty() && new.is_none())
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.ask_agent(window, cx)));
         let ask = div().relative().child(ask).children(anchor(agents.len()));
-        Tip::new(
-            "git-ask-agent-tip",
-            tip_of(&agents, "Resolves the conflicts, commits nothing"),
-            ask,
-        )
+        Tip::new("git-ask-agent-tip", tip, ask)
+    }
+
+    /// The agent that would be started here to be asked.
+    fn agent_to_start(&self, cx: &App) -> Option<&'static AgentDef> {
+        self.workspace.upgrade()?.read(cx).agent_to_tell(self.checkout()?, cx)
     }
 
     fn ask_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agents(cx).is_empty() && self.agent_to_start(cx).is_some() {
+            let (Some(at), Some(text)) = (self.checkout().cloned(), self.to_resolve()) else {
+                return flash_refused(window, cx, NONE_LEFT);
+            };
+            let start = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+                ws.tell_new_agent(&at, &text, window, cx)
+            };
+            let _ = self.workspace.update(cx, start);
+            return;
+        }
         self.with_agent(open_dropdown, window, cx, |this, pane, window, cx| {
-            let Some(open) = this.open() else { return };
-            let files = open.changes.entries.iter().filter(|entry| entry.conflict.is_some());
-            let paths: Vec<&str> = files.map(|entry| entry.path.as_str()).collect();
-            if paths.is_empty() {
-                return flash_refused(window, cx, "No conflicts left");
-            }
-            match this.put(pane, &resolve_text(&paths), window, cx) {
+            let Some(text) = this.to_resolve() else {
+                return flash_refused(window, cx, NONE_LEFT);
+            };
+            match this.put(pane, &text, window, cx) {
                 Ok(said) => flash(window, cx, said),
                 Err(why) => flash_refused(window, cx, why),
             }
         });
+    }
+
+    /// What is asked for the files in conflict. `None`: there are none.
+    fn to_resolve(&self) -> Option<String> {
+        let files = self.open()?.changes.entries.iter().filter(|entry| entry.conflict.is_some());
+        let paths: Vec<&str> = files.map(|entry| entry.path.as_str()).collect();
+        (!paths.is_empty()).then(|| resolve_text(&paths))
     }
 
     /// The strip under the diff: how many notes the checkout has, and what can be done with them.

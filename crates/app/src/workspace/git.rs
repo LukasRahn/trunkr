@@ -14,6 +14,7 @@ use std::time::Duration;
 use gpui::{App, Context, Task, Window, actions};
 use trunkr_config::paths::TRUST_FILE;
 use trunkr_config::repair::Platform;
+use trunkr_core::agents::AgentDef;
 use trunkr_core::git_names::validate_branch_name;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
@@ -700,6 +701,32 @@ impl Workspace {
             })
         };
         panes.into_iter().filter(on_that_disk).map(|id| (id, self.pane_label(id, cx))).collect()
+    }
+
+    /// The agent that can be started in the checkout `at`, the one on screen, and be told something
+    /// at once: the default one, else the first that takes it. Only on this computer.
+    pub(crate) fn agent_to_tell(&self, at: &RepoAt, cx: &App) -> Option<&'static AgentDef> {
+        let place = self.chosen_place().filter(|_| at.disk == Disk::Here)?;
+        if !same_path(&place.folder, &at.root, cfg!(windows)) {
+            return None;
+        }
+        crate::agents::to_start(cx)?.into_iter().find(|def| def.prompt_ready)
+    }
+
+    /// Starts that agent, with `text` as its first message.
+    pub(crate) fn tell_new_agent(
+        &mut self,
+        at: &RepoAt,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(def), Some(place)) = (self.agent_to_tell(at, cx), self.chosen_place()) else {
+            return;
+        };
+        if self.can_start_in(&place, window, cx) {
+            self.start_told(def, &place, text, window, cx);
+        }
     }
 
     /// The checkout in `folder` of `disk` in front, as a click on its row in the sidebar would do.

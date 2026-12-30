@@ -1125,6 +1125,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The agent `def` in a tab of its own in `place`, with `text` as its first message.
+    pub(in crate::workspace) fn start_told(
+        &mut self,
+        def: &'static AgentDef,
+        place: &Place,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = (Start::Agent(def), None);
+        let Some(pane) = self.start_in(start, place, true, window, cx) else { return };
+        if let Some(line) = agent_line(text) {
+            self.arm_brief(pane, self.place_label(pane, cx), line, None, cx);
+        }
+        self.save_session(|_, _| {}, cx);
+    }
+
     /// A tab with `start` (an agent under the picked `account`) in `place`, in front or behind what
     /// the user is at. Its pane; `None`: there is nothing to start.
     fn start_in(

@@ -487,8 +487,11 @@ impl Workspace {
 
     /// The worktrees that git listed for a project in `was` and no longer does are over, and what
     /// was written for them with them: another one made in such a folder begins with nothing of
-    /// theirs. What it was called stays for as long as a tab still has its row.
+    /// theirs. What it was called stays for as long as a tab still has its row. One that is being
+    /// removed keeps all of it until that is done, for its Undo.
     fn forget_removed(&mut self, key: &str, was: Option<Listing>, cx: &mut Context<Self>) {
+        let rows = was.iter().flat_map(|was| &was.rows).map(|row| &row.folder);
+        let going: Vec<String> = rows.filter(|at| self.is_ending(at)).cloned().collect();
         let projects = &mut self.projects;
         let now = projects.listings.get(key);
         if now.is_none_or(|now| now.state != GitState::Repo || now.error.is_some()) {
@@ -496,6 +499,9 @@ impl Workspace {
         }
         let mut over = Vec::new();
         for row in was.into_iter().flat_map(|was| was.rows) {
+            if going.contains(&row.folder) {
+                continue;
+            }
             let is = |folder: &str| same_path(folder, &row.folder, WINDOWS);
             let mut there = projects.built.iter().flat_map(|project| &project.checkouts);
             if !there.any(|checkout| is(&checkout.folder)) {
