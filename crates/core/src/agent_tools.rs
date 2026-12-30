@@ -17,6 +17,7 @@ use crate::browser_pane::{
 };
 use crate::command_name::without_keys;
 use crate::flags::Flags;
+use crate::git_names::validate_branch_name;
 use crate::js::js_space;
 use crate::names;
 use crate::osc::{decode_uri_component, osc7_path_plausible};
@@ -1037,10 +1038,11 @@ fn hand_off_tool() -> Value {
             user wants another agent to take over or to work on part of the task beside you. \
             The new session reads the brief once it is ready. Without `folder` it works in the \
             same folder as you, on the same branch: say in the brief which part and which files \
-            are its own. To let it work beside you without touching the same files, make a \
-            worktree for it first (git worktree add) and give that as `folder`: it then starts \
-            in a tab of its own there. Trunkr asks the user first; this waits for their answer \
-            (up to about a minute) and says what came of it and where the new pane is.",
+            are its own. To let it work beside you without touching the same files, give \
+            `worktree`, the name of a new branch: Trunkr makes a worktree for it, sets that up as \
+            the user wants it for this project, and starts the session in a tab of its own \
+            there. Trunkr asks the user first; this waits for their answer (up to about a \
+            minute) and says what came of it and where the new pane is.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1056,6 +1058,12 @@ fn hand_off_tool() -> Value {
                     "description": "Absolute path of the folder the new session works in: this \
                         project's own folder or one of its worktrees, as git lists them. Left \
                         out: your own folder"
+                },
+                "worktree": {
+                    "type": "string",
+                    "description": "Name of a new branch, as \"fix/login\": the new session works \
+                        in a new worktree on it. It starts from the last commit of your own \
+                        branch, so commit first what it needs. Not together with `folder`"
                 }
             },
             "required": ["brief"],
@@ -1439,7 +1447,7 @@ pub fn instructions() -> String {
     }
     text.push_str(
         " When the user wants another agent to take over or to work on part of the task beside \
-        you, call hand_off with a brief for it, and with `folder` for one that works in a \
+        you, call hand_off with a brief for it, and with `worktree` for one that works in a new \
         worktree of its own.",
     );
     text.push_str(&about_look(DRAWS_WINDOW));
@@ -2023,18 +2031,50 @@ pub(crate) fn invisible(c: char) -> bool {
     matches!(c, '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0D}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
+/// The longest name of a branch `hand_off` takes, in characters.
+const MAX_BRANCH_CHARS: usize = 100;
+
 /// The longest brief `hand_off` takes, in characters: its card shows all of it.
 pub const MAX_BRIEF_CHARS: usize = 4000;
 
-/// `hand_off`'s arguments: its brief, and the folder the new session works in. Whether that is one
-/// of the project's is for the app to say.
+/// Where `hand_off`'s new session works.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandOffTo {
+    /// Where the agent that asks works.
+    Same,
+    /// In this folder. Whether that is one of the project's is for the app to say.
+    Folder(PathBuf),
+    /// In a new worktree on the new branch of this name.
+    Worktree(String),
+}
+
+/// `hand_off`'s arguments: its brief, and where the new session works.
 pub fn hand_off_args(
     args: &Value,
     is_dir: impl Fn(&Path) -> bool,
-) -> Result<(String, Option<PathBuf>), String> {
-    let folder = args.get("folder").filter(|folder| !folder.is_null());
-    let folder = folder.map(|_| local_folder(args, "folder", is_dir)).transpose()?;
-    Ok((hand_off_brief(args)?, folder))
+) -> Result<(String, HandOffTo), String> {
+    let given = |key: &str| args.get(key).is_some_and(|value| !value.is_null());
+    let to = match (given("folder"), given("worktree")) {
+        (true, true) => return Err("Give either `folder` or `worktree`, not both.".into()),
+        (true, false) => HandOffTo::Folder(local_folder(args, "folder", is_dir)?),
+        (false, true) => HandOffTo::Worktree(new_branch_arg(args)?),
+        (false, false) => HandOffTo::Same,
+    };
+    Ok((hand_off_brief(args)?, to))
+}
+
+/// The name of the branch that `hand_off`'s `worktree` gets: one git takes, and one that reads as
+/// what it is.
+fn new_branch_arg(args: &Value) -> Result<String, String> {
+    let name = args.get("worktree").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+    if name.is_empty() || name.chars().count() > MAX_BRANCH_CHARS {
+        return Err("`worktree` must be the name of a new branch, as \"fix/login\".".into());
+    }
+    if name.chars().any(invisible) {
+        return Err("The branch name must be text without invisible characters.".into());
+    }
+    let why = validate_branch_name(name);
+    why.map_or_else(|| Ok(name.to_owned()), |why| Err(format!("`worktree`: {why}.")))
 }
 
 /// `hand_off`'s brief: text with something in it, at most [`MAX_BRIEF_CHARS`].
@@ -2917,13 +2957,30 @@ mod tests {
         let here = if cfg!(windows) { "C:\\code\\shop" } else { "/code/shop" };
         let args =
             |folder: Value| hand_off_args(&json!({"brief": "x", "folder": folder}), |_| true);
-        assert_eq!(hand_off_args(&json!({"brief": "x"}), |_| false), Ok(("x".into(), None)));
-        assert_eq!(args(Value::Null), Ok(("x".into(), None)));
-        assert_eq!(args(json!(here)), Ok(("x".into(), Some(here.into()))));
+        let same = Ok(("x".into(), HandOffTo::Same));
+        assert_eq!(hand_off_args(&json!({"brief": "x"}), |_| false), same);
+        assert_eq!(args(Value::Null), same);
+        assert_eq!(args(json!(here)), Ok(("x".into(), HandOffTo::Folder(here.into()))));
         for bad in [json!("shop"), json!(""), json!("//server/share"), json!(7)] {
             assert!(args(bad.clone()).is_err(), "{bad}");
         }
         assert!(hand_off_args(&json!({"brief": "x", "folder": here}), |_| false).is_err());
+        // A new worktree is named by its branch, one git takes and the card shows as it is.
+        let on = |branch: Value| {
+            hand_off_args(&json!({"brief": "x", "worktree": branch, "folder": null}), |_| true)
+        };
+        assert_eq!(
+            on(json!(" fix/login ")),
+            Ok(("x".into(), HandOffTo::Worktree("fix/login".into())))
+        );
+        assert_eq!(on(Value::Null), same);
+        let long = "x".repeat(MAX_BRANCH_CHARS + 1);
+        for bad in ["", "-f", "a b", "../x", "x.lock", "fix\u{202E}gol", "fix\u{200B}", &long] {
+            assert!(on(json!(bad)).is_err(), "{bad}");
+        }
+        assert!(on(json!(7)).is_err());
+        let both = json!({"brief": "x", "folder": here, "worktree": "fix/login"});
+        assert!(hand_off_args(&both, |_| true).is_err());
         assert_eq!(is_tool(START_FORWARD), forwards);
         assert_eq!(is_tool(STOP_FORWARD), forwards);
         // #690: no port forwards, no add_port_forward.

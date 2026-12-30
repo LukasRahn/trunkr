@@ -54,6 +54,7 @@ mod work;
 
 pub(crate) use add::{bindings, subfolders};
 pub(crate) use commands::{ShowProject, ShowWorktree};
+pub(super) use new_worktree::{Plan, PlannedFor};
 pub(super) use pending::Pending;
 pub(crate) use picture::{Picture, tile};
 pub(super) use setup::{FAILED as SETUP_FAILED, WORKTREE_SETUP};

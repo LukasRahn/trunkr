@@ -46,6 +46,10 @@ use crate::workspace::accounts::room_label;
 use crate::workspace::git::service_on;
 use crate::workspace::{Message, Workspace};
 
+mod for_agent;
+
+pub(in crate::workspace) use for_agent::{Plan, PlannedFor};
+
 const WORDS: Words = Words {
     doing: "Creating",
     failed: "Not created",
