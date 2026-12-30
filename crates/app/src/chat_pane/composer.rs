@@ -477,14 +477,14 @@ impl ChatView {
             return self.render_signing_in(t, cx);
         }
         let chat = self.chat();
-        let line = |words: String, about: Option<String>, colour| {
+        let line_with = |icon, words: String, about: Option<String>, colour| {
             panel("chat-state", t)
                 .flex()
                 .items_center()
                 .gap(px(tokens::SPACE_SM))
                 .px(px(10.0))
                 .py(px(6.0))
-                .child(icons::icon(icons::ALERT, 14.0).text_color(hsla(colour)))
+                .child(icons::icon(icon, 14.0).text_color(hsla(colour)))
                 .child(
                     div()
                         .flex_1()
@@ -497,6 +497,7 @@ impl ChatView {
                         })),
                 )
         };
+        let line = |words, about, colour| line_with(icons::ALERT, words, about, colour);
         let terminal = |label: &'static str| {
             Button::new("chat-terminal", label)
                 .size(Size::Compact)
@@ -545,13 +546,13 @@ impl ChatView {
             );
         }
         let held = self.talk.held()?;
-        let words = match held {
-            Hold::Failed => "It broke off. What waits is not sent yet",
-            Hold::Stopped => "Stopped. What waits is not sent yet",
-            Hold::Kept => "From before the restart, not sent yet",
+        let (icon, words) = match held {
+            Hold::Failed => (icons::ALERT, "It broke off. What waits is not sent yet"),
+            Hold::Stopped => (icons::PAUSE, "Stopped. What waits is not sent yet"),
+            Hold::Kept => (icons::PAUSE, "From before the restart, not sent yet"),
         };
         Some(
-            line(words.into(), None, t.text_dim)
+            line_with(icon, words.into(), None, t.text_dim)
                 .child(self.go_on_button("Send it", cx))
                 .into_any_element(),
         )
