@@ -25,6 +25,7 @@ pub mod asking;
 pub mod bell;
 pub mod carry;
 pub mod codex;
+pub mod come_back;
 pub mod commit_message;
 pub mod context;
 pub mod display;

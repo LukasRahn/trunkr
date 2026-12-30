@@ -76,6 +76,24 @@ pub enum Prompt {
     Typed,
 }
 
+impl Prompt {
+    /// What hands `words` to the agent behind its start line, a space before it. `None`: it takes
+    /// none there, or a shell would read one of the characters as its own.
+    pub fn with(self, words: &str) -> Option<String> {
+        // PowerShell takes typographic quotes for plain ones.
+        let plain = |c: char| !c.is_control() && !"\"$`%!\\\u{201C}\u{201D}\u{201E}".contains(c);
+        if !words.chars().all(plain) {
+            return None;
+        }
+        match self {
+            Prompt::Arg => Some(format!(" \"{words}\"")),
+            Prompt::AfterDashes => Some(format!(" -- \"{words}\"")),
+            Prompt::Flag(flag) => Some(format!(" {flag} \"{words}\"")),
+            Prompt::Typed => None,
+        }
+    }
+}
+
 /// How its start line names a conversation to go on with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resume {
