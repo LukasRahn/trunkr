@@ -91,7 +91,8 @@ pub(super) fn weight(chat: &Chat, thread: &Thread, folds: &Folds, row: &Row, cam
         // The pictures under it come one by one.
         Row::Bar { open: false, .. } => came,
         Row::End { turn, open: true } => {
-            (rows::changed(chat, *turn).len() + rows::commands(chat, *turn).len()) as u64
+            let whole = folds.open.contains(&rows::whole_fold(*turn));
+            trunkr_chat::changes::stamp(chat, *turn) ^ u64::from(whole)
         }
         _ => 0,
     }
@@ -853,18 +854,7 @@ impl ChatView {
 
     /// `path` as it reads from the folder the agent works in.
     pub(super) fn short(&self, path: &str) -> String {
-        let folder = self.chat().cwd.clone();
-        let folder = folder.unwrap_or_else(|| self.folder.to_string_lossy().into_owned());
-        let (own, base) = (path.replace('\\', "/"), folder.replace('\\', "/"));
-        let base = base.trim_end_matches('/');
-        let same = own.get(..base.len()).is_some_and(|head| match cfg!(windows) {
-            true => head.eq_ignore_ascii_case(base),
-            false => head == base,
-        });
-        match own.get(base.len() + 1..).filter(|_| same && own.as_bytes()[base.len()] == b'/') {
-            Some(rest) if !rest.is_empty() => rest.to_owned(),
-            _ => own,
-        }
+        super::review::under(path, &self.cwd())
     }
 }
 

@@ -36,7 +36,7 @@ impl ChatView {
 
     /// Whether a key in the empty field is the chat's.
     fn takes_empty(&self, window: &Window, cx: &Context<Self>) -> bool {
-        let over = self.card.is_some() || self.viewer.is_some() || self.popup.is_some();
+        let over = self.covered(cx) || self.popup.is_some();
         self.at_composer(window, cx) && !over && self.field_is_empty(cx)
     }
 

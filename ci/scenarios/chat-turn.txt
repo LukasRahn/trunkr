@@ -1,0 +1,51 @@
+# What a turn changed, over its chat: a note on a line, sent as the next message, and whether a test
+# ran after the last change (the home is chat.sh's).
+
+wait "Shop" 30s
+# The first start opens a terminal by itself: not while that comes up.
+pause 2s
+click "Shop"
+click "New agent"
+wait "Claude Code" 10s
+click "Claude Code"
+wait "Do you trust this folder?" 20s
+pause 1s
+click "Trust folder"
+wait "Ask first" 20s
+
+type "Add a refund to the orders"
+keys enter
+wait "refuse an item that is not in the cart" 30s
+wait "4 files" 5s
+pause 1s
+picture end
+
+# The files one under the other, and the keys from change to change.
+click "4 files"
+wait "refund.html" 5s
+pause 1s
+picture sheet
+keys f7, enter
+pause 500ms
+type "Say which order it is"
+picture note
+keys ctrl-enter
+wait "Send 1 note" 5s
+keys escape
+gone "Send 1 note" 5s
+wait "1 note" 5s
+
+# It is still there, and goes out as the next message.
+keys ctrl-d
+wait "Send 1 note" 5s
+keys ctrl-enter
+wait "Notes on the changes in this folder" 10s
+wait "all of your notes are in" 10s
+gone "1 note" 5s
+
+# The old test is run again with a click.
+click "Changed"
+wait "Run it again" 10s
+wait "All 49 tests pass" 10s
+wait "Tested" 5s
+picture tested

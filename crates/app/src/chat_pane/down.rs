@@ -81,7 +81,7 @@ impl ChatView {
 
     /// End goes there too, where it has nothing to do in the message field.
     pub(super) fn end_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let over = self.card.is_some() || self.viewer.is_some();
+        let over = self.covered(cx);
         let nothing = self.at_composer(window, cx) && self.composer.read(cx).text(cx).is_empty();
         if nothing && !over && self.above_the_end() {
             cx.stop_propagation();

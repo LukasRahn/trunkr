@@ -84,14 +84,19 @@ impl ChatView {
         let images = self.shots.drain(..).map(|shot| shot.image).collect();
         let pasted = self.pasted.drain(..).map(|pasted| pasted.text).collect();
         let message = Message { text, images, pasted };
-        self.note_said(&message);
-        // What came meanwhile was read.
-        self.away.since = None;
         self.recalled = None;
         self.brought.clear();
         self.popup = None;
         self.forget_files();
         self.composer.update(cx, |area, cx| area.set_text("", cx));
+        self.goes(message, now, cx);
+    }
+
+    /// `message` is the user's own and goes to the agent.
+    pub(super) fn goes(&mut self, message: Message, now: bool, cx: &mut Context<Self>) {
+        self.note_said(&message);
+        // What came meanwhile was read.
+        self.away.since = None;
         self.place = None;
         self.talk.submit(message, now, epoch_now_ms());
         cx.emit(ChatEvent::Typed);
@@ -253,7 +258,7 @@ impl ChatView {
             return cx.stop_propagation();
         }
         // What lies over the chat has the keys.
-        if self.card.is_some() || self.viewer.is_some() {
+        if self.covered(cx) {
             return;
         }
         if !held.modified() && self.rail_key(key, window, cx) {
@@ -266,6 +271,10 @@ impl ChatView {
             "f" if held.secondary() && !held.alt && !held.shift => {
                 cx.stop_propagation();
                 self.open_rail(None, window, cx);
+            }
+            "d" if held.secondary() && !held.alt && !held.shift => {
+                cx.stop_propagation();
+                self.last_changes(window, cx);
             }
             "escape" if !held.modified() => {
                 if self.composer.read(cx).is_composing(cx) {
@@ -322,7 +331,7 @@ impl ChatView {
     /// Page Up and Page Down in the message field, which hears them first: nothing in it is a page
     /// long, so they go through the chat.
     pub(super) fn pages(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let over = self.card.is_some() || self.viewer.is_some() || self.rail.reel.open;
+        let over = self.covered(cx) || self.rail.reel.open;
         if !self.at_composer(window, cx) || over {
             return;
         }

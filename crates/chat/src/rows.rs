@@ -182,6 +182,11 @@ pub fn end_fold(turn: u64) -> u64 {
     u64::MAX - turn
 }
 
+/// The same for that line with every file and command, not the first ones alone.
+pub fn whole_fold(turn: u64) -> u64 {
+    u64::MAX / 2 - turn
+}
+
 /// Whether an entry stands by itself: words, a change with its lines, a subagent.
 fn alone(e: &Entry) -> bool {
     match &e.kind {

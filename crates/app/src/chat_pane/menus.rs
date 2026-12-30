@@ -571,14 +571,13 @@ impl ChatView {
         ];
         if self.place.is_none() {
             items.push(self.pins(id, cx));
-            let files = rows::changed(self.chat(), turn);
-            if !files.is_empty() {
-                let sum = files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
-                let show = self.entry("Show changes", icons::GIT_DIFF, cx, move |this, _, cx| {
-                    this.folds().open.insert(rows::end_fold(turn));
-                    this.lay_out();
-                    cx.notify();
-                });
+            let did = self.did(turn);
+            if !did.files.is_empty() {
+                let sum = did.sum();
+                let show =
+                    self.entry("Show changes", icons::GIT_DIFF, cx, move |this, window, cx| {
+                        this.open_changes(turn, None, window, cx)
+                    });
                 items.push(show.right(format!("+{} \u{2212}{}", sum.0, sum.1)));
             }
         }

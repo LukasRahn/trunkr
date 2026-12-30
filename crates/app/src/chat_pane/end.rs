@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use trunkr_chat::model::{Kind, Outcome, ToolStatus};
-use trunkr_chat::rows::{self, Row, end_fold, took_words};
+use trunkr_chat::rows::{self, Row, end_fold, took_words, whole_fold};
 use trunkr_chat::when;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
@@ -17,10 +17,11 @@ use super::entry::counts;
 use super::marks::{Mood, WAITED, stroke};
 use super::{ChatEvent, ChatView};
 use crate::icons;
-use crate::pane::ChatAsks;
 
 /// Rows of an opened end before the rest is a number.
 const SHOWN: usize = 8;
+/// And with all of them.
+const WHOLE: usize = 200;
 /// What waited unseen for less than this needs no line.
 const LEFT: u64 = 120_000;
 
@@ -75,8 +76,8 @@ impl ChatView {
     ) -> AnyElement {
         let chat = self.chat();
         let Some(at) = chat.thread.turn(turn).cloned() else { return div().into_any_element() };
-        let files = rows::changed(chat, turn);
-        let (added, removed) = files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+        let did = self.did(turn);
+        let (files, (added, removed)) = (&did.counts, did.sum());
         let ms = at.ended.zip(at.started).and_then(|(to, from)| to.checked_sub(from));
         let mood = Mood::of(at.outcome, at.waited, !files.is_empty());
         let state = match at.outcome {
@@ -89,6 +90,8 @@ impl ChatView {
             _ => None,
         };
         let narrow = self.body.get().size.width;
+        let checked = self.render_checked(turn, narrow.into(), t, cx);
+        let waiting = self.render_waiting(turn, t, cx);
         let has = !files.is_empty() || !rows::commands(chat, turn).is_empty();
         let answer = self.answer_of(turn);
         let here = self.over_turn == Some(turn);
@@ -122,17 +125,31 @@ impl ChatView {
             .child(stroke(ms, mood.colour(t)).mx(px(tokens::SPACE_SM)))
             .children(ms.filter(|ms| *ms >= 1000).map(|ms| div().flex_none().child(took_words(ms))))
             .when(!files.is_empty() && narrow > px(300.0), |d| {
-                d.child(
-                    div()
-                        .debug_selector(|| "chat-changes".into())
-                        .flex()
-                        .flex_none()
-                        .gap(px(6.0))
-                        .ml(px(tokens::SPACE_MD))
-                        .child(div().text_color(hsla(t.text_dim)).child(words))
-                        .when(narrow > px(380.0), |d| d.child(counts(added, removed, t))),
-                )
+                let ground = hsla(t.hover);
+                let changes = div()
+                    .id(("end-changes", turn))
+                    .debug_selector(|| "chat-changes".into())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(22.0))
+                    .px(px(6.0))
+                    // Its words stand where they would without the room around them.
+                    .ml(px(tokens::SPACE_MD - 6.0))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(ground))
+                    .child(div().text_color(hsla(t.text_dim)).child(words))
+                    .when(narrow > px(380.0), |d| d.child(counts(added, removed, t)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_changes(turn, None, window, cx)
+                    }));
+                d.child(Tip::new(("end-changes-tip", turn), "Show the changes", changes))
             })
+            .children(checked)
+            .children(waiting)
             .children(state.map(|(words, colour)| {
                 div().flex_none().ml(px(tokens::SPACE_MD)).text_color(hsla(colour)).child(words)
             }))
@@ -186,11 +203,15 @@ impl ChatView {
 
     /// The whole of what `turn` did: its files, its commands.
     fn render_receipt(&self, turn: u64, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        let files = rows::changed(self.chat(), turn);
+        let did = self.did(turn);
+        let files = &did.counts;
         let commands = rows::commands(self.chat(), turn);
+        let folds = self.folds.get(&self.place);
+        let whole = folds.is_some_and(|folds| folds.open.contains(&whole_fold(turn)));
+        let most = if whole { WHOLE } else { SHOWN };
         let all = files.len() + commands.len();
-        let shown = files.len().min(SHOWN);
-        let rest = all.saturating_sub(SHOWN);
+        let shown = files.len().min(most);
+        let rest = all.saturating_sub(most);
         let row = |id: (&'static str, usize)| {
             div()
                 .id(id)
@@ -222,14 +243,14 @@ impl ChatView {
                             .min_w(px(0.0)),
                     )
                     .child(counts(file.added, file.removed, t))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.show_change(turn, &path, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_changes(turn, Some(&path), window, cx);
                     }))
             }))
             .when(!files.is_empty() && !commands.is_empty(), |d| {
                 d.child(div().h(px(1.0)).my(px(tokens::SPACE_XS)).bg(hsla(t.border)))
             })
-            .children(commands.iter().take(SHOWN - shown).enumerate().map(|(i, tool)| {
+            .children(commands.iter().take(most - shown).enumerate().map(|(i, tool)| {
                 let id = tool.id.clone();
                 let failed = tool.status == ToolStatus::Failed;
                 let (words, colour) = match tool.status {
@@ -280,37 +301,35 @@ impl ChatView {
                         .h(px(28.0))
                         .px(px(tokens::SPACE_SM))
                         .text_color(hsla(t.text_faint))
-                        .when(rest > 0, |d| d.child(format!("{rest} more")))
+                        .when(rest > 0, |d| {
+                            let words = div()
+                                .id("end-more")
+                                .debug_selector(|| "chat-more".into())
+                                .child(format!("{rest} more"));
+                            d.child(if whole {
+                                words
+                            } else {
+                                words
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(hsla(t.text)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle(whole_fold(turn), cx)
+                                    }))
+                            })
+                        })
                         .child(div().flex_1())
-                        .when(!files.is_empty() && self.ground.checkout.is_some(), |d| {
+                        .when(!files.is_empty(), |d| {
                             d.child(
                                 trunkr_ui::link(div().id("end-changes"), t)
                                     .child("Show changes")
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(ChatEvent::Asks(ChatAsks::Git))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_changes(turn, None, window, cx)
                                     })),
                             )
                         }),
                 )
             })
             .into_any_element()
-    }
-
-    /// Brings the change of `path` in `turn` into view; opens the file where it is a subagent's.
-    pub(super) fn show_change(&mut self, turn: u64, path: &str, cx: &mut Context<Self>) {
-        let entries = self.chat().thread.entries().iter();
-        let changes = |e: &&trunkr_chat::model::Entry| {
-            e.turn == turn
-                && matches!(&e.kind, Kind::Tool(t) if t.changes.iter().any(|c| c.path == path))
-        };
-        match entries.rev().find(changes).map(|e| e.id) {
-            Some(id) => {
-                self.scrolled_by_hand();
-                self.reveal(id);
-                cx.notify();
-            }
-            None => self.open_file(path.to_owned(), None, cx),
-        }
     }
 
     /// `text` stands quoted in the message field, for the user to answer to.

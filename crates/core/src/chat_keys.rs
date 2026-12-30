@@ -28,9 +28,10 @@ const fn in_empty(key: ChatKey) -> ChatKey {
 }
 
 /// All of them, in the order the page lists them.
-pub fn chat_keys(mac: bool) -> [ChatKey; 9] {
+pub fn chat_keys(mac: bool) -> [ChatKey; 10] {
     let now = if mac { "Cmd+Enter" } else { "Ctrl+Enter" };
     let find = if mac { "Cmd+F" } else { "Ctrl+F" };
+    let changes = if mac { "Cmd+D" } else { "Ctrl+D" };
     [
         key("New line", "Shift+Enter"),
         hinted("Send without waiting for the turn", now, "sends now"),
@@ -41,6 +42,7 @@ pub fn chat_keys(mac: bool) -> [ChatKey; 9] {
         key("Stop", "Esc, Esc"),
         hinted("Your message before or after", "Ctrl+Up, Ctrl+Down", "your messages"),
         hinted("Find in the chat", find, "finds in the chat"),
+        hinted("Changes of the last turn", changes, "shows the changes"),
     ]
 }
 
