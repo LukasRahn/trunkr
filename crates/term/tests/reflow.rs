@@ -7,11 +7,14 @@
 #![cfg(windows)]
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use trunkr_core::palette::ThemeId;
 use trunkr_term::{SpawnSpec, Terminal, WindowSize};
+
+mod beside;
+use beside::beside;
 
 /// The pane's size before and after it gets wider.
 const COLS: u16 = 40;
@@ -20,9 +23,6 @@ const WIDE: u16 = 100;
 
 /// The variable that names the printer's steps.
 const STEPS: &str = "TRUNKR_REFLOW_STEPS";
-
-/// Set in a copy of this binary that [`beside`] started.
-const COPY: &str = "TRUNKR_REFLOW_COPY";
 
 /// Not a test: the program the tests here run in their pane (this same binary, asked for this
 /// one alone). It prints the steps `STEPS` names, each a moment after the last as a program's
@@ -97,39 +97,6 @@ fn cursor_column() -> i16 {
         assert!(GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut info) != 0);
         info.dwCursorPosition.X
     }
-}
-
-/// The folder with the pinned pseudoconsole.
-fn bundled_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("TRUNKR_CONPTY_DIR") {
-        return dir.into();
-    }
-    let exe = std::env::current_exe().unwrap();
-    exe.parent().and_then(Path::parent).expect("the build folder").to_path_buf()
-}
-
-/// Runs `body`, the test `name`, in a copy of this binary with the pinned files beside it.
-fn beside(name: &str, body: fn()) {
-    if std::env::var_os(COPY).is_some() {
-        return body();
-    }
-    let from = bundled_dir();
-    let dir = tempfile::tempdir().unwrap();
-    let exe = dir.path().join("reflow.exe");
-    std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
-    for (file, _) in trunkr_term::conpty::FILES {
-        if let Err(e) = std::fs::copy(from.join(file), dir.path().join(file)) {
-            panic!("{file}: {e}: node scripts/conpty.mjs {}", from.display());
-        }
-    }
-    let args = [name, "--exact", "--nocapture", "--test-threads=1"];
-    let status = std::process::Command::new(&exe).args(args).env(COPY, "1").status().unwrap();
-    // The console host may outlive the copy for a moment and hold its file.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while std::fs::remove_dir_all(dir.path()).is_err() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    assert!(status.success(), "{name} failed in the copy: {status}");
 }
 
 /// Where the `conpty.dll` this process loaded is, if it loaded one.

@@ -10,6 +10,8 @@ use trunkr_core::palette::ThemeId;
 use trunkr_core::shell::{Pulse, ShellEnv, ShellKind, ShellSpec, pane_env, resolve_shell};
 use trunkr_term::{SpawnSpec, Terminal, WindowSize, which};
 
+mod beside;
+
 /// What a pane would run for `kind`: the app's own resolution against this machine.
 fn shell(kind: ShellKind) -> ShellSpec {
     let root = std::env::var("SystemRoot").ok();
@@ -359,9 +361,14 @@ fn rows_and_history(pane: &Pane) -> (Vec<String>, usize) {
 }
 
 /// "Clear" empties the screen in each shell, at its prompt and while a program runs: the text is
-/// in the scrollback, and what is typed after it stands where the shell thinks it does.
+/// in the scrollback, and what is typed after it stands where the shell thinks it does. On the
+/// bundled pseudoconsole, which can empty its rows and says when `cls` ran.
 #[test]
 fn a_cleared_screen_goes_on_from_its_first_row() {
+    beside::beside("a_cleared_screen_goes_on_from_its_first_row", cleared_screens);
+}
+
+fn cleared_screens() {
     use trunkr_core::shell::{Clear, clear_by};
     let dir = tempfile::tempdir().unwrap();
     for (kind, way) in [(ShellKind::Cmd, Clear::Cls), (ShellKind::Powershell, Clear::CtrlL)] {
