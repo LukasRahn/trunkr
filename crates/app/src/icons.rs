@@ -768,6 +768,11 @@ pub const GIT_ASIDE: &[u8] = line_icon!(
 /// More above less: what changed.
 pub const GIT_DIFF: &[u8] =
     line_icon!(r#"<path d="M12 4v9M7.5 8.5h9"/>"#, r#"<path d="M7.5 19h9"/>"#);
+/// A sheet with a dot at its corner: not read yet.
+pub const UNREAD: &[u8] = line_icon!(
+    r#"<circle cx="18" cy="6" r="2.6"/>"#,
+    r#"<path d="M12 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>"#
+);
 /// A clock: what happened before.
 pub const GIT_HISTORY: &[u8] =
     line_icon!(r#"<circle cx="12" cy="12" r="8.5"/>"#, r#"<path d="M12 7.5V12l3 2"/>"#);

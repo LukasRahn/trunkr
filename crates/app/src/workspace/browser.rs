@@ -271,8 +271,7 @@ impl Workspace {
         let overlay = self.overlay.read(cx);
         overlay.menu_open()
             || overlay.dialog_count() > 0
-            || self.open.picker.is_some()
-            || self.open.prompts.is_some()
+            || self.open.list()
             || self.open.settings.is_some()
             || self.side.front().is_some()
             || self.boot != Boot::Gone

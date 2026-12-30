@@ -551,9 +551,7 @@ impl Workspace {
 
     /// Whether what is drawn after the messages is open: a list over the window or a dialog.
     fn veils(&self, cx: &App) -> bool {
-        self.open.picker.is_some()
-            || self.open.prompts.is_some()
-            || self.overlay.read(cx).dialog_count() > 0
+        self.open.list() || self.overlay.read(cx).dialog_count() > 0
     }
 
     /// Whether one of the messages is an agent's notice, whose time runs while it can be read.

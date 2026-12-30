@@ -130,6 +130,43 @@ fn claudes_conversation_goes_along_and_nothing_else_does() {
     assert_eq!(written("a"), written("b"));
 }
 
+/// WHEN the folder of a conversation is gone THEN it can go on in another one of the same account:
+/// its files lie for that one too, and the old ones stay.
+#[test]
+fn a_conversation_goes_on_in_another_folder() {
+    let two = Two::new();
+    let own = [
+        format!("projects/gone/{SID}.jsonl"),
+        format!("projects/gone/{SID}/subagents/agent-a1.jsonl"),
+        format!("file-history/{SID}/77af@v1"),
+    ];
+    for file in &own {
+        two.write(&format!("a/{file}"), file);
+    }
+    let thread = Thread::new(Agent::Claude, SID).unwrap();
+    let go = Move::into_folder(&thread, two.side("a"), &two.work);
+    go.copy().unwrap();
+    let project = &two.project;
+    let mut want = own.to_vec();
+    want.extend([
+        format!("projects/{project}/{SID}.jsonl"),
+        format!("projects/{project}/{SID}/subagents/agent-a1.jsonl"),
+    ]);
+    want.sort();
+    assert_eq!(two.all("a"), want);
+    // It went on there: a second time changes nothing.
+    let there = format!("a/projects/{project}/{SID}.jsonl");
+    let grown = format!("{} and on", own[0]);
+    two.write(&there, &grown);
+    go.copy().unwrap();
+    assert_eq!(two.read(&there), Some(grown));
+    // Codex finds one by its name, wherever it is asked.
+    let codex =
+        Move::into_folder(&Thread::new(Agent::Codex, SID).unwrap(), two.side("b"), &two.work);
+    codex.copy().unwrap();
+    assert_eq!(two.all("b"), Vec::<String>::new());
+}
+
 #[test]
 fn a_conversation_that_was_there_before_is_never_lost() {
     let two = Two::new();

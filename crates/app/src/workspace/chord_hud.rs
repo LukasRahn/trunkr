@@ -144,8 +144,7 @@ impl Workspace {
     fn hud_blocked(&self, window: &Window, cx: &mut Context<Self>) -> bool {
         !setting(cx, "chordHints", true)
             || self.open.settings.is_some()
-            || self.open.picker.is_some()
-            || self.open.prompts.is_some()
+            || self.open.list()
             || self.overlay.read(cx).dialog_count() > 0
             || self.side.front().is_some()
             || window.context_stack().iter().any(|c| BLOCKING.iter().any(|b| c.contains(b)))

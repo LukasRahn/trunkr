@@ -304,9 +304,17 @@ impl Workspace {
         place: Option<Place>,
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
+        let project = place.as_ref().map(|place| self.project_of_place(place));
+        let earlier = match project {
+            Some(None) => None,
+            Some(id) => self.earlier_item(id, cx),
+            None => self.earlier_item(None, cx),
+        };
         let mut items = self.start_items(place, cx);
-        if let Some(reopen) = self.reopen_item(cx) {
-            items.extend([MenuItem::Separator, reopen]);
+        let back: Vec<_> = earlier.into_iter().chain(self.reopen_item(cx)).collect();
+        if !back.is_empty() {
+            items.push(MenuItem::Separator);
+            items.extend(back);
         }
         items
     }
@@ -428,6 +436,7 @@ impl Workspace {
         let mut items =
             vec![self.agent_menu(&place, missing, cx), off(self.terminal_item(Some(&place), cx))];
         items.extend(self.new_worktree_item(at, cx));
+        items.extend(self.earlier_item(Some(&id), cx));
         if trouble == Some(Trouble::Untrusted) {
             let trust = item("Trust\u{2026}", on(Workspace::ask_project_trust), cx);
             items.push(trust.icon(icons::LOCK));

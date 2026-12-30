@@ -104,6 +104,12 @@ pub(super) struct Continue {
 }
 
 impl Continue {
+    /// `thread`, which its agent finds from `folder`, as the user picked it: it hears nothing.
+    pub(super) fn picked(thread: Thread, folder: PathBuf) -> Continue {
+        let folder = Some(folder);
+        Continue { thread, say: Say::Nothing, folder, by_itself: false, fresh: false }
+    }
+
     /// The conversation that waits in the pane where its program does not start.
     pub(super) fn waits(&self) -> Option<Thread> {
         (!self.fresh).then(|| self.thread.clone())

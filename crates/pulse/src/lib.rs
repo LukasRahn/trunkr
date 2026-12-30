@@ -5,7 +5,8 @@
 //!
 //! Beside it, what else ties a pane to its agent: the hook ([`hook`]) and its registration
 //! ([`hooks`]), the accounts a pane runs under ([`accounts`], Codex's folder for one in [`codex`])
-//! and a conversation's way from one to another ([`carry`]), the prompt queue the hook delivers
+//! and a conversation's way from one to another ([`carry`]), the ones there were ([`earlier`]), the
+//! prompt queue the hook delivers
 //! ([`queue`]), how long a question of Claude Code's stands ([`asking`]), and its own memory notes
 //! across those accounts ([`memory`], on [`notes`]). When an account's plan is used up: the proof
 //! of it ([`limits`]), and the mark the account keeps until its limit resets ([`failover`]). For
@@ -28,6 +29,7 @@ pub mod codex;
 pub mod commit_message;
 pub mod context;
 pub mod display;
+pub mod earlier;
 pub mod failover;
 pub mod handoff;
 pub mod hook;

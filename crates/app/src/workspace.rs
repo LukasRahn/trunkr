@@ -24,6 +24,7 @@ mod chord_hud;
 mod context;
 mod continue_with;
 mod conversation;
+mod earlier;
 mod failover;
 pub(crate) mod first_steps;
 mod git;
@@ -80,6 +81,7 @@ pub use side_panel::{ShowSideTab, ToggleSidePanel};
 pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
 
 pub use browser::SplitBrowser;
+pub use earlier::EarlierConversations;
 pub use messages::{Message, say, say_in_main};
 pub use pane_agent::NewAgent;
 pub use prompts::{OpenPrompts, UsePrompt};
@@ -664,6 +666,8 @@ struct Open {
     picker_pill: Rc<Cell<Bounds<Pixels>>>,
     /// The prompt list (#355), for one pane.
     prompts: Option<(Entity<crate::prompt_list::PromptList>, Subscription)>,
+    /// The list of earlier conversations.
+    earlier: Option<(Entity<earlier::EarlierList>, Subscription)>,
     /// The workspace wizard.
     wizard: Option<saved::OpenWizard>,
     /// A gallery theme on screen for a look, from the library's page (#942).
@@ -675,6 +679,13 @@ struct Open {
     /// Settings' Port forwards editor (#393) while the panel is closed: what was typed there is
     /// there when it opens again, unless the forward was changed elsewhere meanwhile.
     forwards: Option<Entity<settings::forwards::ForwardsEditor>>,
+}
+
+impl Open {
+    /// Whether a list lies over the window and has the keys: one at a time.
+    fn list(&self) -> bool {
+        self.picker.is_some() || self.prompts.is_some() || self.earlier.is_some()
+    }
 }
 
 /// The session autosave ([`Workspace::start_autosave`]).
@@ -1239,8 +1250,7 @@ impl Workspace {
     /// The keyboard to what the user looks at: Settings, the page that shows, else the middle. A
     /// dialog and a card over the window keep it.
     fn keys_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let card = self.open.picker.is_some() || self.open.prompts.is_some();
-        if card || self.overlay.read(cx).dialog_count() > 0 {
+        if self.open.list() || self.overlay.read(cx).dialog_count() > 0 {
             return;
         }
         let settings = self.open.settings.as_ref().map(|(panel, _)| panel.focus_handle(cx));
@@ -2908,6 +2918,11 @@ impl Workspace {
         {
             window.focus(&back, cx);
         }
+        if let Some((list, _)) = self.open.earlier.take()
+            && let Some(back) = list.read(cx).focus_before()
+        {
+            window.focus(&back, cx);
+        }
         // The pane actions need a tab in front; behind Home or the wizard there is none.
         let has_tab = self.panes_in_front() && self.tabs.count() > 0;
         let leaf = layout::leaf_id(self.active);
@@ -3433,6 +3448,7 @@ impl Workspace {
             .on_action(cx.listener(Self::use_prompt))
             .on_action(cx.listener(Self::new_agent))
             .on_action(cx.listener(Self::open_prompts))
+            .on_action(cx.listener(Self::open_earlier))
             .on_action(cx.listener(Self::new_workspace_pane))
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::add_server_project))
@@ -3707,6 +3723,7 @@ impl Render for Workspace {
             .children(self.render_update_notice(&t, window, cx))
             .children(self.open.picker.as_ref().map(|(picker, _)| picker.clone()))
             .children(self.open.prompts.as_ref().map(|(list, _)| list.clone()))
+            .children(self.open.earlier.as_ref().map(|(list, _)| list.clone()))
             .children(self.render_hud(cx))
             .when(self.boot != Boot::Gone, |d| {
                 d.child(boot::screen(&t, self.boot == Boot::Fading, cx))

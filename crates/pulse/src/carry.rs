@@ -35,6 +35,8 @@ use crate::memory::{extract_cwd, mangle_project_dir};
 use crate::plugins_copy::same_path;
 use crate::{Agent, is_session_id};
 
+/// Where Claude Code keeps its conversations, in a folder for each it was started in.
+const PROJECTS: &str = "projects";
 /// Far above any conversation; what is larger stays where it is.
 const MOST_FILES: usize = 20_000;
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -119,6 +121,8 @@ pub struct Move {
     to: Side,
     /// The folder the agent has to start in to go on with it; `None`: any.
     pub folder: Option<PathBuf>,
+    /// The folder of Claude Code's projects it goes to, where that is not the one it lies in.
+    into: Option<String>,
 }
 
 /// A file that goes along.
@@ -176,7 +180,7 @@ impl Move {
         to: Side,
         folders: &[PathBuf],
     ) -> Result<Move, Refused> {
-        let mut it = Move { thread: thread.clone(), from, to, folder: None };
+        let mut it = Move { thread: thread.clone(), from, to, folder: None, into: None };
         let pieces = it.pieces()?;
         let mut logs = pieces.iter().filter(|p| p.log).map(|p| it.from.folder.join(&p.at));
         for log in logs.clone() {
@@ -195,6 +199,32 @@ impl Move {
         Ok(it)
     }
 
+    /// What it takes for `thread` of the account folder `side` to go on in `folder`, as the one it was
+    /// in is gone: Claude Code finds a conversation by the folder it is asked in, so its files lie for
+    /// that one too then. The others find theirs anywhere.
+    pub fn into_folder(thread: &Thread, side: Side, folder: &Path) -> Move {
+        let into = mangle_project_dir(&folder.to_string_lossy());
+        Move {
+            thread: thread.clone(),
+            from: side.clone(),
+            to: side,
+            folder: Some(folder.to_path_buf()),
+            into: (thread.agent == Agent::Claude).then_some(into),
+        }
+    }
+
+    /// Where a file that is `at` below the one folder goes below the other.
+    fn place_of(&self, at: &Path) -> PathBuf {
+        let mut parts = at.components();
+        match &self.into {
+            Some(into) if parts.next().is_some_and(|part| part.as_os_str() == PROJECTS) => {
+                parts.next();
+                Path::new(PROJECTS).join(into).join(parts.as_path())
+            }
+            _ => at.to_path_buf(),
+        }
+    }
+
     pub fn thread(&self) -> &Thread {
         &self.thread
     }
@@ -202,7 +232,7 @@ impl Move {
     /// Whether both accounts keep it in one place: System and an API key of Claude Code's, all of
     /// OpenCode's.
     fn stays(&self) -> bool {
-        same_path(&self.from.folder, &self.to.folder)
+        self.into.is_none() && same_path(&self.from.folder, &self.to.folder)
     }
 
     /// The files that go along, the conversation's own first and its newest part before the others.
@@ -248,7 +278,10 @@ impl Move {
         let mut patience = PATIENCE;
         // Listed anew: the agent wrote on until it ended.
         for Piece { at, log } in self.pieces()? {
-            let (from, to) = (self.from.folder.join(&at), self.to.folder.join(&at));
+            let (from, to) = (self.from.folder.join(&at), self.to.folder.join(self.place_of(&at)));
+            if from == to {
+                continue;
+            }
             if log {
                 let put = patient(&mut patience, || put_log(&from, &to))?;
                 if put && self.thread.agent == Agent::Codex {
@@ -262,7 +295,8 @@ impl Move {
                 patient(&mut patience, || put_newer(&from, &to))?;
             }
         }
-        if let Some(folder) = self.folder.as_deref().and_then(Path::to_str) {
+        let folder = self.folder.as_deref().filter(|_| self.from != self.to);
+        if let Some(folder) = folder.and_then(Path::to_str) {
             let (from, to, asked) = (&self.from, &self.to, asked_for(folder));
             let repeated = match self.thread.agent {
                 Agent::Claude => trust_claude(&from.claude_config, &to.claude_config, asked),
@@ -280,7 +314,7 @@ impl Move {
 /// Claude Code's files of conversation `sid`: the transcript, its subagents' and the large results
 /// beside it, the file versions it can go back to, and its to-do and task lists.
 fn claude_pieces(root: &Path, sid: &str, found: &mut Pieces) -> Result<(), Refused> {
-    let (projects, log) = (Path::new("projects"), format!("{sid}.jsonl"));
+    let (projects, log) = (Path::new(PROJECTS), format!("{sid}.jsonl"));
     // In one project's folder; of several the one written last.
     let mut newest: Option<(SystemTime, OsString, u64)> = None;
     for (project, meta) in entries(&root.join(projects)) {

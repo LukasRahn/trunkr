@@ -80,6 +80,8 @@ pub enum ChatAsks {
         flow: String,
         id: String,
     },
+    /// The conversations there were: one of them goes on here.
+    Earlier,
     /// Start the agent again, with its conversation.
     Restart,
     /// Go on with the same conversation in the terminal.

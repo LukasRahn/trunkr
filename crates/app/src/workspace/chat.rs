@@ -303,6 +303,10 @@ impl Workspace {
                 self.continue_with(id, goes, window, cx);
             }
             ChatAsks::Step { flow, id: step } => self.read_step(id, flow, step, window, cx),
+            ChatAsks::Earlier => {
+                let open = super::EarlierConversations { project: None, pane: Some(id) };
+                self.open_earlier(&open, window, cx)
+            }
             ChatAsks::Restart => self.restart_chat(id, window, cx),
             ChatAsks::AsTerminal => self.ask_view(id, false, window, cx),
             ChatAsks::SignIn => self.chat_signs_in(id, window, cx),

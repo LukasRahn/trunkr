@@ -11,6 +11,7 @@
 //!
 //! All of these are files others write: read up to a size, parsed, never run.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::{ControlFlow, RangeInclusive};
@@ -573,10 +574,7 @@ fn began_in(file: &Path, id: &str, turn: &Turn) -> Option<bool> {
     }
     let first = first_row(file)?;
     let meta = &first["payload"];
-    // A subagent's names what it belongs to, `codex exec` and `codex mcp-server` are in no pane.
-    let source = &meta["source"];
-    let own = source.is_null() || source.as_str().is_some_and(|s| !matches!(s, "exec" | "mcp"));
-    if !own || meta["id"].as_str().is_some_and(|other| other != id) {
+    if !in_a_pane(meta) || meta["id"].as_str().is_some_and(|other| other != id) {
         return None;
     }
     let ms = |at: SystemTime| at.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as f64);
@@ -591,6 +589,13 @@ fn began_in(file: &Path, id: &str, turn: &Turn) -> Option<bool> {
     };
     let near = began.at >= ms(turn.began - APART)?;
     turn.folders.iter().any(same).then_some(near)
+}
+
+/// Whether the conversation whose first row has `meta` may be a pane's: a subagent's names what it
+/// belongs to, `codex exec` and `codex mcp-server` are in none.
+pub(crate) fn in_a_pane(meta: &Value) -> bool {
+    let source = &meta["source"];
+    source.is_null() || source.as_str().is_some_and(|s| !matches!(s, "exec" | "mcp"))
 }
 
 /// A first row holds Codex's own instructions, some 20 KB.
@@ -625,14 +630,34 @@ pub fn title_of(home: &Path, id: &str) -> Option<String> {
 }
 
 fn given_title(file: &Path, id: &str) -> Option<String> {
-    let mut file = File::open(file).ok()?;
-    let from = file.metadata().ok()?.len().saturating_sub(TITLES_MOST);
-    let mut text = Vec::new();
-    file.seek(SeekFrom::Start(from)).ok()?;
-    file.take(TITLES_MOST).read_to_end(&mut text).ok()?;
-    let rows = text.rsplit(|&b| b == b'\n').filter_map(|r| serde_json::from_slice::<Value>(r).ok());
-    let mut own = rows.filter(|row| row["id"] == id);
+    let mut own = title_rows(file).into_iter().filter(|row| row["id"] == id);
     own.find_map(|row| title_line(row["thread_name"].as_str()?))
+}
+
+/// The names that were given in `home`, by the conversation.
+pub(crate) fn given_titles(home: &Path) -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    for row in title_rows(&home.join(TITLES)) {
+        let name = row["thread_name"].as_str().and_then(title_line);
+        if let Some((id, name)) = row["id"].as_str().zip(name) {
+            names.entry(id.to_owned()).or_insert(name);
+        }
+    }
+    names
+}
+
+/// The rows of the file of names, the last one first.
+fn title_rows(file: &Path) -> Vec<Value> {
+    let read = || {
+        let mut file = File::open(file).ok()?;
+        let from = file.metadata().ok()?.len().saturating_sub(TITLES_MOST);
+        let mut text = Vec::new();
+        file.seek(SeekFrom::Start(from)).ok()?;
+        file.take(TITLES_MOST).read_to_end(&mut text).ok()?;
+        Some(text)
+    };
+    let text = read().unwrap_or_default();
+    text.rsplit(|&b| b == b'\n').filter_map(|r| serde_json::from_slice(r).ok()).collect()
 }
 
 /// The first line of `text` that says anything.
@@ -642,7 +667,7 @@ fn title_line(text: &str) -> Option<String> {
 
 /// What the user asked first in the conversation in `file`. A single word ("hi", "continue") names
 /// no work, nor does what Trunkr says to one that takes over: the next message is looked at then.
-fn first_asked(file: &Path) -> Option<String> {
+pub(crate) fn first_asked(file: &Path) -> Option<String> {
     let rows = BufReader::new(File::open(file).ok()?).take(FIRST_ROW_MAX).split(b'\n');
     let rows = rows.map_while(Result::ok).filter(|row| {
         let word = b"\"user_message\"";

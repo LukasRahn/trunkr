@@ -44,10 +44,11 @@ use crate::workspace::projects::{Picture, ShowProject, ShowWorktree, shown_folde
 use crate::workspace::tour::ShowTour;
 use crate::workspace::{
     AddProject, AddServer, AddServerProject, CloneRepository, ConnectServer, ContinueWith,
-    FindInPane, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent,
-    NewSavedTab, OpenFolder, OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane,
-    RenameProject, RenameTab, ShowPane, ShowPlans, ShowSetting, ShowSideTab, SplitBrowser,
-    StartAgain, SwitchAccount, SwitchBranch, SwitchPaneSsh, WriteCommit, row_button,
+    EarlierConversations, FindInPane, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush,
+    HideProject, NewAgent, NewSavedTab, OpenFolder, OpenSsh, OpenWorkspace, ProjectNote, ROW,
+    RemoveWorktree, RenamePane, RenameProject, RenameTab, ShowPane, ShowPlans, ShowSetting,
+    ShowSideTab, SplitBrowser, StartAgain, SwitchAccount, SwitchBranch, SwitchPaneSsh, WriteCommit,
+    row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -521,16 +522,28 @@ pub(crate) fn place_card(
     window: &Window,
     cx: &App,
 ) -> Div {
-    let t = *chrome(cx);
     let view = window.viewport_size();
+    let card = card.w(px(560.0)).max_w(view.width - px(40.0)).max_h(view.height - px(2.0 * 56.0));
+    put_card(card, motion_id, cx)
+}
+
+/// [`place_card`] for one of `size`, whatever it shows.
+pub(crate) fn place_wide_card(
+    card: Stateful<Div>,
+    motion_id: &'static str,
+    (width, height): (f32, f32),
+    cx: &App,
+) -> Div {
+    put_card(card.w(px(width)).h(px(height)), motion_id, cx)
+}
+
+fn put_card(card: Stateful<Div>, motion_id: &'static str, cx: &App) -> Div {
+    let t = *chrome(cx);
     let card = card
         // Nothing under the card gets the mouse (a right-click would paste into a terminal).
         .occlude()
         .flex()
         .flex_col()
-        .w(px(560.0))
-        .max_w(view.width - px(40.0))
-        .max_h(view.height - px(2.0 * 56.0))
         .p(px(tokens::SPACE_MD))
         .bg(hsla(t.bg_elev))
         .border_1()
@@ -624,6 +637,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "sftp" => Box::new(crate::sftp::OpenSftp),
         "port-forwards" => Box::new(crate::port_forward::OpenPortForwards),
         "plans" => Box::new(ShowPlans),
+        "earlier" => Box::new(EarlierConversations::default()),
         "continue-with" => Box::new(ContinueWith),
         "switch-account" => Box::new(SwitchAccount),
         "browser-pane" => Box::new(SplitBrowser),
@@ -681,6 +695,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "sftp" => icons::TRANSFER,
         "port-forwards" => icons::NAV_FORWARDS,
         "plans" => icons::GAUGE,
+        "earlier" => icons::CHAT,
         "continue-with" => icons::HAND_OVER,
         "switch-account" => icons::PERSON,
         "prompts" => icons::PROMPT,

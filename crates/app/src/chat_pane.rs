@@ -29,9 +29,11 @@ mod stage;
 pub(crate) mod stills;
 mod tasks;
 mod viewer;
+mod words;
 
 pub(crate) use marks::ring;
 pub(crate) use menus::popover;
+pub(crate) use words::Words;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
