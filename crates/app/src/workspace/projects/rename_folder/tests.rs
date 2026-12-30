@@ -8,8 +8,8 @@ use serde_json::json;
 use trunkr_git::drafts::{Commit, Drafts};
 use trunkr_git::github::Repository;
 use trunkr_git::notes::{Lines, Note, Notes};
-use trunkr_pulse::Agent;
 use trunkr_pulse::memory::mangle_project_dir;
+use trunkr_pulse::{Agent, PulseInfo, Status};
 
 use super::super::clone::tests::{click, draw, title, until};
 use super::super::tests::{
@@ -353,6 +353,34 @@ fn what_is_not_agreed_to_changes_nothing(cx: &mut TestAppContext) {
     assert!(shop.log("shop.worktrees/fix").is_file());
 }
 
+/// The words in the prompt of an agent at work go with it: the question names them, and goes on in red.
+#[gpui::test]
+fn words_that_wait_in_a_prompt_are_named(cx: &mut TestAppContext) {
+    let (view, cx, shop) = open(cx);
+    let costs = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).costs_of(&[1, 2], cx));
+    change(&view, cx, |ws, _, cx| {
+        ws.panes[&2].view.update(cx, |view, cx| {
+            let info = PulseInfo { status: Status::Working, ..claude_in(SID) };
+            view.set_status(info, cx);
+        });
+    });
+    let now = costs(cx);
+    assert_eq!((now.ends.working, now.ends.unsent, now.loses()), (1, 0, false));
+    cx.update(|_, cx| {
+        let pane = view.read(cx).panes[&2].view.read(cx);
+        let rule = "\u{2500}".repeat(30);
+        let prompt = format!("\x1b[2J\x1b[H{rule}\r\n\u{276f} And a mail\r\n{rule}\r\n");
+        pane.feed_output(prompt.as_bytes());
+        pane.set_draft(true);
+    });
+    let now = costs(cx);
+    assert_eq!((now.ends.working, now.ends.unsent, now.loses()), (1, 1, true));
+    rename(&view, shop.wish("store"), cx);
+    asks(&view, cx);
+    let lines = shown(cx);
+    assert!(lines.iter().any(|line| line == "1 typed prompt"), "{lines:?}");
+}
+
 /// A program of somebody else's that stands in the folder is named before anything ends, and another try
 /// goes on once it is gone.
 #[cfg(windows)]
@@ -383,8 +411,7 @@ fn a_program_in_the_folder_is_named_first(cx: &mut TestAppContext) {
     });
     asks(&view, cx);
     let lines = shown(cx);
-    assert!(lines.iter().any(|line| line == "In use"), "{lines:?}");
-    assert!(lines.iter().any(|line| line.ends_with("uses the folder")), "{lines:?}");
+    assert!(lines.iter().any(|line| line == "Open in"), "{lines:?}");
     assert!(lines.iter().any(|line| line == "Try again"), "{lines:?}");
     assert!(!lines.iter().any(|line| line == "Rename"), "{lines:?}");
     assert_eq!(shop.started(), [], "nothing ended for it");
@@ -409,7 +436,7 @@ fn a_folder_that_is_held_stays_as_it_was(cx: &mut TestAppContext) {
     agree(&view, cx);
     is_over(&view, cx);
     let line = &said(&view, cx)[0];
-    assert!(line.starts_with("The folder is in use: ") && line.ends_with(" has it open"), "{line}");
+    assert!(line.starts_with("The folder is in use: ") && line.contains(" open"), "{line}");
     is_linked(&shop, "shop");
     assert!(!Path::new(&shop.at("store")).exists());
     assert!(!Path::new(&shop.at("store.worktrees")).exists());

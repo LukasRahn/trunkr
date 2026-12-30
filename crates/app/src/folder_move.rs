@@ -2,6 +2,10 @@
 //! The journal goes first ([`trunkr_config::folder_move`]), so wherever it stops either everything is as
 //! it was, or the next start finishes it ([`finish_cut_off`]). What the window knows of the folder follows
 //! in `crate::workspace`.
+//!
+//! Whatever comes to keep something by a folder's path has to follow too, or a rename loses it: a list in
+//! the config in [`trunkr_core::folder_move::follow`], a file of its own in `follow_written`, a map of the
+//! window in `Workspace::move_folders`.
 
 use std::fs;
 use std::io;

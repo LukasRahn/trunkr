@@ -288,8 +288,7 @@ fn rows(found: &Found, wish: &Wish, costs: &Costs) -> Vec<Row> {
     if let Some(who) = who(&found.held) {
         let tip: Vec<String> =
             found.held.iter().map(|it| format!("{} ({})", it.name, it.pid)).collect();
-        let text = format!("{who} uses the folder");
-        rows.push(Row { tone: Tone::Bad, ..row("In use", text, tip.join("\n")) });
+        rows.push(Row { tone: Tone::Bad, ..row("Open in", who, tip.join("\n")) });
         return rows;
     }
     let mut folders = found.moves.folders();
@@ -581,7 +580,10 @@ impl Workspace {
             self.panes.get(pane).is_some_and(|it| it.view.read(cx).chat().is_some())
         };
         let terminals: Vec<PaneId> = panes.iter().filter(|pane| !chat(pane)).copied().collect();
-        ends.unsent = self.ends_in(&terminals, cx).unsent;
+        // An agent at work goes on, and the words that wait in its prompt do not.
+        let unsent =
+            |pane: &&PaneId| self.panes.get(pane).is_some_and(|it| it.view.read(cx).has_unsent());
+        ends.unsent = terminals.iter().filter(unsent).count();
         let own = |pane: &PaneId| {
             let pane = self.panes.get(pane).filter(|it| it.held.is_none());
             pane.is_some_and(|it| it.launch.start_command.is_some())
@@ -822,8 +824,10 @@ impl Workspace {
         let wish = wish.clone();
         self.end_rename(Path::to_path_buf, cx, move |ws, cx| match why {
             Why::Held(holders) => {
-                let who = who(&holders).unwrap_or_else(|| "Another program".to_owned());
-                let line = format!("{who} has it open");
+                let line = match who(&holders) {
+                    Some(who) => format!("It is open in {who}"),
+                    None => "Another program has it open".to_owned(),
+                };
                 let said = Message::failed("The folder is in use", line);
                 ws.say_kept(&wish, said, true, cx);
             }

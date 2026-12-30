@@ -797,10 +797,8 @@ mod tests {
                 view.update(cx, |pane, cx| pane.come_to(&page("shop"), window, cx));
             }
         });
-        for tab in [1, 0] {
-            show_tab(&view, tab, cx);
-        }
-        cx.update(|window, cx| views[1].update(cx, |pane, cx| pane.sleep(window, cx)));
+        show_tab(&view, 0, cx);
+        assert_eq!(loaded(&view, cx), [1, 3], "nobody looked at the second one's file yet");
         let moves = Moves::rename(&format!("{code}/shop"), "store", true, cfg!(windows));
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.move_pages(&moves, window, cx)));
         cx.run_until_parked();
