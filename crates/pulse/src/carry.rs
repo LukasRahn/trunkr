@@ -35,6 +35,8 @@ use crate::memory::{extract_cwd, mangle_project_dir};
 use crate::plugins_copy::same_path;
 use crate::{Agent, is_session_id};
 
+pub mod folder;
+
 /// Far above any conversation; what is larger stays where it is.
 const MOST_FILES: usize = 20_000;
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
