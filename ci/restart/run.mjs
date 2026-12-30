@@ -249,7 +249,7 @@ const cases = {
   /** The window is closed while agents work: the chat goes on, and hears that it was a quit. */
   async quit(world) {
     const cross = windows ? '' : 'click 1256,18\n'
-    world.start(`${field}${types('work on the cart')}pause 2s\npicture works\n${cross}wait "Quit Trunkr?" 30s\npause 500ms\npicture asks\nkeys enter\npause 20s\n`)
+    world.start(`${field}${types('work on the cart')}pause 2s\npicture works\n${cross}wait "Quit Trunkr?" 30s\npause 500ms\npicture asks\nkeys tab, enter\npause 20s\n`)
     await until('the turn', () => /^ok .*picture works/m.test(read(path.join(world.last, 'script.txt'))))
     if (windows) world.close()
     await world.app.gone
