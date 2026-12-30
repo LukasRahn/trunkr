@@ -7,7 +7,7 @@
 //! [`Git::repair_worktrees`] and [`crate::discard::move_roots`] come after, and [`Git::leave_folders`] at the end. All of
 //! it can be done again. For a way back, or for one that was stopped, the same with [`Moves::back`].
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,6 +44,65 @@ pub struct Held {
 impl Drop for Held {
     fn drop(&mut self) {
         lock(&self.holds).retain(|(id, _)| *id != self.id);
+    }
+}
+
+/// A worktree, as the files of its repository know it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Linked {
+    pub folder: String,
+    /// It is there and leads back: git finds both from either.
+    pub whole: bool,
+}
+
+/// The worktrees of the repository on `main`, as its own files say: git cannot be asked in folders that
+/// are renamed halfway.
+pub fn linked_worktrees(main: &Path) -> Vec<Linked> {
+    let common = main.join(".git");
+    let real = preflight::real(&common);
+    let all = std::fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten();
+    let one = |entry: std::fs::DirEntry| {
+        let its = entry.path();
+        let dot = preflight::pointer(&its.join("gitdir"), "").ok()?;
+        // Written as the way from there, or as a whole path.
+        let folder = straight(&its.join(dot)).parent()?.to_path_buf();
+        let whole = preflight::dirs_at(&folder).is_some_and(|(_, back)| {
+            same_path(&preflight::real(&back).to_string_lossy(), &real.to_string_lossy())
+        });
+        Some(Linked { folder: folder.to_string_lossy().into_owned(), whole })
+    };
+    all.filter_map(one).collect()
+}
+
+/// `path` without a `..`, going by its names alone.
+fn straight(path: &Path) -> PathBuf {
+    let mut straight = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                straight.pop();
+            }
+            Component::CurDir => {}
+            part => straight.push(part),
+        }
+    }
+    straight
+}
+
+impl RepoAt {
+    /// The same checkout once the folders have the names `moves` gives them.
+    #[must_use]
+    pub fn moved(&self, moves: &Moves) -> RepoAt {
+        if self.disk != Disk::Here {
+            return self.clone();
+        }
+        let now = |dir: &Path| PathBuf::from(moves.now(&dir.to_string_lossy()));
+        RepoAt {
+            root: moves.now(&self.root),
+            git_dir: now(&self.git_dir),
+            common_dir: now(&self.common_dir),
+            disk: Disk::Here,
+        }
     }
 }
 
@@ -222,7 +281,7 @@ fn followed<T>(all: Vec<T>, root: fn(&mut T) -> &mut String, moves: &Moves) -> V
 }
 
 /// `more` behind the text that is there.
-fn join(text: &mut String, more: &str) {
+pub fn join(text: &mut String, more: &str) {
     if !more.trim().is_empty() && !text.contains(more) {
         *text = format!("{}\n\n{more}", text.trim_end());
     }

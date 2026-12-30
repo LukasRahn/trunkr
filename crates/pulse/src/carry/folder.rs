@@ -71,9 +71,16 @@ fn same_name(a: &str, b: &str) -> bool {
 /// Claude Code's conversations and memory notes of the folders in `moves` go to where it looks for them
 /// under the new names, in each of `accounts` (their folders). `known` are the folders in them the app
 /// knows of, which may have notes and no conversation: the checkouts and where panes started. A
-/// conversation from before an earlier rename names the folder as it was then, which `past` knows. Done
+/// conversation from before an earlier rename names the folder as it was then, which `past` knows. Where
+/// one of `undone` went ([`Bucket::undo`]) there is only what was there before it: that stays. Done
 /// again, it finds nothing left. Blocks.
-pub fn move_buckets(accounts: &[PathBuf], moves: &Moves, known: &[String], past: &Past) -> Carried {
+pub fn move_buckets(
+    accounts: &[PathBuf],
+    moves: &Moves,
+    known: &[String],
+    past: &Past,
+    undone: &[Bucket],
+) -> Carried {
     let mut done = Carried::default();
     let own = moves.folders().map(|(folder, _)| folder);
     let names = |folder: String| {
@@ -92,6 +99,9 @@ pub fn move_buckets(accounts: &[PathBuf], moves: &Moves, known: &[String], past:
         for (name, _) in all {
             let Some(name) = name.to_str() else { continue };
             let from = projects.join(name);
+            if undone.iter().any(|bucket| bucket.to == from) {
+                continue;
+            }
             let Some(goes) = Goes::of(&from, name, moves, &known, past) else { continue };
             // `shop.app` and `shop-app` have one name.
             if goes.to == name {
@@ -213,6 +223,11 @@ fn free_beside(file: &Path) -> PathBuf {
 }
 
 impl Bucket {
+    /// What it was called and what it is called now, for what the app kept under that name.
+    pub fn names(&self) -> Option<(&str, &str)> {
+        Some((self.from.file_name()?.to_str()?, self.to.file_name()?.to_str()?))
+    }
+
     fn new(from: &Path, to: &Path) -> Bucket {
         let (was, copied) = (BTreeSet::new(), BTreeSet::new());
         Bucket { from: from.into(), to: to.into(), was, aside: Vec::new(), copied }

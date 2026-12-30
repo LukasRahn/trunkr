@@ -14,29 +14,42 @@ use trunkr_core::workspace_files::same_file;
 use crate::atomic::write_atomic;
 use crate::format::{parse, to_pretty};
 
-/// The journal, in the data folder.
-const FILE: &str = "folder-move.json";
+/// What a journal's file in the data folder is called, before and after the time it began. Each has its
+/// own: one whose drive is away waits for its folders, and another folder can be renamed meanwhile.
+const FILE: (&str, &str) = ("folder-move-", ".json");
 
 /// How long a folder is tried that something holds: a virus scanner, the search index and a program
 /// that is just ending let go in a moment.
 pub const PATIENCE: Duration = Duration::from_secs(5);
 const TRY_AGAIN: Duration = Duration::from_millis(100);
 
-/// Writes `journal` into the data folder `data`, over the one before.
+fn file_of(data: &Path, journal: &Journal) -> PathBuf {
+    data.join(format!("{}{}{}", FILE.0, journal.at_ms, FILE.1))
+}
+
+/// Writes `journal` into the data folder `data`, over what it said before.
 pub fn write(data: &Path, journal: &Journal) -> io::Result<()> {
-    write_atomic(&data.join(FILE), to_pretty(&journal.to_json()).as_bytes())
+    write_atomic(&file_of(data, journal), to_pretty(&journal.to_json()).as_bytes())
 }
 
-/// The rename that was cut off, if there was one. A file that does not read says nothing of the
+/// The renames that were cut off, the oldest first. A file that does not read says nothing of the
 /// folders, and nothing is done about it.
-pub fn read(data: &Path, windows: bool) -> Option<Journal> {
-    let text = fs::read_to_string(data.join(FILE)).ok()?;
-    Journal::from_json(&parse(&text).ok()?, windows)
+pub fn read(data: &Path, windows: bool) -> Vec<Journal> {
+    let its = |name: &str| name.starts_with(FILE.0) && name.ends_with(FILE.1);
+    let one = |entry: fs::DirEntry| {
+        let text = fs::read_to_string(entry.path()).ok()?;
+        Journal::from_json(&parse(&text).ok()?, windows)
+    };
+    let all = fs::read_dir(data).into_iter().flatten().flatten();
+    let mut all: Vec<Journal> =
+        all.filter(|e| its(&e.file_name().to_string_lossy())).filter_map(one).collect();
+    all.sort_by_key(|journal| journal.at_ms);
+    all
 }
 
-/// The rename is over: the next start has nothing to do.
-pub fn clear(data: &Path) -> io::Result<()> {
-    match fs::remove_file(data.join(FILE)) {
+/// The rename of `journal` is over: the next start has nothing to do for it.
+pub fn clear(data: &Path, journal: &Journal) -> io::Result<()> {
+    match fs::remove_file(file_of(data, journal)) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -94,6 +107,11 @@ impl Stopped {
     /// Something is there under the new name already.
     pub fn is_taken(&self) -> bool {
         self.error.kind() == ErrorKind::AlreadyExists
+    }
+
+    /// Another program may be the reason.
+    pub fn is_held(&self) -> bool {
+        is_held(&self.error)
     }
 }
 
@@ -234,12 +252,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (data, windows) = (tmp.path().join("data"), cfg!(windows));
         fs::create_dir(&data).unwrap();
-        assert_eq!(read(&data, windows), None);
+        assert_eq!(read(&data, windows), []);
         let there = shop(tmp.path());
-        let mut journal =
-            Journal { moves: there.clone(), renamed: false, addresses: Vec::new(), at_ms: 5 };
+        let mut journal = Journal {
+            moves: there.clone(),
+            renamed: false,
+            picked: false,
+            addresses: Vec::new(),
+            at_ms: 5,
+        };
         write(&data, &journal).unwrap();
-        let plan = || read(&data, windows).unwrap().plan(&seen(&there));
+        let plan = || read(&data, windows)[0].plan(&seen(&there));
         assert_eq!(plan(), Plan::Drop);
         fs::rename(tmp.path().join("shop"), tmp.path().join("store")).unwrap();
         assert_eq!(plan(), Plan::Finish(there.clone()));
@@ -249,10 +272,14 @@ mod tests {
         // A build tool goes on writing where the folder was.
         fs::create_dir_all(tmp.path().join("shop/target")).unwrap();
         assert_eq!(plan(), Plan::Finish(there.clone()));
-        clear(&data).unwrap();
-        clear(&data).expect("there is none any more");
-        assert_eq!(read(&data, windows), None);
-        fs::write(data.join(FILE), "{").unwrap();
-        assert_eq!(read(&data, windows), None);
+        // One whose drive is away waits, and another is on its way.
+        let next = Journal { moves: moves(tmp.path(), "mall"), at_ms: 9, ..journal.clone() };
+        write(&data, &next).unwrap();
+        assert_eq!(read(&data, windows), [journal.clone(), next.clone()]);
+        clear(&data, &journal).unwrap();
+        clear(&data, &journal).expect("it is gone already");
+        assert_eq!(read(&data, windows), [next]);
+        fs::write(data.join("folder-move-9.json"), "{").unwrap();
+        assert_eq!(read(&data, windows), []);
     }
 }

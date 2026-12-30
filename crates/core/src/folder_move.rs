@@ -6,13 +6,14 @@
 //! is right to do twice, so a rename that was cut off goes on from the beginning, or nothing of it had
 //! happened.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
 use crate::git_names::worktrees_folder;
 use crate::projects::{Kept, Place};
-use crate::rename::follow_folders;
+use crate::rename::{follow_folders, follow_in};
+use crate::tree::Node;
 
 /// Folders that each have another name from some time on, or are somewhere else.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,6 +88,13 @@ impl Moves {
         Moves { all: self.all.iter().map(back).collect(), windows: self.windows }
     }
 
+    /// The first folder alone, and the others: the one its worktrees lie in can keep its name.
+    pub fn apart(&self) -> (Moves, Moves) {
+        let (own, others) = self.all.split_at(self.all.len().min(1));
+        let some = |all: &[_]| Moves { all: all.to_vec(), windows: self.windows };
+        (some(own), some(others))
+    }
+
     /// Each folder, before and after.
     pub fn folders(&self) -> impl Iterator<Item = (String, String)> {
         let pair = |(folder, name): &(String, String)| {
@@ -104,6 +112,25 @@ impl Moves {
     /// `path`, where it is after the renames if it is in one of the folders.
     pub fn now(&self, path: &str) -> String {
         self.to(path).unwrap_or_else(|| path.to_owned())
+    }
+
+    /// [`Self::now`] of a path on the disk.
+    pub fn path(&self, path: &Path) -> PathBuf {
+        self.to(&path.to_string_lossy()).map_or_else(|| path.to_path_buf(), PathBuf::from)
+    }
+
+    /// `place`, as its folders are called after the renames.
+    pub fn place(&self, place: &Place) -> Place {
+        Place {
+            project: self.now(&place.project),
+            folder: self.now(&place.folder),
+            from: place.from.as_deref().map(|from| self.now(from)),
+        }
+    }
+
+    /// The panes of the layout `tree` start in the folders as they are called after the renames.
+    pub fn follow_tree(&self, tree: &mut Node) {
+        follow_in(tree, &|folder| self.now(folder));
     }
 
     /// Whether `name` is a whole path: no name of a folder has a slash.
@@ -156,12 +183,8 @@ pub fn follow(config: &mut Map<String, Value>, moves: &Moves) -> bool {
     kept.move_folders(|folder| moves.now(folder), moves.windows);
     let projects = config.get_mut("ui").and_then(|ui| ui.get_mut("projects")?.as_object_mut());
     let Some(projects) = projects else { return any };
-    let chosen = projects.get("chosen").and_then(Place::from_json).map(|place| Place {
-        project: moves.now(&place.project),
-        folder: moves.now(&place.folder),
-        from: place.from.as_deref().map(|from| moves.now(from)),
-    });
-    let chosen = chosen.map(|place| place.to_json());
+    let chosen = projects.get("chosen").and_then(Place::from_json);
+    let chosen = chosen.map(|place| moves.place(&place).to_json());
     let chooses = chosen.is_some() && chosen.as_ref() != projects.get("chosen");
     if let Some(chosen) = chosen {
         projects.insert("chosen".to_owned(), chosen);
@@ -180,6 +203,9 @@ pub struct Journal {
     pub moves: Moves,
     /// Every folder has its new name: what is under an old one again is another's.
     pub renamed: bool,
+    /// The user found the folder where it is now, whoever put it there: nothing in it is trusted for that,
+    /// and the one its worktrees lie in may not have come along.
+    pub picked: bool,
     /// The repository's remotes that get another address with it: the remote, and the names its
     /// repository had and has, never the address, which may hold a sign-in.
     pub addresses: Vec<(String, String, String)>,
@@ -237,6 +263,7 @@ impl Journal {
             "version": 1,
             "moves": self.moves.to_json(),
             "renamed": self.renamed,
+            "picked": self.picked,
             "addresses": self.addresses,
             "at": self.at_ms,
         })
@@ -254,6 +281,7 @@ impl Journal {
         Some(Journal {
             moves: Moves::from_json(&v["moves"], windows)?,
             renamed: v["renamed"].as_bool()?,
+            picked: v["picked"].as_bool().unwrap_or(false),
             addresses: v["addresses"].as_array()?.iter().filter_map(address).collect(),
             at_ms: v["at"].as_u64()?,
         })
@@ -296,6 +324,17 @@ impl Past {
     pub fn now(&self, folder: &str, at_ms: u64) -> String {
         let since = self.0.iter().filter(|(at, _)| *at > at_ms);
         since.fold(folder.to_owned(), |folder, (_, moves)| moves.now(&folder))
+    }
+
+    /// What `name` is now, which `made` makes of a folder's path.
+    pub fn name_now(&self, name: &str, made: impl Fn(&str) -> String) -> String {
+        let folders = self.0.iter().flat_map(|(_, moves)| moves.folders());
+        folders.fold(
+            name.to_owned(),
+            |name, (old, new)| {
+                if made(&old) == name { made(&new) } else { name }
+            },
+        )
     }
 
     pub fn is_empty(&self) -> bool {
@@ -347,6 +386,20 @@ mod tests {
         }
     }
 
+    /// A page of a file goes along, and one of the net does not, whatever its path is called.
+    #[test]
+    fn a_page_of_a_file_follows_its_folder() {
+        let page = |name: &str| {
+            let root = if cfg!(windows) { "file:///C:/code/" } else { "file:///code/" };
+            let leaf = |url: String| json!({"type": "leaf", "browser": {"url": url}});
+            let local = leaf(format!("{root}{name}/mock%20ups/a.html"));
+            json!([local, leaf("http://localhost:5173/code/shop/a.html".into())])
+        };
+        let mut tree = page("shop");
+        shop(cfg!(windows)).follow_tree(&mut tree);
+        assert_eq!(tree, page("store"));
+    }
+
     #[test]
     fn a_folder_that_went_elsewhere_takes_its_paths_along() {
         let gone = Moves::elsewhere(r"C:\code\shop", r"D:\work\store\", true, true);
@@ -385,6 +438,12 @@ mod tests {
                 assert_eq!(there.to(&old).as_deref(), Some(&*new));
                 assert_eq!(there.back().to(&new), Some(old));
             }
+            let (own, others) = there.apart();
+            assert_eq!(
+                own.folders().chain(others.folders()).collect::<Vec<_>>(),
+                there.folders().collect::<Vec<_>>()
+            );
+            assert_eq!(own.folders().count(), 1);
         }
         // Only its case, with letters whose other case has another length.
         let case = Moves::rename("C:/Code/\u{130}stanbul", "\u{130}STANBUL", false, true);
@@ -396,8 +455,13 @@ mod tests {
     #[test]
     fn a_rename_that_was_cut_off_is_finished_or_never_was() {
         use Seen::{New, None, Old};
-        let journal =
-            |renamed| Journal { moves: shop(true), renamed, addresses: Vec::new(), at_ms: 1 };
+        let journal = |renamed| Journal {
+            moves: shop(true),
+            renamed,
+            picked: false,
+            addresses: Vec::new(),
+            at_ms: 1,
+        };
         let on = || Plan::Finish(shop(true));
         for others in [&[Old][..], &[None]] {
             // Before the first folder, after it, after the second, and from then on.
@@ -452,8 +516,13 @@ mod tests {
     #[test]
     fn a_journal_reads_back_as_it_was_written() {
         let address = ("origin".into(), "github.com/a/shop".into(), "github.com/a/store".into());
-        let journal =
-            Journal { moves: shop(true), renamed: true, addresses: vec![address], at_ms: 17 };
+        let journal = Journal {
+            moves: shop(true),
+            renamed: true,
+            picked: true,
+            addresses: vec![address],
+            at_ms: 17,
+        };
         let text = journal.to_json();
         assert_eq!(Journal::from_json(&text, true), Some(journal));
         for (key, bad) in [

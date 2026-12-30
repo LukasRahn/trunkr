@@ -87,7 +87,7 @@ pub fn folder_key(path: &str, home: &str) -> Option<String> {
 /// Where a picked folder is on this device: its re-link (`memory:<path>` in the device-local
 /// `pathLinks`), else the key's path with this device's home folder for `~`. `None` for a `~` path
 /// while the home folder is not known.
-fn picked_folder(config: &Map<String, Value>, path: &str, home: &str) -> Option<String> {
+pub fn picked_folder(config: &Map<String, Value>, path: &str, home: &str) -> Option<String> {
     let linked = effective_path(config, path, &format!("memory:{path}"));
     if linked != path {
         return Some(linked.to_owned());

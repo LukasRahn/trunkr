@@ -22,11 +22,12 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, TryLockError};
+use std::thread;
+use std::time::{Duration, Instant};
 use trunkr_account::manager::{MemoryBlob, MemoryPut, SyncError};
 use trunkr_config::format::to_compact;
-use trunkr_core::path_links::is_under;
+use trunkr_core::path_links::{is_under, set_path_link};
 use trunkr_core::picker::label_from_cwd;
 use trunkr_pulse::memory::Profile;
 use trunkr_pulse::memory::sync::{
@@ -43,6 +44,9 @@ pub const MEMORY_KEYS: &str = "memorySync";
 /// How often the app asks whether a note changed ([`SyncManager::memory_tick`]): notes leave a
 /// device the user walked away from within this long.
 pub const MEMORY_PACE: Duration = Duration::from_secs(600);
+
+/// How often [`SyncManager::between_rounds`] looks whether one ended.
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
 
 /// The bucket keys this device syncs for `account`, in order; a key outside the grammar is none.
 pub fn memory_keys(config: &Config, account: &str) -> Vec<String> {
@@ -80,6 +84,25 @@ pub fn set_memory_sync(config: &Config, account: &str, key: &str, on: bool) -> C
         }
         if let Some(all) = all.as_object_mut() {
             all.insert(account_key(account), keys.into());
+        }
+    }
+    out
+}
+
+/// `config` once folders of this device have the names `now` gives them: a picked folder is found where
+/// it is now. Its key stays, which the other devices know it by.
+pub fn follow_picked_folders(
+    config: &Config,
+    home: &str,
+    now: &dyn Fn(&str) -> Option<String>,
+) -> Config {
+    let all = config.get("ui").and_then(|ui| ui.get(MEMORY_KEYS)?.as_object());
+    let keys = all.into_iter().flat_map(Map::values).filter_map(Value::as_array).flatten();
+    let mut out = config.clone();
+    for key in keys.filter_map(Value::as_str) {
+        let Some(Key::Folder(path)) = Key::parse(key) else { continue };
+        if let Some(new) = folders::picked_folder(config, path, home).and_then(|own| now(&own)) {
+            out = set_path_link(&out, &format!("memory:{path}"), Some(&new));
         }
     }
     out
@@ -1040,6 +1063,46 @@ impl SyncManager {
             }
         });
         self.sync_now();
+    }
+
+    /// Does `work`, which moves notes, while no round runs that could take one on its way for deleted.
+    /// A round that does not end within `patience` is not waited for. Blocks.
+    pub fn between_rounds<T>(&self, patience: Duration, work: impl FnOnce() -> T) -> T {
+        let until = Instant::now() + patience;
+        let chain = loop {
+            match self.chain.try_lock() {
+                Ok(chain) => break Some(chain),
+                Err(TryLockError::Poisoned(e)) => break Some(e.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() >= until => break None,
+                Err(TryLockError::WouldBlock) => thread::sleep(LOOK_AGAIN),
+            }
+        };
+        let done = work();
+        drop(chain);
+        done
+    }
+
+    /// The app itself moved memory folders: `now` says where one is that was at a path. They still are
+    /// the ones that were synced last, so nobody is asked. One that lacks a note of then joins the
+    /// vault's, which deletes nothing.
+    pub fn memory_went(&self, now: &dyn Fn(&str) -> Option<String>) {
+        self.edit_memory(|store, config, disk| {
+            let profiles = disk.profiles(config);
+            let Some(base) = store.base.as_mut() else { return };
+            for ((key, profile), bucket) in &mut base.buckets {
+                let Some(new) = now(&bucket.path) else { continue };
+                (bucket.path, bucket.asked) = (new, None);
+                let Found::Here(folder) = disk.find(key, profile, config, &profiles) else {
+                    continue;
+                };
+                let there = disk.read(&folder.dir).map(|read| read.notes).unwrap_or_default();
+                let has = |note: &String| there.iter().any(|it| note_key(&it.name) == *note);
+                let whole = bucket.notes.as_ref().is_none_or(|base| base.notes.keys().all(has));
+                if whole && same_dir(&bucket.path, &folder.dir) {
+                    bucket.id = folder.id;
+                }
+            }
+        });
     }
 
     /// The moved-folder question was shown for these buckets (key, profile): not again while

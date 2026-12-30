@@ -1199,6 +1199,11 @@ impl Tabs {
 
     /// The folders that have another name now have it in every tab, and in what Alt+T brings back.
     pub fn move_folders(&mut self, moves: &Moves) {
+        self.move_folders_of(moves, |_| true);
+    }
+
+    /// [`Self::move_folders`] in those of the open tabs that `which` takes.
+    pub fn move_folders_of(&mut self, moves: &Moves, which: impl Fn(&Tab) -> bool) {
         let now = |folder: &str| moves.now(folder);
         let follow = |tree: &mut Node| {
             follow_in(tree, &now);
@@ -1207,8 +1212,8 @@ impl Tabs {
             follow(was);
             follow(rest);
         }
-        for tab in self.tabs.iter_mut().chain(self.closed.iter_mut().map(|closed| &mut closed.tab))
-        {
+        let open = self.tabs.iter_mut().filter(|tab| which(tab));
+        for tab in open.chain(self.closed.iter_mut().map(|closed| &mut closed.tab)) {
             follow(&mut tab.tree);
             let place = tab.place.as_mut().map(|Place { project, folder, from }| {
                 [Some(project), Some(folder), from.as_mut()].into_iter().flatten()

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use trunkr_config::folder_move::rename;
 use trunkr_core::folder_move::Moves;
-use trunkr_git::folder_move::RENAMING;
+use trunkr_git::folder_move::{RENAMING, linked_worktrees};
 use trunkr_git::run::run_git;
 use trunkr_git::service::{Git, NoRepo, NoRoot};
 use trunkr_git::{discard, worktrees};
@@ -51,6 +51,16 @@ fn a_repository_gets_a_new_name_with_every_worktree_and_the_old_one_again() {
     assert_eq!(before.len(), 4);
     let at = git.repo_at(path(&dir)).unwrap();
     git.can_move(&at).unwrap();
+    // The one that is gone among them.
+    let linked = linked_worktrees(&dir);
+    assert_eq!(linked.len(), 4);
+    for it in &linked {
+        assert_eq!(
+            it.whole,
+            before.iter().any(|at| worktrees::same_path(at, &it.folder)),
+            "{it:?}"
+        );
+    }
 
     let new = dir.with_file_name("store");
     let there = moves(&dir, "store");

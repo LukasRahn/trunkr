@@ -64,7 +64,7 @@ impl Accounts {
 
 fn go(accounts: &Accounts, moves: &Moves, known: &[&str]) -> Carried {
     let known: Vec<String> = known.iter().map(|name| code(name)).collect();
-    move_buckets(&accounts.all(), moves, &known, &Past::default())
+    move_buckets(&accounts.all(), moves, &known, &Past::default(), &[])
 }
 
 #[test]
@@ -178,7 +178,16 @@ fn a_name_that_was_used_before_loses_nothing() {
         // The last line end of an index is not the user's word.
         tree.into_iter().map(|(at, text)| (at, text.trim_end().to_owned())).collect()
     };
-    assert_eq!(plain(it.tree()), plain(before));
+    assert_eq!(plain(it.tree()), plain(before.clone()));
+    // Whatever else is under the new name goes back with it, but not what was there before.
+    it.talk("a", "store/api", ONE, "store/api");
+    let back = moves("shop", "store").back();
+    let more = move_buckets(&it.all(), &back, &[], &Past::default(), &done.buckets);
+    assert_eq!((more.buckets.len(), more.left), (1, 0));
+    assert!(
+        it.names().contains(&format!("a/shop/api/{ONE}.jsonl").replace("shop/api", "shop-api"))
+    );
+    assert!(it.names().contains(&format!("a/store/{TWO}.jsonl")));
 }
 
 /// A conversation from before an earlier rename names the folder as it was called then.
@@ -191,7 +200,7 @@ fn a_second_rename_finds_the_conversations_of_before_the_first() {
     let mut config = Map::new();
     Past::note(&mut config, &moves("shop", "store"), 5);
     let past = Past::load(&config, cfg!(windows));
-    let done = move_buckets(&it.all(), &moves("store", "market"), &[], &past);
+    let done = move_buckets(&it.all(), &moves("store", "market"), &[], &past, &[]);
     assert_eq!((done.buckets.len(), done.left), (1, 0));
     assert!(it.names().iter().all(|at| at.starts_with("a/market/")), "{:?}", it.names());
 }

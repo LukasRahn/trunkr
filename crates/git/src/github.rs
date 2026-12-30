@@ -112,8 +112,12 @@ impl Repository {
         format!("{}/{}", self.owner, self.name)
     }
 
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// As gh takes it: with its host, so none of gh's settings names another.
-    fn arg(&self) -> String {
+    pub fn arg(&self) -> String {
         format!("{}/{}/{}", self.host, self.owner, self.name)
     }
 

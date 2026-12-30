@@ -12,6 +12,7 @@ use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::browser_pane::page_went_along;
 use crate::{names, path_links};
 
 /// What is at the place of a data folder.
@@ -164,13 +165,20 @@ fn text(v: &mut Value, now: &dyn Fn(&str) -> String) -> bool {
     moved
 }
 
-/// The strings under `cwd` and `openRoot` and a tab's `place` in a session or a layout tree, however
-/// deep: a start command is never touched.
+/// The strings under `cwd` and `openRoot`, a tab's `place` and the file a page is of, in a session or a
+/// layout tree, however deep: a start command is never touched.
 pub(crate) fn follow_in(v: &mut Value, now: &dyn Fn(&str) -> String) -> bool {
     match v {
         Value::Object(map) => map.iter_mut().fold(false, |any, (key, v)| {
-            let folder = ["cwd", "openRoot", "project", "folder", "from"].contains(&&**key);
-            (if folder { text(v, now) } else { follow_in(v, now) }) | any
+            let moved = match &**key {
+                "cwd" | "openRoot" | "project" | "folder" | "from" => text(v, now),
+                // A pane's page: of a file in one of the folders, maybe.
+                "url" => {
+                    text(v, &|url| page_went_along(url, now).unwrap_or_else(|| url.to_owned()))
+                }
+                _ => follow_in(v, now),
+            };
+            moved | any
         }),
         Value::Array(list) => list.iter_mut().fold(false, |any, v| follow_in(v, now) | any),
         _ => false,

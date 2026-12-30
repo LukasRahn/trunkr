@@ -43,6 +43,18 @@ impl Renamed {
     pub fn names(&self) -> (String, String) {
         (self.from.arg().to_ascii_lowercase(), self.to.arg().to_ascii_lowercase())
     }
+
+    /// The remote, and what its repository was called and is, for a journal: never the address itself,
+    /// which may hold a sign-in.
+    pub fn to_kept(&self) -> (String, String, String) {
+        (self.remote.clone(), self.from.arg(), self.to.arg())
+    }
+
+    /// [`Self::to_kept`], read again.
+    pub fn from_kept((remote, from, to): &(String, String, String)) -> Option<Renamed> {
+        let of = |names: &str| Repository::parse(&format!("https://{names}"));
+        Some(Renamed { remote: remote.clone(), own: true, from: of(from)?, to: of(to)? })
+    }
 }
 
 /// An address in a repository's own settings, and what it is to be.
