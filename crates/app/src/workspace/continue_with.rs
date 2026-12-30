@@ -68,8 +68,37 @@ impl Workspace {
         Some(item.icon(icons::HAND_OVER))
     }
 
+    /// "Continue with…" of Ctrl+K: who can go on, off the header of the pane with the keyboard.
+    pub(super) fn pick_who_goes_on(
+        &mut self,
+        _: &super::ContinueWith,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panes_in_front() && self.can_continue(self.active, cx) {
+            self.list_off_header(window, cx, |ws, _, cx| ws.continue_rows(ws.active, cx));
+        }
+    }
+
+    /// "Switch account…" of Ctrl+K, there too.
+    pub(super) fn pick_account(
+        &mut self,
+        _: &super::SwitchAccount,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panes_in_front() && self.can_switch(self.active, cx) {
+            self.list_off_header(window, cx, |ws, _, cx| ws.account_list(ws.active, cx));
+        }
+    }
+
+    /// Whether the agent of pane `pane` has other accounts here.
+    pub(super) fn can_switch(&self, pane: PaneId, cx: &App) -> bool {
+        self.agent_of(pane, cx).is_some() && self.account_value(pane, cx).is_some()
+    }
+
     /// Whether the agent of pane `pane` did something here that another one can go on with.
-    fn can_continue(&self, pane: PaneId, cx: &App) -> bool {
+    pub(super) fn can_continue(&self, pane: PaneId, cx: &App) -> bool {
         let here = self.panes.get(&pane).is_some_and(|p| p.launch.ssh.is_none());
         here && !self.in_wsl(pane, cx) && self.agent_of(pane, cx).is_some()
     }

@@ -180,3 +180,24 @@ fn the_two_ways_stand_together(cx: &mut TestAppContext) {
     assert_eq!(rows[at].1, OWN_LOGIN);
     assert_eq!(rows[at + 1].0, CONTINUE);
 }
+
+/// WHEN one of the two is run by its name THEN its list opens off the pane with the keyboard; a
+/// plain shell has neither.
+#[gpui::test]
+fn both_open_by_name(cx: &mut TestAppContext) {
+    let (view, cx, _two, _data) = installed(cx, &["claude", "codex"]);
+    let opens = |action: &dyn gpui::Action, cx: &mut Cx| {
+        cx.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+        cx.run_until_parked();
+        let open = cx.update(|_, cx| view.read(cx).overlay.read(cx).open_menu_id().is_some());
+        cx.simulate_keystrokes("escape");
+        open
+    };
+    for pane in [1, 2] {
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(pane, window, cx)));
+        cx.run_until_parked();
+        let agent = pane == 1;
+        assert_eq!(opens(&crate::workspace::ContinueWith, cx), agent, "continue in {pane}");
+        assert_eq!(opens(&crate::workspace::SwitchAccount, cx), agent, "account in {pane}");
+    }
+}

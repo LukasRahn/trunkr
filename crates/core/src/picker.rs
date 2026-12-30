@@ -825,6 +825,10 @@ enum Needs {
     Ended,
     /// An active pane whose server is gone.
     Lost,
+    /// An active pane with an agent another one can take over from.
+    Agent,
+    /// An active pane whose agent has several accounts here.
+    Accounts,
 }
 
 /// An action a user can run by name. The ids are those of the keybinding registry where both
@@ -851,7 +855,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 69] = [
+pub static ACTIONS: [ActionDef; 71] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
@@ -959,6 +963,14 @@ pub static ACTIONS: [ActionDef; 69] = [
     ),
     act("next-waiting", "Next waiting agent", "needs you question", Needs::Nothing, None),
     act("prompts", "Prompts", "saved text library", Needs::Tab, None),
+    act(
+        "continue-with",
+        "Continue with\u{2026}",
+        "another agent hand over off summary claude codex",
+        Needs::Agent,
+        None,
+    ),
+    act("switch-account", "Switch account\u{2026}", "login limit plan", Needs::Accounts, None),
     act("next-session", "Next tab", "switch", Needs::Tab, None),
     act("prev-session", "Previous tab", "switch", Needs::Tab, None),
     act("next-worktree", "Next worktree", "switch branch", Needs::Project, None),
@@ -997,6 +1009,10 @@ pub struct ActionState {
     pub restarts: bool,
     /// The active pane's connection ended, and can be made again.
     pub reconnects: bool,
+    /// Another agent can go on where the active pane's is.
+    pub continues: bool,
+    /// The active pane's agent has several accounts.
+    pub accounts: bool,
 }
 
 /// The actions worth offering now, in [`ACTIONS`] order. A flagged-off feature is absent: the
@@ -1012,6 +1028,8 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
         Needs::Worktree => s.has_worktree,
         Needs::Ended => s.restarts,
         Needs::Lost => s.reconnects,
+        Needs::Agent => s.continues,
+        Needs::Accounts => s.accounts,
     };
     let flag_on = |a: &ActionDef| a.flag.is_none_or(|f| s.flags.contains(&f));
     ACTIONS.iter().filter(|a| flag_on(a) && allowed(a)).collect()
@@ -1747,6 +1765,8 @@ mod tests {
             has_worktree: true,
             restarts: true,
             reconnects: true,
+            continues: true,
+            accounts: true,
         }
     }
 
@@ -1844,6 +1864,8 @@ mod tests {
         assert!(!own_folder.contains(&"remove-worktree"));
         let runs = ids(&ActionState { restarts: false, reconnects: false, ..state(&ALL_FLAGS) });
         assert!(!runs.contains(&"restart") && !runs.contains(&"reconnect"));
+        let shell = ids(&ActionState { continues: false, accounts: false, ..state(&ALL_FLAGS) });
+        assert!(!shell.contains(&"continue-with") && !shell.contains(&"switch-account"));
     }
 
     /// What a shortcut does stands here too, all but what needs no command: this list, the

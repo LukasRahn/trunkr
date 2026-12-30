@@ -215,6 +215,7 @@ actions!(
 // Where the keyboard goes: into the list of projects, into the right panel, on the messages, on the
 // menu of the pane it is in.
 actions!(workspace, [GoToProjects, GoToPanel, OpenMessages, OpenPaneMenu, ShowPlans]);
+actions!(workspace, [ContinueWith, SwitchAccount]);
 
 /// Settings on the page called `page`, at its row `row`: what Ctrl+K found there.
 #[derive(Clone, PartialEq, Action)]
@@ -2344,6 +2345,7 @@ impl Workspace {
             (Some(chat), Ok(launch)) => self.begin_chat(id, launch, chat, cx),
             (_, launched) => self.start_shell(id, launched, label, theme, window, cx),
         }
+        self.waits_again(id, cx);
     }
 
     /// The picker's SSH row: a tab of its own with one pane on that target, in the home folder.
@@ -2925,6 +2927,8 @@ impl Workspace {
             has_worktree: self.page.is_none() && self.chosen_worktree().is_some(),
             restarts: ended == Some(false),
             reconnects: ended == Some(true),
+            continues: has_tab && self.can_continue(self.active, cx),
+            accounts: has_tab && self.can_switch(self.active, cx),
         };
         let panes = self.open_panes(cx);
         let projects = &self.projects.built;
@@ -3455,6 +3459,8 @@ impl Workspace {
             .on_action(cx.listener(Self::go_to_panel))
             .on_action(cx.listener(Self::open_messages))
             .on_action(cx.listener(Self::show_plans))
+            .on_action(cx.listener(Self::pick_who_goes_on))
+            .on_action(cx.listener(Self::pick_account))
             .on_action(cx.listener(Self::open_pane_menu))
             .on_action(cx.listener(Self::edit_workspace))
             .on_action(cx.listener(Self::split_right))
