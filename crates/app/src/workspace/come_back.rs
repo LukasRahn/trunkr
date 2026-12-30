@@ -1,0 +1,797 @@
+//! Agents go on after a restart, in the window. [`CameBack`] says who was at work when the last run
+//! ended and what becomes of each. Here they come back one after the other, the pane in front
+//! first, and each hears once what happened (`trunkr_pulse::come_back::words`). One that may not go
+//! on by itself waits with the reason ([`Step::Waits`]), until the user lets it
+//! ([`Workspace::go_on`]) or writes to it; one that waited for the user has its question again.
+//!
+//! What is at work in this run is written down as it changes ([`Workspace::note_work`]): for the
+//! start after this run, however that ends. Who has yet to go on stands in it too.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_channel::{Receiver, Sender};
+use gpui::{App, AppContext as _, Context, Task, Window};
+use trunkr_config::atomic::write_atomic;
+use trunkr_core::agents::find;
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::layout::{PaneId, leaf_id, starter_of};
+use trunkr_pulse::agent_session::Thread;
+use trunkr_pulse::come_back::note::Note;
+use trunkr_pulse::come_back::words::{Now, Told, behind};
+use trunkr_pulse::come_back::{At, Entry, Fate, Way, Why};
+use trunkr_pulse::state::AgentState;
+use trunkr_pulse::{Key, PulseInfo, Status};
+use trunkr_ui::mono_ms;
+
+use super::{Message, Workspace};
+use crate::come_back::{Back, CameBack};
+use crate::launch::{Launch, NOT_HERE};
+
+/// The next one's turn comes after this long, whatever the one before does.
+const TURN: Duration = Duration::from_secs(6);
+/// One that was told and does nothing for this long waits for the user.
+const SILENT: Duration = Duration::from_secs(90);
+/// A terminal that ran on has said by then what it is at.
+const SPOKEN: Duration = Duration::from_secs(30);
+/// Until what waits in the chats was read, which the system's keystore may hold up.
+const READ: Duration = Duration::from_secs(10);
+/// Between two writes of the note.
+const GAP: Duration = Duration::from_millis(500);
+
+/// The one line about those that wait.
+const WAITS: &str = "come-back";
+
+/// A terminal whose agent goes on by itself, as the start left it.
+pub(crate) enum Later {
+    /// It starts once its turn comes, with its server's name.
+    Starts(Box<Launch>, Option<String>),
+    /// It has started without its agent.
+    Cannot(Why),
+}
+
+/// What keeps the agent of a pane from going on that starts as `launched` says.
+pub(crate) fn in_the_way(launched: &Result<Launch, String>) -> Option<Why> {
+    match launched {
+        Err(why) if why == NOT_HERE => Some(Why::Folder),
+        Err(_) => Some(Why::Start),
+        Ok(launch) if launch.account_error.is_some() => Some(Why::Account),
+        Ok(launch) if launch.held.is_some() => Some(Why::Command),
+        Ok(_) => None,
+    }
+}
+
+/// Where an agent is on its way back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Its terminal ran on: it is told nothing, and says itself what it is at.
+    RanOn,
+    InLine,
+    /// It was told to go on, when (`mono_ms`), and has yet to begin.
+    Told(u64),
+    /// It goes on, in its first turn.
+    Goes,
+    /// Its question is up again.
+    Asked,
+    Waits(Why),
+}
+
+/// An agent that was at work when the last run ended.
+pub(super) struct Comes {
+    pub(super) back: Back,
+    pub(super) step: Step,
+    /// A terminal's that has not started yet.
+    start: Option<(Box<Launch>, Option<String>)>,
+    /// A chat starts once this says so, or is gone.
+    gate: Option<Sender<()>>,
+}
+
+#[derive(Default)]
+pub(super) struct ComeBack {
+    who: HashMap<PaneId, Comes>,
+    /// The one whose turn it is, and since when.
+    turn: Option<(PaneId, u64)>,
+    /// Looks whether the next one's turn has come.
+    beat: Option<Task<()>>,
+    /// When they began to come back (`mono_ms`).
+    began: u64,
+    /// What a pane's agent hears with its next start.
+    says: HashMap<PaneId, String>,
+    book: Option<Book>,
+}
+
+/// The note this run writes.
+struct Book {
+    file: PathBuf,
+    /// As it was given to the disk last.
+    note: Note,
+    /// Its number, and the one the disk has.
+    number: u64,
+    disk: Arc<Disk>,
+    /// Somebody writes it, and looks at it again after that.
+    writes: Option<Task<()>>,
+    /// The end stands in it: nothing is written any more.
+    over: bool,
+}
+
+#[derive(Default)]
+struct Disk {
+    has: AtomicU64,
+    /// One write at a time.
+    turn: Mutex<()>,
+}
+
+struct Page {
+    file: PathBuf,
+    note: Note,
+    number: u64,
+    disk: Arc<Disk>,
+}
+
+impl Page {
+    /// Whether the disk has it, or a later one.
+    fn save(self) -> bool {
+        let _turn = self.disk.turn.lock().unwrap_or_else(|e| e.into_inner());
+        if self.disk.has.load(Ordering::SeqCst) >= self.number {
+            return true;
+        }
+        let written: io::Result<()> = write_atomic(&self.file, self.note.to_json().as_bytes());
+        match written {
+            Ok(()) => self.disk.has.store(self.number, Ordering::SeqCst),
+            Err(ref e) => log::error!("who is at work is not written down: {e}"),
+        }
+        written.is_ok()
+    }
+}
+
+impl Book {
+    fn new(file: PathBuf, note: Note) -> Book {
+        let (number, disk, writes, over) = (0, Arc::default(), None, false);
+        Book { file, note, number, disk, writes, over }
+    }
+
+    /// `agents` as the disk is to have them. `None`: it has.
+    fn page(&mut self, agents: Vec<Entry>, end: Option<Way>) -> Option<Page> {
+        let has = self.disk.has.load(Ordering::SeqCst) == self.number;
+        if has && self.note.agents == agents && end.is_none() {
+            return None;
+        }
+        let now = epoch_now_ms();
+        (self.note.agents, self.note.written) = (agents, now);
+        self.note.end = end.map(|way| (way, now));
+        self.number += 1;
+        let (note, disk) = (self.note.clone(), self.disk.clone());
+        Some(Page { file: self.file.clone(), note, number: self.number, disk })
+    }
+}
+
+/// `launch` says `words` to its agent, which goes on with conversation `thread`. `false`: it does
+/// not go on with that, or takes none.
+fn says(launch: &mut Launch, thread: &Thread, words: &str) -> bool {
+    let Some(def) = find(thread.agent.name()) else { return false };
+    let far = launch.far.as_mut().and_then(|far| far.resume.as_mut());
+    let mut said = false;
+    for lines in [Some(&mut launch.lines), far.map(|far| &mut far.lines)].into_iter().flatten() {
+        if let Some(last) = lines.last_mut()
+            && let Some(line) = behind(def, last, &thread.id, words)
+        {
+            (*last, said) = (line, true);
+        }
+    }
+    said
+}
+
+impl Workspace {
+    // ---- who comes back ------------------------------------------------------------------------
+
+    /// At the start, before a chat begins: what becomes of those that were at work when the last run
+    /// ended, `later` the terminals among them that go on by themselves. The first one's turn comes
+    /// once the window is up.
+    pub(crate) fn come_back(
+        &mut self,
+        came: CameBack,
+        later: Vec<(PaneId, Later)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let CameBack { file, note, who } = came;
+        self.comes_back.book = Some(Book::new(file, note));
+        let mut later: HashMap<PaneId, Later> = later.into_iter().collect();
+        for (id, back) in who {
+            let Some(pane) = self.panes.get(&id) else { continue };
+            let ran_on = pane.view.read(cx).ran_on();
+            let step = match back.fate {
+                _ if ran_on => Step::RanOn,
+                Fate::Idle => continue,
+                Fate::GoesOn | Fate::Unread => Step::InLine,
+                Fate::Asked => Step::Asked,
+                Fate::Waits(why) => Step::Waits(why),
+            };
+            let mut comes = Comes { back, step, start: None, gate: None };
+            match later.remove(&id) {
+                Some(Later::Starts(launch, label)) => comes.start = Some((launch, label)),
+                Some(Later::Cannot(why)) => comes.step = Step::Waits(why),
+                None => {}
+            }
+            self.comes_back.who.insert(id, comes);
+        }
+        cx.defer_in(window, |ws, window, cx| {
+            ws.begin_to_go_on(window, cx);
+        });
+    }
+
+    /// The window is up and the chats are in their panes.
+    fn begin_to_go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A terminal whose conversation is gone started anew: there is nothing to go on with.
+        let chats = &self.chats;
+        let known = |id: &PaneId, comes: &Comes| {
+            let agent = self.panes.get(id).map(|pane| &pane.agent);
+            let thread = agent.and_then(|agent| agent.remembered.as_ref().or(agent.waits.as_ref()));
+            thread == Some(&comes.back.entry.thread)
+        };
+        self.comes_back.who.retain(|id, comes| match comes.step {
+            Step::InLine => comes.start.is_some() || chats.contains_key(id),
+            _ => known(id, comes),
+        });
+        self.comes_back.began = mono_ms();
+        for (id, comes) in self.who_comes_back() {
+            if comes.step == Step::Asked && !self.chats.contains_key(&id) {
+                cx.defer_in(window, move |ws, _, cx| ws.puts_its_question(id, cx));
+            }
+        }
+        self.tell_who_waits(cx);
+        self.note_work(cx);
+        self.next_to_go_on(window, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SPOKEN).await;
+            let _ = this.update(cx, |ws, cx| {
+                ws.comes_back.who.retain(|_, comes| comes.step != Step::RanOn);
+                ws.note_work(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Pane `id`'s agent waited for the user, and does not say with what itself: a card does.
+    fn puts_its_question(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let Some(comes) = self.comes_back.who.get(&id).filter(|c| c.step == Step::Asked) else {
+            return;
+        };
+        let lines = match &comes.back.asked {
+            Some(asked) => std::iter::once(format!("{}:", asked.wanted))
+                .chain(asked.what.lines().map(str::to_owned))
+                .collect(),
+            None => vec!["What it asked is only in its conversation".to_owned()],
+        };
+        self.put_asked(id, lines, cx);
+    }
+
+    /// One line for all that only the user lets go on, and why.
+    fn tell_who_waits(&mut self, cx: &mut Context<Self>) {
+        let why = |comes: &Comes| match comes.step {
+            Step::Waits(why) if why.stands() => Some(why),
+            _ => None,
+        };
+        let all: Vec<Why> = self.comes_back.who.values().filter_map(why).collect();
+        let Some(first) = all.first() else { return };
+        let title = match all.len() {
+            1 => "1 agent waits".to_owned(),
+            n => format!("{n} agents wait"),
+        };
+        let line =
+            if all.iter().all(|why| why == first) { first.line() } else { "Since the restart" };
+        let said = Message::news(title, line).stays(WAITS);
+        self.say(said.action("Go on", |ws, window, cx| ws.go_on_all(window, cx)), cx);
+    }
+
+    /// Whether the chat that begins in pane `id` waits for its turn to start: it does once the answer
+    /// comes. Gone without one, it is not wanted any more.
+    pub(super) fn waits_its_turn(&mut self, id: PaneId) -> Option<Receiver<()>> {
+        let comes = self.comes_back.who.get_mut(&id).filter(|c| c.step == Step::InLine)?;
+        let (gate, opens) = async_channel::bounded(1);
+        comes.gate = Some(gate);
+        Some(opens)
+    }
+
+    /// Those that were at work when the last run ended and have not gone on yet, or are about to, in
+    /// the order of their panes.
+    pub(super) fn who_comes_back(&self) -> Vec<(PaneId, &Comes)> {
+        let mut all: Vec<_> = self.comes_back.who.iter().map(|(id, comes)| (*id, comes)).collect();
+        all.sort_by_key(|(id, _)| *id);
+        all
+    }
+
+    // ---- one after the other -------------------------------------------------------------------
+
+    /// The next one goes on, if its turn has come: the pane in front before all, then those in view.
+    pub(super) fn next_to_go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quit.under_way {
+            return;
+        }
+        if let Some((_, since)) = self.comes_back.turn
+            && mono_ms().saturating_sub(since) < TURN.as_millis() as u64
+        {
+            return;
+        }
+        self.comes_back.turn = None;
+        // What waits in a chat goes out behind what it hears: that has to be there first.
+        let reads = self.unsent.reads()
+            && mono_ms().saturating_sub(self.comes_back.began) < READ.as_millis() as u64;
+        let ready = |id: &PaneId| {
+            let comes = &self.comes_back.who[id];
+            comes.step == Step::InLine && !(reads && self.chats.contains_key(id))
+        };
+        let mut line: Vec<PaneId> = self.comes_back.who.keys().copied().filter(ready).collect();
+        let view = self.panes_in_view();
+        line.sort_by_key(|id| (*id != self.active, !view.contains(id), *id));
+        let Some(id) = line.first().copied() else {
+            if reads {
+                self.look_again(READ, window, cx);
+            }
+            return;
+        };
+        self.comes_back.turn = Some((id, mono_ms()));
+        self.goes_on_now(id, false, window, cx);
+        self.look_again(TURN, window, cx);
+    }
+
+    fn look_again(&mut self, after: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        self.comes_back.beat = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update_in(cx, |ws, window, cx| {
+                // The one whose turn it was may still be on its way.
+                ws.comes_back.turn = None;
+                ws.next_to_go_on(window, cx);
+            });
+        }));
+    }
+
+    /// The turn of pane `id` is over: it goes on, waits, or is gone.
+    fn turn_over(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.comes_back.turn.is_some_and(|(one, _)| one == id) {
+            self.comes_back.turn = None;
+            cx.defer_in(window, |ws, window, cx| ws.next_to_go_on(window, cx));
+        }
+    }
+
+    /// What waited in the chats was read: they may go on.
+    pub(super) fn may_go_on(&self, cx: &mut Context<Self>) {
+        let main = self.main_window;
+        cx.spawn(async move |this, cx| {
+            let _ = main
+                .update(cx, |_, window, cx| this.update(cx, |ws, cx| ws.next_to_go_on(window, cx)));
+        })
+        .detach();
+    }
+
+    /// The user looks at pane `id`: it does not wait for its turn any more.
+    pub(super) fn goes_first(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let waits = self.comes_back.who.get(&id).is_some_and(|c| c.step == Step::InLine);
+        if waits && !self.unsent.reads() && !self.quit.under_way {
+            cx.defer_in(window, move |ws, window, cx| ws.goes_on_now(id, false, window, cx));
+        }
+    }
+
+    /// The agent of pane `id` goes on: it starts where it does not run, and hears what happened, or
+    /// is to put its question `again`.
+    fn goes_on_now(
+        &mut self,
+        id: PaneId,
+        again: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let words = self.told(id, again, cx);
+        let chat = self.chats.get(&id).cloned();
+        let Some(comes) = self.comes_back.who.get_mut(&id) else { return };
+        if comes.step != Step::InLine {
+            return;
+        }
+        comes.step = Step::Told(mono_ms());
+        let (start, gate) = (comes.start.take(), comes.gate.take());
+        let (thread, since) = (comes.back.entry.thread.clone(), comes.back.entry.since);
+        let unread = comes.back.fate == Fate::Unread;
+        self.looks_silent(id, window, cx);
+        if let Some((mut launch, label)) = start {
+            if !says(&mut launch, &thread, &words) {
+                self.comes_back.who.remove(&id);
+            }
+            let theme = crate::theme::palette(cx);
+            return self.start_shell(id, Ok(*launch), label, theme, window, cx);
+        }
+        let Some(chat) = chat else {
+            self.comes_back.says.insert(id, words);
+            return self.starts_with_words(id, window, cx);
+        };
+        // Without its conversation there is nothing to tell it of, only what waits for it.
+        let first = (!unread && self.goes_on_with(id, &thread, cx)).then_some(words);
+        let runs = chat.update(cx, |chat, cx| {
+            chat.comes_back(first, since, cx);
+            chat.runs()
+        });
+        match gate {
+            Some(gate) => _ = gate.try_send(()),
+            None if !runs => self.restart_chat(id, window, cx),
+            None => {}
+        }
+    }
+
+    /// Whether the chat in pane `id` is in conversation `thread`, or about to be.
+    fn goes_on_with(&self, id: PaneId, thread: &Thread, cx: &App) -> bool {
+        self.talk_of(id, cx).as_deref() == Some(thread.id.as_str())
+    }
+
+    /// Pane `id` starts its agent again, with its conversation.
+    fn starts_with_words(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(&id).filter(|_| !self.moving(id)) else { return };
+        let keys = self.has_keys(id, window, cx);
+        let waits = pane.agent.waits.clone().or_else(|| pane.agent.remembered.clone());
+        self.start_pane_on(id, pane.launch.clone(), None, waits, window, cx);
+        if keys {
+            self.activate_unless_detached(id, window, cx);
+        }
+    }
+
+    /// Pane `id` starts again, not by its turn. One that only its start kept from going on goes on with
+    /// that, `again` with its own conversation; whatever else starts there is the user's.
+    pub(super) fn comes_along(&mut self, id: PaneId, again: bool, cx: &mut Context<Self>) {
+        let Some(comes) = self.comes_back.who.get_mut(&id) else { return };
+        let held = |why| matches!(why, Why::Folder | Why::Start | Why::Account | Why::Command);
+        let goes = match comes.step {
+            Step::Told(_) => return,
+            Step::InLine => true,
+            Step::Waits(why) => held(why),
+            Step::RanOn | Step::Goes | Step::Asked => false,
+        };
+        if !again || !goes {
+            self.comes_back.who.remove(&id);
+            return;
+        }
+        comes.step = Step::Told(mono_ms());
+        (comes.start, comes.gate) = (None, None);
+        let since = comes.back.entry.since;
+        let words = self.told(id, false, cx);
+        match self.chats.get(&id).cloned() {
+            Some(chat) => chat.update(cx, |chat, cx| chat.comes_back(Some(words), since, cx)),
+            None => _ = self.comes_back.says.insert(id, words),
+        }
+    }
+
+    /// Whether the start of pane `id` has something to say to its agent.
+    pub(super) fn says_something(&self, id: PaneId) -> bool {
+        self.comes_back.says.contains_key(&id)
+    }
+
+    /// The start of pane `id`, which goes on with `thread` as `launched` says, tells its agent what
+    /// it is to hear.
+    pub(super) fn says_at_start(
+        &mut self,
+        id: PaneId,
+        launched: &mut Result<Launch, String>,
+        thread: Option<&Thread>,
+    ) {
+        let Some(words) = self.comes_back.says.remove(&id) else { return };
+        let why = in_the_way(launched);
+        let said = |launch: &mut Launch| thread.is_some_and(|t| says(launch, t, &words));
+        if why.is_some() || !launched.as_mut().is_ok_and(said) {
+            self.waits_now(id, why.unwrap_or(Why::Start));
+        }
+    }
+
+    fn waits_now(&mut self, id: PaneId, why: Why) {
+        if let Some(comes) = self.comes_back.who.get_mut(&id) {
+            comes.step = Step::Waits(why);
+        }
+    }
+
+    /// What pane `id`'s agent hears; `again`: to put its question again.
+    fn told(&self, id: PaneId, again: bool, cx: &App) -> String {
+        let Some(comes) = self.comes_back.who.get(&id) else { return String::new() };
+        let mine = |helper: &PaneId| self.leaf(*helper).and_then(starter_of) == Some(id);
+        let mut helpers: Vec<PaneId> = self.panes.keys().copied().filter(mine).collect();
+        helpers.sort_unstable();
+        let now = |helper: PaneId| match self.comes_back.who.get(&helper).map(|c| c.step) {
+            Some(Step::RanOn) => Now::RunsOn,
+            Some(Step::InLine | Step::Told(_) | Step::Goes) => Now::GoesOn,
+            Some(Step::Asked | Step::Waits(_)) => Now::Waits,
+            None if self.agent_works(helper, cx) => Now::RunsOn,
+            None => Now::Rests,
+        };
+        let named = |helper: PaneId| (self.label_for_agents(helper, cx), now(helper));
+        let told = Told {
+            ended: comes.back.ended,
+            now: epoch_now_ms(),
+            entry: &comes.back.entry,
+            helpers: helpers.into_iter().map(named).collect(),
+        };
+        if again { told.asks_again() } else { told.line() }
+    }
+
+    /// One that was told and does nothing: after a while it is the user's.
+    fn looks_silent(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SILENT).await;
+            let _ = this.update_in(cx, |ws, _, cx| {
+                let long = |at: u64| mono_ms().saturating_sub(at) >= SILENT.as_millis() as u64;
+                let step = ws.comes_back.who.get(&id).map(|c| c.step);
+                let asks = ws.asks_user(id, cx);
+                if matches!(step, Some(Step::Told(at)) if long(at)) && !asks {
+                    ws.waits_now(id, Why::Silent);
+                    ws.note_work(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    // ---- the user's word -----------------------------------------------------------------------
+
+    /// The user lets the agent of pane `id` go on, which waits; one that asked something asks again.
+    pub(super) fn go_on(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(comes) = self.comes_back.who.get_mut(&id) else { return };
+        let again = comes.step == Step::Asked;
+        if again || matches!(comes.step, Step::Waits(_)) {
+            comes.step = Step::InLine;
+            self.goes_on_now(id, again, window, cx);
+            self.none_waits(cx);
+            self.note_work(cx);
+            cx.notify();
+        }
+    }
+
+    /// The line about those that wait goes with the last of them.
+    fn none_waits(&mut self, cx: &mut Context<Self>) {
+        let waits = |c: &Comes| matches!(c.step, Step::Waits(why) if why.stands());
+        if !self.comes_back.who.values().any(waits) {
+            self.unsay(WAITS, cx);
+        }
+    }
+
+    /// All that wait, one after the other.
+    pub(super) fn go_on_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for comes in self.comes_back.who.values_mut() {
+            if matches!(comes.step, Step::Waits(_)) {
+                comes.step = Step::InLine;
+            }
+        }
+        self.unsay(WAITS, cx);
+        self.next_to_go_on(window, cx);
+        self.note_work(cx);
+        cx.notify();
+    }
+
+    /// The user leaves pane `id` as it is: nobody asks about it again.
+    pub(super) fn stays_put(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let Some(comes) = self.comes_back.who.remove(&id) else { return };
+        self.comes_back.says.remove(&id);
+        if let Some(chat) = self.chats.get(&id).filter(|_| comes.step != Step::Goes) {
+            chat.update(cx, |chat, _| chat.stays());
+        }
+        // Its start still waits for its turn.
+        if let Some(gate) = comes.gate {
+            let _ = gate.try_send(());
+        }
+        self.none_waits(cx);
+        self.note_work(cx);
+        cx.notify();
+    }
+
+    // ---- what the panes say --------------------------------------------------------------------
+
+    /// Pane `id`'s agent has the new status `info`: whoever was on its way back may be there.
+    pub(super) fn come_back_heard(
+        &mut self,
+        id: PaneId,
+        info: &PulseInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(step) = self.comes_back.who.get(&id).map(|comes| comes.step) {
+            let works = self.raw_state(id) == Some(AgentState::Working);
+            // Its question is up in the chat itself, or nobody says what it was.
+            let asks = self.chats.get(&id).map(|chat| !chat.read(cx).chat().asks.is_empty());
+            if step == Step::Asked && asks == Some(false) && info.key == Some(Key::Ready) {
+                cx.defer_in(window, move |ws, _, cx| ws.puts_its_question(id, cx));
+            }
+            let over = info.status == Status::Exited || info.key == Some(Key::Idle);
+            let next = match step {
+                Step::Told(_) if over => Some(Step::Waits(Why::Start)),
+                Step::Goes if over => None,
+                Step::Asked if asks == Some(true) => None,
+                Step::Told(_) if works => Some(Step::Goes),
+                Step::Told(_) | Step::Goes => self.stopped_by(id, info, step, cx).or(Some(step)),
+                // It speaks for itself, or the user wrote to it.
+                Step::RanOn => None,
+                Step::InLine | Step::Asked | Step::Waits(_) if works => None,
+                Step::InLine | Step::Asked | Step::Waits(_) => Some(step),
+            };
+            // Its first turn is over, and well.
+            let rests = step == Step::Goes && self.raw_state(id) == Some(AgentState::Done);
+            match next.filter(|next| !(rests && *next == Step::Goes)) {
+                Some(next) => {
+                    if let Some(comes) = self.comes_back.who.get_mut(&id) {
+                        comes.step = next;
+                    }
+                }
+                None => {
+                    self.comes_back.who.remove(&id);
+                    self.drop_asked(id, cx);
+                }
+            }
+            self.none_waits(cx);
+            if !matches!(next, Some(Step::Told(_) | Step::InLine)) {
+                self.turn_over(id, window, cx);
+            }
+        }
+        self.note_work(cx);
+    }
+
+    /// Why pane `id`'s agent, which was told to go on, waits after all.
+    fn stopped_by(&self, id: PaneId, info: &PulseInfo, step: Step, cx: &App) -> Option<Step> {
+        let pane = self.panes.get(&id)?;
+        if pane.limit.is_met() {
+            return Some(Step::Waits(Why::Limit));
+        }
+        if self.chats.get(&id).is_some_and(|chat| chat.read(cx).chat().signed_out) {
+            return Some(Step::Waits(Why::SignedOut));
+        }
+        (step == Step::Goes && info.failed).then_some(Step::Waits(Why::Failed))
+    }
+
+    /// The start of pane `id` came to nothing: `why` its agent does not go on.
+    pub(super) fn cannot_go_on(
+        &mut self,
+        id: PaneId,
+        why: Why,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let told = |c: &Comes| matches!(c.step, Step::InLine | Step::Told(_));
+        if self.comes_back.who.get(&id).is_some_and(told) {
+            self.waits_now(id, why);
+            self.turn_over(id, window, cx);
+            self.note_work(cx);
+        }
+    }
+
+    /// A terminal of pane `id` runs, or says why it does not.
+    pub(super) fn came_up(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(&id) else { return };
+        let why = match (&pane.account_error, pane.refusal.as_deref()) {
+            (Some(_), _) => Why::Account,
+            (None, Some(NOT_HERE)) => Why::Folder,
+            (None, Some(_)) => Why::Start,
+            (None, None) => return,
+        };
+        self.cannot_go_on(id, why, window, cx);
+    }
+
+    /// Pane `id` closes.
+    pub(super) fn gone_for_good(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        self.comes_back.who.remove(&id);
+        self.comes_back.says.remove(&id);
+        self.none_waits(cx);
+        self.note_work(cx);
+    }
+
+    // ---- what this run writes down -------------------------------------------------------------
+
+    /// What pane `id`'s agent does, as if nobody had looked.
+    fn raw_state(&self, id: PaneId) -> Option<AgentState> {
+        self.panes.get(&id)?.pulse.since.map(|(state, _)| state)
+    }
+
+    /// What pane `id`'s agent is at, with how many subagents and commands of its run.
+    fn at(&self, id: PaneId, cx: &App) -> Option<(At, usize, usize)> {
+        let pane = self.panes.get(&id)?;
+        let state = self.raw_state(id)?;
+        let chat = self.chats.get(&id).map(|chat| chat.read(cx).chat());
+        let (agents, commands) = match chat {
+            Some(chat) => chat.running(),
+            None => {
+                let sub = pane.pulse.last.as_ref().and_then(|info| info.sub).unwrap_or(0.0);
+                (sub as usize, 0)
+            }
+        };
+        let at = if self.failover_holds(id) {
+            At::Limit
+        } else if state == AgentState::NeedsYou || self.question_of(id).is_some() {
+            // Whether it may work in the folder, and who is signed in, it asks at each start.
+            if self.chats.get(&id).is_some_and(|chat| chat.read(cx).asks_at_start()) {
+                return None;
+            }
+            At::Asks
+        } else if state == AgentState::Working {
+            At::Works
+        } else if agents + commands > 0 {
+            At::Runs
+        } else {
+            return None;
+        };
+        Some((at, agents, commands))
+    }
+
+    /// Who is at work now, or was when the last run ended and has yet to go on.
+    fn at_work(&self, cx: &App) -> Vec<Entry> {
+        let entry = |(&id, pane): (&PaneId, &super::Pane)| {
+            if let Some(comes) = self.comes_back.who.get(&id).filter(|c| c.step != Step::Goes) {
+                let waits = match comes.step {
+                    Step::Waits(why) => Some(why),
+                    _ => None,
+                };
+                let at = if comes.step == Step::Asked { At::Asks } else { comes.back.entry.at };
+                return Some(Entry { at, waits, ..comes.back.entry.clone() });
+            }
+            let thread = pane.agent.remembered.clone().filter(|_| pane.launch.ssh.is_none())?;
+            let (at, agents, commands) = self.at(id, cx)?;
+            let since = pane.pulse.leaves()?.since;
+            let kept = pane.view.read(cx).on_holder() && !self.chats.contains_key(&id);
+            let pane = leaf_id(id);
+            Some(Entry { pane, thread, at, since, agents, commands, kept, waits: None })
+        };
+        let mut all: Vec<Entry> = self.panes.iter().filter_map(entry).collect();
+        all.sort_by(|a, b| a.pane.cmp(&b.pane));
+        all
+    }
+
+    /// Writes down who is at work, if that is news: at once, away from the window, and one write
+    /// after the other.
+    pub(super) fn note_work(&mut self, cx: &mut Context<Self>) {
+        if self.comes_back.book.as_ref().is_none_or(|book| book.over || book.writes.is_some()) {
+            return;
+        }
+        let Some(page) = self.next_page(cx) else { return };
+        let writes = cx.spawn(async move |this, cx| {
+            let mut page = page;
+            loop {
+                let saved = cx.background_spawn(async move { page.save() }).await;
+                cx.background_executor().timer(GAP).await;
+                let next = this.update(cx, |ws, cx| {
+                    // A disk that takes nothing is tried again with the next change.
+                    let next = if saved { ws.next_page(cx) } else { None };
+                    if next.is_none()
+                        && let Some(book) = &mut ws.comes_back.book
+                    {
+                        book.writes = None;
+                    }
+                    next
+                });
+                let Ok(Some(next)) = next else { return };
+                page = next;
+            }
+        });
+        if let Some(book) = &mut self.comes_back.book {
+            book.writes = Some(writes);
+        }
+    }
+
+    fn next_page(&mut self, cx: &App) -> Option<Page> {
+        let agents = self.at_work(cx);
+        self.comes_back.book.as_mut().filter(|book| !book.over)?.page(agents, None)
+    }
+
+    /// The app ends: how, and who was at work, on this thread. `ends`: the terminals end with it.
+    /// Only the first word counts: behind it everybody stops.
+    pub(super) fn note_end(&mut self, ends: bool, cx: &App) {
+        if self.comes_back.book.as_ref().is_none_or(|book| book.over) {
+            return;
+        }
+        let way = match self.quit.under_way {
+            false => Way::Computer,
+            true if crate::updates::starts_again(cx) => Way::Update,
+            true => Way::Quit,
+        };
+        let mut agents = self.at_work(cx);
+        agents.iter_mut().for_each(|entry| entry.kept &= !ends);
+        let Some(book) = &mut self.comes_back.book else { return };
+        book.over = true;
+        if let Some(page) = book.page(agents, Some(way)) {
+            page.save();
+        }
+    }
+}

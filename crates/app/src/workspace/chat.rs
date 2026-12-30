@@ -18,6 +18,7 @@ use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_core::workspace_files::terminal_path_resolver;
 use trunkr_pulse::agent_session::Say;
 use trunkr_pulse::carry::{self, Side};
+use trunkr_pulse::come_back::Why;
 use trunkr_pulse::{Agent, context, queue};
 use trunkr_ui::{MenuItem, flash_result};
 
@@ -236,7 +237,14 @@ impl Workspace {
         let trusted = self.trusted.contains(&cwd);
         let turn = view.read(cx).next_start();
         let go = Go { launch, chat, side, trusted, turn };
-        let up = cx.background_spawn(async move { go.run() });
+        let waits = self.waits_its_turn(id);
+        let up = cx.background_spawn(async move {
+            match waits {
+                // Its pane closed, or started again.
+                Some(turn) if turn.recv().await.is_err() => Up::Late,
+                _ => go.run(),
+            }
+        });
         let shown = terminal.entity_id();
         let main = self.main_window;
         cx.spawn(async move |this, cx| {
@@ -266,6 +274,11 @@ impl Workspace {
             return;
         };
         let goes_back = matches!(up, Up::Gone(Gone { goes_back: true }));
+        let in_the_way = match up {
+            Up::NoAccount(_) => Why::Account,
+            Up::Gone(_) => Why::Folder,
+            Up::Not(_) | Up::Runs(_) | Up::Late | Up::Untrusted => Why::Start,
+        };
         let why = match up {
             Up::Runs(started) => {
                 self.launcher.bind_pane(id, started.running.pid());
@@ -284,6 +297,7 @@ impl Workspace {
         pane.agent.not_started();
         self.launcher.ssh_ended(id);
         chat.update(cx, |chat, cx| chat.failed(&why, cx));
+        self.cannot_go_on(id, in_the_way, window, cx);
         cx.notify();
         if goes_back {
             self.start_back(id, window, cx);

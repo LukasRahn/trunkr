@@ -924,7 +924,7 @@ fn before_boot(file: &Path) -> bool {
 }
 
 /// How long the system has run, asleep too: the longest there is where it does not say.
-fn since_boot() -> Duration {
+pub fn since_boot() -> Duration {
     // SAFETY: plain calls; `clock_gettime` writes the struct it is given.
     #[cfg(windows)]
     unsafe {

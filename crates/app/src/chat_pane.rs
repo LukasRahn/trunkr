@@ -68,6 +68,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::zoom::ZoomIntent;
 use trunkr_process::{Io, Running};
+use trunkr_pulse::come_back::words;
 use trunkr_pulse::{Agent, PulseInfo};
 use trunkr_ui::text_input_actions as text;
 
@@ -420,6 +421,28 @@ impl ChatView {
     /// `text` is the first the agent hears, once it is up.
     pub(crate) fn hears_first(&mut self, text: String) {
         self.first = Some(text);
+    }
+
+    /// It goes on after a restart, now or once it is up: `first` is what it hears, and behind that all
+    /// goes out that waited. `since` when the turn ran that was cut off.
+    pub(crate) fn comes_back(&mut self, first: Option<String>, since: u64, cx: &mut Context<Self>) {
+        let now = epoch_now_ms();
+        // It waits here already, after a sign-in or a limit.
+        match self.talk.queue().iter().any(|queued| words::is_told(&queued.message.text)) {
+            true => self.talk.go_on(now),
+            false => self.talk.come_back(first.map(Message::says), since, now),
+        }
+        self.changed(cx);
+    }
+
+    /// Whether its question is one of each start.
+    pub(crate) fn asks_at_start(&self) -> bool {
+        self.talk.asks_at_start()
+    }
+
+    /// It rests after all.
+    pub(crate) fn stays(&mut self) {
+        self.talk.stay();
     }
 
     pub(crate) fn stands_on(&mut self, ground: Ground, cx: &mut Context<Self>) {

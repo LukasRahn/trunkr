@@ -206,6 +206,11 @@ pub fn relaunch_after_quit(cx: &mut App) {
     }
 }
 
+/// Whether the quit under way starts the app again, for an update as a rule.
+pub fn starts_again(cx: &App) -> bool {
+    cx.try_global::<Updates>().is_some_and(|u| u.relaunch)
+}
+
 /// What a quit does for the updates.
 enum AtQuit {
     /// The staged update installs; the installer starts the app again after "Restart & update".

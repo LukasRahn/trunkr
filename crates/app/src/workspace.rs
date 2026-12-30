@@ -21,6 +21,7 @@ mod chat_picks;
 mod chat_unsent;
 pub(crate) mod chat_ways;
 mod chord_hud;
+pub(crate) mod come_back;
 mod context;
 mod conversation;
 mod failover;
@@ -435,6 +436,8 @@ pub struct Workspace {
     chats: HashMap<PaneId, Entity<crate::chat_pane::ChatView>>,
     unsent: chat_unsent::Unsents,
     picks: chat_picks::ChatPicks,
+    /// Who was at work when the last run ended, and what this one writes down of that.
+    comes_back: come_back::ComeBack,
     /// The folders the user said an agent may work in, for this run.
     trusted: HashSet<std::path::PathBuf>,
     /// Panes living in their own OS window.
@@ -908,6 +911,7 @@ impl Workspace {
             chats: HashMap::new(),
             unsent: chat_unsent::Unsents::default(),
             picks: chat_picks::ChatPicks::default(),
+            comes_back: come_back::ComeBack::default(),
             trusted: HashSet::new(),
             detached: tearoff::Detached::default(),
             main_window: window.window_handle(),
@@ -1417,6 +1421,7 @@ impl Workspace {
                 cx.background_executor().timer(AUTOSAVE_EVERY).await;
                 let left = this.update(cx, |this, cx| {
                     this.settle_left(cx);
+                    this.note_work(cx);
                     (this.persist(cx), this.unsaved_drafts(cx))
                 });
                 let Ok((job, drafts)) = left else { break };
@@ -1453,6 +1458,7 @@ impl Workspace {
 
     /// Writes the session now, on this thread: the app is about to end.
     fn flush(&mut self, cx: &mut Context<Self>) {
+        self.note_end(false, cx);
         self.settle_left(cx);
         self.finish_starts();
         self.end_chats(cx);
@@ -1749,6 +1755,7 @@ impl Workspace {
             PaneEvent::FirstOutput => this.end_boot(cx),
             PaneEvent::Status(info) => {
                 this.on_pane_status(id, info, window, cx);
+                this.come_back_heard(id, info, window, cx);
                 this.feed_chat(id, cx);
                 if this.chat_takes(id, cx) == Some(true) {
                     this.tell_ground(id, cx);
@@ -1904,6 +1911,7 @@ impl Workspace {
             self.ended_seen(cx);
         }
         self.activated.touch(id);
+        self.goes_first(id, window, cx);
         let handle = match &view {
             Some(view) => view.read(cx).focus_handle().clone(),
             None => self.browser_focus(id, cx),
@@ -2271,6 +2279,7 @@ impl Workspace {
             None => waits,
         };
         let again = on.is_none();
+        self.comes_along(id, again, cx);
         // Whatever starts here, no other start is waited for any more.
         if on.is_some() {
             self.failover.remove(&id);
@@ -2283,7 +2292,8 @@ impl Workspace {
             let once = &pane.agent.place.runs_once;
             pane.refusal.is_some() && once.is_some() && *once == launch.start_command
         });
-        if to_run || on.as_ref().is_some_and(|on| on.by_itself) {
+        let goes_on = self.says_something(id);
+        if to_run || goes_on || on.as_ref().is_some_and(|on| on.by_itself) {
             self.forget_session(id);
         } else {
             self.forget_started(id);
@@ -2315,6 +2325,7 @@ impl Workspace {
                 None => Some(waited),
             };
         }
+        self.says_at_start(id, &mut launched, thread.as_ref());
         // Two programs in one conversation would tear it apart.
         self.rest_chat(id, cx);
         if let Ok(started) = &mut launched {
@@ -2478,6 +2489,7 @@ impl Workspace {
         self.leave_unsent(id, cx);
         self.panes.remove(&id);
         self.chats.remove(&id);
+        self.gone_for_good(id, cx);
         self.drags.pane_bounds.remove(&id);
         self.drop_queue(id);
         self.forget_ask(id);

@@ -293,6 +293,9 @@ enum Card {
     /// The pane started without this command: it is not confirmed on this device (#500), so it
     /// came through Settings Sync.
     Held(String),
+    /// The pane's agent waited for the user as the last run of the app ended, with what the lines
+    /// say; its yes has it asked again ([`super::come_back`]).
+    Asked(Vec<String>),
     /// `line` for the agent in pane `target` (`name`), which the asking agent did not start
     /// (#761); the call stops waiting at `until`.
     SendToPane {
@@ -713,6 +716,7 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         | Card::RenamePane(_)
         | Card::ReplaceAbout { .. }
         | Card::Held(_)
+        | Card::Asked(_)
         | Card::SendToPane { .. } => return None,
     })
 }
@@ -825,6 +829,7 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
         | Card::RenamePane(_)
         | Card::ReplaceAbout { .. }
         | Card::Held(_)
+        | Card::Asked(_)
         | Card::SendToPane { .. }
         | Card::WindowPicture => Some(Vec::new()),
     }
@@ -1236,6 +1241,11 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             let shown = lines.iter().map(|l| Line::command(visible_name(l))).collect();
             ("Run this command?".to_owned(), shown, "Run")
         }
+        // It repeats what the agent said and lets it do nothing: that asks for itself again.
+        Card::Asked(lines) => {
+            let shown = lines.iter().map(|l| visible_name(l)).collect();
+            ("It waited for you when Trunkr stopped".to_owned(), plain(shown), "Ask again")
+        }
         // The message whole, as it is typed: `agent_line` left no control or bidi character.
         Card::SendToPane { name, line, place, .. } => {
             let mut lines = plain(vec![line.clone()]);
@@ -1632,6 +1642,22 @@ impl Workspace {
             if !self.asks.iter().any(|a| up(a) || a.pane == id) {
                 self.put_card(id, Card::Held(command), None, cx);
             }
+        }
+    }
+
+    /// What pane `id`'s agent waited for the user with before the restart, on a card of its own.
+    pub(super) fn put_asked(&mut self, id: PaneId, lines: Vec<String>, cx: &mut Context<Self>) {
+        self.put_card(id, Card::Asked(lines), None, cx);
+    }
+
+    /// The agent asks for itself, or the user wrote to it: that card is no question any more.
+    pub(super) fn drop_asked(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let ours = |a: &AgentAsk| a.pane == id && matches!(a.card, Card::Asked(_));
+        if let Some(at) = self.asks.iter().position(ours) {
+            self.asks.remove(at);
+            self.asks_moved();
+            self.raise_held_cards(cx);
+            cx.notify();
         }
     }
 
@@ -2232,6 +2258,12 @@ impl Workspace {
             }
             return;
         }
+        if matches!(ask.card, Card::Asked(_)) {
+            return match yes {
+                true => self.go_on(pane, window, cx),
+                false => self.stays_put(pane, cx),
+            };
+        }
         if !yes {
             drop_brief(&ask.card);
             if matches!(ask.card, Card::RenamePane(_)) {
@@ -2687,7 +2719,7 @@ impl Workspace {
             // Answered in `answer`: what came of it is the run's, heard once it ended.
             Card::SshRun(_) => Ok(String::new()),
             // Answered in `answer`, with the other panes that hold the same command.
-            Card::Held(_) => Ok(String::new()),
+            Card::Held(_) | Card::Asked(_) => Ok(String::new()),
             // Answered in `answer`: what came of it is the send's, heard once it went.
             Card::SendToPane { .. } => Ok(String::new()),
             // Answered in `answer`: the call hears the picture once it is written, the page once it

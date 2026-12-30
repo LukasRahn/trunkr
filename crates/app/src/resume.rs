@@ -3,7 +3,7 @@
 //! agent will find that one. Every other pane, and every pane whose conversation is gone, starts
 //! exactly as without the feature, with no message. The rules are `trunkr_pulse::agent_session`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -36,6 +36,8 @@ pub struct Resumes {
     /// Codex's own folder.
     codex_dir: PathBuf,
     home: PathBuf,
+    /// The panes whose agents were at work, and go on by themselves.
+    pub go_on: HashSet<PaneId>,
 }
 
 impl Resumes {
@@ -68,7 +70,13 @@ impl Resumes {
             system_dir: crate::pulse::claude_dir()?,
             codex_dir: crate::agents::system_homes().codex,
             home: trunkr_config::paths::home_dir().unwrap_or_default(),
+            go_on: HashSet::new(),
         })
+    }
+
+    /// Whether the agent of pane `id` was at work and goes on by itself.
+    pub fn goes_on(&self, id: PaneId) -> bool {
+        self.go_on.contains(&id)
     }
 
     /// The conversation pane `id` was in when the app last saved: a pane whose program ran on in
@@ -217,6 +225,7 @@ mod tests {
             system_dir: system,
             codex_dir: tmp.path().join("dot-codex"),
             home: tmp.path().join("home"),
+            go_on: HashSet::new(),
         };
         Machine { tmp, resumes, project }
     }

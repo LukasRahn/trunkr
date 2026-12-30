@@ -189,6 +189,7 @@ impl Workspace {
     /// The quit goes ahead: the terminals in their holders end with it when `end`, else run on.
     pub(super) fn quit_now(&mut self, end: bool, cx: &mut Context<Self>) {
         self.quit.under_way = true;
+        self.note_end(end, cx);
         self.finish_starts();
         if end && let Some(holders) = self.launcher.holders() {
             holders.end_all();
