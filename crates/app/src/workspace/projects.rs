@@ -38,7 +38,9 @@ mod add;
 mod change_server;
 mod clone;
 mod commands;
+mod drafts;
 mod empty;
+mod make;
 mod manage;
 mod new_worktree;
 mod pending;
@@ -50,6 +52,9 @@ mod watch;
 
 pub(crate) use add::{bindings, subfolders};
 pub(crate) use commands::{ShowProject, ShowWorktree};
+pub(crate) use drafts::JustStart;
+pub(super) use drafts::what_starts;
+pub(crate) use make::MakeProject;
 pub(super) use pending::Pending;
 pub(crate) use picture::{Picture, tile};
 pub(super) use there::{There, agents_there, from_disk, on_disk};
@@ -92,6 +97,8 @@ pub(super) struct Projects {
     /// The config has the worktrees of projects on servers from the last run.
     keeps_worktrees: bool,
     pictures: picture::Pictures,
+    /// What this run knows of the folders "Just start" made.
+    drafting: drafts::Drafting,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.

@@ -40,7 +40,9 @@ use crate::icons::{self, PaneMark};
 use crate::workspace::first_steps::ShowFirstSteps;
 use crate::workspace::library;
 use crate::workspace::page_icon;
-use crate::workspace::projects::{Picture, ShowProject, ShowWorktree, shown_folder};
+use crate::workspace::projects::{
+    JustStart, MakeProject, Picture, ShowProject, ShowWorktree, shown_folder,
+};
 use crate::workspace::tour::ShowTour;
 use crate::workspace::{
     AddProject, AddServer, AddServerProject, CloneRepository, ConnectServer, FindInPane, GitFetch,
@@ -439,14 +441,14 @@ impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let focused = self.input.read(cx).is_focused(window);
-        let (mut list, mut last) = (Vec::new(), None);
+        let (mut list, mut last) = (Vec::new(), Vec::new());
         for (at, row) in self.rows.iter().enumerate() {
             match row {
                 Row::Heading(title) => {
                     list.push(heading(title, at == 0, t.text_faint).into_any_element())
                 }
                 Row::Entry(entry) => list.push(self.entry_row(at, entry, cx)),
-                Row::Last(entry) => last = Some(self.entry_row(at, entry, cx)),
+                Row::Last(entry) => last.push(self.entry_row(at, entry, cx)),
             }
         }
         if list.is_empty() {
@@ -477,11 +479,11 @@ impl Render for Picker {
             }))
             .child(field_box(&self.input, focused, &t))
             .child(list_box("picker-list", &self.scroll, list))
-            .children(last.map(|last| {
+            .when(!last.is_empty(), |d| {
                 // Under a line: it stays while the list scrolls.
                 let foot = div().flex_none().mt(px(8.0)).pt(px(8.0));
-                foot.border_t_1().border_color(hsla(t.border)).child(last)
-            }));
+                d.child(foot.border_t_1().border_color(hsla(t.border)).children(last))
+            });
         place_card(card, "picker-in", window, cx)
     }
 }
@@ -596,6 +598,8 @@ fn entry_action(entry: &Entry, what: For) -> Option<Box<dyn Action>> {
 /// build has none, and the picker does not list it.
 fn action_for(id: &str) -> Option<Box<dyn Action>> {
     let action: Box<dyn Action> = match id {
+        "just-start-terminal" => Box::new(JustStart::terminal()),
+        "make-project" => Box::new(MakeProject),
         "add-project" => Box::new(AddProject),
         "add-server-project" => Box::new(AddServerProject),
         "clone-repository" => Box::new(CloneRepository),
@@ -640,10 +644,11 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
 fn action_icon(id: &str) -> Option<&'static [u8]> {
     Some(match id {
         "restart" | "reconnect" => icons::RELOAD,
-        "new-tab" => icons::SHELL,
+        "just-start" => icons::BOLT,
+        "new-tab" | "just-start-terminal" => icons::SHELL,
         "new-worktree" | "clone-repository" | "git" | "git-switch" | "next-worktree"
         | "prev-worktree" => icons::BRANCH,
-        "add-project" | "project-list" => icons::FOLDER,
+        "add-project" | "project-list" | "make-project" => icons::FOLDER,
         "git-fetch" => icons::FETCH,
         "add-server-project" | "connect-server" | "add-server" => icons::SERVER,
         "new-saved-tab" => icons::SAVED,
@@ -802,6 +807,7 @@ mod tests {
             has_worktree: true,
             restarts: true,
             reconnects: true,
+            makes_project: true,
         };
         let offered: Vec<&str> = available_actions(&state).iter().map(|a| a.id).collect();
         assert!(offered.contains(&"sftp"), "{offered:?}");

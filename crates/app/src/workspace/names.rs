@@ -180,7 +180,7 @@ impl Workspace {
 
     /// The name pane `pane` goes by where somebody gave it one: the title of the tab it is alone in,
     /// else its own. A block is what it shows, whatever its leaf says.
-    fn somebodys_name(&self, pane: PaneId) -> Option<&str> {
+    pub(super) fn somebodys_name(&self, pane: PaneId) -> Option<&str> {
         if let Some(index) = self.titled_alone(pane) {
             return self.tabs.given_title(index);
         }

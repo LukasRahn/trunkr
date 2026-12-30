@@ -679,7 +679,7 @@ impl Workspace {
 
     /// Lists the tabs of no project, or folds them.
     pub(in crate::workspace) fn fold_other_tabs(&mut self, cx: &mut Context<Self>) {
-        let here = self.in_other_tabs();
+        let here = self.unfolds_other_tabs();
         self.keep(|kept, _| kept.lists.turn(projects::OTHER_TABS.to_owned(), here), cx);
     }
 
@@ -698,17 +698,6 @@ impl Workspace {
         let folder = self.tab_folder(index)?;
         let away = !is_network_path(&folder) && !same_path(&folder, &self.projects.home, WINDOWS);
         (away && crate::launch::is_there(Path::new(&folder))).then_some(folder)
-    }
-
-    /// The loose tab's folder becomes a project, and the tab is in it.
-    pub(in crate::workspace) fn add_as_project(
-        &mut self,
-        pane: PaneId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(folder) = self.addable_folder(pane) else { return };
-        self.add_projects(vec![folder], window, cx);
     }
 
     /// The root git works in for project `id`: only a repository the user trusted has one here.

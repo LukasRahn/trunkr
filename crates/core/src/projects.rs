@@ -25,6 +25,7 @@ use crate::workspaces::{self, is_hidden, is_pinned, saved_panes};
 
 mod add;
 mod called;
+mod drafts;
 mod server;
 
 pub use add::{
@@ -35,6 +36,10 @@ pub use add::{
 pub(crate) use called::PROJECT_NAME;
 pub use called::{
     folder_name, leads_new, named_by_folder, names, project_name, rename_project, rename_tab,
+};
+pub use drafts::{
+    Draft, Drafts, Left, begins_here, clear_draft, drafts_folder, is_something, make_draft,
+    suggested_name,
 };
 pub use server::{KEPT as KEPT_WORKTREES, commit_there, last_listings, move_to_server, to_keep};
 
@@ -233,6 +238,8 @@ pub struct Kept {
     /// The pictures the user chose for projects, by their id: a file's name in the data folder, or
     /// [`JUST_A_LETTER`](crate::project_picture::JUST_A_LETTER).
     pub pictures: Vec<(String, String)>,
+    /// The folders "Just start" made.
+    pub drafts: Drafts,
 }
 
 /// What a worktree gets its name from while the user gives it none: the work of the first agent
@@ -322,6 +329,7 @@ impl Kept {
             topics: topics.collect(),
             hosts: hosts.filter_map(name).collect(),
             pictures: pictures.filter_map(name).collect(),
+            drafts: Drafts::load(kept),
         }
     }
 
@@ -350,6 +358,7 @@ impl Kept {
             let all = self.pictures.iter().map(|(id, file)| (id.clone(), file.as_str().into()));
             json["pictures"] = all.collect::<Map<String, Value>>().into();
         }
+        self.drafts.save(&mut json);
         json
     }
 
@@ -557,6 +566,7 @@ impl Kept {
         self.order.retain(there);
         self.folded.retain(there);
         self.pictures.retain(|(id, _)| there(id));
+        self.drafts.prune(projects, windows);
         if answered {
             let away: Vec<ServerPlace> = projects.iter().filter_map(Project::may_be_away).collect();
             let there = |folder: &str| {
@@ -1676,6 +1686,7 @@ mod tests {
             topics: vec![("/w/cart".into(), topic("The cart"))],
             hosts: vec![named("/w/cart", "/code/shop")],
             pictures: vec![named("shop", "shop.png"), named("docs", "docs.png")],
+            drafts: Drafts::default(),
         };
         let mut now = Kept {
             order: ["docs", "api"].map(String::from).into(),

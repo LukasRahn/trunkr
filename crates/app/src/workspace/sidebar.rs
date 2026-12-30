@@ -39,12 +39,15 @@ use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, RenameAt, Renamed, Work
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark, icon};
 
+mod arrival;
 mod chips;
+mod drafts;
 mod keys;
 mod look;
 mod menus;
 mod projects;
 
+use arrival::Slot;
 use keys::{Keys, RowIs};
 pub(super) use menus::item;
 
@@ -90,6 +93,7 @@ pub(super) struct SidebarState {
     menu_of: Option<(SharedString, usize)>,
     /// The look into a pane that came up last.
     look: RefCell<WeakEntity<look::PaneLook>>,
+    arrivals: arrival::Arrivals,
 }
 
 impl SidebarState {
@@ -123,6 +127,7 @@ impl SidebarState {
             keys: Keys::new(cx),
             menu_of: None,
             look: RefCell::new(WeakEntity::new_invalid()),
+            arrivals: Default::default(),
         }
     }
 
@@ -293,10 +298,14 @@ impl Workspace {
         let t = rail.t;
         let shift = self.sidebar.shift_of_held();
         self.sidebar.keys.begin();
+        self.lists_arrival();
         let rows = rail_list()
+            .relative()
+            .child(super::onboarding::probe(&self.sidebar.arrivals.list))
             .children(self.project_rows(&tabs, &rail, cx))
             .children(self.other_tabs(&tabs, &rail, cx))
-            .children(self.hidden_rows(&tabs, &rail, cx));
+            .children(self.hidden_rows(&tabs, &rail, cx))
+            .children(self.arriving_box(&tabs, &rail, cx));
         self.keep_active_in_view(shift, cx);
         let library =
             Flags::this_build().mcp_library.then(|| library_row(self.on_library(), &t, cx));
@@ -380,19 +389,22 @@ impl Workspace {
             .filter(|&index| !tabs[index].is_empty() && self.spot_of_tab(index).is_none())
             .collect();
         let all: Vec<PaneId> = loose.iter().flat_map(|&index| tabs[index].clone()).collect();
-        if all.is_empty() {
-            return None;
+        let drafts = !self.resting_drafts().is_empty();
+        if all.is_empty() && !drafts {
+            // Without a project there is a larger way in over it.
+            return (!self.projects.built.is_empty()).then(|| self.begin_row(rail, cx));
         }
         let rail = &rail.in_a_box();
         let t = &rail.t;
         let here = self.in_other_tabs();
-        let lists = self.projects.kept.lists.lists(&OTHER_TABS.to_owned(), here);
+        let lists =
+            self.projects.kept.lists.lists(&OTHER_TABS.to_owned(), self.unfolds_other_tabs());
         let lists = lists || self.names_one_of(&all);
+        let folding = if lists { None } else { self.others_fold(rail) };
         let filled = here && !lists && self.page.is_none();
         let fill = filled.then(|| tab_fill(true, t, cx)).flatten();
         let ground = fill.map_or(t.bg, |fill| fill.over(t.bg));
-        let tile = tile(icon(icons::LAYOUT, 14.0).text_color(hsla(t.text_dim)))
-            .bg(hsla(t.text.with_alpha(0.08)));
+        let tile = others_tile(t);
         let title = SharedString::from("Other tabs");
         let label = |_| heads(name(title.clone(), &Cut::default(), false, t));
         let left = div()
@@ -403,7 +415,7 @@ impl Workspace {
             .min_w(px(0.0))
             .h_full()
             .child(twisty("other-tabs-fold".into(), TILE, !lists, tile, t))
-            .child(body(label, false, None, None::<Div>, None));
+            .child(body(label, false, None, Some(self.others_plus(rail, cx)), None));
         let room = rail.room(Inset::PROJECT) - TILE - GAP - NAME_MIN;
         let folded: &[PaneId] = if lists { &[] } else { &all };
         let chips = self.row_chips(&RowIs::Others, folded, room, ground, rail, cx);
@@ -418,16 +430,45 @@ impl Workspace {
             .child(left)
             .children(chips.map(|chips| chips.row));
         let mut rows = vec![head.into_any_element()];
-        for index in loose.into_iter().filter(|_| lists) {
-            rows.extend(self.tab_rows(index, &tabs[index], rail, cx));
+        let mut inside = Vec::new();
+        if lists || folding.is_some() {
+            for slot in self.slots(&loose, rail) {
+                match slot {
+                    Slot::Tab(index) => {
+                        inside.extend(self.tab_rows(index, &tabs[index], rail, cx));
+                        inside.extend(self.offer_row(index, tabs[index][0], rail, cx));
+                    }
+                    Slot::Room(tall) => {
+                        inside.push(div().flex_none().h(px(tall)).into_any_element())
+                    }
+                }
+            }
+            inside.extend(self.draft_rows(rail, cx));
         }
-        Some(boxed(rail, here, rows).into_any_element())
+        match folding {
+            Some((tall, left)) => {
+                let going = div().flex().flex_col().flex_none().h(px(tall)).overflow_hidden();
+                rows.push(going.opacity(left).children(inside).into_any_element());
+            }
+            None => rows.extend(inside),
+        }
+        let drawn = rail.keys.then(|| super::onboarding::probe(&self.sidebar.arrivals.others));
+        let row = boxed(rail, here, rows).relative().children(drawn).into_any_element();
+        Some(self.gives_way(OTHER_TABS, row, rail))
+    }
+
+    /// Whether the tabs of no project are listed unless the user folded them: while they are in one,
+    /// and while no tab is loose, so there are but drafts to go on with.
+    pub(super) fn unfolds_other_tabs(&self) -> bool {
+        let loose = |index| self.spot_of_tab(index).is_none();
+        self.in_other_tabs() || !(0..self.tabs.count()).any(loose)
     }
 
     /// Whether a name is being typed over the row of one of `panes`: that is listed meanwhile.
     fn names_one_of(&self, panes: &[PaneId]) -> bool {
         let named = self.renaming.as_ref().filter(|r| r.at == RenameAt::Row).map(|r| r.what);
-        named.is_some_and(|(Renamed::Pane(id) | Renamed::Tab(id))| panes.contains(&id))
+        let names = |(Renamed::Pane(id) | Renamed::Tab(id) | Renamed::Project(id))| id;
+        named.is_some_and(|what| panes.contains(&names(what)))
     }
 
     /// The gap beside the sidebar: its resize grip, with the dividers' pill.
@@ -510,7 +551,14 @@ impl Workspace {
         let folded: &[PaneId] = if several && !listing { panes } else { &[] };
         let chips = self.row_chips(&RowIs::Tab(first), folded, room, ground, rail, cx);
         let cut = Cut::default();
-        let body = match self.renamed_in_row(Renamed::Tab(first)) {
+        let project = self.named_as_project(first, rail);
+        let slot = match &project {
+            Some(_) => {
+                icon(icons::FOLDER_NEW, tokens::ICON).text_color(hsla(t.accent)).into_any_element()
+            }
+            None => slot,
+        };
+        let body = match project.or_else(|| self.renamed_in_row(Renamed::Tab(first))) {
             Some(field) => field,
             None => {
                 let label = |_| name(title.clone(), &cut, false, t);
@@ -1003,6 +1051,11 @@ fn boxed(rail: &Rail, here: bool, rows: Vec<AnyElement>) -> Div {
         .border_color(hsla(t.box_line(here)))
         .bg(hsla(ground))
         .children(rows)
+}
+
+/// What "Other tabs" has where a project has its picture.
+fn others_tile(t: &ChromeTheme) -> Div {
+    tile(icon(icons::LAYOUT, 14.0).text_color(hsla(t.text_dim))).bg(hsla(t.text.with_alpha(0.08)))
 }
 
 /// The name of a box, which heads what is under it.

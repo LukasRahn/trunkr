@@ -15,7 +15,7 @@ use trunkr_ui::{Button, ButtonVariant, open_dropdown};
 
 use super::chips::{BEFORE, Chips, text_width};
 use super::*;
-use crate::workspace::projects::{Pending, There, on_disk};
+use crate::workspace::projects::{JustStart, Pending, There, on_disk};
 use crate::workspace::{AddProject, onboarding};
 
 /// What a row says while another step on the same server holds up its own; its tooltip says which.
@@ -57,10 +57,12 @@ impl Workspace {
         let t = &rail.t;
         let add = nav_button("add-project", icons::PLUS, t)
             .debug_selector(|| "add-project".into())
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.add_project(&AddProject, window, cx);
+            .child(menu_anchor(Align::Left))
+            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                let items = this.begin_items(cx);
+                open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
             }));
-        let add = rail.hint("add-project-tip", "Add project", add);
+        let add = rail.hint("add-project-tip", "Just start or add a project", add);
         let heading = section("Projects", t).child(div().flex_1()).child(add);
         div().flex_none().px(px(LIST_PAD)).child(heading)
     }
@@ -74,11 +76,19 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         let mut boxes = Vec::new();
         if self.projects.built.is_empty() && self.projects.pending.is_empty() {
-            boxes.push(self.no_projects(&rail.t, cx).into_any_element());
+            let none = self.no_projects(&rail.t, cx).relative();
+            let drawn = rail.keys.then(|| onboarding::probe(&self.sidebar.arrivals.none));
+            boxes.push(none.children(drawn).into_any_element());
         }
         let open = self.open_panes_by_checkout(tabs);
         let shown = self.projects.built.iter().enumerate().filter(|(_, p)| !p.hidden);
-        boxes.extend(shown.map(|(at, _)| self.project_box(at, &open, rail, cx)));
+        boxes.extend(shown.filter_map(|(at, project)| match self.is_arriving(&project.id, rail) {
+            true => self.arrival_room(self.open_in(at, &open).len()),
+            false => {
+                let row = self.project_box(at, &open, rail, cx);
+                Some(self.gives_way(project.id.clone(), row, rail))
+            }
+        }));
         // Those of a project are among its rows, as long as it has some.
         let listed = |pending: &&Pending| {
             let mut shown = self.projects.built.iter().filter(|p| !p.hidden);
@@ -163,13 +173,19 @@ impl Workspace {
         rail.tip(id("pending-tip"), tip, row).into_any_element()
     }
 
-    fn no_projects(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let add = Button::new("add-first-project", "Add project")
+    pub(super) fn no_projects(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let start = Button::new("just-start-first", "Just start")
             .variant(ButtonVariant::Primary)
+            .size(trunkr_ui::Size::Compact)
+            .on_press(cx.listener(|this, _, window, cx| {
+                this.just_start(&JustStart::default(), window, cx);
+            }));
+        let add = Button::new("add-first-project", "Add project")
             .size(trunkr_ui::Size::Compact)
             .on_press(cx.listener(|this, _, window, cx| {
                 this.add_project(&AddProject, window, cx);
             }));
+        let ways = div().flex().flex_wrap().gap(px(tokens::SPACE_SM)).child(start).child(add);
         div()
             .flex()
             .flex_col()
@@ -181,7 +197,7 @@ impl Workspace {
             .text_color(hsla(t.text_faint))
             .child("No projects yet")
             // Home has it, large.
-            .children((!self.on_first_step(cx)).then_some(add))
+            .children((!self.on_first_step(cx)).then_some(ways))
     }
 
     /// The hidden projects, under a heading that folds them and has their most urgent state
@@ -269,13 +285,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let project = &self.projects.built[at];
-        let here = self.chosen_spot().is_some_and(|spot| spot.0 == at);
         let rail = &rail.in_a_box();
-        let rows = if project.checkouts.len() == 1 {
-            self.project_alone(at, open, rail, cx)
-        } else {
-            self.project_with_worktrees(at, open, rail, cx)
-        };
+        let (here, rows) = self.rows_in_box(at, open, rail, cx);
         let (id, onto) = (project.id.clone(), project.id.clone());
         let ring = hsla(rail.t.ring());
         boxed(rail, here, rows)
@@ -288,6 +299,49 @@ impl Workspace {
                 },
             )
             .into_any_element()
+    }
+
+    /// Whether the user is in project `at`, and the rows in its box.
+    fn rows_in_box(
+        &self,
+        at: usize,
+        open: &Open,
+        rail: &Rail,
+        cx: &mut Context<Self>,
+    ) -> (bool, Vec<AnyElement>) {
+        let here = self.chosen_spot().is_some_and(|spot| spot.0 == at);
+        let rows = if self.projects.built[at].checkouts.len() == 1 {
+            self.project_alone(at, open, rail, cx)
+        } else {
+            self.project_with_worktrees(at, open, rail, cx)
+        };
+        (here, rows)
+    }
+
+    /// The panes open in project `at`, in the order of its rows.
+    fn open_in(&self, at: usize, open: &Open) -> Vec<PaneId> {
+        let checkouts = 0..self.projects.built[at].checkouts.len();
+        checkouts.flat_map(|c| panes_in(open, (at, c))).copied().collect()
+    }
+
+    /// The box of the project that is on its way into the list, over the list.
+    pub(super) fn arriving_box(
+        &self,
+        tabs: &[Vec<PaneId>],
+        rail: &Rail,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut built = self.projects.built.iter();
+        let Some(at) = built.position(|project| self.is_arriving(&project.id, rail)) else {
+            return Vec::new();
+        };
+        let open = self.open_panes_by_checkout(tabs);
+        let rail = &rail.in_a_box();
+        let (here, rows) = self.rows_in_box(at, &open, rail, cx);
+        // With worktrees the rows under its head are theirs.
+        let alone = self.projects.built[at].checkouts.len() == 1;
+        let panes = if alone { self.open_in(at, &open) } else { Vec::new() };
+        self.arriving(rows, &panes, here, rail, cx)
     }
 
     /// The rows of project `at`, which has a single checkout: they share the first.
@@ -329,8 +383,7 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         let project = &self.projects.built[at];
         let chosen = self.chosen_spot().filter(|spot| spot.0 == at).map(|spot| spot.1);
-        let all: Vec<PaneId> =
-            (0..project.checkouts.len()).flat_map(|c| panes_in(open, (at, c))).copied().collect();
+        let all = self.open_in(at, open);
         let folded = self.projects.kept.is_folded(project) && !self.names_one_of(&all);
         let line = Line {
             place: Place::Project,
@@ -480,13 +533,19 @@ impl Workspace {
         let drag = DraggedProject { id: id.clone(), title: title.clone() };
         // Its chips say that something is folded; a heading's worktrees are gone without a word.
         let hides = !alone && line.folds == Some(true);
+        let (large, flies) = self.head_comes(&project.id, rail);
+        let picture = self.picture_of(project).draw(&project.name);
+        let picture = if large == 1.0 { picture } else { arrival::popping(picture, large) };
         let label = Label {
-            icon: self.picture_of(project).draw(&project.name).into_any_element(),
+            icon: picture.into_any_element(),
             width: text_width(&title, HEAD_FONT, FontWeight::SEMIBOLD, cx)
                 + if hides { BEHIND_NAME + CHEVRON } else { 0.0 },
             draw: Box::new({
                 let t = *t;
-                move |rest| heads(name(title.clone(), &cut, hides && rest, &t))
+                move |rest| {
+                    let name = heads(name(title.clone(), &cut, hides && rest, &t));
+                    name.when(flies, |d| d.opacity(0.0))
+                }
             }),
         };
         self.place_row((at, 0), label, menu, tip, end, &line, rail, cx)

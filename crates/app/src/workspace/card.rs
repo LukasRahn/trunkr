@@ -820,8 +820,9 @@ impl Workspace {
             };
             MenuItem::item("Copy path", copy).icon(icons::COPY)
         });
+        let project = self.make_project_item(pane, cx);
         let mut rows: Vec<MenuItem> =
-            [self.git_item(pane, cx), folder].into_iter().flatten().collect();
+            [project, self.git_item(pane, cx), folder].into_iter().flatten().collect();
         // What restarts the terminal, after a question that says so. An account is its agent's.
         if let Some(agent) = self.agent_of(pane, cx)
             && let Some(value) = self.account_value(pane, cx)

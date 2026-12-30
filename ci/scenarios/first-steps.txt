@@ -49,7 +49,7 @@ picture account-card
 keys escape
 gone "Username" 5s
 click "Not now"
-wait "Start with a project" 5s
+wait "Where to begin" 5s
 pause 1s
 picture project
 

@@ -311,6 +311,7 @@ fn key_action(
     let (ws, term) = ("Workspace", "Terminal");
     Some(match a {
         A::NewTab => (Box::new(NewTab), ws),
+        A::JustStart => (Box::new(projects::JustStart::default()), ws),
         A::CloseTab => (Box::new(CloseTab), ws),
         A::Home => (Box::new(OpenHome), ws),
         A::Launcher => (Box::new(OpenPicker::default()), ws),
