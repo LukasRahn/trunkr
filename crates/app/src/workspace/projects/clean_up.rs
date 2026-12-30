@@ -485,8 +485,7 @@ impl CleanUpCard {
     fn pressed_row(
         &self,
         id: SharedString,
-        ticked: bool,
-        can: bool,
+        (ticked, can): (bool, bool),
         t: &ChromeTheme,
         press: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
@@ -553,7 +552,7 @@ impl CleanUpCard {
         let press = move |this: &mut Self, _: &mut Window, _: &mut Context<Self>| {
             this.rows[at].tick = Some(!ticked);
         };
-        self.pressed_row(format!("clean-row-{at}").into(), ticked, can, t, press, cx, cells)
+        self.pressed_row(format!("clean-row-{at}").into(), (ticked, can), t, press, cx, cells)
     }
 
     fn output_row(
@@ -597,7 +596,7 @@ impl CleanUpCard {
         let press = move |this: &mut Self, _: &mut Window, _: &mut Context<Self>| {
             this.rows[at].made[of].tick = Some(!ticked);
         };
-        self.pressed_row(format!("clean-out-{at}-{of}").into(), ticked, can, t, press, cx, cells)
+        self.pressed_row(format!("clean-out-{at}-{of}").into(), (ticked, can), t, press, cx, cells)
     }
 }
 
@@ -681,7 +680,7 @@ struct Free {
 }
 
 enum Step {
-    Remove { target: Target, shown: Shown, bytes: u64 },
+    Remove { target: Box<Target>, shown: Shown, bytes: u64 },
     Free(Free),
 }
 
@@ -877,7 +876,7 @@ impl Workspace {
             if shown.check.branch.as_ref().is_some_and(|(_, merged)| !merged) {
                 stays.push(target.name.clone());
             }
-            left.push_back(Step::Remove { target, shown, bytes });
+            left.push_back(Step::Remove { target: Box::new(target), shown, bytes });
         }
         let worktrees = left.len();
         left.extend(outputs.into_iter().map(Step::Free));
@@ -946,7 +945,7 @@ impl Workspace {
         match cleaning.left.pop_front() {
             Some(Step::Remove { target, shown, bytes }) => {
                 cleaning.bytes = bytes;
-                self.remove_worktree(target, shown, window, cx)
+                self.remove_worktree(*target, shown, window, cx)
             }
             Some(Step::Free(free)) => self.free(free, window, cx),
             None => {

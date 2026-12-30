@@ -91,7 +91,7 @@ enum End {
     /// There is more to lose than the question said.
     More(RemovalCheck),
     /// And what it was at, as long as git could say so.
-    Removed(Removed, Option<Was>),
+    Removed(Box<(Removed, Option<Was>)>),
     Failed(RemoveFailed),
 }
 
@@ -139,7 +139,7 @@ fn remove(
     let force = check.force || !check.changed.is_empty();
     let was = (!check.gone).then(|| git.what_was(root, folder).ok()).flatten();
     match git.remove_worktree(root, &panes, folder, force) {
-        Ok(removed) => End::Removed(removed, was),
+        Ok(removed) => End::Removed(Box::new((removed, was))),
         // A file changed after the look.
         Err(failed) if failed.needs_force => look().map_or_else(|end| end, |_| End::Failed(failed)),
         Err(failed) => End::Failed(failed),
@@ -626,7 +626,8 @@ impl Workspace {
         self.in_background_on(&disk, window, cx, work, move |ws, end, window, cx| {
             ws.unmark_removing(&target.place.folder, cx);
             let stays = match end {
-                End::Removed(removed, was) => {
+                End::Removed(gone) => {
+                    let (removed, was) = *gone;
                     let gone = was.map(|was| ws.gone(&target, was, closed, cx));
                     return ws.worktree_removed(target, shown, removed, gone, window, cx);
                 }
