@@ -391,11 +391,10 @@ impl Workspace {
         if comes.step != Step::InLine {
             return;
         }
-        comes.step = Step::Told(mono_ms());
         let (start, gate) = (comes.start.take(), comes.gate.take());
         let (thread, since) = (comes.back.entry.thread.clone(), comes.back.entry.since);
         let unread = comes.back.fate == Fate::Unread;
-        self.looks_silent(id, window, cx);
+        self.is_told_now(id, cx);
         if let Some((mut launch, label)) = start {
             if !says(&mut launch, &thread, &words) {
                 self.comes_back.who.remove(&id);
@@ -405,7 +404,7 @@ impl Workspace {
         }
         let Some(chat) = chat else {
             self.comes_back.says.insert(id, words);
-            return self.starts_with_words(id, window, cx);
+            return self.restart_chat(id, window, cx);
         };
         // Without its conversation there is nothing to tell it of, only what waits for it.
         let first = (!unread && self.goes_on_with(id, &thread, cx)).then_some(words);
@@ -425,21 +424,11 @@ impl Workspace {
         self.talk_of(id, cx).as_deref() == Some(thread.id.as_str())
     }
 
-    /// Pane `id` starts its agent again, with its conversation.
-    fn starts_with_words(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pane) = self.panes.get(&id).filter(|_| !self.moving(id)) else { return };
-        let keys = self.has_keys(id, window, cx);
-        let waits = pane.agent.waits.clone().or_else(|| pane.agent.remembered.clone());
-        self.start_pane_on(id, pane.launch.clone(), None, waits, window, cx);
-        if keys {
-            self.activate_unless_detached(id, window, cx);
-        }
-    }
-
-    /// Pane `id` starts again, not by its turn. One that only its start kept from going on goes on with
-    /// that, `again` with its own conversation; whatever else starts there is the user's.
-    pub(super) fn comes_along(&mut self, id: PaneId, again: bool, cx: &mut Context<Self>) {
+    /// Pane `id` starts again, with conversation `on`. One that only its start kept from going on goes
+    /// on with that, if it is its own; whatever else starts there is the user's.
+    pub(super) fn comes_along(&mut self, id: PaneId, on: Option<&Thread>, cx: &mut Context<Self>) {
         let Some(comes) = self.comes_back.who.get_mut(&id) else { return };
+        let again = on == Some(&comes.back.entry.thread);
         let held = |why| matches!(why, Why::Folder | Why::Start | Why::Account | Why::Command);
         let goes = match comes.step {
             Step::Told(_) => return,
@@ -451,9 +440,9 @@ impl Workspace {
             self.comes_back.who.remove(&id);
             return;
         }
-        comes.step = Step::Told(mono_ms());
         (comes.start, comes.gate) = (None, None);
         let since = comes.back.entry.since;
+        self.is_told_now(id, cx);
         let words = self.told(id, false, cx);
         match self.chats.get(&id).cloned() {
             Some(chat) => chat.update(cx, |chat, cx| chat.comes_back(Some(words), since, cx)),
@@ -511,15 +500,16 @@ impl Workspace {
         if again { told.asks_again() } else { told.line() }
     }
 
-    /// One that was told and does nothing: after a while it is the user's.
-    fn looks_silent(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
+    /// It is told now. One that does nothing after that is the user's after a while.
+    fn is_told_now(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let Some(comes) = self.comes_back.who.get_mut(&id) else { return };
+        let told = Step::Told(mono_ms());
+        comes.step = told;
+        cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SILENT).await;
-            let _ = this.update_in(cx, |ws, _, cx| {
-                let long = |at: u64| mono_ms().saturating_sub(at) >= SILENT.as_millis() as u64;
+            let _ = this.update(cx, |ws, cx| {
                 let step = ws.comes_back.who.get(&id).map(|c| c.step);
-                let asks = ws.asks_user(id, cx);
-                if matches!(step, Some(Step::Told(at)) if long(at)) && !asks {
+                if step == Some(told) && !ws.asks_user(id, cx) {
                     ws.waits_now(id, Why::Silent);
                     ws.note_work(cx);
                     cx.notify();
@@ -795,3 +785,6 @@ impl Workspace {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

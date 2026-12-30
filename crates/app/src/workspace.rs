@@ -2279,7 +2279,7 @@ impl Workspace {
             None => waits,
         };
         let again = on.is_none();
-        self.comes_along(id, again, cx);
+        self.comes_along(id, waited.as_ref().filter(|_| again), cx);
         // Whatever starts here, no other start is waited for any more.
         if on.is_some() {
             self.failover.remove(&id);

@@ -68,7 +68,6 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::zoom::ZoomIntent;
 use trunkr_process::{Io, Running};
-use trunkr_pulse::come_back::words;
 use trunkr_pulse::{Agent, PulseInfo};
 use trunkr_ui::text_input_actions as text;
 
@@ -426,12 +425,7 @@ impl ChatView {
     /// It goes on after a restart, now or once it is up: `first` is what it hears, and behind that all
     /// goes out that waited. `since` when the turn ran that was cut off.
     pub(crate) fn comes_back(&mut self, first: Option<String>, since: u64, cx: &mut Context<Self>) {
-        let now = epoch_now_ms();
-        // It waits here already, after a sign-in or a limit.
-        match self.talk.queue().iter().any(|queued| words::is_told(&queued.message.text)) {
-            true => self.talk.go_on(now),
-            false => self.talk.come_back(first.map(Message::says), since, now),
-        }
+        self.talk.come_back(first.map(Message::says), since, epoch_now_ms());
         self.changed(cx);
     }
 

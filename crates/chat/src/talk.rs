@@ -161,6 +161,10 @@ impl Talk {
             let unread = self.lost.iter().filter(begins).any(waits);
             (self.held, self.halt) = (None, None);
             self.queue.iter_mut().for_each(|q| q.kept = false);
+            // The word on an earlier restart that never went out: this one says it all.
+            if back.first.is_some() {
+                self.queue.retain(|q| !words::is_told(&q.message.text));
+            }
             self.opening = back.first.filter(|_| !unread).or(self.opening.take());
         }
     }
@@ -759,6 +763,19 @@ mod tests {
         assert_eq!(talk.engine.take_out(), ["restarted"]);
         talk.receive("done", 23_000);
         assert_eq!(talk.engine.take_out(), ["sent"]);
+    }
+
+    /// WHEN the app went again before the agent read the word on the restart THEN it hears one on the
+    /// next, not both.
+    #[test]
+    fn a_word_that_never_arrived_is_said_anew() {
+        let mut talk = Talk::new(Box::new(Starting::default()));
+        let told = |n: &str| format!("{} {n}", words::MARK);
+        talk.restore(vec![says("later")], vec![(9_000, says(&told("one")))]);
+        talk.come_back(Some(says(&told("two"))), 1_000, 20_000);
+        talk.adopt(Box::<Fake>::default());
+        talk.receive("up", 21_000);
+        assert_eq!((talk.engine.take_out(), waits(&talk)), (vec![told("two")], vec!["later"]));
     }
 
     /// WHEN the user takes the word back, or writes first, THEN the agent does not go on by itself.
