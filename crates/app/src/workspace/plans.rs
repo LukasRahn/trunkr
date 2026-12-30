@@ -23,6 +23,7 @@ use trunkr_pulse::account_card::time_label;
 use trunkr_pulse::accounts::account_key;
 use trunkr_pulse::failover::{Candidate, Room};
 use trunkr_pulse::plan_pace::{Meter, Pace, meters, pace, since_hit};
+use trunkr_pulse::usage::plan::plan_reading_fresh;
 use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{Place, Popup, ScrollArea, Tip, cut_text, hsla};
 
@@ -43,6 +44,8 @@ const PAD: f32 = 14.0;
 const NAME: f32 = 50.0;
 const USED: f32 = 38.0;
 const RESETS: f32 = 104.0;
+/// Why an account's reading stays old.
+const ASLEEP: &str = "Read again with the agent's next turn on this account";
 /// How often an open card looks at the clock.
 const TICK: Duration = Duration::from_secs(20);
 /// A reading of Claude Code's that is younger is good enough (ms), as its hook has it.
@@ -86,6 +89,8 @@ struct Row {
     pace: Option<Pace>,
     /// "3 min ago"; `None`: nobody has read it yet.
     read: Option<String>,
+    /// That is as new as it gets: reading it again brought nothing.
+    asleep: bool,
 }
 
 /// The colour of a limit that is `used` so far (percent).
@@ -123,6 +128,7 @@ impl Workspace {
                 meters: usage.map(|usage| meters(usage, now)).unwrap_or_default(),
                 pace: usage.and_then(|usage| pace(usage, now)).filter(|_| full.is_none()),
                 read: usage.and_then(|usage| age(usage.at as u64, now)),
+                asleep: !usage.is_some_and(|usage| plan_reading_fresh(usage.at, now as f64)),
                 key: account.key,
             }
         };
@@ -425,7 +431,7 @@ impl Workspace {
 
 /// `row`, the `at`th of the card; `reads`: more may still come.
 fn render_row(row: Row, at: usize, reads: bool, now: u64, t: &ChromeTheme, cx: &App) -> AnyElement {
-    let Row { agent, key, name, full, meters, pace, read } = row;
+    let Row { agent, key, name, full, meters, pace, read, asleep } = row;
     let mark = icons::agent_mark(agent.name(), 14.0, icons::agent_colour(agent.name(), t));
     let danger = hsla(t.danger.readable_on(t.bg_elev));
     let title = div()
@@ -469,6 +475,11 @@ fn render_row(row: Row, at: usize, reads: bool, now: u64, t: &ChromeTheme, cx: &
                 None => d.children(read.map(|read| format!("Read {read}"))),
             }),
         });
+    // Its login has run out, or the network is gone: a turn there gets both.
+    let foot = match asleep && !reads {
+        true => Tip::new(("plan-asleep", at), ASLEEP, foot).into_any_element(),
+        false => foot.into_any_element(),
+    };
     div()
         .debug_selector(move || format!("plan-{key}"))
         .px(px(PAD))

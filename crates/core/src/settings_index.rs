@@ -268,7 +268,10 @@ pub const ROWS: &[Row] = &[
         "set-awake",
         "Keep the computer awake",
         Some("While agents work, not on battery"),
-        Some("The screen still turns off, and the lid and its own menu still send it to sleep."),
+        Some(
+            "While Trunkr is open. The screen still turns off, and the lid and its own menu still \
+             send it to sleep.",
+        ),
     ),
     row("Agents", "Claude Code", "set-permissions-claude", "Permissions", None, PERMISSIONS),
     row(
@@ -638,6 +641,8 @@ const WORDS: &[(&str, &str)] = &[
     ("set-account-add-opencode", "login log in sign in"),
     ("set-pulse-1", "popup notify"),
     ("set-sounds", "noise chime mute volume"),
+    ("set-continue", "reset resume by itself"),
+    ("set-awake", "sleep standby power suspend"),
     ("set-ssh-add", "host ssh login key password"),
     ("set-account-signedout", "login log in sign in register"),
     ("set-account-methods", "login log in"),
