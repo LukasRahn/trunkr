@@ -16,6 +16,7 @@ use trunkr_pulse::handoff::{
 };
 use trunkr_pulse::queue;
 use trunkr_pulse::send::{Route, agent_line};
+use trunkr_pulse::state::AgentState;
 use trunkr_ui::mono_ms;
 use uuid::Uuid;
 
@@ -26,6 +27,7 @@ use super::{Message, Workspace};
 const GONE: &str = "the pane is gone";
 const NO_SUMMARY: &str = "the agent wrote no summary";
 const ENDED: &str = "the agent has ended";
+const AT_LIMIT: &str = "the agent is at its limit";
 
 /// A conversation that is on its way to another agent, until that one's pane is open.
 pub(super) struct Handoff {
@@ -174,6 +176,7 @@ async fn await_brief(
     cx: &mut AsyncWindowContext,
 ) -> Result<(), &'static str> {
     let line = agent_line(&brief_request_line(path)).ok_or(GONE)?;
+    let asked = mono_ms() as i64;
     let queued = match send_line(main, pane, &line, false, cx).await {
         Sent::Typed => None,
         Sent::Queued(entry) => Some(entry),
@@ -197,24 +200,31 @@ async fn await_brief(
     let mut before = false;
     loop {
         cx.background_executor().timer(Duration::from_millis(TICK_MS)).await;
-        let at_prompt = this.update(cx, |ws, cx| {
+        let looked = this.update(cx, |ws, cx| {
             let at_prompt = ws.send_route(pane, cx) == Some(Route::Type);
-            ws.panes.contains_key(&pane).then(|| (at_prompt, ws.agent_of(pane, cx).is_some()))
+            let p = ws.panes.get(&pane)?;
+            let since = p.pulse.since.filter(|(state, _)| *state != AgentState::Working);
+            let rested = since.is_some_and(|(_, since)| since > asked);
+            let writes = match p.limit.is_met() {
+                true => Err(AT_LIMIT),
+                false => ws.agent_of(pane, cx).map(|_| ()).ok_or(ENDED),
+            };
+            Some((at_prompt, rested, writes))
         });
-        let Ok(Some((at_prompt, runs))) = at_prompt else { return Err(GONE) };
+        let Ok(Some((at_prompt, rested, writes))) = looked else { return Err(GONE) };
         let wanted = |ws: &Workspace| ws.handoffs.get(&pane).is_some_and(|h| h.path == path);
         if !this.read_with(cx, |ws, _| wanted(ws)).unwrap_or(false) {
             return Err(NO_SUMMARY);
         }
         let now = mono_ms();
-        turn = next_turn(turn, at_prompt, now);
+        turn = next_turn(turn, at_prompt, rested, now);
         let written = brief_written(path);
-        if !runs {
+        if let Err(why) = writes {
             // Nobody writes any more, nor reads what waits.
             if let Some(entry) = &queued {
                 let _ = this.update(cx, |ws, cx| ws.withdraw(pane, entry, cx));
             }
-            return if written { Ok(()) } else { Err(ENDED) };
+            return if written { Ok(()) } else { Err(why) };
         }
         // A queued request's turn cannot be told from the ones before it.
         let back_for = turn.back_at.filter(|_| queued.is_none()).map(|at| now.saturating_sub(at));
@@ -276,6 +286,21 @@ mod tests {
     /// the request leaves its queue, and the other one opens all the same: it reads what is there.
     #[gpui::test]
     fn an_agent_that_ended_writes_no_summary(cx: &mut TestAppContext) {
+        opens_all_the_same(cx, |ws, cx| ws.agent_over(1, cx));
+    }
+
+    /// The same where it meets its limit meanwhile: it would write once that is over.
+    #[gpui::test]
+    fn an_agent_at_its_limit_writes_no_summary(cx: &mut TestAppContext) {
+        opens_all_the_same(cx, |ws, _| {
+            ws.panes.get_mut(&1).unwrap().limit.wait_at(Some(None));
+        });
+    }
+
+    fn opens_all_the_same(
+        cx: &mut TestAppContext,
+        stops: impl FnOnce(&mut Workspace, &mut Context<Workspace>),
+    ) {
         use crate::workspace::send::tests::{reports, setup};
         use trunkr_pulse::{Agent, Key, Status};
         let folder = tempfile::tempdir().unwrap();
@@ -302,7 +327,7 @@ mod tests {
         cx.run_until_parked();
         let before = cx.update(|_, cx| view.read(cx).panes.len());
         assert_eq!(look(cx), (Some("Waits for the agent".to_owned()), 1));
-        cx.update(|_, cx| view.update(cx, |ws, cx| ws.agent_over(1, cx)));
+        cx.update(|_, cx| view.update(cx, stops));
         look(cx);
         assert_eq!(look(cx), (None, 0));
         cx.run_until_parked();

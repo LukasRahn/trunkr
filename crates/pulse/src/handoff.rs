@@ -86,8 +86,9 @@ pub fn brief_written(path: &Path) -> bool {
 }
 
 /// The turn a TYPED request started, followed one look at a time: over when the agent is back at
-/// its prompt after having been seen away. Not followed: a turn shorter than one look, and a QUEUED
-/// request, which goes out at the end of some later turn. Both leave the wait to [`WAIT_MS`].
+/// its prompt after having been seen away, or came to rest since the request: a turn can be shorter
+/// than one look, as without a network. Not followed: a QUEUED request, which goes out at the end of
+/// some later turn. That leaves the wait to [`WAIT_MS`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Turn {
     away: bool,
@@ -95,11 +96,15 @@ pub struct Turn {
     pub back_at: Option<u64>,
 }
 
-pub fn next_turn(turn: Turn, at_prompt: bool, now: u64) -> Turn {
-    match (at_prompt, turn.away) {
-        (false, _) => Turn { away: true, back_at: None },
-        (true, true) => Turn { away: false, back_at: Some(now) },
-        (true, false) => turn,
+/// The look `now`: whether the agent sits at its prompt, and whether it came to rest since the
+/// request.
+pub fn next_turn(turn: Turn, at_prompt: bool, rested: bool, now: u64) -> Turn {
+    match at_prompt {
+        false => Turn { away: true, back_at: None },
+        true if turn.away || rested && turn.back_at.is_none() => {
+            Turn { away: false, back_at: Some(now) }
+        }
+        true => turn,
     }
 }
 
@@ -186,14 +191,16 @@ mod tests {
 
     #[test]
     fn a_turn_is_over_only_after_the_agent_was_seen_away() {
-        let quick = next_turn(Turn::default(), true, 10);
-        assert_eq!(quick.back_at, None, "never seen away: not followed");
-        let away = next_turn(Turn::default(), false, 10);
+        let begins = next_turn(Turn::default(), true, false, 10);
+        assert_eq!(begins.back_at, None, "it did not begin yet");
+        let away = next_turn(Turn::default(), false, false, 10);
         assert_eq!(away.back_at, None);
-        let back = next_turn(away, true, 20);
+        let back = next_turn(away, true, true, 20);
         assert_eq!(back.back_at, Some(20));
-        assert_eq!(next_turn(back, true, 30).back_at, Some(20), "the first sighting counts");
-        assert_eq!(next_turn(back, false, 40).back_at, None, "a new turn after all");
+        assert_eq!(next_turn(back, true, true, 30).back_at, Some(20), "the first sighting counts");
+        assert_eq!(next_turn(back, false, true, 40).back_at, None, "a new turn after all");
+        let quick = next_turn(begins, true, true, 20);
+        assert_eq!(quick.back_at, Some(20), "it was over before anybody looked");
     }
 
     #[test]
