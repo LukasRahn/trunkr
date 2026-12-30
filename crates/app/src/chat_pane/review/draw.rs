@@ -320,7 +320,7 @@ impl Review {
             })
             .child(counts(file.added, file.removed, t))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.pick = None;
+                (this.pick, this.stood) = (None, None);
                 this.go_to_file(at, cx)
             }))
             .into_any_element()

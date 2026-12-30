@@ -203,6 +203,7 @@ impl Review {
                 cx.notify();
             }
         });
+        self.stood = row.map(|row| (file, row));
         let (before, wants_keys) = (text, true);
         self.card =
             Some(Card { id, file, path, lines, row, area, before, wants_keys, _typed: hears });

@@ -90,8 +90,6 @@ impl ChatView {
             _ => None,
         };
         let narrow = self.body.get().size.width;
-        let checked = self.render_checked(turn, narrow.into(), t, cx);
-        let waiting = self.render_waiting(turn, t, cx);
         let has = !files.is_empty() || !rows::commands(chat, turn).is_empty();
         let answer = self.answer_of(turn);
         let here = self.over_turn == Some(turn);
@@ -107,6 +105,9 @@ impl ChatView {
             1 => "1 file".to_owned(),
             n => format!("{n} files"),
         };
+        let took = ms.filter(|ms| *ms >= 1000);
+        // What follows keeps clear of the time, and where there is none the stroke does.
+        let after = if took.is_some() { tokens::SPACE_MD } else { 0.0 };
         let line = div()
             .id(("end", turn))
             .debug_selector(|| "chat-end".into())
@@ -123,7 +124,7 @@ impl ChatView {
             })
             .child(div().flex_none().child(time))
             .child(stroke(ms, mood.colour(t)).mx(px(tokens::SPACE_SM)))
-            .children(ms.filter(|ms| *ms >= 1000).map(|ms| div().flex_none().child(took_words(ms))))
+            .children(took.map(|ms| div().flex_none().child(took_words(ms))))
             .when(!files.is_empty() && narrow > px(300.0), |d| {
                 let ground = hsla(t.hover);
                 let changes = div()
@@ -136,7 +137,7 @@ impl ChatView {
                     .h(px(22.0))
                     .px(px(6.0))
                     // Its words stand where they would without the room around them.
-                    .ml(px(tokens::SPACE_MD - 6.0))
+                    .ml(px(after - 6.0))
                     .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
                     .cursor_pointer()
                     .hover(move |s| s.bg(ground))
@@ -148,8 +149,14 @@ impl ChatView {
                     }));
                 d.child(Tip::new(("end-changes-tip", turn), "Show the changes", changes))
             })
-            .children(checked)
-            .children(waiting)
+            .children(self.render_checked(
+                turn,
+                narrow.into(),
+                files.is_empty() && took.is_none(),
+                t,
+                cx,
+            ))
+            .children(self.render_waiting(turn, t, cx))
             .children(state.map(|(words, colour)| {
                 div().flex_none().ml(px(tokens::SPACE_MD)).text_color(hsla(colour)).child(words)
             }))

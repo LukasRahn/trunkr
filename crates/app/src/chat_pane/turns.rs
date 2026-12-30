@@ -338,6 +338,8 @@ impl ChatView {
         &self,
         turn: u64,
         wide: f32,
+        // Nothing but the stroke is before it.
+        first: bool,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -374,7 +376,7 @@ impl ChatView {
             .h(px(22.0))
             .px(px(6.0))
             // Its words stand where they would without the room around them.
-            .ml(px(tokens::SPACE_MD - 6.0))
+            .ml(px(if first { 0.0 } else { tokens::SPACE_MD } - 6.0))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
             .child(icons::icon(icon, 12.0).flex_none().text_color(hsla(colour)))
             .children(words.map(|words| {
@@ -535,6 +537,26 @@ mod tests {
         assert!(text.contains("src/cart.rs:2\n>   3\nno numbers here"), "{text}");
         assert_eq!(chat.field(), "half a thought");
         assert!(!there(&mut chat, "chat-notes"), "it is sent");
+    }
+
+    /// WHEN notes are written with the keys alone THEN the next change is the one after the lines of
+    /// the last note, in the next file too, and going to a file starts at its first change.
+    #[gpui::test]
+    fn the_keys_go_on_from_the_last_note(cx: &mut TestAppContext) {
+        let mut chat = worked(cx);
+        chat.keys("secondary-d f7 enter");
+        chat.cx.simulate_input("one");
+        chat.keys("secondary-enter f7 enter");
+        chat.cx.simulate_input("two");
+        chat.keys("secondary-enter alt-left f7 n");
+        chat.cx.simulate_input("three");
+        chat.keys("secondary-enter");
+        let notes = chat.with(|view, _, cx| {
+            let root = view.ground.folder.to_string_lossy().into_owned();
+            let notes = all_notes(cx).of(&root);
+            notes.map(|note| format!("{} {}", note.path, note.text)).collect::<Vec<_>>()
+        });
+        assert_eq!(notes, ["src/cart.rs one", "src/mail.rs two", "src/cart.rs three"]);
     }
 
     /// WHEN a question of the agent's comes while a note is written THEN nothing lies over it, and

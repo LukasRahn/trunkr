@@ -235,6 +235,8 @@ pub(super) struct Review {
     /// What Esc put away last: it comes back on the same lines.
     put: Option<Put>,
     pick: Option<Pick>,
+    /// The line the last note was written under, by its file and row: the keys go on from there.
+    stood: Option<(usize, usize)>,
     /// The lines a note is about to be on, or is written on, and their file.
     held: Option<(usize, Lines)>,
     /// How many digits the longest line number has.
@@ -391,6 +393,7 @@ impl Review {
             shows_card: 0,
             put: None,
             pick: None,
+            stood: None,
             held: None,
             digits: 0,
             to: None,
@@ -443,7 +446,7 @@ impl Review {
                 (file.lines, file.disk) = (was.lines.clone(), was.disk);
             }
         }
-        self.pick = None;
+        (self.pick, self.stood) = (None, None);
         self.count_digits();
         self.look_at_notes(cx);
         let folder = self.of.folder.clone();
@@ -574,17 +577,15 @@ impl Review {
 
     // ---- where it stands -----------------------------------------------------------------------
 
-    /// The file in view: the one gone to or whose lines are picked, else the one at the top.
+    /// The file in view: the one gone to, or that of the line the keys are at, else the one at the
+    /// top.
     fn here(&self) -> usize {
-        let picked = || self.pick.filter(|_| self.from_here().1).map(|pick| pick.file);
-        if let Some(file) = self.to.or_else(picked) {
-            return file;
-        }
-        let top = self.list.logical_scroll_top().item_ix;
-        if self.list.is_scrolled_to_end() == Some(true) && top > 0 {
-            return self.files.len().saturating_sub(1);
-        }
-        self.file_at(top)
+        let keys = || match self.from_here() {
+            (at, true) => self.is_line(at).map(|(file, _)| file),
+            _ => None,
+        };
+        let top = || self.file_at(self.list.logical_scroll_top().item_ix);
+        self.to.or_else(keys).unwrap_or_else(top)
     }
 
     /// The file whose rows stand at item `at`.
@@ -659,7 +660,7 @@ impl Review {
         let here = self.here();
         let to = if forward { here + 1 } else { here.saturating_sub(1) };
         if to < self.files.len() {
-            self.pick = None;
+            (self.pick, self.stood) = (None, None);
             self.go_to_file(to, cx);
         }
     }
@@ -676,16 +677,16 @@ impl Review {
         }
     }
 
-    /// The item the keys go on from: what is picked while that is in view, else the first line that
-    /// is.
+    /// The item the keys go on from: what is picked, or where the last note is, while that is in
+    /// view, and `true`; else the first line that is.
     fn from_here(&self) -> (usize, bool) {
         let view = self.list.viewport_bounds();
         let in_view = |at: &usize| {
             let seen = self.list.bounds_for_item(*at);
             seen.is_some_and(|b| b.bottom() > view.top() + px(HEAD) && b.top() < view.bottom())
         };
-        let picked = self.pick.and_then(|p| self.item_of(p.file, p.to)).filter(in_view);
-        match picked {
+        let at = self.pick.map(|pick| (pick.file, pick.to)).or(self.stood);
+        match at.and_then(|(file, row)| self.item_of(file, row)).filter(in_view) {
             Some(at) => (at, true),
             None => {
                 // The file gone to begins further down where the list is at its end.
