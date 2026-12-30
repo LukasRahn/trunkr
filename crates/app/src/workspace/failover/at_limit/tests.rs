@@ -312,7 +312,7 @@ fn the_countdown_looks_once_more_before_it_switches(cx: &mut TestAppContext) {
 }
 
 /// Switched off, or with no other account that could take over, a message says when the limit
-/// resets.
+/// resets, to a user who is elsewhere; one who looks at the pane sees it under its terminal.
 #[gpui::test]
 fn without_a_switch_the_message_says_when_it_resets(cx: &mut TestAppContext) {
     let (view, cx, two) = window(cx);
@@ -325,6 +325,10 @@ fn without_a_switch_the_message_says_when_it_resets(cx: &mut TestAppContext) {
         meet(&view, &file, &format!("row-{hours}"), until, cx);
         (count(&view, 1, cx).is_some(), format!("Limit reached. {resets}"))
     };
+    let (_, said) = meet(4, cx);
+    let under = cx.update(|_, cx| view.read(cx).waits_line(1, cx));
+    assert_eq!((lines(&view, cx).len(), under), (0, Some(said)), "the user looks at it");
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
     let (counts, said) = meet(1, cx);
     assert_eq!((counts, &lines(&view, cx)[0]), (false, &said), "nobody signed in");
     left_alone(&view, &two, cx);
@@ -501,6 +505,42 @@ fn a_codex_that_stopped_unseen_is_noticed_at_the_start(cx: &mut TestAppContext) 
     assert_eq!((state(cx), lines(&view, cx)), (Some(AgentState::NeedsYou), Vec::new()));
     let line = cx.update(|_, cx| view.read(cx).waits_line(2, cx));
     assert_eq!(line, Some(format!("Limit reached. {resets}")));
+}
+
+/// WHEN Claude Code stood at its limit as the app closed THEN it stands at it still after the next
+/// start, though its program is new and says nothing of it, and no message says so again; with a
+/// later word in the conversation, or on an account that has room, it does not.
+#[gpui::test]
+fn a_claude_that_stood_at_its_limit_stands_there_still(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let (until_, resets) = reset(2);
+    let log = two.log(&view, None, cx);
+    append(&log, &[claude_row(SID, Some(until_), 0)]);
+    let hit = Hit {
+        agent: Agent::Claude,
+        sid: SID.into(),
+        event: format!("claude:{SID}"),
+        meter: Some("five_hour".into()),
+        provider: None,
+        until: Some(until_),
+    };
+    let line = |cx: &mut Cx| {
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.panes.get_mut(&1).unwrap().limit.wait_at(None);
+                ws.resume_switches(window, cx)
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| view.read(cx).waits_line(1, cx))
+    };
+    assert_eq!(line(cx), None, "its account has room");
+    cx.update(|_, cx| agents::met_limit("claude:system", &hit, cx));
+    assert_eq!(line(cx), Some(format!("Limit reached. {resets}")));
+    assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
+    assert!(lines(&view, cx).is_empty(), "told once more");
+    append(&log, &[json!({"type": "user", "message": {"content": "Go on"}})]);
+    assert_eq!(line(cx), None, "somebody went on");
 }
 
 /// A line that says OpenCode is at its limit, in a pane where none runs, though it may have been

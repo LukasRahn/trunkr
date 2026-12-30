@@ -162,9 +162,15 @@ impl Workspace {
         // Under the account it has it starts again, no more.
         let again = p.launch.account == to;
         let name = (!again).then(|| self.account_label(to.as_deref()));
-        // Whoever picks an account has taken over.
+        // Whoever picks an account has taken over. What they promised the agent holds where it only
+        // starts again ([`Workspace::waits_again`]).
         if say == Say::Nothing {
+            let promise = self.panes.get_mut(&pane).filter(|_| again);
+            let promise = promise.and_then(|p| p.limit.goes_on.take());
             self.leave_switch(pane, cx);
+            if let Some(p) = self.panes.get_mut(&pane).filter(|_| promise.is_some()) {
+                p.limit.goes_on = promise;
+            }
         }
         let check = match self.check_move(pane, to.as_deref(), cx) {
             Some(Ok(check)) => check,
@@ -473,7 +479,9 @@ impl Workspace {
 
     /// Pane `pane`'s agent is gone: a switch nobody picked ends with it, the countdown to one too.
     pub(super) fn switch_over(&mut self, pane: PaneId, cx: &mut Context<Self>) {
-        self.unpromise(pane, cx);
+        if !self.moving(pane) {
+            self.unpromise(pane, cx);
+        }
         match self.failover.get(&pane) {
             None | Some(Phase::Moving { say: Say::Nothing, .. }) => {}
             // The account it was to go on under says nothing any more: that is told, if it was not.

@@ -213,13 +213,17 @@ impl Workspace {
     }
 
     /// The promises of the last run, for the panes that have those conversations. The others are off.
-    pub(super) fn resume_promises(&mut self, cx: &mut Context<Self>) {
+    /// `only`: the one of that pane, which began anew.
+    pub(super) fn resume_promises(&mut self, only: Option<PaneId>, cx: &mut Context<Self>) {
         let on = crate::pulse::enabled(cx);
         let now = now_ms(cx);
         for Promise { waits, at } in agents::promises(cx).to_vec() {
             let its =
                 |p: &super::super::super::Pane| p.agent.remembered.as_ref() == Some(&waits.thread);
             let pane = self.panes.iter().find(|(_, p)| its(p)).map(|(id, _)| *id);
+            if only.is_some() && only != pane {
+                continue;
+            }
             let agent = waits.thread.agent;
             let pane =
                 pane.filter(|&id| on && self.plan_of(id, agent).as_ref() == Some(&waits.from));
@@ -565,7 +569,7 @@ impl Workspace {
             }
         };
         // In a pane too narrow for all of them, the last ones go onto a line of their own, out of
-        // sight.
+        // sight; in one too narrow for the first as well, the words make room.
         let parts = div()
             .flex()
             .flex_row_reverse()
@@ -576,9 +580,11 @@ impl Workspace {
             .max_h(px(PARTS))
             .overflow_hidden()
             .children(parts);
+        let mut parts = div().child(parts);
+        parts.style().flex_shrink = Some(SHRINKS_FIRST);
         bar(t)
             .debug_selector(move || format!("waits-{pane}"))
-            .child(words(pane, text).flex_1().min_w(px(LINE_LEAST)))
+            .child(words(pane, text).flex_1().flex_basis(px(LINE_LEAST)).min_w(px(0.0)))
             .child(parts)
             .into_any_element()
     }
@@ -605,9 +611,11 @@ impl Workspace {
     }
 }
 
-/// The height of what stands at the right of the line, and the least width of its words.
+/// The height of what stands at the right of the line, and the width its words keep while something
+/// there can go.
 const PARTS: f32 = BAR - 12.0;
 const LINE_LEAST: f32 = 88.0;
+const SHRINKS_FIRST: f32 = 1000.0;
 
 /// What the line says: whole, or in a pane too narrow for that its first part alone, and the whole
 /// on hover.

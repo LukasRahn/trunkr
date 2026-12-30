@@ -824,7 +824,7 @@ mod tests {
         assert_eq!(Memory::read(&file, NOW), memory);
         // Its time came while the app was closed: it is still to be kept, but not a day later.
         assert_eq!(Memory::read(&file, NOW + 20 * HOUR).promises(), memory.promises());
-        assert_eq!(Memory::read(&file, NOW + 25 * HOUR + 1).promises(), [two.clone()]);
+        assert_eq!(Memory::read(&file, NOW + 25 * HOUR + 1).promises(), std::slice::from_ref(&two));
         assert!(memory.unpromise(&two.waits.thread) && !memory.unpromise(&two.waits.thread));
         assert_eq!(memory.promises(), [one]);
 

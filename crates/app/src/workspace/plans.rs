@@ -22,7 +22,7 @@ use trunkr_pulse::Agent;
 use trunkr_pulse::account_card::time_label;
 use trunkr_pulse::accounts::account_key;
 use trunkr_pulse::failover::{Candidate, Room};
-use trunkr_pulse::plan_pace::{Meter, Pace, meters, pace};
+use trunkr_pulse::plan_pace::{Meter, Pace, meters, pace, since_hit};
 use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{Place, Popup, ScrollArea, Tip, cut_text, hsla};
 
@@ -107,10 +107,15 @@ impl Workspace {
         }
         let row = |agent: Agent, account: Candidate| {
             let own = account.key == account_key(agent.name(), None);
-            let name = self.account_label(Some(account.key.as_str()).filter(|_| !own));
+            let name = self.account_label((!own).then_some(account.key.as_str()));
             let room = agents::room(&account.key, None, cx);
             let full = room.filter(|room| matches!(room, Room::Full(_)));
-            let usage = account.usage.as_ref();
+            let mark = agents::full(&account.key, cx);
+            let usage = account.usage.map(|usage| match &mark {
+                Some(mark) => since_hit(usage, mark),
+                None => usage,
+            });
+            let usage = usage.as_ref();
             Row {
                 agent,
                 name,

@@ -108,6 +108,31 @@ fn one_click_and_it_goes_on_after_the_reset(cx: &mut TestAppContext) {
     assert_eq!(typed(&view, cx), "", "told again");
 }
 
+/// WHEN a pane at its limit starts anew, as when it becomes a chat, THEN it stands there still: its
+/// line offers to go on, or counts as the user promised.
+#[gpui::test]
+fn a_new_start_of_the_pane_changes_nothing(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    screen(&view, CLAUDE, cx);
+    let (at, _) = reset(2);
+    meet(&view, &two.log(&view, None, cx), "row-1", at, cx);
+    let again = |cx: &mut Cx| {
+        two.starts.lock().unwrap().clear();
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.move_pane(1, None, Say::Nothing, window, cx))
+        });
+        until(cx, "the new start", |_| !two.starts.lock().unwrap().is_empty());
+        cx.run_until_parked();
+        says(&view, 1, cx)
+    };
+    let line = again(cx);
+    assert!(matches!(line, Some(Line::Waits { offer: Some(_), .. })), "{line:?}");
+    assert!(cx.update(|_, cx| view.update(cx, |ws, cx| ws.promise_to_go_on(1, cx))));
+    let line = again(cx);
+    assert!(matches!(line, Some(Line::Promised { .. })), "{line:?}");
+    assert_eq!(promised(cx), 1);
+}
+
 /// WHEN the promise is taken back, or the agent works or ends before its time THEN nothing is sent,
 /// and once the limit is over the line offers it anew.
 #[gpui::test]
@@ -228,6 +253,8 @@ fn always_is_a_tick_on_the_line(cx: &mut TestAppContext) {
     assert_eq!(promised(cx), 0, "this one was stopped");
     set_info(&view, 1, claude(Status::Working, false), cx);
 
+    // Who looks there sees it on the line.
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
     meet(&view, &file, "row-2", at, cx);
     assert_eq!((promised(cx), state(&view, cx)), (1, None), "it needs nobody");
     let line = format!("Limit reached. Continues at {}", button(&resets).unwrap());

@@ -505,6 +505,11 @@ impl Workspace {
             self.notify_system(id, title, line, cx);
         }
         self.say(m, cx);
+        self.ring_for_user(cx);
+    }
+
+    /// The bell and the sound of a pane that came to need the user.
+    pub(super) fn ring_for_user(&mut self, cx: &mut Context<Self>) {
         self.bell_rings += 1;
         self.sound(Kind::NeedsYou, cx);
     }

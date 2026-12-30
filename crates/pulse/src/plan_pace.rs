@@ -7,7 +7,7 @@
 
 use crate::account_card::{order_limits, time_label};
 use crate::accounts::{Limit, Usage};
-use crate::failover::{FULL, METERS, resets_at};
+use crate::failover::{FULL, METERS, Mark, resets_at};
 use crate::usage::plan::plan_reading_fresh;
 
 const MINUTE: u64 = 60_000;
@@ -57,6 +57,21 @@ pub fn meters(usage: &Usage, now: u64) -> Vec<Meter> {
         Some(Meter { name, used, clock, resets })
     };
     order_limits(&usage.limits).into_iter().filter_map(meter).collect()
+}
+
+/// `usage` as it has to be since its account met the limit `mark`: that one is used up, whatever was
+/// read of it before.
+pub fn since_hit(mut usage: Usage, mark: &Mark) -> Usage {
+    let later = mark.set as f64 > usage.at;
+    let met =
+        usage.limits.iter_mut().find(|limit| later && mark.meter.as_ref() == Some(&limit.key));
+    if let Some(limit) = met {
+        limit.pct = 100;
+        let until = chrono::DateTime::from_timestamp_millis(mark.until as i64);
+        let until = until.filter(|_| !mark.guess).map(|at| at.to_rfc3339());
+        limit.resets_at = until.or(limit.resets_at.take());
+    }
+    usage
 }
 
 /// How much of a window of `long` ms is over at `now` that begins anew at `resets`.
@@ -177,6 +192,30 @@ mod tests {
         // Two minutes after the reading that said so it is not over, but about to be.
         let near = of(limit("five_hour", 94, Some(12)), 14);
         assert!(matches!(near, Some(Pace::Ends { at, .. }) if at >= NOW), "{near:?}");
+    }
+
+    /// WHEN an account met a limit after its plan was read THEN that limit is used up on the card, as
+    /// its row says; a later reading counts for itself.
+    #[test]
+    fn a_limit_that_was_met_is_used_up() {
+        let until = NOW + 90 * MINUTE;
+        let mark = |minutes_ago: u64| Mark {
+            until,
+            set: NOW - minutes_ago * MINUTE,
+            meter: Some("five_hour".into()),
+            guess: false,
+        };
+        let read =
+            || usage(vec![limit("five_hour", 88, Some(40)), limit("seven_day", 61, Some(900))], 30);
+        let shown = |mark: &Mark| {
+            let meters = meters(&since_hit(read(), mark), NOW);
+            meters.into_iter().map(|m| (m.used, m.resets)).collect::<Vec<_>>()
+        };
+        let week = (61, Some(NOW + 900 * MINUTE));
+        assert_eq!(shown(&mark(5)), [(100, Some(until)), week]);
+        assert_eq!(shown(&Mark { guess: true, ..mark(5) }), [(100, Some(NOW + 40 * MINUTE)), week]);
+        assert_eq!(shown(&mark(40)), [(88, Some(NOW + 40 * MINUTE)), week]);
+        assert_eq!(shown(&Mark { meter: None, ..mark(5) })[0].0, 88);
     }
 
     #[test]

@@ -520,7 +520,9 @@ pub fn read_out(home: &Path, id: &str) -> String {
         let said =
             row["payload"]["message"].as_str().map(str::trim).filter(|said| !said.is_empty());
         match (row["payload"]["type"].as_str(), said) {
-            (Some("user_message"), Some(said)) => out.push(format!("> {said}")),
+            (Some("user_message"), Some(said)) => {
+                out.push(format!("> {}", said.replace('\n', "\n> ")))
+            }
             (Some("agent_message"), Some(said)) => out.push(said.to_owned()),
             _ => {}
         }
