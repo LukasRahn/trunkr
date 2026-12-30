@@ -183,3 +183,123 @@ fn a_push_brings_the_new_name() {
     push("three");
     assert_eq!(said(), Vec::<String>::new());
 }
+
+/// A gh signed in to a GitHub with one repository, jane's, and what it is called there. Under an old name it
+/// is found too. `rights`: those of whoever is signed in.
+struct Hub {
+    called: Mutex<String>,
+    old: Mutex<Vec<String>>,
+    rights: &'static str,
+    /// The next rename answers so, done or not.
+    says: Mutex<Option<(bool, Result<&'static str, Failed>)>>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl Hub {
+    fn new(called: &str, rights: &'static str) -> Arc<Hub> {
+        Arc::new(Hub {
+            called: Mutex::new(called.into()),
+            old: Mutex::default(),
+            rights,
+            says: Mutex::default(),
+            calls: Mutex::default(),
+        })
+    }
+
+    fn gh(self: &Arc<Hub>) -> Gh {
+        let hub = self.clone();
+        Gh::new(Box::new(move |call: &Call| hub.answer(call.args)), ".")
+    }
+
+    fn answer(&self, args: &[&str]) -> Result<Output, Failed> {
+        self.calls.lock().unwrap().push(args[..3].join(" "));
+        let failed = |why: &str| Output { code: 1, stderr: why.into(), ..Output::default() };
+        let mut called = self.called.lock().unwrap();
+        if args[1] == "view" {
+            let asked = args[2].rsplit('/').next().unwrap();
+            if asked != *called && !self.old.lock().unwrap().iter().any(|old| old == asked) {
+                return Ok(failed("GraphQL: Could not resolve to a Repository with the name"));
+            }
+            let stdout = json!({
+                "nameWithOwner": format!("jane/{called}"),
+                "defaultBranchRef": {"name": "main"},
+                "viewerPermission": self.rights,
+            });
+            return Ok(Output { stdout: stdout.to_string(), ..Output::default() });
+        }
+        let ["repo", "rename", name, "--yes", repo] = args else { panic!("{args:?}") };
+        assert_eq!(*repo, format!("--repo=github.com/jane/{called}"));
+        let (done, says) = self.says.lock().unwrap().take().unwrap_or((true, Ok("")));
+        if done {
+            self.old.lock().unwrap().push(std::mem::replace(&mut *called, (*name).to_owned()));
+        }
+        match says? {
+            "" => Ok(Output::default()),
+            why => Ok(failed(why)),
+        }
+    }
+}
+
+/// Who may gives the repository another name there, and the addresses here follow by what is known then:
+/// nobody has to ask for that. And back.
+#[test]
+fn a_repository_gets_another_name_and_its_old_one_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let here = Checkout::new(tmp.path());
+    let watch = Watch::default();
+    // The address still has the name before the one it has now.
+    plain(&here.dir, &["remote", "add", "origin", "https://github.com/jane/kiosk.git"]);
+    let hub = Hub::new("shop", "ADMIN");
+    hub.old.lock().unwrap().push("kiosk".into());
+    let gh = hub.gh();
+    let shop = gh.may_rename(&here.git, &here.at, &watch).unwrap().expect("it is jane's own");
+    assert_eq!(shop.shown(), "jane/shop", "as it is called there now");
+
+    let store = gh.rename(&shop, "store").unwrap();
+    assert_eq!((store.shown(), &**hub.called.lock().unwrap()), ("jane/store".into(), "store"));
+    let follow = || {
+        let renamed = gh.renamed(&here.git, &here.at);
+        let addresses = here.git.old_addresses(&here.at, &renamed).unwrap();
+        here.git.set_addresses(&here.at, &addresses).unwrap();
+        values(&here, "remote.origin.url")
+    };
+    let asked = hub.calls.lock().unwrap().len();
+    assert_eq!(follow(), ["https://github.com/jane/store.git"]);
+    assert_eq!(gh.renamed(&here.git, &here.at), [], "there is nothing left to follow");
+    let back = gh.rename(&store, "shop").unwrap();
+    assert_eq!((back.shown(), follow()), (shop.shown(), vec!["https://github.com/jane/shop.git".into()]));
+    assert_eq!(hub.calls.lock().unwrap().len(), asked + 1, "GitHub was asked for nothing more");
+}
+
+/// What GitHub refuses changes nothing. A call that got no answer may have done it: GitHub is asked.
+#[test]
+fn a_rename_that_fails_says_why_unless_it_was_done() {
+    let tmp = tempfile::tempdir().unwrap();
+    let here = Checkout::new(tmp.path());
+    let watch = Watch::default();
+    plain(&here.dir, &["remote", "add", "origin", "https://github.com/jane/shop.git"]);
+    for rights in ["WRITE", "MAINTAIN", ""] {
+        let gh = Hub::new("shop", rights).gh();
+        assert_eq!(gh.may_rename(&here.git, &here.at, &watch), Ok(None), "{rights}");
+    }
+    let hub = Hub::new("shop", "ADMIN");
+    let gh = hub.gh();
+    let shop = gh.may_rename(&here.git, &here.at, &watch).unwrap().unwrap();
+    let try_it = |done, says| {
+        *hub.says.lock().unwrap() = Some((done, says));
+        gh.rename(&shop, "store").map(|new| new.shown()).map_err(|why| why.line())
+    };
+    let taken = "HTTP 422: Validation Failed (https://api.github.com/repos/jane/shop)\n\
+                 name already exists on this account";
+    assert_eq!(try_it(false, Ok(taken)), Err("The name is taken on GitHub".into()));
+    assert_eq!(try_it(false, Err(Failed::TimedOut)), Err("GitHub not reached".into()));
+    assert_eq!(gh.renamed(&here.git, &here.at), []);
+    // An option, or a name GitHub would change, never gets there.
+    let calls = hub.calls.lock().unwrap().len();
+    for name in ["--help", "my store", ""] {
+        assert!(gh.rename(&shop, name).is_err(), "{name}");
+    }
+    assert_eq!(hub.calls.lock().unwrap().len(), calls);
+    assert_eq!(try_it(true, Err(Failed::TimedOut)), Ok("jane/store".into()));
+    assert_eq!(gh.renamed(&here.git, &here.at).len(), 1);
+}

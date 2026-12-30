@@ -30,7 +30,7 @@ use crate::service::{Disk, Git, RepoAt, failure, not_run};
 
 mod renamed;
 
-pub use renamed::{ELSEWHERE, Readdress, Renamed};
+pub use renamed::{ELSEWHERE, Readdress, Renamed, name_problem};
 
 const GITHUB: &str = "github.com";
 
@@ -40,6 +40,12 @@ pub struct Repository {
     host: String,
     owner: String,
     name: String,
+}
+
+/// Whether `part` can be a host, an owner or a name.
+fn is_plain(part: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+    !matches!(part, "" | "." | "..") && !part.starts_with('-') && part.bytes().all(plain)
 }
 
 /// A remote of a repository that is one at GitHub.
@@ -74,10 +80,7 @@ impl Repository {
         if ssh && (host == "ssh.github.com" || host.starts_with("github.com-")) {
             host = GITHUB.into();
         }
-        let is_plain = |part: &str| {
-            let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
-            !matches!(part, "" | "." | "..") && !part.starts_with('-') && part.bytes().all(plain)
-        };
+
         // One letter is a drive.
         if host.len() < 2 || !is_plain(&host) {
             return None;
@@ -114,6 +117,11 @@ impl Repository {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The one of the same owner that is called `name`.
+    pub fn called(&self, name: &str) -> Repository {
+        Repository { name: name.to_owned(), ..self.clone() }
     }
 
     /// As gh takes it: with its host, so none of gh's settings names another.
@@ -391,6 +399,8 @@ fn trouble(out: &Output, repository: &Repository, now: u64) -> Trouble {
         Trouble::NoAccess(repository.shown())
     } else if NO_NETWORK.iter().any(|words| has(words)) {
         Trouble::Offline
+    } else if has("name already exists") {
+        Trouble::Failed("The name is taken on GitHub".into())
     } else {
         // The first line says it, what follows is advice for the command line.
         let line = out.stderr.lines().map(str::trim).find(|line| !line.is_empty());
@@ -408,6 +418,8 @@ pub struct Rules {
     pub ways: Vec<Way>,
     /// Whoever is signed in may merge.
     may_write: bool,
+    /// They may give it another name.
+    may_rename: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -442,6 +454,7 @@ fn rules(answer: &Value) -> Rules {
         ways: ways.into_iter().filter(|(_, key)| yes(key)).map(|(way, _)| way).collect(),
         // Without a word GitHub decides.
         may_write: !matches!(rights, "READ" | "TRIAGE" | "NONE"),
+        may_rename: rights == "ADMIN" && !yes("isArchived"),
     }
 }
 

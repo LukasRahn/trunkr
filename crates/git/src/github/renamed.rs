@@ -3,13 +3,14 @@
 //! GitHub leads an old name on for git and for gh alike, so nothing fails and nobody notices, until
 //! somebody makes a repository under the old name: the address leads to a stranger's then. The new name
 //! comes along with what is asked anyway ([`Gh::rules`]), and with a push, whose answer says it.
-//! [`Gh::renamed`] tells it from the addresses, [`Git::set_addresses`] writes the new one.
+//! [`Gh::renamed`] tells it from the addresses, [`Git::set_addresses`] writes the new one. Who may gives it
+//! another name there with [`Gh::rename`], which changes no address here.
 
 use std::time::Instant;
 
 use trunkr_core::sftp::visible_name;
 
-use super::{Addresses, Gh, Repository, Trouble, held};
+use super::{Addresses, Gh, Repository, Trouble, held, is_plain};
 use crate::run::{Call, LOCAL, WRITE, Watch};
 use crate::service::{Git, RepoAt, failure, not_run};
 
@@ -17,6 +18,20 @@ use crate::service::{Git, RepoAt, failure, not_run};
 /// include.
 pub const ELSEWHERE: &str = "Its address is set outside this repository";
 const CHANGED: &str = "The address changed meanwhile";
+
+/// The longest name GitHub gives a repository.
+const LONGEST: usize = 100;
+
+/// Why a repository at GitHub cannot be called `name`, in one line. GitHub would put a `-` for a sign it
+/// does not take, and so give it a name that nobody typed.
+pub fn name_problem(name: &str) -> Option<&'static str> {
+    if name.len() > LONGEST {
+        return Some("Longer than GitHub takes");
+    }
+    // `is_plain` keeps a name from being read as an option.
+    let git = name.to_ascii_lowercase().ends_with(".git");
+    (git || !is_plain(name)).then_some("GitHub takes letters, digits, - _ and .")
+}
 
 /// A remote whose repository has another name now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +57,12 @@ impl Renamed {
     /// The old name and the new one, as they are kept: GitHub takes them in any case.
     pub fn names(&self) -> (String, String) {
         (self.from.arg().to_ascii_lowercase(), self.to.arg().to_ascii_lowercase())
+    }
+
+    /// The way back, for where GitHub went it.
+    pub fn undo(&self) -> Renamed {
+        let Renamed { remote, own, from, to } = self.clone();
+        Renamed { remote, own, from: to, to: from }
     }
 
     /// The remote, and what its repository was called and is, for a journal: never the address itself,
@@ -244,6 +265,57 @@ impl Gh {
         }
         Ok(self.renamed(git, at))
     }
+
+    /// The project's own repository as GitHub calls it now, if whoever is signed in may give it another
+    /// name there. One request an hour at most.
+    pub fn may_rename(
+        &self,
+        git: &Git,
+        at: &RepoAt,
+        watch: &Watch,
+    ) -> Result<Option<Repository>, Trouble> {
+        let all = git.addresses(at).map_err(Trouble::Failed)?;
+        let Some(asked) = own(&all).and_then(|it| it.fetch.clone().or_else(|| it.push.clone()))
+        else {
+            return Ok(None);
+        };
+        if !self.is_github(&asked, watch)? || !self.rules(&asked, watch)?.may_rename {
+            return Ok(None);
+        }
+        Ok(held(&self.known).names.get(&asked).map(|(_, name)| name.clone()))
+    }
+
+    /// GitHub calls `repository` `name` from now on, and leads its old name on to it. When gh fails, or
+    /// gives no answer, it may be called so all the same: then GitHub says what it is.
+    pub fn rename(&self, repository: &Repository, name: &str) -> Result<Repository, Trouble> {
+        if let Some(why) = name_problem(name) {
+            return Err(Trouble::Failed(why.into()));
+        }
+        let new = repository.called(name);
+        let done = self.over(repository, &["repo", "rename", name, "--yes"]);
+        held(&self.known).rules.retain(|it, _| !it.same(repository) && !it.same(&new));
+        match done {
+            Ok(()) => {}
+            Err(why @ (Trouble::NoGh | Trouble::SignedOut(_) | Trouble::Limited(_))) => {
+                return Err(why);
+            }
+            Err(why) => {
+                self.rules(repository, &Watch::default()).map_err(|_| why.clone())?;
+                let now = held(&self.known).names.get(repository).map(|(_, now)| now.clone());
+                if !now.is_some_and(|now| now.name == new.name) {
+                    return Err(why);
+                }
+            }
+        }
+        let names = &mut held(&self.known).names;
+        names.retain(|asked, _| !asked.same(&new));
+        // Those of before lead on to it too.
+        for (_, it) in names.iter_mut().filter(|(_, it)| it.1.same(repository)) {
+            *it = (Instant::now(), new.clone());
+        }
+        names.insert(repository.clone(), (Instant::now(), new.clone()));
+        Ok(new)
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +356,17 @@ mod tests {
         ] {
             assert_eq!(readdress(other, &from, &to), None, "{other}");
         }
+    }
+
+    #[test]
+    fn only_a_name_that_github_keeps_as_it_is_will_do() {
+        for name in ["store", "Store.js", "my_store-2", "a", &"a".repeat(100)] {
+            assert_eq!(name_problem(name), None, "{name}");
+        }
+        for name in ["", ".", "..", "my store", "-store", "store.git", "st\u{f6}re", "a/b"] {
+            assert!(name_problem(name).is_some_and(|why| why.contains("letters")), "{name}");
+        }
+        assert_eq!(name_problem(&"a".repeat(101)), Some("Longer than GitHub takes"));
     }
 
     #[test]
