@@ -12,7 +12,7 @@ use trunkr_core::clock::epoch_ms;
 use crate::Agent;
 use crate::agent_session::Thread;
 use crate::codex::{self, TurnEnd};
-use crate::context::find_transcript;
+use crate::context::{SYNTHETIC_MODEL, find_transcript};
 use crate::limits::{end_of, rows, time_of};
 
 /// What the last row that counts says.
@@ -220,6 +220,10 @@ fn claude_row(row: &Value) -> Option<Said> {
             if row["isApiErrorMessage"] == true {
                 return Some(Said::Over);
             }
+            // Filled in as it goes on with a turn that was cut off: nobody said that.
+            if row["message"]["model"] == SYNTHETIC_MODEL {
+                return None;
+            }
             let mut tools = blocks().filter(|b| b["type"] == "tool_use").peekable();
             if tools.peek().is_some() {
                 let asks = |b: &Value| {
@@ -354,6 +358,13 @@ mod tests {
         hook["isMeta"] = json!(true);
         assert_eq!(said(&[says(2, json!("end_turn")), hook]), (Said::Open, 3_000));
         let command = row("user", 7, json!({"content": "<command-name>/model</command-name>"}));
+        // What the program fills in as it starts again behind a question.
+        let asks = uses(3, "AskUserQuestion");
+        let mut filled = says(8, json!("stop_sequence"));
+        filled["message"]["model"] = json!("<synthetic>");
+        assert_eq!(said(&[asks, filled.clone()]), (Said::Asks, 3_000));
+        filled["isApiErrorMessage"] = json!(true);
+        assert_eq!(said(&[uses(3, "Bash"), filled]), (Said::Over, 8_000));
         let rows = [says(2, json!("end_turn")), side, meta, command];
         let mut text: Vec<String> = rows.iter().map(Value::to_string).collect();
         text.push(r#"{"type":"user","timestamp":"1970-01-01T00:0"#.into());

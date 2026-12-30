@@ -45,7 +45,7 @@ pub enum Verdict {
 
 // The API-error placeholder Claude Code writes into the main chain: an assistant line with this
 // model and an all-zero usage. Counted, it would say "0 tokens" of a full session.
-const SYNTHETIC_MODEL: &str = "<synthetic>";
+pub const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 // One usage field. Missing counts as 0 (a response without cache activity has no such key);
 // anything else that is not a finite number >= 0 drops the line (`None`). An overflowing number
