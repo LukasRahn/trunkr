@@ -1432,7 +1432,7 @@ impl GitPanel {
         let row = row.flex().flex_none().items_center().gap(px(tokens::SPACE_XS));
         // The × stands where the list's buttons do.
         let row = row.pl(px(tokens::SPACE_MD)).pr(px(tokens::SPACE_MD - tokens::SPACE_XS));
-        let row = row.child(line);
+        let row = row.pb(px(tokens::SPACE_XS)).child(line);
         let follow =
             Tip::new("git-renamed-follow-tip", "Change the address to the new name", follow);
         let never = Tip::new("git-renamed-never-tip", "Never for this name", never);
