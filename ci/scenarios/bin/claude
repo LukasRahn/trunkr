@@ -67,7 +67,7 @@ const put = (path, text) => { fs.mkdirSync(require('path').dirname(at(path)), { 
 async function edit(path, from, to, of) {
   const was = fs.readFileSync(at(path), 'utf8')
   const now = was.replace(from, () => to)
-  const [a, b] = [was.split('\n'), now.split('\n')]
+  const [a, b] = [was, now].map((text) => text.replace(/\n$/, '').split('\n'))
   let head = 0, tail = 0
   while (head < a.length && a[head] === b[head]) head++
   while (tail < Math.min(a.length, b.length) - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
@@ -167,6 +167,13 @@ const scenes = {
     for (const part of parts) await edit(`src/pages/${part}/index.js`, 'return euro(item.price)', `return format(item.price, item.currency)`)
     await call('Bash', { command: 'cargo test --workspace', description: 'Run all tests' }, 'running 31 tests\n\ntest result: FAILED. 29 passed; 2 failed; 0 ignored; 0 measured', { failed: true })
     await write('Every page uses `format` now. Two tests still expect the old text.')
+    end()
+  },
+  // One file with everything that is long: its name, its lines, and how many there are.
+  async endless() {
+    const line = (n) => `  { id: ${n}, name: 'Row ${n}, seat ${n * 7 % 40}', price: ${n * 125}, note: '${n % 9 ? '' : 'Behind a pillar. '.repeat(16)}' },`
+    await make('src/components/checkout/summary/seats/OrderSummaryWithVouchersRefundsAndEveryOtherThing.test.tsx', `export const seats = [\n${Array.from({ length: 900 }, (_, n) => line(n + 1)).join('\n')}\n]\n`)
+    await write('The list of the seats is in.')
     end()
   },
   async cart() {

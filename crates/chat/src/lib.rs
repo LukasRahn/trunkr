@@ -22,6 +22,7 @@ pub mod page;
 pub mod picks;
 pub mod picture;
 pub mod placed;
+pub mod quotes;
 pub mod rows;
 pub mod shell;
 pub mod status;

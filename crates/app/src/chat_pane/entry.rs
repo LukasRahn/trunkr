@@ -12,6 +12,7 @@ use trunkr_chat::model::{
     ToolStatus,
 };
 use trunkr_chat::page;
+use trunkr_chat::quotes;
 use trunkr_chat::rows::{self, Folds, Row, time_words};
 use trunkr_chat::tool::verb;
 use trunkr_chat::when;
@@ -29,8 +30,6 @@ use crate::icons;
 const DIFF_SHOWN: usize = 14;
 /// The same while it is open: more than that is read in an editor.
 const DIFF_OPEN: usize = 600;
-/// A message of the user's longer than this folds.
-const LONG_MESSAGE: usize = 1800;
 
 /// The room over a row.
 pub(super) fn gap(row: &Row) -> f32 {
@@ -252,14 +251,13 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.t;
-        let long = text.len() > LONG_MESSAGE || text.lines().count() > 24;
         let open = self.is_open(id);
-        let shown = if long && !open {
-            let head: Vec<&str> = text.lines().take(12).collect();
-            trunkr_chat::model::prefix(&head.join("\n"), LONG_MESSAGE / 2).to_owned() + "\u{2026}"
-        } else {
-            text.to_owned()
-        };
+        let mut pieces = quotes::pieces(text);
+        let short = quotes::short(&pieces);
+        let long = short.is_some();
+        if let Some(short) = short.filter(|_| !open) {
+            pieces = short;
+        }
         let at = self.chat().thread_of(self.place.as_deref()).and_then(|t| t.entry(id));
         let at = at.and_then(|e| e.at);
         let time = match sent {
@@ -292,7 +290,7 @@ impl ChatView {
             .items_end()
             .gap(px(tokens::SPACE_XS))
             .when(!tiles.is_empty(), |d| d.child(gallery(("shots", id), tiles, 132.0, p, true)))
-            .when(!shown.trim().is_empty(), |d| {
+            .when(!pieces.is_empty(), |d| {
                 d.child(
                     div()
                         .relative()
@@ -318,7 +316,7 @@ impl ChatView {
                                 .when_some(glow, |d, glow| d.shadow(lit_by(t, glow)))
                                 .relative()
                                 .child(bubble)
-                                .child(p.rich(&trunkr_chat::text::plain(&shown), false, t.text))
+                                .child(p.own(&pieces, cx))
                                 .when(long, |d| {
                                     let words = if open { "Show less" } else { "Show all" };
                                     d.child(

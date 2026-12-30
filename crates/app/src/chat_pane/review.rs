@@ -317,24 +317,16 @@ impl Shown {
         under.clone().find_map(|row| row.new_line).or(under.clone().find_map(|row| row.old_line))
     }
 
-    /// Whether that head says where the lines under it are: a change at the very top needs no such
-    /// line, and an agent that told no numbers has only the gap between two.
+    /// Whether that head shows: a gap in the file does, and what the lines are in.
     fn says_where(&self, at: usize) -> bool {
         let first = at == 0 || self.later.contains(&at);
-        !first || self.first_under(at).is_some_and(|number| number > 1)
+        !first || self.place(at).is_some() && self.first_under(at).is_some_and(|n| n > 1)
     }
 
-    /// What it says: the function they are in, else their number.
-    fn place(&self, at: usize) -> SharedString {
-        let inside = self.rows[at].text.splitn(3, "@@").nth(2).unwrap_or_default();
-        let told = self.lines.as_ref().and_then(|lines| lines.get(at));
-        match told.filter(|_| !inside.trim().is_empty()) {
-            Some(line) => line.text.clone(),
-            None => match self.first_under(at) {
-                Some(number) => format!("Line {number}").into(),
-                None => "\u{22ef}".into(),
-            },
-        }
+    /// What it says: the function they are in, where the agent told it.
+    fn place(&self, at: usize) -> Option<SharedString> {
+        let inside = self.rows[at].text.splitn(3, "@@").nth(2)?.trim();
+        (!inside.is_empty()).then(|| trunkr_chat::claude::visible(inside).into())
     }
 
     /// The line to open the file at.
@@ -582,10 +574,11 @@ impl Review {
 
     // ---- where it stands -----------------------------------------------------------------------
 
-    /// The file in view: the one gone to, else the one at the top.
+    /// The file in view: the one gone to or whose lines are picked, else the one at the top.
     fn here(&self) -> usize {
-        if let Some(to) = self.to {
-            return to;
+        let picked = || self.pick.filter(|_| self.from_here().1).map(|pick| pick.file);
+        if let Some(file) = self.to.or_else(picked) {
+            return file;
         }
         let top = self.list.logical_scroll_top().item_ix;
         if self.list.is_scrolled_to_end() == Some(true) && top > 0 {
@@ -695,10 +688,13 @@ impl Review {
         match picked {
             Some(at) => (at, true),
             None => {
-                let top = self.list.logical_scroll_top().item_ix;
+                // The file gone to begins further down where the list is at its end.
+                let head = self.to.map(|to| self.items.iter().position(|i| *i == Item::Head(to)));
+                let from = head.flatten().unwrap_or(self.list.logical_scroll_top().item_ix);
+                let there = |at: &usize| self.to.is_some() || in_view(at);
                 let first =
-                    (top..self.items.len()).find(|at| in_view(at) && self.is_line(*at).is_some());
-                (first.unwrap_or(top), false)
+                    (from..self.items.len()).find(|at| there(at) && self.is_line(*at).is_some());
+                (first.unwrap_or(from), false)
             }
         }
     }

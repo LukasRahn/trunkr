@@ -336,7 +336,11 @@ impl Review {
             if count == 1 { "Send 1 note".to_owned() } else { format!("Send {count} notes") };
         let key = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
         let send = Button::new("review-send", words)
-            .variant(ButtonVariant::Primary)
+            // While a note is written its own button is the one that counts.
+            .variant(match self.card {
+                Some(_) => ButtonVariant::Standard,
+                None => ButtonVariant::Primary,
+            })
             .size(Size::Compact)
             .disabled(count == 0)
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.send(window, cx)));
@@ -513,16 +517,25 @@ impl Review {
 
     /// Where the lines under it stand.
     fn render_place(&self, file: usize, row: usize, t: &ChromeTheme) -> AnyElement {
-        div()
-            .flex()
-            .items_end()
+        let line = div().flex().text_color(hsla(t.text_faint));
+        let Some(inside) = self.files[file].place(row) else {
+            // The numbers say the rest.
+            return line
+                .items_center()
+                .justify_end()
+                .h(px(self.row_high()))
+                .w(px(PLUS + self.numbers_wide()))
+                .text_size(px(self.of.size - 1.0))
+                .child("\u{22ef}")
+                .into_any_element();
+        };
+        line.items_end()
             .h(px(28.0))
             .pb(px(3.0))
             .pl(px(PLUS + self.numbers_wide() + SIGN + tokens::SPACE_SM))
             .pr(px(tokens::SPACE_LG))
             .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_faint))
-            .child(cut_text(("review-place", file * 100_000 + row), self.files[file].place(row)))
+            .child(cut_text(("review-place", file * 100_000 + row), inside))
             .into_any_element()
     }
 
