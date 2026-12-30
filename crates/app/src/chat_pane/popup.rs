@@ -150,8 +150,11 @@ impl ChatView {
             let input = self.composer.read(cx).input().read(cx);
             (input.text(), input.selection())
         };
-        if self.recalled.is_some_and(|i| self.said.get(i).is_none_or(|s| s.text != *all)) {
+        let still = |i: usize| self.said.get(i).is_some_and(|s| s.message.text == *all);
+        if self.recalled.is_some_and(|i| !still(i)) {
+            // It is a message of its own now, with all that came along.
             self.recalled = None;
+            self.brought.clear();
         }
         self.note_face(cx);
         cx.emit(ChatEvent::Looked);

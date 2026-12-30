@@ -303,8 +303,10 @@ impl TextInput {
     }
 
     pub fn set_placeholder(&mut self, text: SharedString, cx: &mut Context<Self>) {
-        self.placeholder = text;
-        cx.notify();
+        if self.placeholder != text {
+            self.placeholder = text;
+            cx.notify();
+        }
     }
 
     /// For a path: while nobody types in the field it shows the end of a text that does not fit,

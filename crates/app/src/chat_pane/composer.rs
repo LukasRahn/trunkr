@@ -12,10 +12,9 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
 use trunkr_chat::engine::{Image, Message};
-use trunkr_chat::model::{Kind, Phase};
+use trunkr_chat::model::Phase;
 use trunkr_chat::rows::time_words;
 use trunkr_chat::talk::Hold;
-use trunkr_chat::when;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::zoom::zoom_intent;
@@ -26,7 +25,7 @@ use trunkr_ui::{
 
 use super::pictures::Which;
 use super::tasks::panel;
-use super::{ChatEvent, ChatView, Said, tasks};
+use super::{ChatEvent, ChatView, tasks};
 use crate::icons;
 use crate::pane::ChatAsks;
 
@@ -85,13 +84,11 @@ impl ChatView {
         let images = self.shots.drain(..).map(|shot| shot.image).collect();
         let pasted = self.pasted.drain(..).map(|pasted| pasted.text).collect();
         let message = Message { text, images, pasted };
-        let whole = message.whole();
-        if !whole.is_empty() && self.said.last().is_none_or(|s| s.text != whole) {
-            self.said.push(Said { text: whole, at: Some(epoch_now_ms()) });
-        }
+        self.note_said(&message);
         // What came meanwhile was read.
         self.away.since = None;
         self.recalled = None;
+        self.brought.clear();
         self.popup = None;
         self.forget_files();
         self.composer.update(cx, |area, cx| area.set_text("", cx));
@@ -148,69 +145,6 @@ impl ChatView {
             cx.stop_propagation();
             self.recall((at + 1 < self.said.len()).then_some(at + 1), cx);
         }
-    }
-
-    fn recall(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
-        self.recalled = at;
-        let text = at.and_then(|i| self.said.get(i)).map(|s| s.text.clone()).unwrap_or_default();
-        self.composer.update(cx, |area, cx| area.set_text(&text, cx));
-        cx.notify();
-    }
-
-    /// Message `id` stands in the field once more, with its pictures. A draft is never written over.
-    pub(super) fn use_again(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let empty = self.has_no_draft(cx);
-        let place = self.place.clone();
-        let entry = self.chat().thread_of(place.as_deref()).and_then(|t| t.entry(id));
-        let Some((text, at, pictures)) = entry.filter(|_| empty).and_then(|e| match &e.kind {
-            Kind::User { text, images, .. } => Some((text.clone(), e.at, images.len())),
-            _ => None,
-        }) else {
-            return;
-        };
-        let known = self.said.iter().rposition(|s| s.text == text && s.at == at);
-        let known = known.or_else(|| self.said.iter().rposition(|s| s.text == text));
-        match known {
-            Some(at) => self.recall(Some(at), cx),
-            None => self.composer.update(cx, |area, cx| area.set_text(&text, cx)),
-        }
-        for n in 0..pictures {
-            let which = Which::Of { place: place.clone(), entry: id, n };
-            self.take_picture(&which, window, cx);
-        }
-        window.focus(&self.composer.focus_handle(cx), cx);
-    }
-
-    /// Whose message of before stands in the field, and the way to the others.
-    fn render_again(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let at = self.recalled?;
-        let said = self.said.get(at)?;
-        let when = said.at.and_then(|at| when::short(at, epoch_now_ms()));
-        let words = when.map_or("Yours from before".into(), |when| format!("Yours from {when}"));
-        let last = at + 1 == self.said.len();
-        let step = |id: &'static str, tip: &'static str, icon, to: Option<usize>, off: bool| {
-            Tip::new(
-                (id, 1_u64),
-                tip,
-                IconButton::svg(id, IconKind::Nav, icon)
-                    .disabled(off)
-                    .on_press(cx.listener(move |this, _, _, cx| this.recall(to, cx))),
-            )
-            .above()
-        };
-        let head = div()
-            .debug_selector(|| "chat-again".into())
-            .flex()
-            .items_center()
-            .h(px(28.0))
-            .pl(px(10.0))
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_faint))
-            .child(div().flex_1().child(words))
-            .child(step("again-up", "The one before", icons::UP, at.checked_sub(1), at == 0))
-            .child(step("again-down", "The next one", icons::DOWN, Some(at + 1), last))
-            .child(step("again-drop", "Empty the field", icons::CLOSE, None, false));
-        Some(head.into_any_element())
     }
 
     /// A picture on the clipboard goes along, and so does a long text; any other goes where it
@@ -729,7 +663,12 @@ impl ChatView {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.composer.update(cx, |area, _| area.set_foot(FOOT, 1));
+        // On the page of a subagent it is still the main one that hears it.
+        let to = if self.place.is_some() { "the main agent" } else { self.agent.name };
+        self.composer.update(cx, |area, cx| {
+            area.set_foot(FOOT, 1);
+            area.set_placeholder(format!("Message {to}").into(), cx);
+        });
         let working = self.chat().working();
         let empty = self.has_no_draft(cx);
         let small = |icon, colour| icons::icon(icon, 13.0).text_color(hsla(colour));

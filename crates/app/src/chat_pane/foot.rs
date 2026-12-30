@@ -282,7 +282,8 @@ impl ChatView {
             .collect();
         let busy = chat.working();
         // The field's: an empty chat has no list to measure.
-        let wide = px(340.0).min(self.field_at.get().size.width);
+        let field = self.field_at.get();
+        let wide = px(340.0).min(field.size.width);
         let ring = self.ring_at.get();
         let card = popover(t)
             .id("chat-context-card")
@@ -344,7 +345,8 @@ impl ChatView {
                         .child(button),
                 )
             });
-        let place = Place::Above(point(ring.right() - wide, ring.top() - px(6.0)));
+        let left = (ring.right() - wide).max(field.left());
+        let place = Place::Above(point(left, ring.top() - px(6.0)));
         deferred(Popup::new(place).child(card)).into_any_element()
     }
 }
@@ -372,8 +374,9 @@ mod tests {
         chat.cx.simulate_click(ring.center(), gpui::Modifiers::default());
         chat.with(|_, window, _| window.refresh());
         let card = chat.cx.debug_bounds("chat-context-card").expect("the card");
-        assert!(card.left() >= px(0.0) && card.size.width > px(300.0), "{card:?}");
-        assert!(card.right() < px(390.0), "{card:?}");
+        let field = chat.with(|view, _, _| view.field_at.get());
+        assert!(card.size.width > px(300.0), "{card:?}");
+        assert!(card.left() >= field.left() && card.right() <= field.right(), "{card:?}");
     }
 
     #[test]

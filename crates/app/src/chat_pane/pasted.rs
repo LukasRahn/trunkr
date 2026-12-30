@@ -48,6 +48,12 @@ struct Shows {
     peek: String,
 }
 
+impl Pasted {
+    pub(super) fn changed(&self) -> bool {
+        self.changed
+    }
+}
+
 impl Shows {
     fn of(text: &str) -> Shows {
         let cut = |line: &str| trunkr_chat::model::prefix(line, 200).to_owned();
@@ -326,7 +332,8 @@ mod tests {
         chat.keys("enter");
         chat.with(|view, _, cx| {
             assert!(view.pasted.is_empty() && view.field_is_empty(cx));
-            assert_eq!(view.said.last().map(|s| s.text.lines().count()), Some(216));
+            let said = view.said.last().map(|s| s.message.whole().lines().count());
+            assert_eq!(said, Some(216));
         });
     }
 

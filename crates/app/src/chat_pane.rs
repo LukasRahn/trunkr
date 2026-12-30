@@ -31,6 +31,7 @@ mod popup;
 mod rail;
 mod reel;
 mod rich;
+mod said;
 mod sign_in;
 mod stage;
 #[cfg(test)]
@@ -56,7 +57,7 @@ use gpui::{
     relative,
 };
 use trunkr_chat::engine::{Engine, Message, Starting};
-use trunkr_chat::model::{Answer, Chat, Kind, Phase};
+use trunkr_chat::model::{Answer, Chat, Phase};
 use trunkr_chat::offer::{Choice, Offer};
 use trunkr_chat::rows::{self, Folds, Row};
 use trunkr_chat::talk::Talk;
@@ -185,8 +186,10 @@ pub(crate) struct ChatView {
     /// How many pictures and texts went along so far.
     along: u64,
     /// The messages sent from here, for Up in the empty field; how far back it is.
-    said: Vec<Said>,
+    said: Vec<said::Said>,
     recalled: Option<usize>,
+    /// The pictures and texts over the field that came with that one: they go with it too.
+    brought: Vec<u64>,
     popup: Option<popup::Popup>,
     files: files::Files,
     library: library::Library,
@@ -261,12 +264,6 @@ enum Card {
     Pasted(pasted::Sheet),
 }
 
-/// A message sent from here.
-struct Said {
-    text: String,
-    at: Option<u64>,
-}
-
 impl EventEmitter<ChatEvent> for ChatView {}
 
 impl Focusable for ChatView {
@@ -325,6 +322,7 @@ impl ChatView {
             along: 0,
             said: Vec::new(),
             recalled: None,
+            brought: Vec::new(),
             popup: None,
             library: library::Library::default(),
             look: None,
@@ -489,16 +487,7 @@ impl ChatView {
         self.shelf.clear();
         self.stills.clear(cx);
         self.meets(started.engine);
-        self.said = self
-            .chat()
-            .thread
-            .entries()
-            .iter()
-            .filter_map(|e| match &e.kind {
-                Kind::User { text, .. } => Some(Said { text: text.clone(), at: e.at }),
-                _ => None,
-            })
-            .collect();
+        self.read_said();
         self.pump = Some(cx.spawn(async move |this, cx| {
             while let Ok(first) = events.recv().await {
                 let mut batch = vec![first];
