@@ -1249,10 +1249,15 @@ fn a_memory_folder_the_app_moved_syncs_on() {
         let was = p.b.dir.clone();
         let dir =
             p.b.disk.profiles[0].root.join("projects").join(mangle_project_dir(&text(&other)));
-        fs::rename(was.parent().unwrap(), &dir).unwrap();
         p.b.dir = dir.join("memory");
-        if !all {
-            fs::remove_file(p.b.dir.join("b.md")).unwrap();
+        if all {
+            fs::rename(was.parent().unwrap(), &dir).unwrap();
+        } else {
+            // One was there already: they went one by one.
+            fs::create_dir_all(&p.b.dir).unwrap();
+            for file in ["a.md", "MEMORY.md"] {
+                fs::rename(was.join(file), p.b.dir.join(file)).unwrap();
+            }
         }
         let linked = set_path_link(&p.b.d.config(), &ws_link_key("w1"), Some(&text(&other)));
         *p.b.d.cfg.lock().unwrap() = linked;
