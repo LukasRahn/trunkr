@@ -5,6 +5,7 @@ use std::time::Duration;
 use gpui::{AnyElement, App, Context, SharedString, Window, div, point, prelude::*, px};
 use trunkr_account::AuthStatus;
 use trunkr_account::copy::address_unconfirmed;
+use trunkr_core::chat_keys::chat_keys;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::{Action as KeyAction, Group, actions_for};
@@ -112,6 +113,13 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
                 "Keyboard \u{b7} {}",
                 if d.group == Group::App { "App" } else { "Panes" }
             ),
+        }));
+        let keys = chat_keys(MAC).into_iter().filter(|key| index::matches(query, &[key.name]));
+        hits.extend(keys.map(|key| Hit {
+            cat: Some(Cat::Keys),
+            row: Some(key.name),
+            label: key.name,
+            place: "Keyboard \u{b7} Chat".into(),
         }));
     }
     if cats.contains(&Cat::Tools) {

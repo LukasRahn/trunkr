@@ -71,7 +71,7 @@ impl SettingsPanel {
                 .collect();
             page = page.child(heading(title, false, t)).child(card(rows, t));
         }
-        let rows = chat_keys(MAC).into_iter().map(|key| chat_row(key, t));
+        let rows = chat_keys(MAC).into_iter().map(|key| spot(key.name, chat_row(key, t)));
         page = page.child(heading("Chat", false, t)).child(card(rows.collect(), t));
         let fixed = fixed_chords(MAC).into_iter();
         let rows = fixed.filter_map(|(chord, does)| Some(fixed_row(does.name()?, chord, t)));

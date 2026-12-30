@@ -2000,4 +2000,7 @@ fn a_search_scrolls_a_row_below_the_fold_into_view(cx: &mut gpui::TestAppContext
         after.top() >= view_box.top() && after.top() < view_box.bottom(),
         "{after:?} {view_box:?}"
     );
+    // The keys of a chat's field are found as the shortcuts are.
+    let chat = cx.update(|_, cx| hits("less effort", cx)).into_iter().next();
+    assert_eq!(chat.map(|hit| hit.place).as_deref(), Some("Keyboard \u{b7} Chat"));
 }
