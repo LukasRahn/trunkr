@@ -230,6 +230,8 @@ pub fn clone_address(text: &str) -> Result<CloneAddress, &'static str> {
     if text.starts_with(['/', '~', '.', '\\']) || text.starts_with("file:") || drive() {
         return Err(A_FOLDER);
     }
+    let page = github_page(text);
+    let text = page.as_deref().unwrap_or(text);
     let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '"' | '\'');
     if text.is_empty()
         || text.starts_with('-')
@@ -247,6 +249,25 @@ pub fn clone_address(text: &str) -> Result<CloneAddress, &'static str> {
     let name = last.strip_suffix(".git").unwrap_or(last);
     let name = Some(name).filter(|name| folder_name_problem(name).is_none()).unwrap_or_default();
     Ok(CloneAddress { name: name.to_owned(), address })
+}
+
+/// What GitHub shows at the place of an owner's name, and is none.
+const NO_OWNER: [&str; 8] =
+    ["collections", "marketplace", "orgs", "search", "settings", "sponsors", "topics", "users"];
+
+/// The repository whose page at GitHub `text` is, whichever of its pages: what stands behind the
+/// repository's name is dropped, a branch, a tab or a query. Only there: elsewhere nobody knows how
+/// much of an address is the repository.
+fn github_page(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let host = lower.strip_prefix("https://").unwrap_or(&lower);
+    let path = host.strip_prefix("www.").unwrap_or(host).strip_prefix("github.com/")?;
+    let path = &text[text.len() - path.len()..];
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let known = is_plain(owner) && is_plain(name) && !NO_OWNER.contains(&owner);
+    known.then(|| format!("https://github.com/{owner}/{name}"))
 }
 
 /// A name of a host or a user, or of a repository's part on GitHub.
@@ -374,6 +395,21 @@ mod tests {
         assert_eq!(of("  acme/shop "), github);
         assert_eq!(of("acme/shop.git"), github);
         assert_eq!(of("HTTPS://github.com/acme/shop.git"), github);
+        // What a browser shows on any page of a repository.
+        let page = Ok(("https://github.com/acme/shop".to_owned(), "shop".to_owned()));
+        for pasted in [
+            "https://github.com/acme/shop",
+            "https://github.com/acme/shop/",
+            "https://github.com/acme/shop/tree/main/x",
+            "https://github.com/acme/shop/pull/214/files?w=1#diff-1",
+            "https://github.com/acme/shop?tab=readme-ov-file#readme",
+            "https://GitHub.com/acme/shop#readme",
+            "https://www.github.com/acme/shop/issues",
+            "github.com/acme/shop",
+            "github.com/acme/shop/tree/main",
+        ] {
+            assert_eq!(of(pasted), page, "{pasted}");
+        }
         // An address whose name no folder can have still clones: the user names the folder.
         same("https://example.test/acme/con.git", "");
 
@@ -392,6 +428,9 @@ mod tests {
             "https://-oProxyCommand=calc/acme/shop",
             "https://example.test:x/acme/shop",
             "https://example.test/acme/shop?token=abc",
+            "https://github.com/acme",
+            "https://github.com/acme?tab=repositories",
+            "https://github.com/orgs/acme/repositories?q=x",
             "ssh://-oProxyCommand=calc/x",
             "ssh://-x@example.test/x",
             "git@-oProxyCommand=calc:x",
