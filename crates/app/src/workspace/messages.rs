@@ -980,7 +980,8 @@ impl Workspace {
         let (beside, under) = if or.is_empty() && !wide {
             (action, None)
         } else {
-            let row = div().flex().flex_wrap().items_center().justify_end();
+            // As far as below the ×, which stands at the top.
+            let row = div().flex().flex_wrap().items_center().justify_end().mr(px(-CLOSE - 10.0));
             (None, Some(row.gap(px(8.0)).pt(px(4.0)).children(or).children(action)))
         };
         let tall = under.is_some();

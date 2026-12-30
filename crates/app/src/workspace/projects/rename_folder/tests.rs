@@ -216,7 +216,7 @@ fn a_folder_gets_its_name_with_all_that_hangs_on_it(cx: &mut TestAppContext) {
     let question = "Rename \u{201c}shop\u{201d} to \u{201c}store\u{201d}?";
     assert_eq!(title(&view, cx).as_deref(), Some(question));
     let lines = shown(cx);
-    for line in ["1 worktree goes along", "1 agent and 1 terminal restart"] {
+    for line in ["Along", "1 worktree", "Restarts", "1 agent and 1 terminal"] {
         assert!(lines.iter().any(|it| it == line), "no {line:?} in {lines:?}");
     }
     assert!(Path::new(&shop.at("shop")).is_dir(), "before the user said so");
@@ -529,16 +529,29 @@ fn the_question_says_what_restarts_and_what_ends() {
         ends: Ends { working: 1, waiting: 2, commands: 1, unsent: 1, ..Ends::default() },
         again: 1,
     };
-    let said: Vec<String> = rows(&found, &wish, &costs).into_iter().map(|row| row.text).collect();
-    let more = [
-        "github.com/jane/store",
-        "2 worktrees go along",
-        "3 agents and 1 terminal restart",
-        "1 agent is at work",
-        "2 agents wait for you",
-        "1 command starts again",
-        "1 command ends",
-        "1 typed prompt is lost",
+    let says = |wish: &Wish, costs: &Costs| -> Vec<(&str, String)> {
+        rows(&found, wish, costs).into_iter().skip(1).map(|row| (row.label, row.text)).collect()
+    };
+    let with = |label, text: &str| (label, text.to_owned());
+    let all = [
+        with("Address", "github.com/jane/store"),
+        with("Along", "2 worktrees"),
+        with("Restarts", "3 agents and 1 terminal"),
+        with("", "1 at work goes on by itself, 2 ask you again"),
+        with("Ends", "1 command and 1 typed prompt"),
     ];
-    assert_eq!(said[1..], more);
+    assert_eq!(says(&wish, &costs), all);
+    assert!(costs.loses());
+    // The way back, with an agent at work: it goes on, and nothing is lost.
+    let costs = Costs { ends: Ends { working: 2, ..Ends::default() }, ..costs };
+    let back = Back { went: Vec::new(), addresses: Vec::new(), project: None };
+    let wish = Wish { back: Some(back), ..wish };
+    let all = [
+        with("Address", "github.com/jane/shop"),
+        with("Along", "2 worktrees"),
+        with("Restarts", "3 agents and 1 terminal"),
+        with("", "2 at work go on by themselves"),
+    ];
+    assert_eq!(says(&wish, &costs), all);
+    assert!(!costs.loses());
 }

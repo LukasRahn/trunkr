@@ -788,6 +788,9 @@ mod tests {
         let code = if cfg!(windows) { "C:/code" } else { "/code" };
         let page = |name: &str| format!("file:///{}/{name}/a.html", code.trim_start_matches('/'));
         let (view, cx) = setup_tabs(cx, 3);
+        for tab in [1, 2] {
+            show_tab(&view, tab, cx);
+        }
         let views = view.update(cx, |ws, _| [1, 2, 3].map(|pane| ws.browser_view(pane)));
         cx.update(|window, cx| {
             for view in &views[..2] {
@@ -803,9 +806,9 @@ mod tests {
         cx.run_until_parked();
         let at = views.each_ref().map(|view| view.update(cx, |pane, _| pane.bar_url().to_owned()));
         assert_eq!(at, [page("store"), page("store"), "http://localhost:5173/".to_owned()]);
-        assert_eq!(loaded(&view, cx), [1]);
+        assert_eq!(loaded(&view, cx), [1, 3]);
         show_tab(&view, 1, cx);
-        assert_eq!(loaded(&view, cx), [1, 2]);
+        assert_eq!(loaded(&view, cx), [1, 2, 3]);
     }
 
     /// Pages on the screen are all loaded, however many; the next that is hidden goes.

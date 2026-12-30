@@ -132,9 +132,10 @@ impl Costs {
             || lost(self).iter().zip(lost(agreed)).any(|(now, was)| *now > was)
     }
 
-    /// Whether an Undo asks first.
-    fn asks(&self) -> bool {
-        self.ends != Ends::default()
+    /// Whether something does not come back. An agent that is cut off at work goes on.
+    fn loses(&self) -> bool {
+        let Ends { open, commands, unsent, unknown, .. } = self.ends;
+        open + commands + unsent + unknown > 0
     }
 }
 
@@ -266,64 +267,96 @@ fn listed(mut parts: Vec<String>) -> String {
 struct Row {
     label: &'static str,
     text: String,
-    tip: Option<String>,
-    /// It has to be dealt with first.
-    stops: bool,
+    tip: String,
+    tone: Tone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Plain,
+    /// It adds to the line above.
+    Quiet,
+    /// It is in the way, or lost.
+    Bad,
 }
 
 /// What the question says.
 fn rows(found: &Found, wish: &Wish, costs: &Costs) -> Vec<Row> {
-    let row = |label, text: String, tip: Option<String>| Row { label, text, tip, stops: false };
+    let row = |label, text, tip| Row { label, text, tip, tone: Tone::Plain };
+    let was = |now: &str, was: &str| format!("{now}\nWas {was}");
     let mut rows = Vec::new();
     if let Some(who) = who(&found.held) {
-        let tip = found.held.iter().map(|it| format!("{} ({})", it.name, it.pid));
-        let tip = Some(tip.collect::<Vec<_>>().join("\n"));
-        rows.push(Row { stops: true, ..row("In use", format!("{who} uses the folder"), tip) });
+        let tip: Vec<String> =
+            found.held.iter().map(|it| format!("{} ({})", it.name, it.pid)).collect();
+        let text = format!("{who} uses the folder");
+        rows.push(Row { tone: Tone::Bad, ..row("In use", text, tip.join("\n")) });
         return rows;
     }
-    let (old, new) = found.moves.folders().next().unwrap_or_default();
-    let tip = format!("{}\n{}", shown_folder(&old), shown_folder(&new));
-    rows.push(row("Folder", shown_folder(&new), Some(tip)));
-    let addresses: Vec<String> =
-        wish.addresses.iter().map(|it| visible_name(&it.to.arg())).collect();
-    if let Some(first) = addresses.first() {
-        rows.push(row("Address", first.clone(), Some(addresses.join("\n"))));
+    let mut folders = found.moves.folders();
+    let (old, new) = folders.next().unwrap_or_default();
+    let (old, new) = (shown_folder(&old), shown_folder(&new));
+    let tip = was(&new, &old);
+    rows.push(row("Folder", new, tip));
+    // The way back puts the ones of before there.
+    let addresses = wish.addresses.iter().map(|it| match wish.back {
+        Some(_) => (visible_name(&it.from.arg()), visible_name(&it.to.arg())),
+        None => (visible_name(&it.to.arg()), visible_name(&it.from.arg())),
+    });
+    let addresses: Vec<(String, String)> = addresses.collect();
+    if let Some((now, _)) = addresses.first() {
+        let tip: Vec<String> = addresses.iter().map(|(now, before)| was(now, before)).collect();
+        rows.push(row("Address", now.clone(), tip.join("\n")));
     }
     if found.worktrees > 0 {
-        let go = if found.worktrees == 1 { "goes" } else { "go" };
-        rows.push(row("", format!("{} {go} along", count(found.worktrees, "worktree")), None));
+        let folder = folders.next().map(|(_, new)| shown_folder(&new)).unwrap_or_default();
+        rows.push(row("Along", count(found.worktrees, "worktree"), folder));
     }
     let Costs { runs, ends, again } = costs;
     if let Some(said) = runs.said() {
-        let restart = if runs.count() == 1 { "restarts" } else { "restart" };
-        let mut tip = Vec::new();
-        tip.extend((runs.agents > 0).then_some("Agents go on with their conversation"));
-        tip.extend((runs.terminals > 0).then_some("What a terminal shows is gone"));
-        rows.push(row("", format!("{said} {restart}"), Some(tip.join("\n"))));
+        let starts = if *again == 1 { "starts" } else { "start" };
+        let tip = [
+            (runs.agents > ends.open, "Agents go on with their conversation".to_owned()),
+            (runs.terminals > 0, "What a terminal shows is gone".to_owned()),
+            (*again > 0, format!("{} {starts} again", count(*again, "command"))),
+        ];
+        rows.push(row("Restarts", said, lines(tip)));
     }
-    let is = |n: usize, one: &str, what: &str, many: &str| {
-        format!("{} {}", count(n, one), if n == 1 { what } else { many })
+    let by_itself = match ends.working {
+        1 => "1 at work goes on by itself".to_owned(),
+        n => format!("{n} at work go on by themselves"),
     };
-    let more = [
-        (ends.working, is(ends.working, "agent", "is at work", "are at work"), {
-            "It stops and goes on by itself"
-        }),
-        (ends.waiting, is(ends.waiting, "agent", "waits for you", "wait for you"), "It asks again"),
-        (*again, is(*again, "command", "starts again", "start again"), {
-            "Its terminal has it as the command it starts with"
-        }),
-        (ends.open, is(ends.open, "conversation", "ends", "end"), "Its agent does not keep it"),
-        (ends.commands, is(ends.commands, "command", "ends", "end"), {
-            "It runs in a terminal and does not start again"
-        }),
-        (ends.unsent, is(ends.unsent, "typed prompt", "is lost", "are lost"), {
-            "It was typed in a terminal and not sent"
-        }),
-        (ends.unknown, "What runs in it ends".to_owned(), "Trunkr cannot look into WSL"),
+    let asks = if ends.waiting == 1 { "asks" } else { "ask" };
+    let on = [
+        (ends.working > 0, by_itself),
+        (ends.waiting > 0, format!("{} {asks} you again", ends.waiting)),
     ];
-    let more = more.into_iter().filter(|(n, ..)| *n > 0);
-    rows.extend(more.map(|(_, text, tip)| row("", text, Some(tip.to_owned()))));
+    let on = lines(on).replace('\n', ", ");
+    if !on.is_empty() {
+        rows.push(Row { tone: Tone::Quiet, ..row("", on, String::new()) });
+    }
+    let lost = [
+        (ends.open, count(ends.open, "conversation"), "Its agent does not keep the conversation"),
+        (
+            ends.commands,
+            count(ends.commands, "command"),
+            "A command in a terminal does not start again",
+        ),
+        (ends.unsent, count(ends.unsent, "typed prompt"), "A prompt that was not sent is lost"),
+        (ends.unknown, "what runs in WSL".to_owned(), "Trunkr cannot look into WSL"),
+    ];
+    let lost: Vec<_> = lost.into_iter().filter(|(n, ..)| *n > 0).collect();
+    if !lost.is_empty() {
+        let tip = lines(lost.iter().map(|(_, _, tip)| (true, (*tip).to_owned())));
+        let text = listed(lost.into_iter().map(|(_, text, _)| text).collect());
+        rows.push(Row { tone: Tone::Bad, ..row("Ends", text, tip) });
+    }
     rows
+}
+
+/// Those of `all` that hold, one below the other.
+fn lines(all: impl IntoIterator<Item = (bool, String)>) -> String {
+    let all = all.into_iter().filter(|(holds, _)| *holds).map(|(_, line)| line);
+    all.collect::<Vec<_>>().join("\n")
 }
 
 /// The text of the question.
@@ -334,11 +367,15 @@ impl Render for Question {
         let t = *chrome(cx);
         let line = |(at, row): (usize, &Row)| {
             let id = |of: &str| SharedString::from(format!("rename-{of}-{at}"));
-            let color = if row.stops { t.danger } else { t.text };
+            let color = match row.tone {
+                Tone::Plain => t.text,
+                Tone::Quiet => t.text_dim,
+                Tone::Bad => t.danger,
+            };
             let text = cut_text(id("text"), row.text.clone()).text_color(hsla(color));
-            let text = match &row.tip {
-                Some(tip) => Tip::new(id("tip"), tip.clone(), text).into_any_element(),
-                None => text.into_any_element(),
+            let text = match row.tip.is_empty() {
+                false => Tip::new(id("tip"), row.tip.clone(), text).into_any_element(),
+                true => text.into_any_element(),
             };
             let label = div().flex_none().w(px(LABEL)).child(row.label);
             div()
@@ -471,7 +508,8 @@ impl Workspace {
         let costs = self.costs_of(&self.panes_under(&found.moves), cx);
         let goes = match &agreed {
             Some(agreed) => agreed.moves == found.moves && !costs.is_more_than(&agreed.costs),
-            None => wish.back.is_some() && !costs.asks(),
+            // An Undo asks only about what would be lost.
+            None => wish.back.is_some() && !costs.loses(),
         };
         if goes && found.held.is_empty() {
             return self.rename_now(wish, found, window, cx);
@@ -493,13 +531,11 @@ impl Workspace {
         let title = format!("Rename \u{201c}{old}\u{201d} {back}to \u{201c}{new}\u{201d}?");
         let choice = |label: &'static str, kind, answer| Choice::new(label, kind, answer);
         let mut choices = vec![choice("Cancel", ChoiceKind::Normal, Answer::No)];
-        let costs_much = [costs.ends.open, costs.ends.commands, costs.ends.unsent];
         if self.has_address(&wish) {
             choices.push(choice("Only the address", ChoiceKind::Normal, Answer::Address));
         }
         if found.held.is_empty() {
-            let loses = costs_much.iter().any(|n| *n > 0) || costs.ends.unknown > 0;
-            let kind = if loses { ChoiceKind::Danger } else { ChoiceKind::Primary };
+            let kind = if costs.loses() { ChoiceKind::Danger } else { ChoiceKind::Primary };
             choices.push(choice("Rename", kind, Answer::Rename));
         } else {
             choices.push(choice("Try again", ChoiceKind::Primary, Answer::Again));
@@ -553,6 +589,18 @@ impl Workspace {
         let own: Vec<PaneId> = terminals.into_iter().filter(own).collect();
         let again = self.ends_in(&own, cx).commands;
         ends.commands = ends.commands.saturating_sub(again);
+        // One whose conversation is not kept does not go on with it, whatever it is at.
+        let forgets = |pane: &&PaneId| {
+            self.panes
+                .get(pane)
+                .is_some_and(|it| it.agent.remembered.is_none() && it.agent.waits.is_none())
+        };
+        for pane in panes.iter().filter(forgets) {
+            let Ends { working, waiting, .. } = self.ends_in(&[*pane], cx);
+            ends.working -= working;
+            ends.waiting -= waiting;
+            ends.open += working + waiting;
+        }
         Costs { runs: self.running_in(panes, cx), ends, again }
     }
 
