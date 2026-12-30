@@ -111,9 +111,12 @@ impl Workspace {
             Ok(agents) => agents,
             Err(none) => return none,
         };
+        let older = self.older_items(&agents, cx);
         let mut items: Vec<_> =
             agents.into_iter().map(|def| self.agent_row(def, place, cx)).collect();
-        items.extend([MenuItem::Separator, self.agent_settings(cx)]);
+        items.push(MenuItem::Separator);
+        items.extend(older);
+        items.push(self.agent_settings(cx));
         items
     }
 
@@ -174,7 +177,12 @@ impl Workspace {
                 .iter()
                 .flat_map(|def| ws.account_rows(def, named, place.as_ref(), cx))
                 .collect();
-            rows.extend([MenuItem::Separator, ws.agent_settings(cx)]);
+            rows.push(MenuItem::Separator);
+            // The list of all of them, not one agent's accounts.
+            if let Some(all) = crate::agents::to_start(cx).filter(|_| named) {
+                rows.extend(ws.older_items(&all, cx));
+            }
+            rows.push(ws.agent_settings(cx));
             rows
         };
         self.plans_submenu(label, several, rows, cx)

@@ -50,6 +50,10 @@ macro_rules! ctrl {
 pub const NEEDS_YOU: &str = "When an agent needs you";
 const PERMISSIONS: Option<&str> =
     Some("How much it does without asking, in panes that start from now on.");
+const VERSION: Option<&str> = Some(
+    "Updated by its own command, in a tab where you see it. The newest one is looked up while this \
+     page is open.",
+);
 
 /// Settings › Account's row that unfolds what this device syncs, and the section of the rows in it.
 pub const SYNC_AREAS: &str = "set-sync-areas";
@@ -273,6 +277,7 @@ pub const ROWS: &[Row] = &[
              send it to sleep.",
         ),
     ),
+    row("Agents", "Claude Code", "set-version-claude", "Version", None, VERSION),
     row("Agents", "Claude Code", "set-permissions-claude", "Permissions", None, PERMISSIONS),
     row(
         "Agents",
@@ -286,6 +291,7 @@ pub const ROWS: &[Row] = &[
         ),
     ),
     row("Agents", "Claude Code", "set-account-add-claude", "Add account", None, None),
+    row("Agents", "Codex", "set-version-codex", "Version", None, VERSION),
     row("Agents", "Codex", "set-permissions-codex", "Permissions", None, PERMISSIONS),
     row(
         "Agents",
@@ -299,6 +305,7 @@ pub const ROWS: &[Row] = &[
         ),
     ),
     row("Agents", "Codex", "set-account-add-codex", "Add account", None, None),
+    row("Agents", "OpenCode", "set-version-opencode", "Version", None, VERSION),
     row("Agents", "OpenCode", "set-permissions-opencode", "Permissions", None, PERMISSIONS),
     row(
         "Agents",

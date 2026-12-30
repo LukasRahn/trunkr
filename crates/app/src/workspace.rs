@@ -47,6 +47,7 @@ mod page_tools;
 mod pane_agent;
 mod parts;
 mod plans;
+mod programs;
 pub(crate) mod projects;
 mod prompts;
 mod pulse;
@@ -127,7 +128,7 @@ use trunkr_core::tree::{self, Node};
 use trunkr_core::window_place::WindowPlace;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
 use trunkr_discord::View;
-use trunkr_pulse::agent_session::{Thread, with_agent_sessions, with_left_states};
+use trunkr_pulse::agent_session::{LeftState, Thread, with_agent_sessions, with_left_states};
 use trunkr_pulse::bell::Target;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion;
@@ -1550,7 +1551,11 @@ impl Workspace {
             let agent = &self.panes.get(&layout::pane_of(leaf)?)?.agent;
             agent.remembered.clone().or_else(|| agent.waits.clone())
         };
-        let left = |leaf: &str| self.panes.get(&layout::pane_of(leaf)?)?.pulse.leaves();
+        let left = |leaf: &str| {
+            let pane = self.panes.get(&layout::pane_of(leaf)?)?;
+            let version = pane.agent.runs.version();
+            Some(LeftState { version, ..pane.pulse.leaves()? })
+        };
         let with: Vec<session::Tab> = tabs
             .iter()
             .map(|t| {
@@ -1667,6 +1672,9 @@ impl Workspace {
         let git = git::PaneGit::default();
         let pulse = pulse::PanePulse::after(shell_left);
         let mut agent = agent::PaneAgent::resuming(resumed, &cwd);
+        if attached {
+            agent.runs = programs::Runs::kept(shell_left.and_then(|left| left.version));
+        }
         // One that ran on is in its conversation, with its account or without.
         if refusal.is_some() || held.is_some() || (account_error.is_some() && !attached) {
             agent.not_started();
