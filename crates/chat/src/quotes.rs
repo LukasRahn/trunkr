@@ -205,7 +205,7 @@ mod tests {
             Some(vec![quote(Some(("a.rs:1-6", "a.rs", 1)), "1\n2\n3\n\u{2026}"), words("Shorter")])
         );
         let many = "line\n".repeat(30);
-        let head = format!("{}\u{2026}", vec!["line"; 12].join("\n"));
+        let head = format!("{}\u{2026}", ["line"; 12].join("\n"));
         assert_eq!(short(&pieces(&many)), Some(vec![words(&head)]));
         let long = "\u{e4}".repeat(1000);
         assert_eq!(short(&pieces(&long)), Some(vec![words(&("\u{e4}".repeat(450) + "\u{2026}"))]));

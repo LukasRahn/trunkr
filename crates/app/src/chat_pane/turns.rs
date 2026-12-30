@@ -63,11 +63,19 @@ impl Did {
     }
 }
 
+/// What a turn did, as it was read last.
+struct Known {
+    /// The conversation's revision it was looked at last.
+    seen: u64,
+    /// What it came from.
+    stamp: u64,
+    did: Rc<Did>,
+}
+
 #[derive(Default)]
 pub(super) struct Turns {
-    /// By turn: the conversation's revision they were looked at last, what they came from, and what
-    /// they are.
-    did: RefCell<HashMap<u64, (u64, u64, Rc<Did>)>>,
+    /// By turn.
+    did: RefCell<HashMap<u64, Known>>,
     checks: Vec<Check>,
     /// What `checks` came from.
     checked: u64,
@@ -87,14 +95,14 @@ impl ChatView {
     pub(super) fn did(&self, turn: u64) -> Rc<Did> {
         let chat = self.talk.chat();
         let mut all = self.turns.did.borrow_mut();
-        if let Some((seen, _, did)) = all.get(&turn).filter(|(seen, ..)| *seen == chat.revision) {
-            debug_assert_eq!(*seen, chat.revision);
-            return did.clone();
+        let known = all.get(&turn);
+        if let Some(known) = known.filter(|known| known.seen == chat.revision) {
+            return known.did.clone();
         }
         let stamp = changes::stamp(chat, turn);
-        let known = all.get(&turn).filter(|(_, of, _)| *of == stamp).map(|(.., did)| did.clone());
-        let did = known.unwrap_or_else(|| Rc::new(Did::of(chat, turn)));
-        all.insert(turn, (chat.revision, stamp, did.clone()));
+        let same = known.filter(|known| known.stamp == stamp).map(|known| known.did.clone());
+        let did = same.unwrap_or_else(|| Rc::new(Did::of(chat, turn)));
+        all.insert(turn, Known { seen: chat.revision, stamp, did: did.clone() });
         did
     }
 

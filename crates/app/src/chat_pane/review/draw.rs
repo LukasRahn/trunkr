@@ -155,8 +155,8 @@ impl Review {
         .on_action(cx.listener(|this, _: &MoreDown, _, cx| this.step_line(true, true, cx)))
         .on_action(cx.listener(|this, _: &PageUp, _, cx| this.page(false, cx)))
         .on_action(cx.listener(|this, _: &PageDown, _, cx| this.page(true, cx)))
-        .on_action(cx.listener(|this, _: &ToStart, _, cx| this.to_edge(false, cx)))
-        .on_action(cx.listener(|this, _: &ToEnd, _, cx| this.to_edge(true, cx)))
+        .on_action(cx.listener(|this, _: &ToStart, _, cx| this.jump(false, cx)))
+        .on_action(cx.listener(|this, _: &ToEnd, _, cx| this.jump(true, cx)))
         .on_action(cx.listener(|this, _: &WriteNote, _, cx| this.write(cx)))
         .on_action(cx.listener(|this, _: &CopyLines, _, cx| this.copy(cx)))
         .on_action(cx.listener(|this, _: &OpenHere, _, cx| this.open_here(cx)))
@@ -703,7 +703,7 @@ impl Review {
                      does: fn(&mut Self, &mut Context<Self>)| {
             let this = this.clone();
             MenuItem::item(label, move |_, cx| {
-                let _ = this.update(cx, |this, cx| does(this, cx));
+                let _ = this.update(cx, does);
             })
             .icon(icon)
             .right(key)

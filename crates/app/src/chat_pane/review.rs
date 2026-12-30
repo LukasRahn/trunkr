@@ -580,7 +580,7 @@ impl Review {
     /// The file in view: the one gone to, or that of the line the keys are at, else the one at the
     /// top.
     fn here(&self) -> usize {
-        let keys = || match self.from_here() {
+        let keys = || match self.keys_at() {
             (at, true) => self.is_line(at).map(|(file, _)| file),
             _ => None,
         };
@@ -679,7 +679,7 @@ impl Review {
 
     /// The item the keys go on from: what is picked, or where the last note is, while that is in
     /// view, and `true`; else the first line that is.
-    fn from_here(&self) -> (usize, bool) {
+    fn keys_at(&self) -> (usize, bool) {
         let view = self.list.viewport_bounds();
         let in_view = |at: &usize| {
             let seen = self.list.bounds_for_item(*at);
@@ -702,7 +702,7 @@ impl Review {
 
     /// One line up or down; `more`: what is picked grows by it, within its file.
     fn step_line(&mut self, forward: bool, more: bool, cx: &mut Context<Self>) {
-        let (from, on) = self.from_here();
+        let (from, on) = self.keys_at();
         let next = match (on, forward) {
             (false, _) => self.is_line(from).map(|_| from),
             (true, true) => (from + 1..self.items.len()).find(|at| self.is_line(*at).is_some()),
@@ -744,7 +744,7 @@ impl Review {
             (self.files[f].rows[r].kind != DiffKind::Ctx).then_some((f, r))
         };
         let begins = |at: &usize| changed(*at).is_some() && (*at == 0 || changed(at - 1).is_none());
-        let (from, on) = self.from_here();
+        let (from, on) = self.keys_at();
         let to = match forward {
             true => (from + usize::from(on)..self.items.len()).find(begins),
             false => {
@@ -769,7 +769,8 @@ impl Review {
         cx.notify();
     }
 
-    fn to_edge(&mut self, end: bool, cx: &mut Context<Self>) {
+    /// To the first row, or the last one.
+    fn jump(&mut self, end: bool, cx: &mut Context<Self>) {
         (self.glide, self.to, self.pick) = (None, None, None);
         match end {
             true => self.list.scroll_to_end(),

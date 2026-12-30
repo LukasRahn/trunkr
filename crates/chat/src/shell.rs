@@ -510,8 +510,7 @@ impl Piece {
 
     fn what(&self) -> What {
         let words: Vec<&str> = self.words.iter().map(String::as_str).collect();
-        let inner = self.inner.iter().map(|(piece, _)| piece.what());
-        let known = inner.fold(true, |known, what| known && what == What::Quiet);
+        let known = self.inner.iter().all(|(piece, _)| piece.what() == What::Quiet);
         match what(&words, 0) {
             What::Test => What::Test,
             What::Quiet if known && !self.writes => What::Quiet,
@@ -686,12 +685,12 @@ fn what(words: &[&str], deep: usize) -> What {
         "curl" => {
             let short =
                 |a: &&str| a.starts_with('-') && !a.starts_with("--") && a.contains(['o', 'O']);
-            quiet(!has(&["--output", "--remote-name"]) && !args.iter().any(|a| short(&a)))
+            quiet(!has(&["--output", "--remote-name"]) && !args.iter().any(short))
         }
         "find" => quiet(!has(&["-delete", "-exec", "-execdir", "-fprint", "-ok"])),
         "sed" | "awk" | "gawk" | "yq" | "perl" => {
             let edits = |a: &&str| a.starts_with("-i") || a.starts_with("--in-place");
-            quiet(program != "perl" && !args.iter().any(|a| edits(&a)))
+            quiet(program != "perl" && !args.iter().any(edits))
         }
         "xargs" => {
             let own = args.iter().take_while(|arg| arg.starts_with('-')).count();

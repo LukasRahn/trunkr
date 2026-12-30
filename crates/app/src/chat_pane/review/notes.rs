@@ -148,7 +148,7 @@ impl Review {
     /// A note on the lines that are picked, else on the first line in view.
     pub(super) fn write(&mut self, cx: &mut Context<Self>) {
         let pick = self.pick.or_else(|| {
-            let (at, _) = self.from_here();
+            let (at, _) = self.keys_at();
             let (file, row) = self.is_line(at)?;
             Some(Pick { file, from: row, to: row, by: By::Keys, held: false })
         });
