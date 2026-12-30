@@ -574,6 +574,7 @@ mod tests {
             fs::write(Path::new(&main).join("a.txt"), "a").unwrap();
             plain(&main, &["add", "."]);
             plain(&main, &["commit", "-qm", "first"]);
+            plain(&main, &["remote", "add", "origin", "git@github.com:acme/shop.git"]);
             let fix = shop.at("shop.worktrees/fix");
             plain(&main, &["worktree", "add", "-q", "-b", "fix", &fix]);
             for folder in [&main, &fix] {
@@ -639,12 +640,21 @@ mod tests {
                     moves: Moves::rename(&self.at("shop"), "store", true, WINDOWS),
                     renamed: false,
                     picked: false,
-                    addresses: Vec::new(),
+                    addresses: vec![(
+                        "origin".into(),
+                        "github.com/acme/shop".into(),
+                        "github.com/acme/store".into(),
+                    )],
                     at_ms: 5,
                 },
                 undo: Vec::new(),
                 sync: None,
             }
+        }
+
+        /// Where the repository in the folder `name` is on the net.
+        fn address(&self, name: &str) -> String {
+            plain(&self.at(name), &["remote", "get-url", "origin"])
         }
 
         /// What the next start does about it, and the config it goes on with.
@@ -690,6 +700,7 @@ mod tests {
         rename.git.follow_folders(&rename.journal.moves);
         assert_eq!(shop.finish(), (vec![], json!(shop.at("shop"))));
         shop.is_whole("shop", "store");
+        assert_eq!(shop.address("shop"), "git@github.com:acme/shop.git");
 
         // The first had, the folder of the worktrees not.
         let shop = Shop::new();
@@ -700,6 +711,7 @@ mod tests {
         assert_eq!(ended, [CutOff::Finished(rename.journal.moves.clone())]);
         assert_eq!(root, json!(shop.at("store")));
         shop.is_whole("store", "shop");
+        assert_eq!(shop.address("store"), "git@github.com:acme/store.git");
 
         // All of it but what the window writes, and a second start finds nothing more to do.
         let shop = Shop::new();
