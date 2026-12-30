@@ -281,8 +281,8 @@ impl ChatView {
             })
             .collect();
         let busy = chat.working();
-        let room = self.list.viewport_bounds().size.width - px(24.0);
-        let wide = px(340.0).min(room);
+        // The field's: an empty chat has no list to measure.
+        let wide = px(340.0).min(self.field_at.get().size.width);
         let ring = self.ring_at.get();
         let card = popover(t)
             .id("chat-context-card")
@@ -357,6 +357,24 @@ fn ahead(at: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WHEN the context opens in a chat with nothing in it yet THEN its card stands in the pane.
+    #[gpui::test]
+    fn the_context_fits_an_empty_chat(cx: &mut gpui::TestAppContext) {
+        let mut chat = super::super::standing::chat(cx);
+        chat.cx.simulate_resize(gpui::size(px(390.0), px(600.0)));
+        chat.with(|view, _, cx| {
+            view.talk.engine.chat_mut().context = Some((60_000, 200_000));
+            cx.notify();
+        });
+        chat.with(|_, window, _| window.refresh());
+        let ring = chat.cx.debug_bounds("chat-context").expect("the ring");
+        chat.cx.simulate_click(ring.center(), gpui::Modifiers::default());
+        chat.with(|_, window, _| window.refresh());
+        let card = chat.cx.debug_bounds("chat-context-card").expect("the card");
+        assert!(card.left() >= px(0.0) && card.size.width > px(300.0), "{card:?}");
+        assert!(card.right() < px(390.0), "{card:?}");
+    }
 
     #[test]
     fn the_clock_of_a_plan_runs_from_its_start_to_its_end() {

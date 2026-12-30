@@ -1,0 +1,65 @@
+# What a chat's field offers by its keys: commands, saved prompts, files and folders, the queue.
+
+wait "Shop" 30s
+# The first start opens a terminal by itself: not while that comes up.
+pause 2s
+click "Shop"
+click "New agent"
+wait "Claude Code" 10s
+click "Claude Code"
+wait "Do you trust this folder?" 20s
+pause 1s
+click "Trust folder"
+wait "Ask first" 20s
+
+# A command with what it wants, and a saved prompt under the commands.
+type "/"
+wait "Write a guide for this project" 5s
+wait "Fix the build" 5s
+picture commands
+keys escape, backspace
+type "/compact "
+wait "/compact <what to keep>" 5s
+keys ctrl-a, backspace
+type "/fix"
+wait "Find the first error" 5s
+keys enter
+wait "The build is red." 5s
+picture prompt
+keys ctrl-a, backspace
+
+# Folders are found as files are, those with a dot too.
+type "look at @git"
+wait ".github" 10s
+picture folder
+keys tab
+wait "build.yml" 5s
+keys enter
+wait "look at @.github/build.yml" 5s
+keys ctrl-a, backspace
+
+# A prompt that is deleted comes back.
+keys ctrl-shift-p
+wait "New prompt" 5s
+keys delete
+wait "Deleted" 5s
+picture deleted
+click "Undo"
+gone "Deleted" 5s
+wait "Fix the build" 5s
+keys escape
+pause 500ms
+
+# What waits is taken back to edit it, not copied.
+click "Message Claude Code"
+type "Search for prices"
+keys enter
+wait "3 subagents" 20s
+type "Then sum it up"
+keys enter
+wait "Send now" 5s
+picture queue
+keys up
+gone "Send now" 5s
+wait "Then sum it up" 5s
+picture took-back

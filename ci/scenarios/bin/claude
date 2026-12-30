@@ -128,8 +128,15 @@ const scenes = {
     await pause(120)
     const shot = (w, h) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png(w, h) } })
     done(tool, [shot(1280, 800), shot(390, 844), shot(1024, 600)])
-    await write('The coupon line stands under the items now, see `src/cart.txt:2` and [the page about discounts](https://example.org/discounts).\n\nThe narrow one still cuts the price.')
+    await write('The coupon line stands under the items now, see `src/cart.txt:2` and [the page about discounts](https://example.org/discounts).\n\nThe narrow one still cuts the price, the wide one is in `shots/shop-wide.png`.')
     end()
+  },
+  async limit() {
+    const until = Math.floor(Date.now() / 1000) + 2 * 3600
+    const words = "You've hit your 5-hour limit"
+    say({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: until, rateLimitType: 'five_hour' } })
+    block({ type: 'text', text: words }, { error: 'rate_limit', is_api_error_message: true, api_error_status: 429 })
+    say({ type: 'result', subtype: 'success', is_error: true, result: words })
   },
   async workflow() {
     const tool = start('Workflow', { name: 'price-review', script: 'export const meta = {}' })

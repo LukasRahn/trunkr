@@ -57,7 +57,7 @@ impl Plan {
     /// A card `wide` and no higher than `room`, as far as that goes.
     pub(super) fn of(wide: f32, room: f32) -> Plan {
         let narrow = wide < 500.0;
-        let (full, least) = if narrow { (340.0, 310.0) } else { (328.0, 264.0) };
+        let (full, least) = if narrow { (348.0, 318.0) } else { (328.0, 264.0) };
         let high = room.clamp(least, full);
         let less = full - high;
         let down = |y: f32| y - less;
@@ -727,7 +727,7 @@ impl Picker {
     fn draw_last(&mut self, sheet: &mut Sheet<Click>, s: &Scenery, (x, pad): (f32, f32)) {
         let (p, plan, f) = (&s.p, &s.plan, s.facts);
         let (y, high) = match plan.narrow {
-            true => (plan.modes.0 + 27.0, 26.0),
+            true => (plan.modes.0 + 30.0, 30.0),
             false => (plan.modes.0 - 1.0, 30.0),
         };
         let right = plan.wide - plan.pad;
@@ -796,7 +796,6 @@ impl Picker {
         if done >= 1.0 {
             self.memory.sentence.was = None;
         }
-        let down = if plan.narrow { 5.0 } else { 7.0 };
         let align = if plan.narrow { TextAlign::Left } else { TextAlign::Right };
         let mut say = |(words, red): (SharedString, bool), (x, size): (f32, f32), fade: f32| {
             if size <= 40.0 {
@@ -815,7 +814,7 @@ impl Picker {
                     line(first.to_owned().into(), top, 15.0);
                     line(then.replacen("the", "The", 1).into(), top + 15.0, 15.0);
                 }
-                None => line(words, down, 16.0),
+                None => line(words, high / 2.0 - 8.0, 16.0),
             }
         };
         if let Some((words, at)) = was.filter(|_| done < 1.0) {

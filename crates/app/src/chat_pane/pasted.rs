@@ -34,10 +34,31 @@ const HIGH: f32 = 56.0;
 pub(super) struct Pasted {
     pub id: u64,
     pub text: String,
+    shows: Shows,
     /// The user wrote in it.
     changed: bool,
     /// Where it was drawn last.
     at: Rc<Cell<Bounds<Pixels>>>,
+}
+
+/// What is seen of one that is not open. Read once: it may be very long, and is drawn often.
+struct Shows {
+    name: String,
+    first: String,
+    peek: String,
+}
+
+impl Shows {
+    fn of(text: &str) -> Shows {
+        let cut = |line: &str| trunkr_chat::model::prefix(line, 200).to_owned();
+        let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+        let mut peek: Vec<String> = lines.by_ref().take(PEEK).map(cut).collect();
+        let first = peek.first().map(|line| line.trim().to_owned()).unwrap_or_default();
+        if lines.next().is_some() {
+            peek.push("\u{2026}".into());
+        }
+        Shows { name: name(text), first, peek: peek.join("\n") }
+    }
 }
 
 /// One that is open.
@@ -63,7 +84,8 @@ impl ChatView {
     /// `text` stands over the field, behind those already there.
     pub(super) fn add_pasted(&mut self, text: String, cx: &mut Context<Self>) {
         let id = self.next_id();
-        self.pasted.push(Pasted { id, text, changed: false, at: Rc::default() });
+        let shows = Shows::of(&text);
+        self.pasted.push(Pasted { id, text, shows, changed: false, at: Rc::default() });
         self.note_face(cx);
         cx.notify();
     }
@@ -102,6 +124,7 @@ impl ChatView {
         let typed = cx.subscribe(&area, move |this, area, _: &TextFieldEvent, cx| {
             let text = area.read(cx).text(cx).to_string();
             if let Some(pasted) = this.pasted.iter_mut().find(|p| p.id == id && p.text != text) {
+                pasted.shows = Shows::of(&text);
                 (pasted.text, pasted.changed) = (text, true);
                 this.note_face(cx);
                 cx.notify();
@@ -135,17 +158,9 @@ impl ChatView {
     /// The pasted texts, as small sheets beside the pictures.
     pub(super) fn render_pasted(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let sheet = |pasted: &Pasted| {
-            let (id, text) = (pasted.id, &pasted.text);
+            let (id, shows) = (pasted.id, &pasted.shows);
             let group = SharedString::from(format!("pasted-{id}"));
             let open = matches!(&self.card, Some(Card::Pasted(sheet)) if sheet.id == id);
-            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-            let first = lines.first().map(|line| line.trim()).unwrap_or_default();
-            let first = trunkr_chat::model::prefix(first, 200).to_owned();
-            let peek = lines.iter().take(PEEK).map(|line| trunkr_chat::model::prefix(line, 200));
-            let mut peek = peek.collect::<Vec<_>>().join("\n");
-            if lines.len() > PEEK {
-                peek.push_str("\n\u{2026}");
-            }
             let at = pasted.at.clone();
             let body = div()
                 .id(("pasted", id))
@@ -173,9 +188,9 @@ impl ChatView {
                         .text_ellipsis()
                         .font_family(mono_font())
                         .text_color(hsla(t.text_dim))
-                        .child(first),
+                        .child(shows.first.clone()),
                 )
-                .child(div().text_color(hsla(t.text)).child(name(text)))
+                .child(div().text_color(hsla(t.text)).child(shows.name.clone()))
                 .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().inset_0())
                 .on_click(cx.listener(move |this, _, window, cx| this.open_pasted(id, window, cx)));
             let drop = self.drop_mark(("pasted-drop", id), t).on_click(
@@ -184,7 +199,7 @@ impl ChatView {
             div()
                 .group(group.clone())
                 .relative()
-                .child(Tip::new(("pasted-tip", id), peek, body).above())
+                .child(Tip::new(("pasted-tip", id), shows.peek.clone(), body).above())
                 .child(drop.invisible().group_hover(group, |s| s.visible()))
                 .into_any_element()
         };
@@ -214,7 +229,7 @@ impl ChatView {
             .pl(px(tokens::SPACE_MD))
             .pr(px(6.0))
             .child(
-                cut_text("sheet-name", name(&pasted.text))
+                cut_text("sheet-name", pasted.shows.name.clone())
                     .flex_1()
                     .text_size(px(tokens::UI_FONT_SM)),
             )
@@ -279,6 +294,10 @@ mod tests {
         assert!(!is_long("one line") && is_long(&"x".repeat(2001)));
         assert_eq!(name(&long()), "Pasted, 214 lines");
         assert_eq!(name("abc"), "Pasted, 3 characters");
+        let shows = Shows::of(&long());
+        assert_eq!((shows.first.as_str(), shows.peek.lines().count()), ("line 1", PEEK + 1));
+        assert!(shows.peek.ends_with("line 8\n\u{2026}"));
+        assert_eq!(Shows::of("\n  a \n\nb").peek, "  a \nb");
     }
 
     /// WHEN a long text is pasted THEN it stands over the field; a click opens it, what is typed
