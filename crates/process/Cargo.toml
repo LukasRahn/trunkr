@@ -15,7 +15,7 @@ async-channel = "2"
 # The end of the program's process group.
 libc = "0.2"
 
-# Which programs hold a folder (`holds`).
+# Which programs hold a folder (`holds`), and where one went (`folder_id`).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Wdk_Storage_FileSystem",
