@@ -35,7 +35,6 @@ use trunkr_core::ssh_guard::logged_in;
 use trunkr_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
 use trunkr_core::theme_file::Palette;
 use trunkr_core::timers::CursorBlink;
-use trunkr_core::workspace_files::terminal_path_resolver;
 use trunkr_core::zoom::{ZoomIntent, zoom_intent};
 use trunkr_core::{DRAG_SCROLL_MS, cell_at, drag_scroll_lines, grid_size, input};
 use trunkr_pulse::agent_session::{LeftState, Thread};
@@ -48,7 +47,7 @@ use trunkr_pulse::title::{
     unmarked,
 };
 use trunkr_pulse::{Agent, Key, PulseInfo, Status, parse_pulse_osc, status_after_key};
-use trunkr_term::link::{Link, LogicalLine, Target};
+use trunkr_term::link::{Found, Link, LogicalLine, Target};
 use trunkr_term::mouse::{Action, Button, MouseEvent as Report, Tracking};
 use trunkr_term::{CursorShape, Frame, Style, Terminal, WindowSize};
 use trunkr_ui::{
@@ -66,6 +65,8 @@ use crate::timing;
 mod chat;
 pub(crate) mod file_paste;
 mod glance;
+mod links;
+mod thumb;
 pub(crate) use chat::{ChatAsks, Face, FileWay, PageWay, WebWay};
 pub(crate) use file_paste::{clipboard_png, clipboard_text};
 pub(crate) use glance::Glance;
@@ -627,28 +628,27 @@ pub fn runs_agent(pid: u32, id: &str) -> bool {
     trunkr_term::foreground::front_args(pid).is_some_and(|args| is(&args))
 }
 
-/// The answers about printed paths, for one [`PathContext`]: whether each is a file of it, and
-/// its path from the root.
+/// The answers about printed paths, for one [`PathContext`]: what each is on this disk.
 #[derive(Default)]
 struct PathAnswers {
     context: Option<PathContext>,
-    answers: HashMap<String, (Instant, Option<String>)>,
+    answers: HashMap<String, (Instant, Option<Found>)>,
 }
 
 impl PathAnswers {
     /// What is remembered about `raw` for `context`, and whether it is still fresh; `None` when
     /// the disk was never asked. An old answer still links while the disk is asked again.
-    fn known(&mut self, context: &PathContext, raw: &str) -> Option<(Option<String>, bool)> {
+    fn known(&mut self, context: &PathContext, raw: &str) -> Option<(Option<Found>, bool)> {
         if self.context.as_ref() != Some(context) {
             self.context = Some(context.clone());
             self.answers.clear();
         }
-        let (at, rel) = self.answers.get(raw)?;
-        Some((rel.clone(), at.elapsed() < PATH_ANSWER_TTL))
+        let (at, found) = self.answers.get(raw)?;
+        Some((found.clone(), at.elapsed() < PATH_ANSWER_TTL))
     }
 
     /// Keeps what the disk said for `context`; nothing when the pane's folders changed meanwhile.
-    fn learn(&mut self, context: &PathContext, answers: Vec<(String, Option<String>)>) {
+    fn learn(&mut self, context: &PathContext, answers: Vec<(String, Option<Found>)>) {
         if self.context.as_ref() != Some(context) {
             return;
         }
@@ -659,8 +659,8 @@ impl PathAnswers {
                 self.answers.clear();
             }
         }
-        for (raw, rel) in answers {
-            self.answers.insert(raw, (now, rel));
+        for (raw, found) in answers {
+            self.answers.insert(raw, (now, found));
         }
     }
 }
@@ -804,6 +804,7 @@ pub struct TerminalView {
     find: Option<FindBar>,
     /// Wheel movement not yet worth a whole line.
     scroll_rest: f32,
+    thumb: thumb::Thumb,
     /// The agent's status as the last Pulse line, an Esc, or Codex's title left it.
     pulse: Option<PulseInfo>,
     /// What tells how long a question of Claude Code's stands, and the looks at the screen for it.
@@ -1038,6 +1039,7 @@ impl TerminalView {
             press_local: true,
             find: None,
             scroll_rest: 0.0,
+            thumb: thumb::Thumb::default(),
             pulse: None,
             asking: Asking::default(),
             ask_look: Look::default(),
@@ -2064,8 +2066,11 @@ impl TerminalView {
         if let Some(back) = input::scrollback_page(&key, self.terminal.alt_screen()) {
             self.terminal.scroll_page(back);
             cx.stop_propagation();
-            cx.notify();
+            self.scrolled(cx);
             return;
+        }
+        if self.ends_key(&key, cx) {
+            return cx.stop_propagation();
         }
         // What the layout simply types comes as text instead (`replace_text_in_range`): the
         // system composes dead keys and runs the IME on that path. A held key repeats here, as
@@ -2209,11 +2214,11 @@ impl TerminalView {
             Some(context) => {
                 let answers = &mut self.path_answers;
                 let mut files = |raw: &str| {
-                    let (rel, fresh) = answers.known(context, raw).unwrap_or((None, false));
+                    let (found, fresh) = answers.known(context, raw).unwrap_or((None, false));
                     if !fresh {
                         unknown.push(raw.to_owned());
                     }
-                    rel
+                    found
                 };
                 line.link(Some(&mut files))
             }
@@ -2235,15 +2240,7 @@ impl TerminalView {
             return;
         }
         let asked = context.clone();
-        let answers = cx.background_executor().spawn(async move {
-            let home = trunkr_config::paths::home_dir().unwrap_or_default();
-            let mut resolve = terminal_path_resolver(&asked.root, Some(&asked.base), &home);
-            let answer = |raw: String| {
-                let rel = resolve(&raw);
-                (raw, rel)
-            };
-            raws.into_iter().map(answer).collect::<Vec<_>>()
-        });
+        let answers = cx.background_executor().spawn(async move { links::look_up(&asked, raws) });
         self.path_lookup = Some(cx.spawn(async move |view, cx| {
             let answers = answers.await;
             let _ = view.update(cx, |view, cx| {
@@ -2344,7 +2341,7 @@ impl TerminalView {
         // At the oldest or newest line already: nothing to draw again.
         if self.terminal.display_offset() != before {
             self.select_at_drag();
-            cx.notify();
+            self.scrolled(cx);
         }
         true
     }
@@ -2418,7 +2415,7 @@ impl TerminalView {
             return;
         }
         let workspace = match &target {
-            Target::Url(_) => None,
+            Target::Url(_) | Target::Outside(_) => None,
             Target::File { .. } => {
                 let Some(context) = self.paths.as_ref().and_then(|source| source(cx)) else {
                     return;
@@ -2439,6 +2436,7 @@ impl TerminalView {
                         cx.emit(PaneEvent::OpenPath { workspace, rel, line, col })
                     }
                     (Target::File { .. }, None) => {}
+                    (Target::Outside(path), _) => view.show_outside(&path, cx),
                 }
             });
         }));
@@ -2794,7 +2792,7 @@ impl TerminalView {
             return;
         }
         self.terminal.scroll(whole as i32);
-        cx.notify();
+        self.scrolled(cx);
     }
 }
 
@@ -2807,6 +2805,7 @@ impl Render for TerminalView {
             let chat = div().size_full().overflow_hidden().rounded(inside).child(chat.clone());
             return chat.into_any_element();
         }
+        let thumb = self.render_thumb(window, cx);
         let terminal = self.terminal.clone();
         let placement = self.placement.clone();
         let view = cx.entity().downgrade();
@@ -2977,6 +2976,7 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            .children(thumb)
             .children(link_hint)
             // Last: gpui draws a later child over an earlier one, so the cells' text and
             // backgrounds stay under the bar.
@@ -3401,14 +3401,25 @@ const MAX_HINT_URL: usize = 300;
 /// whole and the path is cut at its end; over a path, whether a plain click opens it
 /// (`plain_click_opens`) or the modifier is needed because a program has the mouse.
 fn link_hint_text(target: &Target, plain_click_opens: bool) -> String {
-    let Target::Url(url) = target else {
-        return path_link_hint(plain_click_opens, cfg!(target_os = "macos")).into();
-    };
     // A program has the mouse: the click is its own, the modifier's opens (#892).
     let how = match (plain_click_opens, cfg!(target_os = "macos")) {
         (true, _) => "",
         (false, true) => "Option+click: ",
         (false, false) => "Shift+click: ",
+    };
+    let url = match target {
+        Target::Url(url) => url,
+        Target::File { .. } => {
+            return path_link_hint(plain_click_opens, cfg!(target_os = "macos")).into();
+        }
+        Target::Outside(path) => {
+            // Its end says which file it is.
+            let path = path.to_string_lossy();
+            let long = path.chars().count();
+            let cut = if long > MAX_HINT_URL { "\u{2026}" } else { "" };
+            let end: String = path.chars().skip(long.saturating_sub(MAX_HINT_URL)).collect();
+            return format!("{how}Show in folder: {cut}{end}");
+        }
     };
     // The authority ends at the path, the query or the fragment, as `links::is_url` reads it.
     let start = url.find("://").map_or(0, |at| at + 3);
@@ -3695,7 +3706,7 @@ mod window_tests {
     }
 
     /// A window of one pane that runs nothing, drawn, with motion `mode`.
-    fn pane_window(
+    pub(super) fn pane_window(
         mode: Mode,
         cx: &mut TestAppContext,
     ) -> (Entity<TerminalView>, &mut VisualTestContext) {
@@ -3725,7 +3736,7 @@ mod window_tests {
         (pane, cx)
     }
 
-    fn draw(cx: &mut VisualTestContext) {
+    pub(super) fn draw(cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -3733,7 +3744,7 @@ mod window_tests {
         cx.run_until_parked();
     }
 
-    fn open_find(pane: &Entity<TerminalView>, cx: &mut VisualTestContext) {
+    pub(super) fn open_find(pane: &Entity<TerminalView>, cx: &mut VisualTestContext) {
         cx.update(|window, cx| pane.update(cx, |p, cx| p.open_find(&Find, window, cx)));
         cx.run_until_parked();
     }
@@ -3938,7 +3949,7 @@ mod window_tests {
             pane.update(cx, |p, cx| {
                 assert!(p.path_lookup.is_none(), "the lookup never answered");
                 let known = p.path_answers.known(&context, "src/a.ts");
-                assert_eq!(known, Some((Some("src/a.ts".into()), true)));
+                assert_eq!(known, Some((Some(Found::Inside("src/a.ts".into())), true)));
                 // The answer dropped the line's link without it: the same line links now.
                 p.terminal.feed_output(print);
                 assert_eq!(p.link_under(at, cx).map(|l| l.target), Some(file.clone()));
@@ -3953,7 +3964,7 @@ mod window_tests {
         cx.run_until_parked();
         let known =
             cx.update(|_, cx| pane.update(cx, |p, _| p.path_answers.known(&context, "src/a.ts")));
-        assert_eq!(known, Some((Some("src/a.ts".into()), true)));
+        assert_eq!(known, Some((Some(Found::Inside("src/a.ts".into())), true)));
     }
 
     /// Shift+PageUp/PageDown page through the scrollback, as in xterm.js: sent to the shell, they
