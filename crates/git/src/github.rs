@@ -33,8 +33,8 @@ const GITHUB: &str = "github.com";
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Repository {
     host: String,
-    owner: String,
-    name: String,
+    pub(crate) owner: String,
+    pub(crate) name: String,
 }
 
 /// A remote of a repository that is one at GitHub.
@@ -123,8 +123,8 @@ impl Repository {
 
 /// What the two addresses of a remote name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Addresses {
-    remote: String,
+pub(crate) struct Addresses {
+    pub(crate) remote: String,
     fetch: Option<Repository>,
     push: Option<Repository>,
 }
@@ -203,7 +203,7 @@ impl Git {
 }
 
 /// `git remote -v`: `origin TAB address (fetch)`, and a line for `(push)`.
-fn addresses(listed: &str) -> Vec<Addresses> {
+pub(crate) fn addresses(listed: &str) -> Vec<Addresses> {
     let mut found: Vec<Addresses> = Vec::new();
     for line in listed.lines() {
         let Some((name, rest)) = line.split_once('\t') else { continue };
@@ -252,7 +252,12 @@ pub struct Base {
 }
 
 /// A copy of somebody else's repository has that one as the remote `upstream`: it is asked first.
-fn spot(addresses: &[Addresses], remote: &str, branch: &str, tips: Vec<String>) -> Option<Spot> {
+pub(crate) fn spot(
+    addresses: &[Addresses],
+    remote: &str,
+    branch: &str,
+    tips: Vec<String>,
+) -> Option<Spot> {
     let of = |name: &str| addresses.iter().find(|it| it.remote == name);
     let head = of(remote)?.push.clone()?;
     let mut bases = vec![Base { remote: remote.to_owned(), repository: head.clone() }];
@@ -444,7 +449,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    fn parse(word: &str) -> Stage {
+    pub(crate) fn parse(word: &str) -> Stage {
         match word {
             "OPEN" => Stage::Open,
             "MERGED" => Stage::Merged,
@@ -473,7 +478,7 @@ pub struct PullRequest {
     pub stage: Stage,
     pub draft: bool,
     /// The commit it was at when it was read.
-    head: String,
+    pub(crate) head: String,
     pub branch: String,
     pub base: String,
     ready: Ready,
@@ -591,15 +596,15 @@ fn pull_request(answer: &Value, repository: &Repository) -> Option<PullRequest> 
 
 /// A pull request as a list has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Listed {
-    number: u64,
+pub(crate) struct Listed {
+    pub(crate) number: u64,
     stage: Stage,
     head: String,
     owner: String,
     updated: String,
 }
 
-fn listed(answer: &Value) -> Vec<Listed> {
+pub(crate) fn listed(answer: &Value) -> Vec<Listed> {
     let one = |it: &Value| {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         Some(Listed {
@@ -616,7 +621,7 @@ fn listed(answer: &Value) -> Vec<Listed> {
 /// The one of `spot`'s branch. A list goes by the branch's name alone, which a stranger's copy may have
 /// too. One that is over counts only while the branch is still at its last commit: a name used
 /// again must not show last year's.
-fn pick(listed: &[Listed], spot: &Spot) -> Option<u64> {
+pub(crate) fn pick(listed: &[Listed], spot: &Spot) -> Option<u64> {
     let own = listed.iter().filter(|it| it.owner.eq_ignore_ascii_case(&spot.head.owner));
     let mine = own.filter(|it| it.stage == Stage::Open || spot.tips.contains(&it.head));
     let best = mine.max_by(|a, b| {
@@ -747,7 +752,7 @@ impl Gh {
         })
     }
 
-    fn json(
+    pub(crate) fn json(
         &self,
         repository: &Repository,
         args: &[&str],
@@ -765,7 +770,11 @@ impl Gh {
 
     /// Whether there is GitHub at the repository's host. Any but github.com counts once gh is signed
     /// in there.
-    fn is_github(&self, repository: &Repository, watch: &Watch) -> Result<bool, Trouble> {
+    pub(crate) fn is_github(
+        &self,
+        repository: &Repository,
+        watch: &Watch,
+    ) -> Result<bool, Trouble> {
         if repository.is_public() {
             return Ok(true);
         }

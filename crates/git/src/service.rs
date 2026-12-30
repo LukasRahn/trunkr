@@ -49,6 +49,7 @@ use crate::branches::Branch;
 use crate::clone::remove_made;
 use crate::diff::{GIT_DIRS_ARGS, is_linked_git_dir, is_object_id};
 use crate::folder_links::Aside;
+use crate::merged::Taken;
 use crate::preflight;
 use crate::refresh::Stamp;
 use crate::run::{
@@ -299,6 +300,8 @@ pub struct Git {
     pub(crate) whole_folders: Mutex<HashSet<String>>,
     /// What a lost connection kept from being taken back on the server.
     unfinished: Mutex<Vec<Unfinished>>,
+    /// Which branches are merged though their commits are not in the base ([`crate::merged`]).
+    pub(crate) taken: Mutex<Taken>,
 }
 
 /// What [`Git::add_worktree`] leaves when it does not finish.
@@ -373,6 +376,7 @@ impl Git {
             said: Mutex::default(),
             whole_folders: Mutex::default(),
             unfinished: Mutex::default(),
+            taken: Mutex::default(),
         }
     }
 
@@ -1055,7 +1059,8 @@ impl Git {
     ) -> Result<Removed, RemoveFailed> {
         let refused = |error: String| RemoveFailed { error, needs_force: false, in_use: false };
         self.gate(root).map_err(refused)?;
-        let (rows, main) = self.worktree_rows(root, panes).map_err(refused)?;
+        let (mut rows, main) = self.worktree_rows(root, panes).map_err(refused)?;
+        let beyond = self.know_merged(&mut rows, path);
         let plan = plan_removal(&rows, path, force).map_err(|e| refused(e.into()))?;
         let here = self.is_here();
         if here && !is_missing(&plan.path) && !gets_free(Path::new(&plan.path)) {
@@ -1099,10 +1104,13 @@ impl Git {
         let mut removed = Removed { path: plan.path, branch: None, branch_error: None, left };
         if let Some(branch) = plan.branch {
             let args = ["branch", "-d", "--", &branch];
-            removed.branch_error = match self.run(&Call::new(&args, &main, &WRITE)) {
-                Ok(out) if out.code == 0 => None,
-                Ok(out) => Some(failure(&out.stderr, "git branch -d failed")),
-                Err(failed) => Some(not_run(failed)),
+            removed.branch_error = match beyond {
+                Some(tip) => self.delete_at(&main, &branch, &tip).err(),
+                None => match self.run(&Call::new(&args, &main, &WRITE)) {
+                    Ok(out) if out.code == 0 => None,
+                    Ok(out) => Some(failure(&out.stderr, "git branch -d failed")),
+                    Err(failed) => Some(not_run(failed)),
+                },
             };
             removed.branch = removed.branch_error.is_none().then_some(branch);
         }
@@ -1437,8 +1445,8 @@ mod tests {
                 ok(&all.iter().map(line).collect::<String>())
             }
             ["for-each-ref", ..] => ok("develop\nmani/done\n"),
-            // No ssh of the user's own.
-            ["config", ..] => fail(1, ""),
+            // No ssh of the user's own; and nothing of a branch is in another.
+            ["config" | "merge-base", ..] => fail(1, ""),
             _ => ok(""),
         }
     }
@@ -2241,7 +2249,9 @@ mod tests {
         let (git, calls) = make(&["/repo"], worktrees);
         let kept = git.remove_worktree("/repo", &[], "/repo.worktrees/open", true).unwrap();
         assert_eq!(kept.branch, None);
-        assert_eq!(lines(&calls)[2..], ["worktree remove --force -- /repo.worktrees/open"]);
+        let calls = lines(&calls);
+        let removed = "worktree remove --force -- /repo.worktrees/open";
+        assert_eq!(calls.last().map(String::as_str), Some(removed));
     }
 
     #[test]

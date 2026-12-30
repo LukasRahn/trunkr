@@ -113,7 +113,8 @@ impl Git {
     /// the main one, one git no longer lists.
     pub fn removal_check(&self, root: &str, path: &str) -> Result<RemovalCheck, String> {
         self.gate(root)?;
-        let rows = self.list_worktrees(root, &[])?;
+        let mut rows = self.list_worktrees(root, &[])?;
+        self.know_merged(&mut rows, path);
         let path = plan_removal(&rows, path, false)?.path;
         let row = rows.iter().find(|row| row.entry.path == path).ok_or(UNTRUSTED_ACTION_MESSAGE)?;
         let branch = row.entry.branch.clone().map(|name| (name, row.merged));

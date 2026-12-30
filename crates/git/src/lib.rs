@@ -2,7 +2,7 @@
 //! opened from running code through git ([`service`], [`trust`], [`preflight`]), and what is asked
 //! of a repository: its status, branches, worktrees and diffs, its changes and what is done with
 //! them (tick, commit, discard, stash), its history, what goes to and comes from its remotes, what is
-//! next there and doing it ([`steps`]), its pull request at GitHub ([`github`], [`checks`]), and the
+//! next there and doing it ([`steps`]), its pull request at GitHub ([`github`], [`checks`], [`pulls`]), and the
 //! notes on its changes for an agent.
 
 pub mod agent_folder;
@@ -19,10 +19,12 @@ pub mod github;
 pub mod graph;
 pub mod history;
 pub mod ignore;
+mod merged;
 pub mod news;
 pub mod notes;
 pub mod operation;
 pub mod preflight;
+pub mod pulls;
 pub mod refresh;
 pub mod remote;
 pub mod removal;
@@ -34,4 +36,5 @@ pub mod steps;
 pub mod ticks;
 pub mod trust;
 pub mod unpushed;
+pub mod work;
 pub mod worktrees;
