@@ -10,8 +10,8 @@ const LINES: usize = 400;
 pub fn quote(text: &str, from: Option<&str>) -> Option<String> {
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     let full = |line: &&str| !line.is_empty();
-    let first = lines.iter().position(|line| full(&line))?;
-    let last = lines.iter().rposition(|line| full(&line))?;
+    let first = lines.iter().position(full)?;
+    let last = lines.iter().rposition(full)?;
     let lines = &lines[first..=last];
     let mut room = CHARS;
     let fits = |line: &&&str| {
