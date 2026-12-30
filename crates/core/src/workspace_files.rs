@@ -167,7 +167,7 @@ pub fn files_root(
 
 /// Node's `path.resolve`: absolute (against the working folder if need be), with `.` and `..`
 /// folded lexically; `..` stops at the filesystem root.
-fn resolve(p: &Path) -> PathBuf {
+pub fn resolve(p: &Path) -> PathBuf {
     let absolute;
     let p = if p.is_absolute() {
         p

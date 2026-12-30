@@ -10,6 +10,7 @@ pub mod link;
 mod marks;
 pub mod mouse;
 mod network;
+mod notes;
 pub mod osc;
 pub mod paint;
 mod pty;
@@ -17,7 +18,9 @@ pub mod search;
 
 pub use frame::{Cursor, CursorShape, Frame, Row, Run, Segment, Span, Style};
 pub use network::on_network;
-pub use pty::{Before, Remote, SpawnSpec, Tap, Terminal, is_program, pane_path, which};
+pub use pty::{
+    Before, Landmarks, Place, Remote, SpawnSpec, Tap, Terminal, Text, is_program, pane_path, which,
+};
 
 /// A pane's size in cells and the size of one cell in pixels.
 pub use alacritty_terminal::event::WindowSize;

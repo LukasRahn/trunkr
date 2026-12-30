@@ -6,10 +6,13 @@
 //! can arrive in two. Any other OSC is skipped as soon as its first bytes rule out every wanted
 //! one, so it is never collected. An OSC of any number that runs past [`OSC_MAX`] (a title past
 //! [`TITLE_MAX`]) is aborted, and [`OscScanner::cuts`] says where, so the terminal's own parser
-//! (which keeps every byte of an OSC) gets a CAN there too. A link (OSC 8) is left out of what that
-//! parser gets: nothing here opens one, and alacritty keeps its whole address in every cell.
+//! (which keeps every byte of an OSC) gets a CAN there too. A link's address (OSC 8) is left out of
+//! what that parser gets, which would keep it whole in every cell: it comes as a [`Note`] instead,
+//! as a shell's marks around its commands do (OSC 133).
 
 use std::ops::Range;
+
+use trunkr_core::links::can_be_named;
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -21,12 +24,24 @@ const SUB: u8 = 0x1a;
 /// skipped, not collected. A Pulse line is no line of ours past 64 KiB (the hook's stay under
 /// 16 KiB), which keeps a flood of forged ones small; OSC 52 and 7 get xterm.js's `PAYLOAD_LIMIT`,
 /// OSC 7501 its spec's limit (without `ESC ]` and its end).
-const WANTED: [(&[u8], usize); 4] = [
+const WANTED: [(&[u8], usize); 6] = [
     (b"777;", 64 * 1024),
     (b"7501;", crate::program::REPORT_MAX - 4),
     (b"52;", OSC_MAX),
     (b"7;", OSC_MAX),
+    (LINK, LINK_MAX),
+    (MARK, 256),
 ];
+
+/// A link a program names itself: `8;<params>;<address>`, an empty address ends it.
+const LINK: &[u8] = b"8;";
+/// A shell's mark around its commands: `133;A` where a prompt begins, `133;D;<code>` where a
+/// command ended.
+const MARK: &[u8] = b"133;";
+
+/// The most bytes a link's OSC may have: an address of 2,083 (what browsers take) and its
+/// parameters. A longer one is no link.
+const LINK_MAX: usize = 2_600;
 
 /// The most bytes any OSC may have (its number included, the controls dropped inside it not):
 /// xterm.js's `PAYLOAD_LIMIT`. One that never ends, from a program or a server streaming text
@@ -53,6 +68,42 @@ pub enum Cut {
     /// Not these bytes: a link's, after the number that makes it one. What is left of the
     /// sequence says nothing.
     Link(Range<usize>),
+    /// Before this byte, an OSC's end: what that OSC said.
+    Note(usize, Note),
+}
+
+/// What an OSC says of the text around it, for the terminal to keep in its own form. Untrusted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// The text from here on leads to this web or file address; `None`: to none.
+    Link(Option<String>),
+    /// A shell's prompt begins here.
+    Prompt,
+    /// The last prompt's command ended, with this code where the shell says one.
+    Done(Option<i32>),
+}
+
+impl Note {
+    /// What the ended OSC `number` with `payload` says, if it is one of these.
+    fn read(osc: &Osc) -> Option<Note> {
+        match osc.number {
+            8 => {
+                let url = osc.payload.split_once(';').map(|(_, url)| url);
+                Some(Note::Link(url.filter(|url| can_be_named(url)).map(str::to_owned)))
+            }
+            133 => {
+                let mut parts = osc.payload.split(';');
+                match parts.next()? {
+                    // A second line's prompt, or one at the right, begins no command.
+                    "A" if parts.any(|p| matches!(p, "k=s" | "k=c" | "k=r")) => None,
+                    "A" => Some(Note::Prompt),
+                    "D" => Some(Note::Done(parts.next().and_then(|code| code.parse().ok()))),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 /// One per pane, fed every chunk the pty delivers.
@@ -77,18 +128,29 @@ enum State {
 
 impl OscScanner {
     /// Every OSC 777, 7501, 52 and 7 that ends in `bytes`, in order. A Pulse line's payload (what
-    /// follows `777;`) is for [`crate::parse_pulse_osc`].
+    /// follows `777;`) is for [`crate::parse_pulse_osc`]. An OSC 8 or 133 is a [`Cut::Note`].
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Osc> {
         let mut out = Vec::new();
         self.cuts.clear();
         for (i, &b) in bytes.iter().enumerate() {
             self.state = match (self.state, b) {
                 (State::Osc, BEL | ESC) => {
-                    out.extend(self.take());
+                    if let Some(osc) = self.take() {
+                        match Note::read(&osc) {
+                            Some(note) => self.cuts.push(Cut::Note(i, note)),
+                            None if matches!(osc.number, 8 | 133) => {}
+                            None => out.push(osc),
+                        }
+                    }
                     if b == ESC { State::Esc } else { State::Ground }
                 }
-                (State::Skip, BEL) => State::Ground,
-                (State::Skip, ESC) => State::Esc,
+                (State::Skip, BEL | ESC) => {
+                    // An address too long to take: what follows is not the last link's either.
+                    if self.buf.starts_with(LINK) {
+                        self.cuts.push(Cut::Note(i, Note::Link(None)));
+                    }
+                    if b == ESC { State::Esc } else { State::Ground }
+                }
                 (State::Osc | State::Skip, CAN | SUB) => State::Ground,
                 (State::Osc | State::Skip, 0..=0x1f) => self.state,
                 // As if a CAN came before this byte, which is plain output then.
@@ -99,11 +161,14 @@ impl OscScanner {
                 (State::Osc, _) => {
                     self.len += 1;
                     self.buf.push(b);
+                    if self.len > 1 && self.buf[0] == b'8' {
+                        self.leave_out(i);
+                    }
                     if self.may_be_wanted() { State::Osc } else { State::Skip }
                 }
                 (State::Skip, _) => {
                     self.len += 1;
-                    if self.buf == b"8" {
+                    if self.buf[0] == b'8' {
                         self.leave_out(i);
                     }
                     State::Skip
@@ -165,7 +230,7 @@ impl OscScanner {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cut, OSC_MAX, Osc, OscScanner, TITLE_MAX, WANTED};
+    use super::{Cut, Note, OSC_MAX, Osc, OscScanner, TITLE_MAX, WANTED};
     use crate::{Key, PULSE_PREFIX, parse_pulse_osc};
 
     const SHELL: &str = r#"{"k":"shell","label":"Shell"}"#;
@@ -342,9 +407,14 @@ mod tests {
                 s.feed(chunk);
                 let mut from = 0;
                 for cut in s.cuts() {
-                    let Cut::Link(bytes) = cut else { panic!("{cut:?}") };
-                    out.extend_from_slice(&chunk[from..bytes.start]);
-                    from = bytes.end;
+                    match cut {
+                        Cut::Link(bytes) => {
+                            out.extend_from_slice(&chunk[from..bytes.start]);
+                            from = bytes.end;
+                        }
+                        Cut::Note(..) => {}
+                        Cut::Abort(_) => panic!("{cut:?}"),
+                    }
                 }
                 out.extend_from_slice(&chunk[from..]);
             }
@@ -356,6 +426,48 @@ mod tests {
         let bytes: Vec<&[u8]> = link.chunks(1).collect();
         assert_eq!(left(&bytes), rest, "byte by byte");
         assert_eq!(left(&[b"a\x1b]8;;https://x"]), b"a\x1b]8", "one that never ends");
+    }
+
+    /// What the notes in `chunks` say, in order.
+    fn notes(chunks: &[&[u8]]) -> Vec<Note> {
+        let mut s = OscScanner::default();
+        let mut out = Vec::new();
+        for chunk in chunks {
+            assert!(s.feed(chunk).is_empty(), "no OSC for the pane");
+            out.extend(s.cuts().iter().filter_map(|cut| match cut {
+                Cut::Note(_, note) => Some(note.clone()),
+                _ => None,
+            }));
+        }
+        out
+    }
+
+    #[test]
+    fn a_links_address_comes_as_a_note_and_its_end_too() {
+        let link = |url: &str| Note::Link(Some(url.to_owned()));
+        let out = b"\x1b]8;id=1;https://x.test/a;b\x1b\\here\x1b]8;;\x07";
+        let want = [link("https://x.test/a;b"), Note::Link(None)];
+        assert_eq!(notes(&[out]), want);
+        let bytes: Vec<&[u8]> = out.chunks(1).collect();
+        assert_eq!(notes(&bytes), want, "byte by byte");
+        assert_eq!(notes(&[b"\x1b]8;;file:///C:/a%20b.txt\x07"]), [link("file:///C:/a%20b.txt")]);
+        // Another scheme, a control, no address at all: the text leads nowhere.
+        for none in [&b"javascript:x"[..], b"ssh://host", b"https://x\xc2\x9b", b"https://", b""] {
+            let osc = [&b"\x1b]8;;"[..], none, b"\x07"].concat();
+            assert_eq!(notes(&[&osc]), [Note::Link(None)], "{}", String::from_utf8_lossy(none));
+        }
+        // One too long ends the link before it.
+        let long = [&b"\x1b]8;;https://x/"[..], &vec![b'y'; super::LINK_MAX], b"\x07"].concat();
+        assert_eq!(notes(&[&long]), [Note::Link(None)]);
+    }
+
+    #[test]
+    fn a_shells_marks_come_as_notes() {
+        let out =
+            b"\x1b]133;D;1\x07\x1b]133;A;cl=m\x07$ \x1b]133;B\x07ls\x1b]133;C\x07x\x1b]133;D\x1b\\";
+        assert_eq!(notes(&[out]), [Note::Done(Some(1)), Note::Prompt, Note::Done(None)]);
+        assert_eq!(notes(&[b"\x1b]133;A;k=s\x07> \x1b]133;P;k=i\x07"]), []);
+        assert_eq!(notes(&[b"\x1b]133;D;-1073741510;x\x07"]), [Note::Done(Some(-1073741510))]);
     }
 
     #[test]

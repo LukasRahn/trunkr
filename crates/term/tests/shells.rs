@@ -300,6 +300,44 @@ fn a_profiles_prompt_still_sees_the_last_commands_failure() {
     pane.wait_for("[ok=True]>");
 }
 
+/// WHEN a command fails THEN its prompt is known as one whose command did, in PowerShell; a prompt
+/// is known in cmd too, which cannot say how a command ended.
+#[test]
+fn a_prompt_is_known_and_powershells_failed_commands_too() {
+    let dir = two_folders();
+    let prompts = |pane: &Pane| -> Vec<bool> {
+        pane.terminal.text().landmarks(None).prompts.into_iter().map(|(_, failed)| failed).collect()
+    };
+    let wait = |pane: &Pane, want: &[bool]| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while prompts(pane) != want {
+            assert!(
+                Instant::now() < deadline,
+                "{:?}, not {want:?}:\n{}",
+                prompts(pane),
+                pane.screen()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let pane = start(shell(ShellKind::Powershell), dir.path(), Pulse::default());
+    wait(&pane, &[false]);
+    pane.type_line("Get-Item no-such-thing-here");
+    wait(&pane, &[true, false]);
+    // An empty line runs nothing, and fails nothing again.
+    pane.type_line("");
+    wait(&pane, &[true, false, false]);
+    pane.type_line("cmd /c exit 3");
+    wait(&pane, &[true, false, true, false]);
+    pane.type_line("cd Env:");
+    wait(&pane, &[true, false, true, false, false]);
+
+    let pane = start(shell(ShellKind::Cmd), dir.path(), Pulse::default());
+    wait(&pane, &[false]);
+    pane.type_line("no-such-program-here");
+    wait(&pane, &[false, false]);
+}
+
 #[test]
 fn pwsh_reports_its_folder_after_cd_when_installed() {
     let name = shell(ShellKind::Pwsh).file.file_name().unwrap().to_string_lossy().to_lowercase();

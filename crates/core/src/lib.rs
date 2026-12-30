@@ -102,6 +102,7 @@ pub mod project_picture;
 pub mod projects;
 pub mod rename;
 pub mod scenario;
+pub mod scroll_lane;
 pub mod seen_text;
 pub mod server_place;
 pub mod session;

@@ -253,6 +253,24 @@ pub fn visible<T: EventListener>(term: &Term<T>, text: &str) -> Vec<Match> {
     out
 }
 
+/// The rows from `first` to `last` a match of `text` begins in; a line that wraps over either end
+/// is read whole.
+pub(crate) fn rows<T: EventListener>(
+    term: &Term<T>,
+    text: &str,
+    first: Line,
+    last: Line,
+) -> Vec<Line> {
+    let mut out = Vec::new();
+    each_match(term, first, last, whole(term), &needle(text), |m| {
+        if out.last() != Some(&m.start.line) {
+            out.push(m.start.line);
+        }
+        true
+    });
+    out
+}
+
 /// Where a search goes on from: the selection, as xterm's does (`getSelectionPosition`). It is
 /// the match found last unless the user selected elsewhere, and output scrolling moves it along.
 pub fn selected<T: EventListener>(term: &Term<T>) -> Option<Match> {

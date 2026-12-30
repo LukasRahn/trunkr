@@ -58,12 +58,29 @@ pub(crate) struct MarkCap {
     asked: bool,
     /// How often one pushed its flags.
     pushes: u16,
+    /// The next character printed is a prompt's first, tagged as one ([`Self::tag_one`]).
+    tagged: bool,
 }
+
+/// Ends the link the parser has open.
+pub(crate) const NO_LINK: &[u8] = b"\x1b]8;;\x07";
 
 impl MarkCap {
     /// Whether a program asked for the Kitty keyboard protocol since the last call.
     pub(crate) fn take_asked(&mut self) -> bool {
         std::mem::take(&mut self.asked)
+    }
+
+    /// A tag (`crate::notes`) is open for the parser: it is for the next character printed alone.
+    pub(crate) fn tag_one(&mut self, tagged: bool) {
+        self.tagged = tagged;
+    }
+
+    /// A character was printed: a tag on it alone ends.
+    fn printed(&mut self, out: &mut Vec<u8>) {
+        if std::mem::take(&mut self.tagged) {
+            out.extend_from_slice(NO_LINK);
+        }
     }
 
     /// How often flags of it were pushed since the terminal forgot them all.
@@ -91,6 +108,10 @@ impl MarkCap {
                         let c = s.chars().next().unwrap_or_default();
                         if self.keeps(c) {
                             out.extend_from_slice(&self.partial);
+                            // Its marks may still follow: they go on its cell, tag or none.
+                            if self.state == State::Ground && self.room == MAX_MARKS {
+                                self.printed(out);
+                            }
                         }
                         self.partial.clear();
                     }
@@ -102,12 +123,14 @@ impl MarkCap {
             self.flush(out);
             self.room = 0;
             let mut b = b;
+            let mut printed = false;
             match (self.state, b) {
                 (_, CAN | SUB) if self.state != State::Ground => self.state = State::Ground,
                 (_, ESC) => self.state = State::Escape,
                 (State::Ground, 0x20..=0x7e) => {
                     self.room = MAX_MARKS;
                     self.last_mark = false;
+                    printed = true;
                 }
                 // vte prints DEL, which alacritty then ignores.
                 (State::Ground, 0x7f) => self.last_mark = false,
@@ -148,6 +171,9 @@ impl MarkCap {
                 _ => {}
             }
             out.push(b);
+            if printed {
+                self.printed(out);
+            }
         }
     }
 

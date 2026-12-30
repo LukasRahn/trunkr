@@ -150,29 +150,42 @@ fn resolve_windows(kind: ShellKind, env: &ShellEnv) -> ShellSpec {
     }
 }
 
-/// What a PowerShell pane runs after its profile (#1036): the `prompt` the profile left, with an
-/// OSC 7 of the folder in front while the location is one on disk (a `%` escaped, `\` as `/`).
-/// The profile's prompt runs first, so it still reads the last command's `$?` and sees none of
-/// these variables; its text stays as it was.
+/// What a PowerShell pane runs after its profile (#1036): the `prompt` the profile left, with what
+/// a pane reads in front: how the last command ended (OSC 133 D, only where one ran), the folder
+/// while the location is one on disk (OSC 7, a `%` escaped, `\` as `/`), and that a prompt begins
+/// (OSC 133 A). The profile's prompt runs within the first statement, so it still reads the last
+/// command's `$?`, as this does, and sees none of these variables; its text stays as it was.
 pub const POWERSHELL_REPORT: &str = r#"$global:__trunkrPrompt = $function:prompt
 function global:prompt {
-  $__trunkrOwn = & $global:__trunkrPrompt
+  $__trunkrOk, $__trunkrOwn = $?, (& $global:__trunkrPrompt)
+  $__trunkrEsc = [string][char]27
+  $__trunkrOut = ''
+  $__trunkrRan = Get-History -Count 1
+  if ($__trunkrRan -and $__trunkrRan.Id -ne $global:__trunkrLast) {
+    $global:__trunkrLast = $__trunkrRan.Id
+    $__trunkrOut = $__trunkrEsc + ']133;D;' + [int](-not $__trunkrOk) + $__trunkrEsc + '\'
+  }
   $__trunkrAt = $executionContext.SessionState.Path.CurrentLocation
-  if ($__trunkrAt.Provider.Name -ne 'FileSystem') { return $__trunkrOwn }
-  $__trunkrPath = $__trunkrAt.ProviderPath -replace '%', '%25' -replace '\\', '/'
-  [string][char]27 + ']7;file:///' + $__trunkrPath + [char]27 + '\' + $__trunkrOwn
+  if ($__trunkrAt.Provider.Name -eq 'FileSystem') {
+    $__trunkrPath = $__trunkrAt.ProviderPath -replace '%', '%25' -replace '\\', '/'
+    $__trunkrOut += $__trunkrEsc + ']7;file:///' + $__trunkrPath + $__trunkrEsc + '\'
+  }
+  $__trunkrOut + $__trunkrEsc + ']133;A' + $__trunkrEsc + '\' + $__trunkrOwn
 }"#;
 
 /// cmd's folder report in front of a prompt: `$P` is the folder, which cmd cannot escape. A `%`
 /// in it is read as an escape: such a folder reports nothing (the badge stays where it was) or,
 /// rarely, another folder that exists.
 const CMD_REPORT: &str = r"$E]7;file:///$P$E\";
+/// That a prompt begins. How the last command ended is nothing cmd can say there.
+const CMD_MARK: &str = r"$E]133;A$E\";
 
-/// cmd's `PROMPT` (#1036): the report, then the user's own prompt (cmd's default `$P$G` without
-/// one). One the app inherited from a pane of its own keeps a single report.
+/// cmd's `PROMPT` (#1036): the report and the mark, then the user's own prompt (cmd's default
+/// `$P$G` without one). One the app inherited from a pane of its own keeps a single report.
 pub fn cmd_prompt(own: Option<&str>) -> String {
-    let own = own.map(|p| p.strip_prefix(CMD_REPORT).unwrap_or(p)).filter(|p| !p.is_empty());
-    format!("{CMD_REPORT}{}", own.unwrap_or("$P$G"))
+    let bare = |p: &'_ str, part: &str| p.strip_prefix(part).unwrap_or(p).to_owned();
+    let own = own.map(|p| bare(&bare(p, CMD_REPORT), CMD_MARK)).filter(|p| !p.is_empty());
+    format!("{CMD_REPORT}{CMD_MARK}{}", own.as_deref().unwrap_or("$P$G"))
 }
 
 /// `script` as `-EncodedCommand` takes it: UTF-16LE in base64.
@@ -767,8 +780,11 @@ mod tests {
         let e = env(true, &which, Some("C:\\WINDOWS"), None);
         // cmd: the report in front of cmd's default prompt, or of the user's own.
         let cmd = resolve_shell(ShellKind::Cmd, &e);
-        assert_eq!(cmd.env, [("PROMPT".to_owned(), r"$E]7;file:///$P$E\$P$G".to_owned())]);
-        assert_eq!(cmd_prompt(Some("[me]$G")), r"$E]7;file:///$P$E\[me]$G");
+        let prompt = r"$E]7;file:///$P$E\$E]133;A$E\$P$G".to_owned();
+        assert_eq!(cmd.env, [("PROMPT".to_owned(), prompt)]);
+        assert_eq!(cmd_prompt(Some("[me]$G")), r"$E]7;file:///$P$E\$E]133;A$E\[me]$G");
+        // From a pane of an older version of the app, which had no mark.
+        assert_eq!(cmd_prompt(Some(r"$E]7;file:///$P$E\[me]$G")), cmd_prompt(Some("[me]$G")));
         // Inherited from a pane of this app: one report, not two.
         assert_eq!(cmd_prompt(Some(&cmd_prompt(Some("[me]$G")))), cmd_prompt(Some("[me]$G")));
         assert_eq!(cmd_prompt(Some(&cmd_prompt(None))), cmd_prompt(None));
