@@ -21,6 +21,7 @@ use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::{epoch_ms, epoch_now_ms};
 use trunkr_core::file_stamp::FileStamp;
+use trunkr_core::folder_move::Past;
 use trunkr_core::home::age;
 use trunkr_core::layout::PaneId;
 use trunkr_core::markdown::{self, Block, Link, Rich};
@@ -499,9 +500,9 @@ impl MemoryPanel {
     }
 
     fn load_all(&mut self, cx: &mut Context<Self>) {
-        let profiles = self.profiles.clone();
+        let (profiles, past) = (self.profiles.clone(), renames(cx));
         let task = cx.background_executor().spawn(async move {
-            let buckets = list_memory_buckets(&profiles);
+            let buckets = list_memory_buckets(&profiles, &past);
             let mut all = AllView::default();
             let mut notes: Vec<Note> = Vec::new();
             for b in &buckets {
@@ -535,8 +536,9 @@ impl MemoryPanel {
     }
 
     fn reload_buckets(&mut self, cx: &mut Context<Self>) {
-        let profiles = self.profiles.clone();
-        let task = cx.background_executor().spawn(async move { list_memory_buckets(&profiles) });
+        let (profiles, past) = (self.profiles.clone(), renames(cx));
+        let list = async move { list_memory_buckets(&profiles, &past) };
+        let task = cx.background_executor().spawn(list);
         self._buckets = Some(cx.spawn(async move |this, cx| {
             let buckets = task.await;
             let _ = this.update(cx, |p, cx| {
@@ -1710,6 +1712,12 @@ impl MemoryPanel {
 /// The tooltip of a note that names others.
 fn mentions(others: usize) -> String {
     format!("Mentions {others} other note{}", if others == 1 { "" } else { "s" })
+}
+
+/// The folders that were renamed on this device.
+fn renames(cx: &App) -> Past {
+    let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+    config.map(|config| Past::load(config, cfg!(windows))).unwrap_or_default()
 }
 
 /// What the user calls the projects on this device, by the folder name Claude Code keeps their notes

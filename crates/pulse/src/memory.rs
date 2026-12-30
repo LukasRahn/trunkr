@@ -21,6 +21,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 use trunkr_config::atomic::write_atomic;
 use trunkr_config::format::parse;
+use trunkr_core::folder_move::Past;
 use trunkr_core::js::js_space;
 use trunkr_core::memory_index::index_line_matches;
 
@@ -98,6 +99,11 @@ pub fn mangle_project_dir(cwd: &str) -> String {
         }
     }
     out
+}
+
+/// Whether Claude Code keeps what was said in `cwd` in the project folder `project`.
+fn belongs(cwd: &str, project: &str) -> bool {
+    mangle_project_dir(cwd) == project
 }
 
 /// The first `"cwd":"…"` value in the start of a session transcript. Searched, not parsed: the
@@ -205,7 +211,8 @@ fn read_prefix(path: &Path, max: u64) -> String {
 /// Every bucket on disk with at least one note, across all profiles, including projects no pane
 /// is open on: that view is what this module is for. A folder name the mangling cannot produce is
 /// left out rather than listed and refused when opened. Newest first, then by project name.
-pub fn list_memory_buckets(profiles: &[Profile]) -> Vec<Bucket> {
+/// `past`: a transcript names a folder that was renamed since by its old name.
+pub fn list_memory_buckets(profiles: &[Profile], past: &Past) -> Vec<Bucket> {
     let mut out = Vec::new();
     for p in profiles {
         let projects_root = p.root.join("projects");
@@ -219,10 +226,14 @@ pub fn list_memory_buckets(profiles: &[Profile]) -> Vec<Bucket> {
                 continue;
             }
             let modified = |n: &String| fs::metadata(memory.join(n)).ok()?.modified().ok();
+            let cwd = recover_cwd(&project_dir).map(|was| {
+                let now = past.now(&was, 0);
+                if !belongs(&was, &project) && belongs(&now, &project) { now } else { was }
+            });
             out.push(Bucket {
                 id: BucketRef { profile: p.id.clone(), project },
                 profile_label: p.label.clone(),
-                cwd: recover_cwd(&project_dir),
+                cwd,
                 note_count: notes.len(),
                 newest: notes.iter().filter_map(modified).max(),
             });
@@ -498,6 +509,7 @@ mod tests {
     use crate::notes::{read_graph_from_dir, write_note_in_dir};
     use serde_json::json;
     use tempfile::TempDir;
+    use trunkr_core::folder_move::Moves;
 
     #[test]
     fn an_unreadable_index_is_no_empty_index() {
@@ -532,7 +544,7 @@ mod tests {
         }
 
         fn buckets(&self) -> Vec<Bucket> {
-            list_memory_buckets(&self.profiles)
+            list_memory_buckets(&self.profiles, &Past::default())
         }
     }
 
@@ -624,6 +636,27 @@ mod tests {
         let line = "{\"cwd\":\"C:\\\\Users\\\\x\\\\Repo\",\"type\":\"user\"}\n";
         fs::write(project.join("sess.jsonl"), line).unwrap();
         assert_eq!(f.buckets()[0].cwd.as_deref(), Some("C:\\Users\\x\\Repo"));
+    }
+
+    #[test]
+    fn the_notes_of_a_renamed_folder_are_shown_by_its_new_name() {
+        let f = Fixture::new();
+        let line = |folder: &str| format!("{}\n", json!({"cwd": folder, "type": "user"}));
+        // Moved along with its folder, and one of an earlier folder of the same name.
+        for (project, folder) in [("C--src-Store", r"C:\src\Shop"), ("C--src-Shop", r"C:\src\Shop")]
+        {
+            seed(&f.system(project), "one.md", "# one");
+            let dir = f.system(project).parent().unwrap().to_owned();
+            fs::write(dir.join("sess.jsonl"), line(folder)).unwrap();
+        }
+        let mut config = serde_json::Map::new();
+        Past::note(&mut config, &Moves::rename(r"C:\src\Shop", "Store", false, true), 5);
+        let buckets = list_memory_buckets(&f.profiles, &Past::load(&config, true));
+        let cwd = |project: &str| {
+            buckets.iter().find(|b| b.id.project == project).unwrap().cwd.clone().unwrap()
+        };
+        assert_eq!(cwd("C--src-Store"), r"C:\src\Store");
+        assert_eq!(cwd("C--src-Shop"), r"C:\src\Shop");
     }
 
     #[test]

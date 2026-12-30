@@ -14,11 +14,12 @@ use gpui::{App, ClickEvent, Context, Div, FontWeight, Global, div, prelude::*, p
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::flags::Flags;
+use trunkr_core::folder_move::Past;
 use trunkr_pulse::usage::days::{self, Day, Record};
 use trunkr_pulse::usage::{Transcripts, usage_roots};
 use trunkr_ui::{Tip, hsla};
 
-use super::{CLEAR, Home, section_title};
+use super::{CLEAR, Home, config_of, section_title};
 
 /// The record in the data folder: device-local, never synced.
 const FILE: &str = "activity-days.json";
@@ -45,6 +46,8 @@ pub(super) struct Activity {
     reading: bool,
     /// When the last read began (`trunkr_ui::mono_ms`).
     read_at: Option<u64>,
+    /// The renames the record's folders follow already.
+    past: Past,
     /// Where the record is saved: `None` without a data folder, or while an unreadable one could
     /// not be kept aside.
     file: Option<PathBuf>,
@@ -94,7 +97,14 @@ pub(super) fn refresh(cx: &mut App) {
         activity.record = Some(Arc::new(record));
         activity.file = file;
     }
+    let past = config_of(cx).map(|config| Past::load(config, cfg!(windows))).unwrap_or_default();
     let activity = cx.global_mut::<Activity>();
+    if activity.past != past {
+        if let Some(record) = &mut activity.record {
+            days::follow(&mut Arc::make_mut(record).days, &past, &Local);
+        }
+        activity.past = past.clone();
+    }
     let now = trunkr_ui::mono_ms();
     if activity.reading || activity.read_at.is_some_and(|at| now.saturating_sub(at) < READ_AGAIN_MS)
     {
@@ -102,12 +112,15 @@ pub(super) fn refresh(cx: &mut App) {
     }
     (activity.reading, activity.read_at) = (true, Some(now));
     let (kept, file) = (activity.record.clone().unwrap_or_default(), activity.file.clone());
-    let task = cx.background_executor().spawn(async move { read(&kept, file) });
+    let task = cx.background_executor().spawn(async move { read(&kept, &past, file) });
     cx.spawn(async move |cx| {
         let record = task.await;
         cx.update_global::<Activity, _>(|a, _| {
             a.reading = false;
-            a.record = record.map(Arc::new).or(a.record.take());
+            let Some(mut record) = record else { return };
+            // A folder may have been renamed meanwhile.
+            days::follow(&mut record.days, &a.past, &Local);
+            a.record = Some(Arc::new(record));
         });
     })
     .detach();
@@ -151,12 +164,13 @@ fn keep_aside(file: &Path) -> std::io::Result<()> {
 /// `kept` with what the transcripts say since its last read, saved to `file`. `None` when Claude
 /// Code's folders are not known here. Nothing of the transcripts is kept between reads: after the
 /// first, a read takes about a day of them.
-fn read(kept: &Record, file: Option<PathBuf>) -> Option<Record> {
+fn read(kept: &Record, past: &Past, file: Option<PathBuf>) -> Option<Record> {
     let profiles = trunkr_config::paths::trunkr_home()?.join("claude-profiles");
     let roots = usage_roots(crate::pulse::claude_dir()?, &profiles);
     let now = epoch_now_ms() as f64;
     let (never, mut files) = (AtomicBool::new(false), Transcripts::default());
-    let fresh = days::read_days(&roots, kept.since(now), &Local, &never, &mut files)?;
+    let mut fresh = days::read_days(&roots, kept.since(now), &Local, &never, &mut files)?;
+    days::follow(&mut fresh, past, &Local);
     let mut record = kept.clone();
     record.merge(fresh, now, Local::now().date_naive());
     if let Some(file) = file
