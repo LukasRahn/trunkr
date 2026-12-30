@@ -44,6 +44,7 @@ mod keys;
 mod look;
 mod menus;
 mod projects;
+mod work;
 
 use keys::{Keys, RowIs};
 pub(super) use menus::item;

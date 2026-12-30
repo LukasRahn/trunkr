@@ -57,7 +57,7 @@ impl RowPull {
         }
     }
 
-    /// `#214 checks failed`, `#214 merged into main`.
+    /// `#214: checks failed`, `#214: merged into main`.
     pub fn line(&self) -> String {
         let says = match self.mark() {
             Mark::Open => "open".to_owned(),
@@ -68,7 +68,7 @@ impl RowPull {
             Mark::Merged => format!("merged into {}", visible_name(&self.base)),
             Mark::Closed => "closed".to_owned(),
         };
-        format!("#{} {says}", self.number)
+        format!("#{}: {says}", self.number)
     }
 
     /// The commit it was merged at.
@@ -267,7 +267,7 @@ mod tests {
         let says: Vec<Option<String>> =
             found.iter().map(|it| it.as_ref().map(RowPull::line)).collect();
         let line = |text: &str| Some(text.to_owned());
-        assert_eq!(says, [line("#3 checks running"), line("#5 merged into main"), None, None]);
+        assert_eq!(says, [line("#3: checks running"), line("#5: merged into main"), None, None]);
         assert_eq!(found[1].as_ref().unwrap().merged_at(), Some("1a"));
         assert_eq!(moves(&[], &found), Moves { runs: true, changed: true, ..Moves::default() });
         let calls = calls.lock().unwrap();

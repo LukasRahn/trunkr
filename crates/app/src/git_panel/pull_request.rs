@@ -31,6 +31,7 @@ use trunkr_git::github::{
 };
 use trunkr_git::graph::Oid;
 use trunkr_git::notes::same_checkout;
+use trunkr_git::pulls::RowPull;
 use trunkr_git::remote::Standing;
 use trunkr_git::run::{Watch, gh_program};
 use trunkr_git::service::{Disk, Git, RepoAt};
@@ -96,7 +97,7 @@ fn gh_service(cx: &mut App) -> Arc<Gh> {
 }
 
 /// The gh of the disk a checkout is on.
-pub(super) fn gh_on(disk: &Disk, cx: &mut App) -> Arc<Gh> {
+pub(crate) fn gh_on(disk: &Disk, cx: &mut App) -> Arc<Gh> {
     match disk {
         Disk::Here => gh_service(cx),
         Disk::Server(profile) => crate::servers::gh(profile, cx),
@@ -182,6 +183,8 @@ pub(super) enum PullOut {
     },
     /// The keyboard goes back to the panes.
     Leave,
+    /// What GitHub has for a branch now, for the row of its checkout.
+    Read(Key, RowPull),
 }
 
 /// What runs for a branch.
@@ -523,11 +526,19 @@ impl PullRequests {
     /// An answer about the branch on screen.
     fn take(&mut self, key: Key, found: Result<Found, Trouble>, cx: &mut Context<Self>) {
         self.by_hand = false;
-        let moves = self.kept.entry(key).or_default().take(found);
+        let moves = self.kept.entry(key.clone()).or_default().take(found);
         self.pace.answered(mono_ms(), moves);
+        self.tell_row(key, cx);
         self.show_form(cx);
         cx.notify();
         self.poke(cx);
+    }
+
+    fn tell_row(&self, key: Key, cx: &mut Context<Self>) {
+        let shown = self.kept.get(&key).and_then(Kept::shown);
+        if let Some(pull) = shown.map(|shown| RowPull::from(&shown.pull)) {
+            cx.emit(PullOut::Read(key, pull));
+        }
     }
 
     /// The form of the branch on screen in the fields.
@@ -700,6 +711,7 @@ impl PullRequests {
                 if let Some(kept) = this.kept.get_mut(key) {
                     kept.take(Ok(Found::Pull(Box::new(Shown { pull, rules }))));
                 }
+                this.tell_row(key.clone(), cx);
                 cx.emit(PullOut::Worked { what: "Pull request", said, here });
             },
         );
@@ -763,6 +775,7 @@ impl PullRequests {
             let kept = this.kept.get_mut(key).and_then(|kept| kept.found.as_mut());
             if let (Taken::Merged, Some(Found::Pull(shown))) = (&taken, kept) {
                 shown.pull.stage = Stage::Merged;
+                this.tell_row(key.clone(), cx);
             }
             let said = match taken {
                 Taken::Merged => format!("Merged #{number} into {base}"),
@@ -939,6 +952,11 @@ impl GitPanel {
             PullOut::Failed { what, why, here } => {
                 self.failed(what, why.clone(), *here, window, cx);
                 cx.notify();
+            }
+            PullOut::Read((root, branch), pull) => {
+                let _ = self.workspace.update(cx, |ws, cx| {
+                    ws.pull_was_read(root, branch, pull.clone(), cx);
+                });
             }
             PullOut::Leave => {
                 let workspace = self.workspace.clone();

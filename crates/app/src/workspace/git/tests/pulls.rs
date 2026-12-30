@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::git_panel::use_gh;
+use crate::workspace::projects::tests::shown;
 use serde_json::Value;
+use trunkr_git::pulls::Mark;
 
 const APP: &str = "https://github.com/jane/app.git";
 
@@ -50,6 +52,17 @@ impl Hub {
                 String::new()
             }
             ["run", "view"] => self.log.clone(),
+            // What the rows of the sidebar ask, for each of their branches.
+            ["api", "graphql"] => {
+                let asked = call.args.iter().filter_map(|arg| arg.split_once('='));
+                let branches = asked.filter(|(key, _)| key.starts_with('b'));
+                let of = |(key, branch): (&str, &str)| {
+                    let its = self.pull.iter().filter(|pull| pull["headRefName"] == branch);
+                    (key.to_owned(), json!({"nodes": its.collect::<Vec<_>>()}))
+                };
+                let found: serde_json::Map<String, Value> = branches.map(of).collect();
+                json!({"data": {"repository": found}}).to_string()
+            }
             _ => String::new(),
         };
         Output { stdout, ..Output::default() }
@@ -112,9 +125,10 @@ fn in_front<'a>(
     (view, cx)
 }
 
-/// The first words of what gh was asked since the last look.
+/// The first words of what gh was asked since the last look, but for what the rows of the sidebar ask.
 fn asked(hub: &Arc<Mutex<Hub>>) -> Vec<String> {
-    let calls = std::mem::take(&mut hub.lock().unwrap().calls);
+    let mut calls = std::mem::take(&mut hub.lock().unwrap().calls);
+    calls.retain(|call| !call.starts_with("api graphql"));
     let words = |call: &String| call.split(' ').take(2).collect::<Vec<_>>().join(" ");
     calls.iter().map(words).collect()
 }
@@ -509,4 +523,64 @@ fn github_is_asked_while_somebody_looks(cx: &mut TestAppContext) {
     click("button:pull-help", cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("gh auth login --hostname github.com"));
+}
+
+/// The row of a worktree says what is not committed there, and marks its pull request, without a pane
+/// in it. A click on the mark shows that; merged at GitHub, its branch counts as merged from then on.
+#[gpui::test]
+fn a_worktrees_row_says_how_its_work_stands(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let hub = at_github(all, cx);
+    let [shop, ..] = all;
+    let pay = PathBuf::from(shop).with_file_name("pay").to_string_lossy().into_owned();
+    git(shop, &["worktree", "add", "-q", "-b", "pay", &pay, "main"]);
+    commit(&pay, "pay.txt", "one\n", "Pay");
+    git(&pay, &["push", "-q", "-u", "origin", "pay"]);
+    commit(&pay, "pay.txt", "one\ntwo\n", "Pay again");
+    std::fs::write(PathBuf::from(&pay).join("a.txt"), "a\nb\nc\n").unwrap();
+    let mut open = pull(5, "pay", &head(&pay));
+    open["commits"] = json!({"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]});
+    hub.lock().unwrap().pull = Some(open);
+    let (view, cx) = in_front(shop, cx);
+    let row = |view: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let work = ws.work_at((0, 1));
+            let pull = work.pull.map(|pull| (pull.number, pull.mark()));
+            (work.files.added, work.apart.ahead, pull)
+        })
+    };
+    let until = |wanted, cx: &mut VisualTestContext| {
+        let from = std::time::Instant::now();
+        while row(&view, cx) != wanted {
+            assert!(from.elapsed() < Duration::from_secs(20), "{:?}", row(&view, cx));
+            std::thread::sleep(Duration::from_millis(20));
+            cx.executor().advance_clock(Duration::from_secs(3));
+            change(&view, cx, |ws, _, cx| ws.look_at_work(cx));
+        }
+    };
+    until((2, 1, Some((5, Mark::Failed))), cx);
+    let texts = shown(cx);
+    let has = |text: &str| texts.iter().any(|line| line == text);
+    assert!(has("+2") && has("\u{2191}1"), "{texts:?}");
+
+    let mark: &'static str = format!("row-pull-{shop}-{pay}").leak();
+    click(mark, cx);
+    assert_eq!(cx.update(|_, cx| view.read(cx).chosen_spot()), Some((0, 1)));
+    let from = std::time::Instant::now();
+    while seen(&view, cx).first().is_none_or(|first| first != "#5 Open") {
+        assert!(from.elapsed() < Duration::from_secs(20), "{:?}", seen(&view, cx));
+        std::thread::sleep(Duration::from_millis(20));
+        cx.executor().advance_clock(Duration::from_millis(200));
+    }
+
+    hub.lock().unwrap().pull.as_mut().unwrap()["state"] = json!("MERGED");
+    click("git-fetch", cx);
+    until((2, 1, Some((5, Mark::Merged))), cx);
+    let merged = cx.update(|_, cx| {
+        let git = service_on(&trunkr_git::service::Disk::Here, cx);
+        git.removal_check(shop, &pay).unwrap().branch
+    });
+    assert_eq!(merged, Some(("pay".to_owned(), true)));
 }

@@ -425,6 +425,7 @@ impl Workspace {
         let mut items =
             vec![self.agent_menu(&place, missing, cx), off(self.terminal_item(Some(&place), cx))];
         items.extend(self.new_worktree_item(at, cx));
+        items.extend(self.pull_item((at, 0), cx).filter(|_| project.checkouts.len() == 1));
         if trouble == Some(Trouble::Untrusted) {
             let trust = item("Trust\u{2026}", on(Workspace::ask_project_trust), cx);
             items.push(trust.icon(icons::LOCK));
@@ -502,9 +503,10 @@ impl Workspace {
         let away = trouble.is_some_and(Trouble::has_no_folder);
         let off = |row: MenuItem| if away { row.disabled() } else { row };
         let rename = folder.to_owned();
-        let mut items = vec![
-            self.agent_menu(&place, away, cx),
-            off(self.terminal_item(Some(&place), cx)),
+        let mut items =
+            vec![self.agent_menu(&place, away, cx), off(self.terminal_item(Some(&place), cx))];
+        items.extend(self.pull_item(spot, cx));
+        items.extend([
             MenuItem::Separator,
             item(
                 "Rename\u{2026}",
@@ -512,7 +514,7 @@ impl Workspace {
                 cx,
             )
             .icon(icons::PENCIL),
-        ];
+        ]);
         items.extend(folder_items(folder, away, cx));
         if let Some(branch) = branch_name(checkout) {
             let label = if checkout.branch.is_some() { "Copy branch" } else { "Copy commit" };
@@ -540,6 +542,14 @@ impl Workspace {
             });
         }
         items
+    }
+
+    /// The pull request of the checkout at `spot`, as its mark leads there.
+    fn pull_item(&self, spot: (usize, usize), cx: &Context<Self>) -> Option<MenuItem> {
+        let pull = self.work_at(spot).pull?;
+        let label = format!("Pull request #{}", pull.number);
+        let act: Act = Box::new(move |ws, window, cx| ws.show_pull(spot, window, cx));
+        Some(item(label, act, cx).icon(icons::GIT_PULL))
     }
 
     /// The menu of what git is making, or could not make.

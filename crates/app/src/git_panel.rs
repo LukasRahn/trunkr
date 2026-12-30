@@ -71,6 +71,7 @@ use history::{Here, History, HistoryOut, Picked};
 use next::{Until, Word};
 use notes::Strip;
 pub(crate) use notes::{Unsaved, forget_notes};
+pub(crate) use pull_request::gh_on;
 use pull_request::log::{LogDoc, LogOut};
 #[cfg(test)]
 pub(crate) use pull_request::use_gh;
@@ -643,8 +644,12 @@ impl GitPanel {
         cx.notify();
     }
 
-    /// Does what Ctrl+K asked for, by what a look right now says.
-    pub fn want(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
+    /// Does what Ctrl+K asked for in `at`, by what a look right now says.
+    pub fn want(&mut self, wanted: Wanted, at: GitWhere, cx: &mut Context<Self>) {
+        // The user may have come there a moment ago.
+        if self.at != at {
+            self.go_to(at, cx);
+        }
         self.wanted = Some((wanted, false));
         self.look_again(cx);
         cx.notify();
@@ -1181,7 +1186,10 @@ impl GitPanel {
             self.look_again(cx);
         }
         // The sidebar shows the branch and what is to push.
-        let _ = self.workspace.update(cx, |ws, cx| ws.refresh_git(cx));
+        let _ = self.workspace.update(cx, |ws, cx| {
+            ws.work_moved(Some(&at.root));
+            ws.refresh_git(cx);
+        });
         cx.notify();
     }
 

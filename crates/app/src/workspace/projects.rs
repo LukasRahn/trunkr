@@ -47,12 +47,14 @@ mod remove;
 mod there;
 mod topics;
 mod watch;
+mod work;
 
 pub(crate) use add::{bindings, subfolders};
 pub(crate) use commands::{ShowProject, ShowWorktree};
 pub(super) use pending::Pending;
 pub(crate) use picture::{Picture, tile};
 pub(super) use there::{There, agents_there, from_disk, on_disk};
+pub(super) use work::Work;
 
 const WINDOWS: bool = cfg!(windows);
 
@@ -92,6 +94,7 @@ pub(super) struct Projects {
     /// The config has the worktrees of projects on servers from the last run.
     keeps_worktrees: bool,
     pictures: picture::Pictures,
+    works: work::Works,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.

@@ -757,6 +757,15 @@ pub const GIT_PULL: &[u8] = line_icon!(
     r#"<path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3"/>"#,
     r#"<path d="m14.5 3.5-2.5 2.5 2.5 2.5"/>"#
 );
+/// A branch that ends in another one: it is merged.
+pub const GIT_MERGED: &[u8] = line_icon!(
+    r#"<circle cx="6" cy="6" r="2.5"/>"#,
+    r#"<circle cx="6" cy="18" r="2.5"/>"#,
+    r#"<circle cx="18" cy="13" r="2.5"/>"#,
+    r#"<path d="M6 8.5v7M6 8.5c.4 3 3 4.500 9.500 4.500"/>"#
+);
+/// Three quarters of a ring, to be turned.
+pub use trunkr_ui::motion::SPINNER as RING;
 /// A box with a lid: changes put aside.
 pub const GIT_ASIDE: &[u8] = line_icon!(
     r#"<rect x="4" y="9" width="16" height="11" rx="2"/>"#,

@@ -63,6 +63,11 @@ impl Watch {
         last.is_some_and(|last| last.root.is_none())
     }
 
+    /// The repository's root of the project `key`, as git spelled it at the last listing.
+    pub(super) fn root(&self, key: &str) -> Option<String> {
+        self.by.get(key)?.last.as_ref()?.root.clone()
+    }
+
     /// Whether a look at project `key` is under way or waits for its turn.
     fn is_busy(&self, key: &str) -> bool {
         self.by.get(key).is_some_and(|watched| watched.running)
@@ -287,6 +292,8 @@ impl Workspace {
             self.look_at_project(&folder, false, cx);
         }
         self.look_for_pictures(cx);
+        self.prune_work();
+        self.look_at_work(cx);
     }
 
     /// Looks at the project on `folder`; with `list` git lists its worktrees whatever the look says.
@@ -359,6 +366,9 @@ impl Workspace {
         reported: Option<&Path>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(folder) = self.pane_folder(pane).filter(|_| reported.is_none()) {
+            self.work_moved(Some(&folder.to_string_lossy()));
+        }
         let project = self.tab_index_of_pane(pane).and_then(|index| self.spot_of_tab(index));
         let Some(project) = project.and_then(|(p, _)| self.projects.built.get(p)) else { return };
         let known = |dir: &Path| {
@@ -372,7 +382,7 @@ impl Workspace {
 
     /// The root of the repository on `folder`, as git spelled it at the last listing.
     pub(super) fn root_of(&self, folder: &str) -> Option<String> {
-        self.projects.watch.by.get(&listing_key(folder, WINDOWS))?.last.as_ref()?.root.clone()
+        self.projects.watch.root(&listing_key(folder, WINDOWS))
     }
 
     /// Starts the looks that wait, [`AT_ONCE`] at a time. Those on servers wait for each other there,

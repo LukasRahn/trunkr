@@ -332,7 +332,13 @@ impl Workspace {
                         told.push(pane);
                     }
                 }
-                told.into_iter().for_each(|pane| ws.tell_ground(pane, cx));
+                for pane in told {
+                    ws.tell_ground(pane, cx);
+                    let root = ws.panes.get(&pane).and_then(|p| p.git.root()).map(str::to_owned);
+                    if root.is_some() {
+                        ws.work_moved(root.as_deref());
+                    }
+                }
                 if changed {
                     cx.notify();
                 }
@@ -517,7 +523,8 @@ impl Workspace {
             return;
         }
         if let Some(panel) = self.git_panel.clone() {
-            panel.update(cx, |panel, cx| panel.want(wanted, cx));
+            let at = self.git_where();
+            panel.update(cx, |panel, cx| panel.want(wanted, at, cx));
         }
     }
 
