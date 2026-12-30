@@ -191,10 +191,11 @@ fn stands(rests: &Rests, facts: &Facts) -> (Vec<String>, bool) {
 }
 
 /// Whether it goes unless the user says otherwise: its work is all taken in, or there never was any and
-/// nobody was there for long.
+/// nobody was there for long. One whose pull request is still open is still worked on.
 fn goes(row: &Row, facts: &Facts) -> bool {
     let Some(Ok(rests)) = &row.rests else { return false };
-    if facts.kept.is_some() || stands(rests, facts).1 {
+    let over = |(_, mark)| matches!(mark, Mark::Merged | Mark::Closed);
+    if facts.kept.is_some() || stands(rests, facts).1 || !facts.pull.is_none_or(over) {
         return false;
     }
     let merged = rests.check.branch.as_ref().is_some_and(|(_, merged)| *merged);

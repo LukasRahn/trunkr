@@ -410,10 +410,13 @@ fn the_worktrees_are_cleaned_up(cx: &mut TestAppContext) {
     until(&view, cx, |ws, _| ws.projects.built[0].checkouts.len() == 4 && ws.tabs.count() == 4);
     assert!(Path::new(done).join("done.txt").exists());
 
-    // What would be lost is asked about first.
+    // One with an open pull request is left alone, and what would be lost is asked about first.
+    at.pull("done", &head(done), "OPEN", None);
+    until(&view, cx, |ws, _| (1..4).any(|row| ws.work_at((0, row)).pull.is_some()));
     change(&view, cx, |ws, window, cx| ws.clean_up_worktrees("shop", window, cx));
     cx.executor().advance_clock(Duration::from_secs(1));
-    draw(cx);
+    let texts = shown(cx);
+    assert!(texts.iter().any(|line| line.contains("Nothing ticked")), "{texts:?}");
     click(format!("clean-row-{}", row("cart")).leak(), cx);
     click("button:clean-go", cx);
     assert_eq!(yes_says(cx).as_deref(), Some("Remove and lose them"));
