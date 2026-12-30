@@ -102,12 +102,13 @@ class World {
     await until('the agents to be gone', () => this.heard().every((h) => !lives(h.pid)))
   }
 
-  /** The window is closed, as a click on its cross does; there a scenario reaches it but on Windows. */
-  close() {
-    const post = `Add-Type 'using System; using System.Text; using System.Runtime.InteropServices; public static class W { delegate bool F(IntPtr h, IntPtr l);
-      [DllImport("user32.dll")] static extern bool EnumWindows(F f, IntPtr l); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-      [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
-      public static void Close(uint pid) { EnumWindows((h, _) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero); return true; }, IntPtr.Zero); } }'; [W]::Close(${this.app.pid})`
+  /** Windows sends the app's windows the message `number`, as at its own end; `seen`: only those the
+   *  user sees, as at a click on the cross. */
+  send(number, { wparam = 0, seen = false } = {}) {
+    const post = `Add-Type 'using System; using System.Runtime.InteropServices; public static class W { delegate bool F(IntPtr h, IntPtr l);
+      [DllImport("user32.dll")] static extern bool EnumWindows(F f, IntPtr l); [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+      [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+      public static void Send(uint pid, uint m, int w, bool seen) { EnumWindows((h, _) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && (!seen || IsWindowVisible(h))) PostMessage(h, m, (IntPtr)w, IntPtr.Zero); return true; }, IntPtr.Zero); } }'; [W]::Send(${this.app.pid}, ${number}, ${wparam}, $${seen})`
     execFileSync('powershell', ['-NoProfile', '-Command', post], { stdio: 'ignore' })
   }
 
@@ -251,12 +252,37 @@ const cases = {
     const cross = windows ? '' : 'click 1256,18\n'
     world.start(`${field}${types('work on the cart')}pause 2s\npicture works\n${cross}wait "Quit Trunkr?" 30s\npause 500ms\npicture asks\nkeys tab, enter\npause 20s\n`)
     await until('the turn', () => /^ok .*picture works/m.test(read(path.join(world.last, 'script.txt'))))
-    if (windows) world.close()
+    if (windows) world.send(0x10, { seen: true })
     await world.app.gone
     is(world.note().end?.way, 'quit', 'the end')
     world.start(rest)
     await until('the word', () => world.told('chat').length)
     holds(world.told('chat')[0].includes('Trunkr was quit at'), world.told('chat')[0])
+  },
+
+  /** The user signs out of Windows, and all of it goes: they hear that it was the computer. */
+  async computer(world) {
+    if (!windows) return
+    await atWork(world)
+    world.send(0x16, { wparam: 1 })
+    await until('the end', () => world.note().end?.way === 'computer', 15_000)
+    await world.cut()
+    is(Object.values(world.at()), ['works', 'works'], 'at')
+    world.start(rest)
+    await until('both to be told', () => world.told('chat').length && world.told('terminal').length)
+    for (const text of [...world.told('chat'), ...world.told('terminal')]) holds(text.includes('The computer was shut down'), text)
+  },
+
+  /** Its turn was over, and what it had started ran on: it hears that this is gone too. */
+  async background(world) {
+    world.start(`${field}${types('serve the shop')}pause 200s\n`)
+    await until('the command', () => world.at()['pane-1'] === 'runs')
+    await nap(1000)
+    await world.cut()
+    world.start(rest)
+    await until('the word', () => world.told('chat').length)
+    const [told] = world.told('chat')
+    holds(told.includes('Your turn was over there') && told.includes('1 background command of yours stopped too'), told)
   },
 
   /** What is left of the note is half of one: the app starts, and tells nobody. */
