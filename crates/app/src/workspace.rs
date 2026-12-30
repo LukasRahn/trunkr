@@ -3431,6 +3431,7 @@ impl Workspace {
             .on_action(cx.listener(Self::new_saved_tab_here))
             .on_action(cx.listener(Self::hide_chosen_project))
             .on_action(cx.listener(Self::rename_chosen_project))
+            .on_action(cx.listener(Self::set_up_worktrees_here))
             .on_action(cx.listener(Self::remove_chosen_worktree))
             .on_action(cx.listener(Self::rename_active_tab))
             .on_action(cx.listener(Self::rename_active_pane))

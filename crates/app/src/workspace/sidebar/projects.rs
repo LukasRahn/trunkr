@@ -16,7 +16,7 @@ use trunkr_ui::{Button, ButtonVariant, open_dropdown};
 use super::chips::{BEFORE, Chips, text_width};
 use super::work::{MARK_W, texts, words};
 use super::*;
-use crate::workspace::projects::{Pending, There, on_disk};
+use crate::workspace::projects::{Pending, SETUP_FAILED, There, on_disk};
 use crate::workspace::{AddProject, onboarding};
 
 /// What a row says while another step on the same server holds up its own; its tooltip says which.
@@ -27,6 +27,22 @@ const WAITS: &str = "Waiting\u{2026}";
 const NAME_KEEPS: [f32; 2] = [72.0, 104.0];
 /// How much of a name's room is for what is being done with the row right now.
 const NOW_SAID: f32 = 0.5;
+
+/// A word at the end of a row that can be clicked.
+#[derive(Clone, Copy)]
+enum Word {
+    Trouble(Trouble),
+    SetupFailed,
+}
+
+impl Word {
+    fn text(self) -> &'static str {
+        match self {
+            Word::Trouble(trouble) => trouble.text(),
+            Word::SetupFailed => SETUP_FAILED,
+        }
+    }
+}
 
 fn can_be_clicked(trouble: Trouble) -> bool {
     trouble.text().ends_with('\u{2026}')
@@ -470,7 +486,15 @@ impl Workspace {
         let work = if alone { self.work_at((at, 0)) } else { Default::default() };
         let more = if trouble.is_none() { texts(&work) } else { Vec::new() };
         let cut_end = Cut::default();
-        let end = End { trouble, text, more, server: there.is_some(), now: false, cut: cut_end };
+        let end = End {
+            trouble,
+            text,
+            more,
+            server: there.is_some(),
+            now: false,
+            failed: false,
+            cut: cut_end,
+        };
         let cut = Cut::default();
         let mut tip = vec![Said::cut(title.clone(), &cut)];
         tip.extend(self.place_says(&project.folder, trouble, (at, 0)));
@@ -532,13 +556,19 @@ impl Workspace {
         let waits = goes.and_then(|_| self.waits_in(&checkout.folder, cx));
         let goes = if waits.is_some() { Some(WAITS) } else { goes };
         tip.extend(waits.map(Said::always));
-        let (trouble, text, more) = match goes {
-            Some(says) => (None, Some(says.into()), Vec::new()),
-            None if trouble.is_some() => (trouble, None, Vec::new()),
-            None => (None, None, texts(&work)),
+        let sets_up = self.setup_says(&checkout.folder).filter(|_| goes.is_none());
+        let failed = self.setup_failed(&checkout.folder).filter(|_| goes.is_none());
+        let setup_says = sets_up.iter().flat_map(|(_, more)| more.clone()).chain(failed.clone());
+        tip.extend(setup_says.map(Said::always));
+        let (trouble, text, more) = match (goes, sets_up) {
+            (Some(says), _) => (None, Some(says.into()), Vec::new()),
+            (None, Some((says, _))) => (None, Some(says.into()), Vec::new()),
+            _ if trouble.is_some() => (trouble, None, Vec::new()),
+            _ => (None, None, texts(&work)),
         };
+        let failed = failed.is_some() && trouble.is_none();
         let now = text.is_some();
-        let end = End { trouble, text, more, server: false, now, cut: Cut::default() };
+        let end = End { trouble, text, more, server: false, now, failed, cut: Cut::default() };
         let live = project.server().is_some_and(|at| self.is_live_on(&at.profile));
         let old = !live && self.projects.is_old(project);
         let faint = self.trouble(spot) == Some(Trouble::Gone) || old;
@@ -586,7 +616,8 @@ impl Workspace {
         let fill = filled.then(|| tab_fill(true, t, cx)).flatten();
         let ground = fill.map_or(t.bg, |fill| fill.over(t.bg));
         let act = end.trouble.filter(|trouble| can_be_clicked(*trouble));
-        let word = act.map(|act| self.trouble_word(spot, act, &key, t, cx));
+        let act = act.map(Word::Trouble).or(end.failed.then_some(Word::SetupFailed));
+        let word = act.map(|act| self.word(spot, act, &key, t, cx));
         let alone = self.projects.built[spot.0].checkouts.len() == 1;
         let shows_work = line.place == Place::Worktree || alone;
         let pull = shows_work.then(|| self.pull_mark(spot, &key, rail, cx)).flatten();
@@ -831,15 +862,16 @@ impl Workspace {
     }
 
     /// The word at the end of a row that says what is up there and does something about it.
-    fn trouble_word(
+    fn word(
         &self,
         spot: (usize, usize),
-        act: Trouble,
+        act: Word,
         key: &str,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Div {
         let project = self.projects.built[spot.0].id.clone();
+        let folder = self.projects.built[spot.0].checkouts[spot.1].folder.clone();
         let id = SharedString::from(format!("trouble-{key}"));
         let word = div()
             .id(id.clone())
@@ -853,9 +885,14 @@ impl Workspace {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 match act {
-                    Trouble::Untrusted => this.ask_project_trust(&project, window, cx),
-                    Trouble::NoServer => this.pick_project_server(&project, window, cx),
-                    _ => this.pick_project_folder(&project, window, cx),
+                    Word::SetupFailed => this.show_setup_output(&folder, window, cx),
+                    Word::Trouble(Trouble::Untrusted) => {
+                        this.ask_project_trust(&project, window, cx)
+                    }
+                    Word::Trouble(Trouble::NoServer) => {
+                        this.pick_project_server(&project, window, cx)
+                    }
+                    Word::Trouble(_) => this.pick_project_folder(&project, window, cx),
                 }
             }))
             .child(act.text());
@@ -988,6 +1025,8 @@ struct End {
     server: bool,
     /// `text` is what is being done with the row right now.
     now: bool,
+    /// Its setup failed, and nobody looked at why.
+    failed: bool,
     cut: Cut,
 }
 

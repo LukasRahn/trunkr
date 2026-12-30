@@ -25,6 +25,7 @@
 use serde_json::{Map, Value};
 
 use crate::agents::is_bare_line;
+use crate::projects::Kept;
 use crate::shell::start_command_lines;
 use crate::tree::all_leaves;
 
@@ -65,7 +66,8 @@ pub fn edited(before: &str, after: &str) -> bool {
 }
 
 /// Every command the config would run: the settings' start command, each workspace's and each
-/// pane's in its saved tree, each pane's in the saved session, each SSH profile's init command.
+/// pane's in its saved tree, each pane's in the saved session, each SSH profile's init command, and
+/// what runs once in a project's new worktrees.
 fn commands(config: &Config) -> Vec<String> {
     let list = |key: &str| config.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(fingerprint);
@@ -80,6 +82,7 @@ fn commands(config: &Config) -> Vec<String> {
         out.extend(all_leaves(tree).into_iter().filter_map(|l| text(l, "startCommand")));
     }
     out.extend(list("sshProfiles").iter().filter_map(|p| text(p, "initCommand")));
+    out.extend(Kept::load(config).setups.iter().map(|(_, setup)| fingerprint(&setup.run)));
     out
 }
 
@@ -246,17 +249,19 @@ mod tests {
                 7,
                 sealed("codex"),
                 sealed("htop"),
+                sealed("npm ci"),
             ]},
             "workspaces": [{"id": "w", "startCommand": "npm run dev", "tree": tree}],
             "sshProfiles": [{"id": "p", "host": "h", "initCommand": "cd /srv"}],
             "lastLayout": {"tabs": [{"title": "t", "tree":
-                {"type": "leaf", "id": "pane-7", "startCommand": "htop"}}], "activeTab": 0}
+                {"type": "leaf", "id": "pane-7", "startCommand": "htop"}}], "activeTab": 0},
+            "ui": {"projects": {"setups": {"w": {"run": "npm ci"}}}}
         }));
         let (next, here) = start(&c);
-        assert_eq!(here, ["codex", "htop"]);
+        assert_eq!(here, ["codex", "htop", "npm ci"], "a new worktree's too");
         assert!(!runs(&here, "cd /srv"), "the profile's init command waits for its card");
         let next = next.expect("what does not count goes");
-        assert_eq!(entries(&next), [sealed("codex"), sealed("htop")]);
+        assert_eq!(entries(&next), ["codex", "htop", "npm ci"].map(sealed));
         assert_eq!(next["settings"]["theme"], "ocean", "nothing else changes");
         assert_eq!(start(&next), (None, here), "once");
     }

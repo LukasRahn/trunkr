@@ -26,6 +26,7 @@ use crate::workspaces::{self, is_hidden, is_pinned, saved_panes};
 mod add;
 mod called;
 mod server;
+pub mod setup;
 
 pub use add::{
     A_FOLDER, Candidate, CloneAddress, NO_FILES, OFFERED, clone_address, folder_candidates,
@@ -37,6 +38,7 @@ pub use called::{
     folder_name, leads_new, named_by_folder, names, project_name, rename_project, rename_tab,
 };
 pub use server::{KEPT as KEPT_WORKTREES, commit_there, last_listings, move_to_server, to_keep};
+pub use setup::Setup;
 
 type Config = Map<String, Value>;
 
@@ -233,6 +235,9 @@ pub struct Kept {
     /// The pictures the user chose for projects, by their id: a file's name in the data folder, or
     /// [`JUST_A_LETTER`](crate::project_picture::JUST_A_LETTER).
     pub pictures: Vec<(String, String)>,
+    /// What a new worktree of a project gets, by the project's id. One without an entry was not asked
+    /// yet.
+    pub setups: Vec<(String, Setup)>,
 }
 
 /// What a worktree gets its name from while the user gives it none: the work of the first agent
@@ -313,6 +318,7 @@ impl Kept {
         let hosts = kept.and_then(|kept| kept.get("hosts")?.as_object()).into_iter().flatten();
         let pictures = kept.and_then(|kept| kept.get("pictures")?.as_object());
         let pictures = pictures.into_iter().flatten();
+        let setups = kept.and_then(|kept| kept.get("setups")?.as_object()).into_iter().flatten();
         Kept {
             order: list("order"),
             folded: list("folded"),
@@ -322,6 +328,7 @@ impl Kept {
             topics: topics.collect(),
             hosts: hosts.filter_map(name).collect(),
             pictures: pictures.filter_map(name).collect(),
+            setups: setups.map(|(id, setup)| (id.clone(), Setup::from_json(setup))).collect(),
         }
     }
 
@@ -349,6 +356,10 @@ impl Kept {
         if !self.pictures.is_empty() {
             let all = self.pictures.iter().map(|(id, file)| (id.clone(), file.as_str().into()));
             json["pictures"] = all.collect::<Map<String, Value>>().into();
+        }
+        if !self.setups.is_empty() {
+            let all = self.setups.iter().map(|(id, setup)| (id.clone(), setup.to_json()));
+            json["setups"] = all.collect::<Map<String, Value>>().into();
         }
         json
     }
@@ -422,6 +433,17 @@ impl Kept {
     pub fn set_picture(&mut self, project: &Project, file: Option<String>) {
         self.pictures.retain(|(id, _)| !project.entries.contains(id));
         self.pictures.extend(file.map(|file| (project.id.clone(), file)));
+    }
+
+    /// What a new worktree of `project` gets: under any of its ids, as with [`Self::is_folded`].
+    /// `None`: the user was not asked yet.
+    pub fn setup_of(&self, project: &Project) -> Option<&Setup> {
+        self.setups.iter().find(|(id, _)| project.entries.contains(id)).map(|(_, setup)| setup)
+    }
+
+    pub fn set_setup(&mut self, project: &Project, setup: Setup) {
+        self.setups.retain(|(id, _)| !project.entries.contains(id));
+        self.setups.push((project.id.clone(), setup));
     }
 
     pub fn name_of(&self, folder: &str, windows: bool) -> Option<&str> {
@@ -522,6 +544,11 @@ impl Kept {
                 self.pictures.push((id.clone(), file.clone()));
             }
         }
+        for (id, setup) in was.setups.iter().filter(|(id, _)| entries.contains(id)) {
+            if !self.setups.iter().any(|(other, _)| other == id) {
+                self.setups.push((id.clone(), setup.clone()));
+            }
+        }
         let new = |folder: &str, there: Vec<&String>| {
             folders.iter().any(|own| same_path(own, folder, windows))
                 && !there.iter().any(|other| same_path(other, folder, windows))
@@ -557,6 +584,7 @@ impl Kept {
         self.order.retain(there);
         self.folded.retain(there);
         self.pictures.retain(|(id, _)| there(id));
+        self.setups.retain(|(id, _)| there(id));
         if answered {
             let away: Vec<ServerPlace> = projects.iter().filter_map(Project::may_be_away).collect();
             let there = |folder: &str| {
@@ -1471,6 +1499,10 @@ mod tests {
         kept.lists.set(OTHER_TABS.into(), false, true);
         kept.set_picture(&all[0], Some("shop.png".into()));
         kept.pictures.push(("gone".into(), "gone.png".into()));
+        let setup = Setup::new([".env".to_owned()], "npm ci");
+        kept.set_setup(&all[0], Setup::default());
+        kept.set_setup(&all[0], setup.clone());
+        kept.setups.push(("gone".into(), Setup::default()));
         kept.set_name("/code/shop.worktrees/fix/", " Header ", false);
         kept.set_name("/code/old", "Old", false);
         let ui = |kept: &Kept| config(json!({"ui": {"projects": kept.to_json()}}));
@@ -1490,6 +1522,8 @@ mod tests {
         assert!(kept.lists_panes("/code/shop.worktrees/fix/", false, false));
         assert_eq!(kept.lists, Folds { open: unfolded, shut: vec![OTHER_TABS.into()] });
         assert_eq!(kept.pictures, [("shop".to_owned(), "shop.png".to_owned())]);
+        assert_eq!(kept.setups, [("shop".to_owned(), setup.clone())]);
+        assert_eq!([&all[0], &rest[0]].map(|p| kept.setup_of(p)), [Some(&setup), None]);
         kept.set_picture(&all[0], None);
         assert_eq!(kept.picture_of(&all[0]), None);
         let listings = listed(vec![("/code/shop", shop())]);
@@ -1676,6 +1710,7 @@ mod tests {
             topics: vec![("/w/cart".into(), topic("The cart"))],
             hosts: vec![named("/w/cart", "/code/shop")],
             pictures: vec![named("shop", "shop.png"), named("docs", "docs.png")],
+            setups: vec![("shop".into(), Setup::new([], "npm ci"))],
         };
         let mut now = Kept {
             order: ["docs", "api"].map(String::from).into(),

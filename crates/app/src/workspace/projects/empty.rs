@@ -18,6 +18,8 @@ use crate::workspace::Workspace;
 
 /// How wide the list of the saved tabs is, about as the two buttons over it.
 const SAVED_W: f32 = 220.0;
+/// How wide the last line of what its setup writes gets.
+const LAST_W: f32 = 520.0;
 
 impl Workspace {
     /// `None` while a tab is in front.
@@ -77,6 +79,22 @@ impl Workspace {
             [div().relative().child(menu_anchor(Align::Left)).child(agents), div().child(terminal)]
         };
         let buttons = div().flex().flex_none().gap(px(tokens::SPACE_SM)).pt(px(tokens::SPACE_SM));
+        let setup = self.setup_says(&folder);
+        let waits = self.starts_after_setup(&folder);
+        let start = match &waits {
+            Some(who) => {
+                let (now, output) = (folder.clone(), folder.clone());
+                let label = format!("Start {who} now");
+                let now = Button::new("empty-start-now", label).on_press(
+                    cx.listener(move |ws, _, window, cx| ws.skip_setup(&now, window, cx)),
+                );
+                let output = Button::new("empty-setup-output", "Show output").on_press(
+                    cx.listener(move |ws, _, window, cx| ws.show_setup_output(&output, window, cx)),
+                );
+                [div().child(now), div().child(output)]
+            }
+            None => start,
+        };
         let buttons = match trouble {
             Some(Trouble::Missing | Trouble::NoServer | Trouble::NotThere) => buttons.child(find),
             Some(Trouble::Gone) => buttons,
@@ -144,6 +162,33 @@ impl Workspace {
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_faint))
         });
+        // What it waits for, and how far that is.
+        let setup = setup.map(|(says, more)| {
+            let line = |id: &'static str, text: String| {
+                let line = cut_text(id, text).flex_none().max_w_full();
+                line.text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_faint))
+            };
+            let ring = trunkr_ui::motion::spinner("empty-setup-ring", 12.0, hsla(t.text_dim), cx);
+            let says = line("empty-setup", says).text_color(hsla(t.text_dim));
+            let head =
+                div().flex().items_center().gap(px(tokens::SPACE_SM)).child(ring).child(says);
+            // Its command is on the line above, and what waits on the button.
+            let last = more.get(1).filter(|_| more.len() > 1 + usize::from(waits.is_some()));
+            // A line that is not there yet keeps its place: nothing below it jumps.
+            let last = div()
+                .h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
+                .max_w(px(LAST_W))
+                .children(last.map(|last| line("empty-setup-last", last.clone())));
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .max_w_full()
+                .gap(px(tokens::SPACE_XS))
+                .pt(px(tokens::SPACE_LG))
+                .child(head)
+                .child(last)
+        });
         // One view with one thing to do: Enter begins with the first button, and the arrows go on.
         let view = stepping_in(div(), &self.empty_focus)
             .track_focus(&self.empty_focus)
@@ -171,6 +216,7 @@ impl Workspace {
                     .text_color(hsla(t.text_dim)),
             )
             .children(link)
+            .children(setup)
             .child(buttons)
             .children(saved);
         Some(view.into_any_element())

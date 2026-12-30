@@ -3,7 +3,8 @@
 //! of a repository: its status, branches, worktrees and diffs, its changes and what is done with
 //! them (tick, commit, discard, stash), its history, what goes to and comes from its remotes, what is
 //! next there and doing it ([`steps`]), its pull request at GitHub ([`github`], [`checks`], [`pulls`]), and the
-//! notes on its changes for an agent.
+//! notes on its changes for an agent. Beside git: what a new worktree gets ([`setup`]), and one command
+//! of the user's that runs there ([`task`]).
 
 pub mod agent_folder;
 pub mod branches;
@@ -30,9 +31,11 @@ pub mod remote;
 pub mod removal;
 pub mod run;
 pub mod service;
+pub mod setup;
 pub mod stash;
 pub mod status;
 pub mod steps;
+pub mod task;
 pub mod ticks;
 pub mod trust;
 pub mod unpushed;

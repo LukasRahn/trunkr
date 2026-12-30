@@ -78,6 +78,37 @@ pub struct ShellSpec {
     pub env: Vec<(String, String)>,
 }
 
+/// A shell that runs one command and ends with its exit code, with nobody there to answer it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Once {
+    pub file: PathBuf,
+    pub args: Vec<String>,
+    /// The end of the command line as it is: cmd reads it by rules of its own.
+    pub raw: Option<String>,
+}
+
+/// How the shell of `spec` runs `command` once: as a pane with it would, so with what the user's own
+/// start files set, which is where their tools are found.
+pub fn once(spec: &ShellSpec, command: &str) -> Once {
+    let stem = spec.file.to_string_lossy().to_ascii_lowercase();
+    let stem = stem.rsplit(['/', '\\']).next().unwrap_or_default().trim_end_matches(".exe");
+    let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+    let (args, raw) = match stem {
+        "cmd" => (Vec::new(), Some(format!("/s /c \"{command}\""))),
+        "powershell" | "pwsh" => {
+            // Alone it would say 1 for any other code.
+            let ends = "if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }";
+            let script = format!("{command}\n{ends}");
+            (words(&["-NoLogo", "-NonInteractive", "-Command", &script]), None)
+        }
+        "wsl" => (words(&["-e", "bash", "-l", "-i", "-c", command]), None),
+        // Many put their tools into the file only an interactive one reads.
+        "zsh" | "bash" | "fish" => (words(&["-l", "-i", "-c", command]), None),
+        _ => (words(&["-l", "-c", command]), None),
+    };
+    Once { file: spec.file.clone(), args, raw }
+}
+
 /// What [`resolve_shell`] may look at.
 pub struct ShellEnv<'a> {
     pub windows: bool,
@@ -784,6 +815,21 @@ mod tests {
         // Unix shells are asked through the OS instead.
         let e = env(false, &which, None, Some("/bin/zsh"));
         assert!(resolve_shell(ShellKind::System, &e).env.is_empty());
+    }
+
+    #[test]
+    fn a_command_runs_once_in_the_shell_a_pane_has() {
+        let run = |file: &str| {
+            once(&ShellSpec { file: file.into(), args: Vec::new(), env: Vec::new() }, "npm ci")
+        };
+        let cmd = run("C:\\Windows\\System32\\cmd.exe");
+        assert_eq!((cmd.args.len(), cmd.raw.as_deref()), (0, Some("/s /c \"npm ci\"")));
+        let pwsh = run("C:\\Program Files\\PowerShell\\7\\pwsh.exe");
+        assert_eq!(pwsh.args[..3], ["-NoLogo", "-NonInteractive", "-Command"]);
+        assert!(pwsh.args[3].starts_with("npm ci\n") && pwsh.raw.is_none());
+        assert_eq!(run("/bin/zsh").args, ["-l", "-i", "-c", "npm ci"]);
+        assert_eq!(run("/bin/sh").args, ["-l", "-c", "npm ci"]);
+        assert_eq!(run("C:\\Windows\\System32\\wsl.exe").args[..2], ["-e", "bash"]);
     }
 
     #[test]

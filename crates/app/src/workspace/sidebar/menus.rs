@@ -21,7 +21,7 @@ use crate::servers::{self, Link, Servers};
 use crate::sftp::Host;
 use crate::workspace::accounts::room_label;
 use crate::workspace::pane_agent::NewAgent;
-use crate::workspace::projects::{Picture, agents_there, on_disk};
+use crate::workspace::projects::{Picture, WORKTREE_SETUP, agents_there, on_disk};
 use crate::workspace::{ConnectServer, EditWorkspace, ReopenTab};
 
 /// The most agents and the most saved tabs a menu lists itself; more go into a submenu, so the menu
@@ -424,7 +424,9 @@ impl Workspace {
         let off = |row: MenuItem| if missing { row.disabled() } else { row };
         let mut items =
             vec![self.agent_menu(&place, missing, cx), off(self.terminal_item(Some(&place), cx))];
-        items.extend(self.new_worktree_item(at, cx));
+        let worktrees = self.new_worktree_item(at, cx);
+        let of_worktrees = worktrees.is_some() && there.is_none();
+        items.extend(worktrees);
         items.extend(self.pull_item((at, 0), cx).filter(|_| project.checkouts.len() == 1));
         if trouble == Some(Trouble::Untrusted) {
             let trust = item("Trust\u{2026}", on(Workspace::ask_project_trust), cx);
@@ -451,6 +453,10 @@ impl Workspace {
         let mut of_agents = Vec::new();
         if there.is_none() {
             items.push(item(find, on(Workspace::pick_project_folder), cx).icon(icons::FOLDER));
+        }
+        if of_worktrees {
+            let label = format!("{WORKTREE_SETUP}\u{2026}");
+            items.push(item(label, on(Workspace::ask_setup), cx).icon(icons::WRENCH));
         }
         of_agents.extend(self.about_row(&id, cx));
         of_agents.extend(self.library_row(&id, cx));
@@ -506,6 +512,7 @@ impl Workspace {
         let mut items =
             vec![self.agent_menu(&place, away, cx), off(self.terminal_item(Some(&place), cx))];
         items.extend(self.pull_item(spot, cx));
+        items.extend(self.setup_items(spot, cx));
         items.extend([
             MenuItem::Separator,
             item(
@@ -533,6 +540,7 @@ impl Workspace {
                 // git keeps the others' files in it.
                 _ if checkout.main => Some("The repository itself is in this folder".to_owned()),
                 None if self.is_removing(folder) => Some("It is being removed".to_owned()),
+                None if self.is_setting_up(folder) => Some("Its setup is running".to_owned()),
                 locked => locked,
             };
             items.push(MenuItem::Separator);
@@ -550,6 +558,36 @@ impl Workspace {
         let label = format!("Pull request #{}", pull.number);
         let act: Act = Box::new(move |ws, window, cx| ws.show_pull(spot, window, cx));
         Some(item(label, act, cx).icon(icons::GIT_PULL))
+    }
+
+    /// What there is to do about the setup of the worktree at `spot`.
+    fn setup_items(&self, spot: (usize, usize), cx: &Context<Self>) -> Vec<MenuItem> {
+        let project = &self.projects.built[spot.0];
+        let checkout = &project.checkouts[spot.1];
+        let folder = &checkout.folder;
+        let on = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| -> Act {
+            let folder = folder.clone();
+            Box::new(move |ws, window, cx| f(ws, &folder, window, cx))
+        };
+        let mut items = Vec::new();
+        if self.is_setting_up(folder) {
+            if let Some(who) = self.starts_after_setup(folder) {
+                let label = format!("Start {who} now");
+                items.push(item(label, on(Workspace::skip_setup), cx).icon(icons::PLAY));
+            }
+            let cancel = on(|ws, folder, _, cx| ws.cancel_setup(folder, cx));
+            items.push(item("Cancel setup", cancel, cx).icon(icons::CLOSE));
+        } else if spot.1 > 0 && !checkout.main && self.has_setup(spot.0) {
+            items.push(item("Run setup", on(Workspace::run_setup), cx).icon(icons::WRENCH));
+        }
+        if self.has_setup_output(folder) {
+            let show = on(Workspace::show_setup_output);
+            items.push(item("Setup output", show, cx).icon(icons::NAV_TERMINAL));
+        }
+        if !items.is_empty() {
+            items.insert(0, MenuItem::Separator);
+        }
+        items
     }
 
     /// The menu of what git is making, or could not make.

@@ -293,6 +293,7 @@ impl Workspace {
         }
         self.look_for_pictures(cx);
         self.prune_work();
+        self.prune_setups();
         self.look_at_work(cx);
     }
 

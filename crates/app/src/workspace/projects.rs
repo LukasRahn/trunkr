@@ -44,6 +44,9 @@ mod new_worktree;
 mod pending;
 mod picture;
 mod remove;
+mod setup;
+mod setup_form;
+mod setup_output;
 mod there;
 mod topics;
 mod watch;
@@ -53,6 +56,8 @@ pub(crate) use add::{bindings, subfolders};
 pub(crate) use commands::{ShowProject, ShowWorktree};
 pub(super) use pending::Pending;
 pub(crate) use picture::{Picture, tile};
+pub(super) use setup::{FAILED as SETUP_FAILED, WORKTREE_SETUP};
+pub(crate) use setup_form::SetUpWorktrees;
 pub(super) use there::{There, agents_there, from_disk, on_disk};
 pub(super) use work::Work;
 
@@ -95,6 +100,8 @@ pub(super) struct Projects {
     keeps_worktrees: bool,
     pictures: picture::Pictures,
     works: work::Works,
+    /// What runs, or ran last, as the setup of a worktree.
+    setups: Vec<setup::Run>,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.

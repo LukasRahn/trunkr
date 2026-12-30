@@ -851,7 +851,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 68] = [
+pub static ACTIONS: [ActionDef; 69] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
@@ -940,6 +940,13 @@ pub static ACTIONS: [ActionDef; 68] = [
         "Remove worktree\u{2026}",
         "delete branch git checkout",
         Needs::Worktree,
+        None,
+    ),
+    act(
+        "worktree-setup",
+        "Worktree setup\u{2026}",
+        "copy files env run once install command",
+        Needs::Repo,
         None,
     ),
     act(
@@ -1836,6 +1843,7 @@ mod tests {
         assert!(!nothing_closed.contains(&"reopen-tab"));
         let folder = ids(&ActionState { has_repo: false, ..state(&ALL_FLAGS) });
         assert!(!folder.contains(&"new-worktree") && folder.contains(&"hide-project"));
+        assert!(!folder.contains(&"worktree-setup"));
         let hidden = ids(&ActionState { has_project: false, ..state(&ALL_FLAGS) });
         assert!(!hidden.contains(&"hide-project") && hidden.contains(&"new-worktree"));
         assert!(!hidden.contains(&"project-note") && no_tab.contains(&"project-note"));

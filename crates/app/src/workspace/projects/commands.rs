@@ -30,7 +30,7 @@ pub struct ShowWorktree {
     pub folder: String,
 }
 
-const NO_PROJECT: &str = "Choose a project first";
+pub(super) const NO_PROJECT: &str = "Choose a project first";
 const NO_WORKTREE: &str = "Choose a worktree first";
 
 impl Workspace {

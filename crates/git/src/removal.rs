@@ -16,7 +16,7 @@ use crate::trust::UNTRUSTED_ACTION_MESSAGE;
 use crate::worktrees::plan_removal;
 
 /// Folders a build or a package manager makes again: never named as lost.
-const MADE_AGAIN: [&str; 12] = [
+pub(crate) const MADE_AGAIN: [&str; 12] = [
     "node_modules",
     "target",
     "dist",

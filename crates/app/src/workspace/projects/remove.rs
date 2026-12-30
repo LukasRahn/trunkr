@@ -282,6 +282,9 @@ impl Workspace {
             place: Place::here(&project.folder, &checkout.folder),
             name: visible_name(&name),
         };
+        if self.is_setting_up(folder) {
+            return flash_refused(window, cx, "Its setup is running");
+        }
         if self.is_removing(folder) || self.is_used_from_outside(&target, cx) {
             return;
         }

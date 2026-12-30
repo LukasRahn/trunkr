@@ -9,7 +9,7 @@ use gpui::{
 use trunkr_core::chrome::{ChromeTheme, tokens};
 
 use crate::button::{is_press_key, own_focus};
-use crate::{ForcedState, chrome, focus_ring, focus_visible, hsla, ui_font};
+use crate::{ForcedState, chrome, cut_text, focus_ring, focus_visible, hsla, ui_font};
 
 type Toggle = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
@@ -21,6 +21,8 @@ pub struct Checkbox {
     id: ElementId,
     checked: bool,
     title: Option<SharedString>,
+    /// The title stays on one line, and shows whole on hover where it has no room.
+    cut: bool,
     sub: Option<SharedString>,
     info: Option<AnyElement>,
     dense: bool,
@@ -34,6 +36,7 @@ impl Checkbox {
             id: id.into(),
             checked,
             title: None,
+            cut: false,
             sub: None,
             info: None,
             dense: false,
@@ -45,6 +48,12 @@ impl Checkbox {
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
         self
+    }
+
+    /// A title that keeps to one line, a path perhaps.
+    pub fn cut(mut self, title: impl Into<SharedString>) -> Self {
+        self.cut = true;
+        self.title(title)
     }
 
     /// The faint second line under the title.
@@ -129,6 +138,10 @@ impl RenderOnce for Checkbox {
         let key = self.on_toggle.clone();
         let own = focus.clone();
         let state = if checked { BoxState::Yes } else { BoxState::No };
+        let title = self.title.map(|title| match self.cut {
+            true => cut_text("title", title).into_any_element(),
+            false => title.into_any_element(),
+        });
         let square = tick_box(state, &t)
             .mt(px(2.0))
             .when(!checked, |d| d.border_color(hsla(if hovered { edge_hover } else { edge })))
@@ -143,7 +156,7 @@ impl RenderOnce for Checkbox {
                     .items_center()
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text))
-                    .children(self.title)
+                    .children(title)
                     .children(self.info.map(|info| {
                         div().id("info").on_click(|_, _, cx| cx.stop_propagation()).child(info)
                     })),
