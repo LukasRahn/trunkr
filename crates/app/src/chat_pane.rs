@@ -25,7 +25,7 @@ mod rail;
 mod reel;
 mod rich;
 mod sign_in;
-mod stage;
+pub(crate) mod stage;
 pub(crate) mod stills;
 mod tasks;
 mod viewer;

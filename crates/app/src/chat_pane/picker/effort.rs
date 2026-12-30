@@ -5,6 +5,7 @@ use gpui::{TextAlign, px};
 
 use super::draw::{CODE, KEY, OUT, Plan, Scenery, letters, on};
 use super::{Click, Picker, Row, effort_words};
+use crate::chat_pane::stage::light::{Edge, Spark};
 use crate::chat_pane::stage::{
     FADE, How, KNOB, LIFT, Paints, Pull, Rect, Sheet, Spring, dice, from, lerp, mix, part, shape,
     smooth, text, wide,
@@ -453,17 +454,13 @@ impl Picker {
             let i = i as f32;
             let x = plan.pad + i * PITCH;
             let begins = 30.0 + (key - x).max(0.0) / WAVE + dice(i + 9.0) * 60.0;
-            let (secs, lasts) = ((ago - begins) / 1000.0, 0.30 + dice(i + 3.0) * 0.34);
-            if x > right || secs < 0.0 || secs > lasts {
+            let Some(spark) = Spark::fly(i, (ago - begins) / 1000.0).filter(|_| x <= right) else {
                 continue;
-            }
-            let y =
-                plan.strokes.0 - 4.0 - (60.0 + dice(i + 5.0) * 90.0) * secs + 90.0 * secs * secs;
-            let clear = (1.0 - secs / lasts) * part((y - models) / 12.0);
-            let colour = mix(p.accent, p.warn, dice(i + 2.0));
-            let colour = mix(colour, if p.dark { p.ink } else { p.accent }, clear * clear * 0.5);
-            let at = (x + (dice(i + 7.0) - 0.6) * 70.0 * secs, y, 2.0, 3.0 + 5.0 * dice(i + 1.0));
-            sheet.stroke(at, colour.a(clear * 0.95), 5);
+            };
+            let by = spark.by();
+            let (x, y) = (x + by.0, plan.strokes.0 - 4.0 + by.1);
+            let clear = spark.clear() * part((y - models) / 12.0);
+            spark.draw(sheet, p, (p.accent, p.warn), (x, y), clear);
         }
     }
 }
@@ -474,64 +471,10 @@ fn draw_edge(sheet: &mut Sheet<Click>, p: &Paints, plan: &Plan, ago: f32, middle
     if !(40.0..1050.0).contains(&ago) {
         return;
     }
-    const ROUND: f32 = 12.0;
-    const TAIL: f32 = 170.0;
-    let (w, h) = (plan.wide - 1.0, plan.high - 1.0);
-    let arc = ROUND * std::f32::consts::FRAC_PI_2;
-    let half = w + h - 4.0 * ROUND + 2.0 * arc;
-    // A place on the edge, `far` along it from the middle of the key.
-    let place = |mut far: f32, up: bool| {
-        let first = if up { middle } else { h - middle } - ROUND;
-        let y = |y: f32| if up { y } else { h - y };
-        if far <= first {
-            return (w, if up { middle - far } else { middle + far });
-        }
-        far -= first;
-        if far < arc {
-            let turn = far / ROUND;
-            return (w - ROUND + ROUND * turn.cos(), y(ROUND - ROUND * turn.sin()));
-        }
-        far -= arc;
-        if far < w - 2.0 * ROUND {
-            return (w - ROUND - far, y(0.0));
-        }
-        far -= w - 2.0 * ROUND;
-        if far < arc {
-            let turn = far / ROUND;
-            return (ROUND - ROUND * turn.sin(), y(ROUND - ROUND * turn.cos()));
-        }
-        (0.0, y(ROUND + far - arc))
-    };
-    let bright = if p.dark { p.ink } else { p.accent };
-    let done = part((ago - 40.0) / 820.0);
-    let (head, fade) = (smooth(0.0, 1.0, done) * half, 1.0 - smooth(860.0, 1050.0, ago));
-    for up in [true, false] {
-        if done < 1.0 {
-            let (x, y) = place(head, up);
-            let glow = Paints::glow(p.accent, 0.75, 16.0).spread_radius(px(4.0));
-            let light = shape((x - 1.5, y - 1.5, 3.0, 3.0)).round(2.0);
-            let light = light.flat(mix(p.warn, bright, 0.6).a(1.0)).shadows(vec![glow]);
-            sheet.shape(light.fade(fade).z(6));
-        }
-        for i in 0..(TAIL / 2.0) as u16 {
-            let back = f32::from(i) * 2.0;
-            if back > head {
-                break;
-            }
-            let (x, y) = place(head - back, up);
-            let left = 1.0 - back / TAIL;
-            let colour = mix(p.accent, p.warn, 0.45 + 0.4 * left);
-            let colour = mix(colour, bright, 0.7 * part(1.0 - f32::from(i) / 8.0));
-            sheet.stroke((x - 1.0, y - 1.0, 2.0, 2.0), colour.a(left.powf(1.6) * fade), 6);
-        }
-    }
-    if done >= 1.0 {
-        let (x, y) = place(half, true);
-        let glow = Paints::glow(p.accent, 0.7 * fade, 22.0).spread_radius(px(4.0));
-        let light = shape((x - 1.0, y - 14.0, 3.0, 28.0)).round(2.0);
-        let light = light.flat(mix(p.warn, bright, 0.4).a(1.0)).shadows(vec![glow]);
-        sheet.shape(light.fade(fade).z(6));
-    }
+    let at = (0.0, 0.0, plan.wide - 1.0, plan.high - 1.0);
+    let edge = Edge { at, round: 12.0, from: middle, left: false };
+    let way = (part((ago - 40.0) / 820.0), 1.0 - smooth(860.0, 1050.0, ago));
+    edge.lights(sheet, p, (p.accent, p.warn), way, 170.0);
 }
 
 #[cfg(test)]
