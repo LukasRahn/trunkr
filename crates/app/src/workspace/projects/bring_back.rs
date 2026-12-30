@@ -1,7 +1,7 @@
 //! Undo of a worktree that went: its branch and its folder come again from the commit they were at, and
-//! then the tabs that closed with it, each agent with its conversation. What git did not have (a file
-//! that was not committed, one it ignores) is gone; what the project's setup copies and runs, it copies
-//! and runs again.
+//! then the tabs that closed with it, each agent with its conversation, and what the user wrote there
+//! for a commit or an agent. What git did not have (a file that was not committed, one it ignores) is
+//! gone; what the project's setup copies and runs, it copies and runs again.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,6 +20,7 @@ use trunkr_git::service::NewWorktree;
 use super::pending::{Begin, Words};
 use super::remove::Target;
 use super::{WINDOWS, on_disk};
+use crate::git_panel::{Written, give_written, take_written};
 use crate::workspace::{Kept, Message, ReopenTab, Workspace};
 
 const UNDO: &str = "Undo";
@@ -51,6 +52,7 @@ pub(super) struct Gone {
     topic: Option<Topic>,
     was: Was,
     tabs: ClosedTabs,
+    written: Written,
 }
 
 impl Workspace {
@@ -114,7 +116,13 @@ impl Workspace {
 
     /// The worktree of `target`, which `was` at that, as it went with its `tabs`. Asked before its row
     /// is forgotten.
-    pub(super) fn gone(&self, target: &Target, was: Was, tabs: ClosedTabs) -> Gone {
+    pub(super) fn gone(
+        &self,
+        target: &Target,
+        was: Was,
+        tabs: ClosedTabs,
+        cx: &mut Context<Self>,
+    ) -> Gone {
         let kept = &self.projects.kept;
         let folder = &target.place.folder;
         let here = |at: &String| same_path(at, folder, WINDOWS);
@@ -126,6 +134,7 @@ impl Workspace {
             topic: kept.topics.iter().find(|(at, _)| here(at)).map(|(_, topic)| topic.clone()),
             was,
             tabs,
+            written: take_written(self.git_panel.as_ref(), folder, cx),
         }
     }
 
@@ -178,7 +187,8 @@ impl Workspace {
 
     /// The worktree is there again: its row and what it was called, then its tabs.
     fn is_back(&mut self, gone: Gone, window: &mut Window, cx: &mut Context<Self>) {
-        let Gone { place, named, topic, was, tabs, .. } = gone;
+        let Gone { place, named, topic, was, tabs, written, .. } = gone;
+        give_written(self.git_panel.as_ref(), written, cx);
         let new = NewWorktree {
             path: place.folder.clone(),
             branch: was.branch.clone().unwrap_or_default(),

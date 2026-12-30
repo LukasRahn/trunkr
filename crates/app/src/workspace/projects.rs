@@ -101,6 +101,8 @@ pub(super) struct Projects {
     removing: Vec<remove::Removing>,
     /// What was ticked to be cleaned up, while it goes.
     cleaning: Option<clean_up::Cleaning>,
+    /// The card open for that, and the folder of its project.
+    clean_up_card: Option<(String, gpui::WeakEntity<clean_up::CleanUpCard>)>,
     /// The worktrees that go along with what is new in the main branch, by project, and those whose
     /// row says that they just did.
     following: Vec<follow::Following>,

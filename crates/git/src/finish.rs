@@ -195,8 +195,11 @@ impl Git {
         watch: &Watch,
     ) -> Result<(), String> {
         let at = self.repo_at(root).map_err(|_| "git could not look into it")?;
-        let made = was.branch.as_deref().map(|name| self.make_again(&at, name, was)).transpose()?;
         let own = same_path(&at.root, folder);
+        if !own && self.is_taken(root, folder, watch)? {
+            return Err("Something else is in its folder by now".into());
+        }
+        let made = was.branch.as_deref().map(|name| self.make_again(&at, name, was)).transpose()?;
         let done = match was.branch.as_deref() {
             Some(name) if own => {
                 let to = self.branches(root)?.all.into_iter();

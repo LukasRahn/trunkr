@@ -507,6 +507,9 @@ pub struct PullRequest {
     pub checks: Vec<Check>,
 }
 
+/// Whether it can be merged is not known yet.
+pub const STILL_CHECKING: &str = "GitHub is still checking";
+
 /// What can be done to have a pull request merged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Merge {
@@ -540,7 +543,7 @@ impl PullRequest {
             Ready::Conflicts => Merge::Not(format!("Conflicts with {base}")),
             Ready::Blocked => not("Blocked by the branch rules"),
             Ready::Behind => Merge::Not(format!("{base} has new commits")),
-            Ready::Unknown => not("GitHub is still checking"),
+            Ready::Unknown => not(STILL_CHECKING),
             Ready::Yes if rules.ways.is_empty() => not("No way to merge is allowed here"),
             Ready::Yes => Merge::Now,
         }

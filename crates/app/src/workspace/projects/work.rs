@@ -229,6 +229,14 @@ impl Workspace {
         waiting.flat_map(|(at, p)| (0..p.checkouts.len()).map(move |row| (at, row))).collect()
     }
 
+    /// All of the project whose worktrees are cleaned up: that goes by how each stands.
+    fn cleaned_checkouts(&self) -> Vec<(usize, usize)> {
+        let of = self.clean_up_of().map(|(folder, _)| folder);
+        let is = |project: &Project| of.is_some_and(|of| same_path(&project.folder, of, WINDOWS));
+        let Some(at) = self.projects.built.iter().position(is) else { return Vec::new() };
+        (0..self.projects.built[at].checkouts.len()).map(|row| (at, row)).collect()
+    }
+
     /// Asks what is due of the rows that show, and goes on until nothing is.
     pub(in crate::workspace) fn look_at_work(&mut self, cx: &mut Context<Self>) {
         self.follow_on(cx);
@@ -237,13 +245,17 @@ impl Workspace {
         }
         let seen = self.seen_checkouts();
         let mut asked = seen.clone();
-        asked.extend(self.watched_checkouts().into_iter().filter(|spot| !seen.contains(spot)));
+        for spot in self.watched_checkouts().into_iter().chain(self.cleaned_checkouts()) {
+            if !asked.contains(&spot) {
+                asked.push(spot);
+            }
+        }
         self.ask_pulls(&asked, cx);
         self.turn_rings(cx);
         if self.projects.works.running {
             return;
         }
-        let Some(look) = self.next_look(&seen) else { return };
+        let Some(look) = self.next_look(&seen, &asked) else { return };
         self.projects.works.running = true;
         let git = service_on(&Disk::Here, cx);
         let task = cx.background_executor().spawn(async move {
@@ -261,14 +273,15 @@ impl Workspace {
         .detach();
     }
 
-    fn next_look(&mut self, seen: &[(usize, usize)]) -> Option<Look> {
+    /// `asked`: with the rows whose branch alone is of interest.
+    fn next_look(&mut self, seen: &[(usize, usize)], asked: &[(usize, usize)]) -> Option<Look> {
         let Projects { built, works, watch, .. } = &mut self.projects;
         let mut projects = HashSet::new();
         for &(at, _) in seen.iter().filter(|(at, _)| projects.insert(*at)) {
             let project = &built[at];
             let key = listing_key(&project.folder, WINDOWS);
             let Some(root) = watch.root(&key) else { continue };
-            let its = seen.iter().filter(|spot| spot.0 == at);
+            let its = asked.iter().filter(|spot| spot.0 == at);
             let on = |spot: &(usize, usize)| {
                 let row = &project.checkouts[spot.1];
                 Some((row.branch.clone()?, row.head.clone()?))
@@ -465,6 +478,7 @@ impl Workspace {
             self.notify_part(Part::Sidebar, cx);
         }
         self.turn_rings(cx);
+        self.tell_clean_up(cx);
         self.pulls_moved(key, happened, cx);
     }
 

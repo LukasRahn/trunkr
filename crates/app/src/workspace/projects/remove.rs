@@ -30,6 +30,7 @@ use super::manage::REMOVED;
 use super::new_worktree::NO_GIT;
 use super::there::NOT_CONNECTED;
 use super::{WINDOWS, on_disk, shown_folder};
+use crate::git_panel::take_written;
 use crate::servers;
 use crate::workspace::{Message, Workspace};
 
@@ -626,7 +627,7 @@ impl Workspace {
             ws.unmark_removing(&target.place.folder, cx);
             let stays = match end {
                 End::Removed(removed, was) => {
-                    let gone = was.map(|was| ws.gone(&target, was, closed));
+                    let gone = was.map(|was| ws.gone(&target, was, closed, cx));
                     return ws.worktree_removed(target, shown, removed, gone, window, cx);
                 }
                 End::More(check) => Stays::More(check),
@@ -641,10 +642,7 @@ impl Workspace {
 
     /// The worktree in `folder` is gone, and with it the notes and the commit that were written for it.
     pub(super) fn forget_written(&self, folder: &str, cx: &mut Context<Self>) {
-        crate::git_panel::forget_notes(folder, cx);
-        if let Some(git) = &self.git_panel {
-            git.update(cx, |git, cx| git.forget_drafts(folder, cx));
-        }
+        take_written(self.git_panel.as_ref(), folder, cx);
     }
 
     /// The worktree is gone: its row too, before git lists again. `gone`: what brings it back.

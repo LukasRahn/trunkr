@@ -18,9 +18,9 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
-use trunkr_core::home::age;
+use trunkr_core::home::{age, same_path};
 use trunkr_core::layout::PaneId;
-use trunkr_core::projects::{GitState, checkout_name};
+use trunkr_core::projects::{GitState, Project, checkout_name};
 use trunkr_core::sftp::{format_size, visible_name};
 use trunkr_git::pulls::Mark;
 use trunkr_git::removal::Lost;
@@ -41,7 +41,7 @@ use super::remove::{
     Errand, LEFT, NOT_THE_LOST, Question, Shown, Stays, Target, all_lost, some_names,
 };
 use super::there::NOT_CONNECTED;
-use super::{on_disk, shown_folder};
+use super::{WINDOWS, on_disk, shown_folder};
 use crate::workspace::git::service_on;
 use crate::workspace::sidebar::locked;
 use crate::workspace::{Message, Workspace};
@@ -55,6 +55,7 @@ const QUESTION_W: f32 = 500.0;
 /// The list shows so high; more of it scrolls.
 const LIST_H: f32 = 384.0;
 const ROW: f32 = 28.0;
+const RING: f32 = 2.0;
 const USED_W: f32 = 86.0;
 const SIZE_W: f32 = 78.0;
 /// How often the numbers move while folders are counted.
@@ -211,7 +212,7 @@ fn does(worktrees: usize, bytes: u64) -> String {
     }
 }
 
-struct CleanUpCard {
+pub(super) struct CleanUpCard {
     workspace: WeakEntity<Workspace>,
     /// One of the project's saved entries' ids.
     project: String,
@@ -314,8 +315,37 @@ impl CleanUpCard {
                     return;
                 }
             }
+            // GitHub may have answered while git was asked.
+            if let Ok(workspace) = this.read_with(cx, |this, _| this.workspace.clone()) {
+                let _ = workspace.update(cx, |ws, cx| ws.tell_clean_up(cx));
+            }
         })
         .detach();
+    }
+
+    /// The pull requests of the worktrees in `folders` were merged, which git did not know of when it
+    /// was asked: a squashed one has none of the branch's commits.
+    fn were_merged(&self, folders: &[String], cx: &mut Context<Self>) {
+        let unknown = |rests: &Option<Result<Rests, String>>| {
+            let rests = rests.as_ref().and_then(|it| it.as_ref().ok());
+            rests.and_then(|it| it.check.branch.as_ref()).is_some_and(|(_, merged)| !merged)
+        };
+        for (at, row) in self.rows.iter().enumerate().skip(1) {
+            if !unknown(&row.rests) || !folders.contains(&row.folder) {
+                continue;
+            }
+            let (git, root, path) =
+                (self.git.clone(), self.root.clone(), on_disk(&row.folder).1.clone());
+            let look = cx.background_executor().spawn(async move { git.rests(&root, &path) });
+            cx.spawn(async move |this, cx| {
+                let rests = look.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.rows[at].rests = Some(rests);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     /// Counts the folders of row `at`.
@@ -599,13 +629,15 @@ impl Render for CleanUpCard {
             }));
         }
         let height = (lines.len() as f32 * ROW).min(LIST_H);
-        let list = div().flex().flex_col().pr(px(8.0)).children(lines);
+        // The ring of the row with the keyboard is around it.
+        let list = div().flex().flex_col().pl(px(RING)).pr(px(8.0)).children(lines);
         let list = ScrollArea::new("clean-list", &self.scroll).bar_in_margin().child(list);
         div()
             .track_focus(&self.focus)
             .flex()
             .flex_col()
-            .mx(px(-tokens::SPACE_SM))
+            .ml(px(-tokens::SPACE_SM - RING))
+            .mr(px(-tokens::SPACE_SM))
             .pb(px(tokens::SPACE_SM))
             .child(div().h(px(height)).child(list))
     }
@@ -750,7 +782,29 @@ impl Workspace {
             });
             handle.footer(footer, cx);
         }
+        self.projects.clean_up_card = Some((project.folder.clone(), card.downgrade()));
         card.update(cx, |card, _| card.card = handle);
+        // Also of the rows that the sidebar does not show.
+        self.look_at_work(cx);
+    }
+
+    /// The card while it is open, with the folder of its project.
+    pub(super) fn clean_up_of(&self) -> Option<(&str, Entity<CleanUpCard>)> {
+        let (folder, card) = self.projects.clean_up_card.as_ref()?;
+        Some((folder, card.upgrade()?))
+    }
+
+    /// Tells the card which pull requests were merged.
+    pub(super) fn tell_clean_up(&self, cx: &mut Context<Self>) {
+        let Some((folder, card)) = self.clean_up_of() else { return };
+        let is = |project: &Project| same_path(&project.folder, folder, WINDOWS);
+        let Some(at) = self.projects.built.iter().position(is) else { return };
+        let rows = self.projects.built[at].checkouts.iter().enumerate();
+        let merged = rows.filter(|(row, _)| {
+            self.work_at((at, *row)).pull.is_some_and(|pull| pull.merged().is_some())
+        });
+        let merged: Vec<String> = merged.map(|(_, row)| row.folder.clone()).collect();
+        card.update(cx, |card, cx| card.were_merged(&merged, cx));
     }
 
     /// What the window knows of the checkout in `folder`.

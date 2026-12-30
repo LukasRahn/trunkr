@@ -5,11 +5,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use gpui::{App, Context};
-use trunkr_git::drafts::{Commit, Drafts};
-use trunkr_git::notes::same_checkout;
+use gpui::{App, Context, Entity};
+use trunkr_git::drafts::{Commit, Drafts, Pull};
+use trunkr_git::notes::{Note, same_checkout};
 
-use super::notes::{Unsaved, read};
+use super::notes::{Unsaved, give_notes, read, take_notes};
 use super::{Draft, GitPanel};
 
 /// The file, and what it was given last.
@@ -52,6 +52,41 @@ pub(super) fn begun(commits: Vec<Commit>) -> impl Iterator<Item = (String, Draft
         let Commit { root, text, amend } = commit;
         (root, Draft { text, amend, filled: None })
     })
+}
+
+/// What the user wrote in a checkout: notes, the message of a commit, a pull request.
+#[derive(Default)]
+pub(crate) struct Written {
+    notes: Vec<Note>,
+    messages: Vec<(String, Draft)>,
+    pulls: Vec<Pull>,
+}
+
+/// The checkout `root` is gone, and what was written in it is not for the next one in its folder.
+pub(crate) fn take_written(panel: Option<&Entity<GitPanel>>, root: &str, cx: &mut App) -> Written {
+    let notes = take_notes(root, cx);
+    let Some(panel) = panel else { return Written { notes, ..Written::default() } };
+    panel.update(cx, |panel, cx| {
+        let messages = panel.drafts.iter().filter(|(key, _)| same_checkout(key, root));
+        let messages = messages.map(|(key, draft)| (key.clone(), draft.clone())).collect();
+        let mut pulls = panel.pulls.read(cx).written();
+        pulls.retain(|pull| same_checkout(&pull.root, root));
+        panel.forget_drafts(root, cx);
+        Written { notes, messages, pulls }
+    })
+}
+
+/// The checkout is there again, and what was `written` in it with it.
+pub(crate) fn give_written(panel: Option<&Entity<GitPanel>>, written: Written, cx: &mut App) {
+    let Written { notes, messages, pulls } = written;
+    give_notes(notes, cx);
+    let Some(panel) = panel else { return };
+    panel.update(cx, |panel, cx| {
+        for (root, draft) in messages {
+            panel.drafts.entry(root).or_insert(draft);
+        }
+        panel.pulls.update(cx, |all, _| pulls.into_iter().for_each(|pull| all.go_on(pull)));
+    });
 }
 
 impl GitPanel {

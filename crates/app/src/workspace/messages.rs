@@ -965,6 +965,8 @@ impl Workspace {
             long.then_some(&*said).into_iter().chain(card.why.as_deref()).collect();
         let line = if !more.is_empty() {
             let tip = Tip::new(("message-line", id), more.join("\n"), line);
+            // Under the line it would lie on the buttons there.
+            let tip = if card.or.is_empty() { tip } else { tip.beside(&self.messages.at) };
             tip.min_w(px(0.0)).into_any_element()
         } else {
             line.into_any_element()

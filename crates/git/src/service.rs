@@ -951,6 +951,16 @@ impl Git {
         self.run(&Call::new(&args, root, &WRITE)) != Err(Failed::Lost)
     }
 
+    /// Whether something is at `path`, or git still keeps a worktree of `root`'s repository there: then
+    /// nothing may be made in it, as [`Self::take_back`] would take away what was there before.
+    pub(crate) fn is_taken(&self, root: &str, path: &str, watch: &Watch) -> Result<bool, String> {
+        let there = match self.is_here() {
+            true => fs::symlink_metadata(path).is_ok(),
+            false => self.is_there(path, Some(watch)).map_err(not_run)?,
+        };
+        Ok(there || self.worktree_entries(root)?.iter().any(|e| same_path(&e.path, path)))
+    }
+
     /// The links to other folders out of the worktree at `path`, which git is about to remove: it would
     /// delete what they lead to ([`Aside`]).
     fn links_aside(&self, path: &str) -> io::Result<Option<Aside>> {

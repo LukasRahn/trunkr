@@ -183,9 +183,15 @@ pub(super) fn watch(cx: &mut Context<DiffDoc>) {
 
 /// The checkout `root` ([`RepoAt::key`]) is gone. Another one may get its folder, and these notes
 /// are not for it.
-pub(crate) fn forget_notes(root: &str, cx: &mut App) {
-    if all(cx).of(root).next().is_some() {
-        change(cx, |notes| notes.clear(root));
+pub(super) fn take_notes(root: &str, cx: &mut App) -> Vec<Note> {
+    let has_some = all(cx).of(root).next().is_some();
+    if has_some { change(cx, |notes| notes.take(root)) } else { Vec::new() }
+}
+
+/// The checkout of `notes` is there again.
+pub(super) fn give_notes(notes: Vec<Note>, cx: &mut App) {
+    if !notes.is_empty() {
+        change(cx, |all| all.give(notes));
     }
 }
 
@@ -803,7 +809,7 @@ impl GitPanel {
         let notes: Vec<bool> = all(cx).of(&root).map(|note| note.sent_at.is_some()).collect();
         let (count, unsent) = (notes.len(), notes.iter().filter(|sent| !**sent).count());
         if unsent == 0 {
-            return change(cx, |notes| notes.clear(&root));
+            return drop(change(cx, |notes| notes.take(&root)));
         }
         let title = format!("Delete {}?", count_of(count, 0));
         let body = match unsent {
@@ -814,7 +820,7 @@ impl GitPanel {
         };
         confirm(window, cx, title, body, "Delete", "Cancel", move |sure, _, cx| {
             if sure {
-                change(cx, |notes| notes.clear(&root));
+                change(cx, |notes| notes.take(&root));
             }
         });
     }

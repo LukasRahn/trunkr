@@ -47,6 +47,7 @@ use trunkr_git::changes::{Changes, Counts};
 use trunkr_git::diff::Hunks;
 use trunkr_git::graph::Oid;
 use trunkr_git::operation::{Kind, Operation};
+use trunkr_git::pulls::RowPull;
 use trunkr_git::refresh::{Refresher, Stamp, TICK, Why};
 use trunkr_git::remote::{Apart, SSH_SIGN_IN, Standing};
 use trunkr_git::run::Watch;
@@ -67,10 +68,11 @@ use branch_list::BranchList;
 use changes::{Group, Later, Row};
 use diff::{DiffDoc, DiffOut, Place, Subject};
 use drafts::DraftFile;
+pub(crate) use drafts::{Written, give_written, take_written};
 use history::{Here, History, HistoryOut, Picked};
 use next::{Until, Word};
 use notes::Strip;
-pub(crate) use notes::{Unsaved, forget_notes};
+pub(crate) use notes::Unsaved;
 pub(crate) use pull_request::gh_on;
 use pull_request::log::{LogDoc, LogOut};
 #[cfg(test)]
@@ -299,6 +301,8 @@ pub struct GitPanel {
     part: Part,
     history: Entity<History>,
     pulls: Entity<PullRequests>,
+    /// The merged pull request of what is checked out, as its row in the project list has it.
+    merged: Option<RowPull>,
     /// What changed in one file, over the panes.
     doc: Entity<DiffDoc>,
     /// The log of a check, in the same place: one of the two is open.
@@ -478,6 +482,7 @@ impl GitPanel {
             part: Part::default(),
             history,
             pulls,
+            merged: None,
             doc,
             log,
             shows_log: false,
@@ -1569,6 +1574,7 @@ impl Render for GitPanel {
         let t = *chrome(cx);
         // Where it is drawn it says so itself.
         self.button_at.set(Bounds::default());
+        self.merged = self.merged_here(cx);
         // The history has its list's keys itself, and the pull request has no list.
         let focus = self.keys.focus.clone().tab_stop(self.part == Part::Changes);
         let context = if self.part == Part::Changes { CHANGES } else { "" };

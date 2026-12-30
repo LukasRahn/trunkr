@@ -26,8 +26,8 @@ use trunkr_core::sftp::visible_name;
 use trunkr_git::checks::{Check, Job, Log, State, Tally, duration};
 use trunkr_git::drafts::Pull;
 use trunkr_git::github::{
-    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Shown, Stage, Taken, Trouble, Way,
-    installed,
+    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, STILL_CHECKING, Shown, Stage,
+    Taken, Trouble, Way, installed,
 };
 use trunkr_git::graph::Oid;
 use trunkr_git::notes::same_checkout;
@@ -225,6 +225,8 @@ struct Kept {
     trouble: Option<Trouble>,
     form: Option<Form>,
     does: Option<Does>,
+    /// Something was committed or pushed since: what was found does not hold for that.
+    moved: bool,
 }
 
 impl Kept {
@@ -244,6 +246,7 @@ impl Kept {
 
     /// Takes an answer, and says what it means for the next question.
     fn take(&mut self, found: Result<Found, Trouble>) -> Moves {
+        self.moved = false;
         let found = match found {
             Ok(found) => found,
             Err(trouble) => {
@@ -384,6 +387,13 @@ impl PullRequests {
         self.kept.retain(|(key, _), _| !same_checkout(key, root));
     }
 
+    /// `pull` is written on, unless there is another one by now.
+    pub(super) fn go_on(&mut self, pull: Pull) {
+        let Pull { root, branch, new } = pull;
+        let kept = self.kept.entry((root, branch)).or_default();
+        kept.form.get_or_insert(Form { new, own: true });
+    }
+
     pub(super) fn focus(&self) -> FocusHandle {
         self.focus.clone()
     }
@@ -450,7 +460,13 @@ impl PullRequests {
                 self.show_form(cx);
             } else {
                 // Somebody committed or pushed.
+                let is_at =
+                    |here: &Option<Here>| here.as_ref().map(|it| (it.head.clone(), it.to_push()));
+                let moved = is_at(&self.here) != is_at(&here);
                 self.here = here;
+                if let Some(kept) = key.and_then(|key| self.kept.get_mut(&key)) {
+                    kept.moved |= moved;
+                }
                 self.pace.hint();
             }
             cx.notify();
@@ -965,16 +981,12 @@ impl GitPanel {
             }
             PullOut::Update(from) => self.update_from(from.clone(), window, cx),
             PullOut::Finish((root, branch), pull) => {
-                let Some(at) = self.checkout().filter(|at| at.key() == *root).cloned() else {
-                    return;
+                let is_here = |open: &&super::Open| {
+                    open.at.key() == *root && open.standing.branch.as_ref() == Some(branch)
                 };
-                let (workspace, pull) = (self.workspace.clone(), pull.clone());
-                let branch = branch.clone();
-                // It asks this view what is not saved.
-                window.defer(cx, move |window, cx| {
-                    let _ = workspace
-                        .update(cx, |ws, cx| ws.finish_at(&at, &branch, &pull, window, cx));
-                });
+                if self.open().filter(is_here).is_some() {
+                    self.finish_pull(pull.clone(), window, cx);
+                }
             }
             PullOut::Read((root, branch), pull) => {
                 let of = (root.clone(), branch.clone());

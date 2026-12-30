@@ -73,6 +73,14 @@ impl Workspace {
         Some(tip.into())
     }
 
+    /// The pull request of `branch`, checked out at `root` of `disk`, where its row shows it merged.
+    pub(crate) fn merged_in(&self, disk: &Disk, root: &str, branch: &str) -> Option<RowPull> {
+        let spot = self.spot_in(&from_disk(disk, root)?)?;
+        let row = &self.projects.built[spot.0].checkouts[spot.1];
+        let pull = self.work_at(spot).pull.filter(|_| row.branch.as_deref() == Some(branch))?;
+        pull.merged().is_some().then(|| pull.clone())
+    }
+
     /// Whether the checkout at `root` of `disk` is being finished or removed.
     pub(crate) fn is_finishing(&self, disk: &Disk, root: &str) -> bool {
         from_disk(disk, root).is_some_and(|folder| self.is_removing(&folder))

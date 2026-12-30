@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use trunkr_core::projects::Place;
 use trunkr_pulse::{Key, PulseInfo};
 
 use super::pulls::{Hub, at_github, check, in_front, pull, seen};
@@ -171,6 +172,17 @@ fn a_merged_pull_request_is_finished_and_comes_back(cx: &mut TestAppContext) {
     draw(cx);
     assert!(notes.exists() && cx.update(|_, cx| !view.read(cx).is_removing(pay)));
 
+    change(&view, cx, |ws, window, cx| ws.choose(Place::here(&at.shop, pay), window, cx));
+    draw(cx);
+    change(&view, cx, |ws, window, cx| ws.write_commit(&WriteCommit, window, cx));
+    draw(cx);
+    cx.simulate_input("Not done");
+    cx.run_until_parked();
+    let written = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).has_draft(pay))
+    };
+    assert!(written(cx));
+
     std::fs::remove_file(&notes).unwrap();
     let merged = cx.update(|_, cx| view.read(cx).work_at((0, 1)).pull.cloned().unwrap());
     change(&view, cx, |ws, window, cx| ws.finish_pull(pay, "pay", &merged, window, cx));
@@ -179,10 +191,13 @@ fn a_merged_pull_request_is_finished_and_comes_back(cx: &mut TestAppContext) {
     assert!(!Path::new(pay).exists() && Path::new(&at.shop).join("pay.txt").exists());
     assert_eq!(git(&at.shop, &["branch", "--list", "pay"]), "");
     cx.update(|_, cx| assert_eq!(view.read(cx).tabs.count(), 1));
+    assert!(!written(cx));
 
     press_on(&view, true, cx);
     until(&view, cx, |ws, _| ws.projects.built[0].checkouts.len() == 2 && ws.tabs.count() == 2);
     assert_eq!((head(pay), git(pay, &["branch", "--show-current"])), (tip, "pay".to_owned()));
+    // What was written for the next commit there is too.
+    assert!(written(cx));
 }
 
 /// Without a worktree the project's own folder goes back to `main`; what is not committed comes along.
@@ -269,7 +284,7 @@ fn the_worktrees_follow_main(cx: &mut TestAppContext) {
     // An agent works in the last one.
     set_status(&view, 4, Status::Working, cx);
     press_on(&view, true, cx);
-    let line = "list would clash in a.txt \u{b7} 1 waits for its agent";
+    let line = "\u{201c}list\u{201d} would clash in a.txt \u{b7} 1 waits for its agent";
     until_says(&view, &[say("1 of 3 follow main", line)], cx);
     let text = |folder: &str| std::fs::read_to_string(Path::new(folder).join("a.txt")).unwrap();
     assert_eq!([cart, list, pay].map(|at| text(at)), ["theirs\n", "mine\n", "a\n"]);

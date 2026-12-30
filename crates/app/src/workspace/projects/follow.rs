@@ -178,7 +178,9 @@ fn report(
     };
     let first = match (clash, stays) {
         ([], []) => None,
-        ([(name, files)], []) => Some(format!("{name} would clash in {}", files_short(files))),
+        ([(name, files)], []) => {
+            Some(format!("\u{201c}{name}\u{201d} would clash in {}", files_short(files)))
+        }
         ([], [(name, why)]) => Some(format!("{name}: {why}")),
         (clash, []) => Some(format!("{} would clash", clash.len())),
         (clash, stays) => Some(format!("{} stay as they are", clash.len() + stays.len())),
@@ -188,6 +190,12 @@ fn report(
         (Some(one), None) | (None, Some(one)) => one,
         (None, None) => some_names(went, 3, ", "),
     };
+    if let ([(_, files)], [], []) = (clash, stays, waits)
+        && files.len() <= NAMED
+    {
+        // The line says it all.
+        return Report { title, line, why: Vec::new() };
+    }
     let mut why: Vec<String> = clash
         .iter()
         .map(|(name, files)| format!("{name}: clash in {}", files_whole(files)))
@@ -742,11 +750,14 @@ mod tests {
         assert_eq!(says(2, &["a", "b"], &[], &[], &[]), both("2 worktrees follow main", "a, b"));
         assert_eq!(
             says(3, &["a", "b"], &[], &["c"], &[]),
-            both("2 of 3 follow main", "c would clash in cart.rs")
+            both("2 of 3 follow main", "\u{201c}c\u{201d} would clash in cart.rs")
         );
         assert_eq!(
             says(3, &["a"], &["b"], &["c"], &[]),
-            both("1 of 3 follow main", "c would clash in cart.rs \u{b7} 1 waits for its agent")
+            both(
+                "1 of 3 follow main",
+                "\u{201c}c\u{201d} would clash in cart.rs \u{b7} 1 waits for its agent"
+            )
         );
         assert_eq!(
             says(2, &[], &["a", "b"], &[], &[]),

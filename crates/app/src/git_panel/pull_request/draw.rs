@@ -522,7 +522,13 @@ impl PullRequests {
             Button::new(id, label).size(Size::Compact).busy(busy == Some(does))
         };
         let to_push = here.to_push();
-        let (merge, why) = match pull.merge(&shown.rules, to_push) {
+        // What GitHub said is about the commits before, and asked again already.
+        let checks = kept.moved && to_push == 0 && !pull.draft;
+        let merge = match checks {
+            true => Merge::Not(STILL_CHECKING.into()),
+            false => pull.merge(&shown.rules, to_push),
+        };
+        let (merge, why) = match merge {
             Merge::Draft => {
                 let button = press("pull-finish", "Ready for review".into(), Does::Finish);
                 let button = button
@@ -541,7 +547,8 @@ impl PullRequests {
                         .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(PullOut::Push)))
                         .into_any_element()
                 });
-                (push.or_else(|| self.render_update(shown, cx)), Some(why))
+                let update = || self.render_update(shown, cx).filter(|_| !checks);
+                (push.or_else(update), Some(why))
             }
         };
         let why = why.map(|why| {

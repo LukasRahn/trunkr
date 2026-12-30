@@ -12,6 +12,7 @@ use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{BRANCH_MOVED, NO_IDENTITY};
 use trunkr_git::operation::Kind;
+use trunkr_git::pulls::RowPull;
 use trunkr_git::remote::{Apart, Standing, Step, There, is_no_answer};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
@@ -164,7 +165,10 @@ impl GitPanel {
             amend: self.is_amending(),
             after: self.ways.get(&open.at.repository()).copied().unwrap_or_default(),
             standing: &open.standing,
-            pull: self.pulls.read(cx).known(),
+            pull: match (self.pulls.read(cx).known(), &self.merged) {
+                (Pull::Unknown, Some(merged)) => Pull::Merged(merged.number),
+                (known, _) => known,
+            },
             begun: !open.changes.status.oid.is_empty(),
         }
     }
@@ -175,9 +179,44 @@ impl GitPanel {
         match next(&self.scene(open, cx)) {
             Next::Do { order, .. } => self.begin(order, Join::AsSet, None, window, cx),
             Next::Overwrite => self.ask_force(window, cx),
-            Next::Pull(..) => self.show_pull(window, cx),
+            Next::Pull(number, _) => match self.finishes(number, cx) {
+                Some((pull, _)) => self.finish_pull(pull, window, cx),
+                None => self.show_pull(window, cx),
+            },
             Next::Say(why) => self.refuse(why, window, cx),
         }
+    }
+
+    /// The pull request of what is checked out, where its project knows that it was merged.
+    pub(super) fn merged_here(&self, cx: &App) -> Option<RowPull> {
+        let (open, workspace) = (self.open()?, self.workspace.upgrade()?);
+        let branch = open.standing.branch.as_deref()?;
+        workspace.read(cx).merged_in(&open.at.disk, &open.at.root, branch)
+    }
+
+    /// The merged pull request `number`, which can be finished here, and what that does.
+    fn finishes(&self, number: u64, cx: &App) -> Option<(RowPull, SharedString)> {
+        let pull = self.merged.clone().filter(|pull| pull.number == number)?;
+        let at = self.checkout()?;
+        let workspace = self.workspace.upgrade()?;
+        let tip = workspace.read(cx).finish_tip(&at.disk, &at.root, &pull.base)?;
+        Some((pull, tip))
+    }
+
+    /// "Finish": what is left to do here for the merged pull request of what is checked out.
+    pub(super) fn finish_pull(
+        &mut self,
+        pull: RowPull,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open() else { return };
+        let (at, Some(branch)) = (open.at.clone(), open.standing.branch.clone()) else { return };
+        let workspace = self.workspace.clone();
+        // It asks this view what is not saved.
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |ws, cx| ws.finish_at(&at, &branch, &pull, window, cx));
+        });
     }
 
     /// Why nothing was done, at the button.
@@ -638,6 +677,23 @@ impl GitPanel {
                 let face = face.flex_1().min_w(px(0.0));
                 let end = self.clear_of_word(self.render_ways(accent, cx));
                 joined(accent, face, Some(end.flex_none()))
+            }
+            (None, Next::Pull(number, _)) if self.finishes(number, cx).is_some() => {
+                let tip = self.finishes(number, cx).map(|(_, tip)| tip.to_string());
+                let workspace = self.workspace.upgrade();
+                let goes = workspace
+                    .is_some_and(|ws| ws.read(cx).is_finishing(&open.at.disk, &open.at.root));
+                if goes {
+                    let ring = motion::spinner("git-next-runs", 14.0, hsla(accent.text), cx);
+                    let face = face(accent, None).child(ring).child("Finishing\u{2026}");
+                    joined(accent, face, None)
+                } else {
+                    let label = Some((icons::CHECK, format!("Finish #{number}")));
+                    let face = pressable("git-next", face(accent, label), 8.0, press);
+                    let face = self.clear_of_word(Tip::new("git-next-tip", with_key(tip), face));
+                    let end = self.clear_of_word(self.render_ways(accent, cx));
+                    joined(accent, face.flex_1().min_w(px(0.0)), Some(end.flex_none()))
+                }
             }
             (None, Next::Pull(number, word)) => {
                 let label = format!("{word} #{number}");

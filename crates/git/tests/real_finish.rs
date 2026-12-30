@@ -88,9 +88,13 @@ fn a_worktree_goes_and_comes_back_as_it_was() {
     assert_eq!(main.git.what_was(&root, &folder).unwrap(), was, "with what it followed");
     assert_eq!(plain(Path::new(&folder), &["status", "--porcelain"]), "");
     assert!(main.git.repo_at(&folder).is_ok(), "it has the repository's trust");
+    // Somebody works there again: another undo takes nothing of it away.
+    let new = Path::new(&folder).join("new.txt");
+    std::fs::write(&new, "mine\n").unwrap();
     let again = main.git.bring_back(&root, &folder, &was, &Watch::default());
-    assert!(again.is_err(), "it is there");
-    assert_eq!(branches(&main), "fix\nmain", "and a failure takes no branch away");
+    assert_eq!(again, Err("Something else is in its folder by now".into()));
+    assert!(new.exists());
+    assert_eq!(branches(&main), "fix\nmain");
 }
 
 #[test]
