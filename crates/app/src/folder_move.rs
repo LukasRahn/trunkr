@@ -82,6 +82,15 @@ pub fn past(cx: &App) -> Past {
     config.map(|config| Past::load(config, WINDOWS)).unwrap_or_default()
 }
 
+/// `folder` is called `name` since a moment ago, in a config of its own.
+#[cfg(test)]
+pub fn note_for_test(folder: &Path, name: &str, cx: &mut App) {
+    let mut file = ConfigFile::detached(Platform::current());
+    let moves = Moves::rename(&folder.to_string_lossy(), name, true, WINDOWS);
+    Past::note(&mut file.config, &moves, 1);
+    cx.set_global(AppConfig(file));
+}
+
 /// Where the agents keep what hangs on a folder's name: in every account of this device.
 #[derive(Clone, Default)]
 pub struct Kept {

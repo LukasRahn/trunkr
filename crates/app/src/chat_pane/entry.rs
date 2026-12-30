@@ -720,7 +720,7 @@ impl ChatView {
                             .into_any_element(),
                     })
                     .child(
-                        cut_text(("edit-path", id * 64 + index as u64), self.short(&path))
+                        cut_text(("edit-path", id * 64 + index as u64), self.short_now(&path))
                             .min_w(px(0.0)),
                     )
                     .child(counts(change.added, change.removed, t))
@@ -851,10 +851,16 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// [`Self::short`] of a path the conversation names, whatever its folder was called then.
+    pub(super) fn short_now(&self, path: &str) -> String {
+        self.short(&self.by_now(path))
+    }
+
     /// `path` as it reads from the folder the agent works in.
     pub(super) fn short(&self, path: &str) -> String {
         let folder = self.chat().cwd.clone();
         let folder = folder.unwrap_or_else(|| self.folder.to_string_lossy().into_owned());
+        let folder = self.by_now(&folder);
         let (own, base) = (path.replace('\\', "/"), folder.replace('\\', "/"));
         let base = base.trim_end_matches('/');
         let same = own.get(..base.len()).is_some_and(|head| match cfg!(windows) {

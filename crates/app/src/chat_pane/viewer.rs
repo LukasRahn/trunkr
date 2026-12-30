@@ -90,7 +90,7 @@ impl ChatView {
 
     /// The file it is, where it is one.
     pub(super) fn file_of_picture(&self, which: &Which) -> Option<String> {
-        match self.data_of(which)? {
+        match self.data_by_now(&self.data_of(which)?) {
             Data::File(path) => Some(path),
             _ => None,
         }
@@ -122,7 +122,8 @@ impl ChatView {
         let Some(viewer) = &mut self.viewer else { return };
         (viewer.large, viewer.zoom, viewer.moved) = (None, None, Point::default());
         let Some(one) = viewer.all.get(viewer.at) else { return };
-        let (which, data, folder) = (one.which.clone(), one.data.clone(), self.folder.clone());
+        let (which, data) = (one.which.clone(), one.data.clone());
+        let (data, folder) = (self.data_by_now(&data), self.folder.clone());
         let read = cx.background_spawn(async move {
             let (image, width, height) = whole(&bytes_of(&data, &folder)?)?;
             Some(Large { image, width, height })
@@ -231,7 +232,7 @@ impl ChatView {
         then: impl FnOnce(&mut Self, Arc<[u8]>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let Some(data) = self.data_of(which) else { return };
-        let folder = self.folder.clone();
+        let (data, folder) = (self.data_by_now(&data), self.folder.clone());
         let read = cx.background_spawn(async move { bytes_of(&data, &folder) });
         cx.spawn_in(window, async move |this, cx| {
             let bytes = read.await;
@@ -375,8 +376,8 @@ impl ChatView {
                 )
         };
         let (copied, saved) = (which.clone(), which.clone());
-        let file = match &data {
-            Data::File(path) => Some(path.clone()),
+        let file = match self.data_by_now(&data) {
+            Data::File(path) => Some(path),
             _ => None,
         };
         let (_, _, less) = button("viewer-less", "", icons::MINUS);

@@ -2240,11 +2240,14 @@ impl TerminalView {
             return;
         }
         let asked = context.clone();
+        // What was printed before a folder got another name still leads to its files.
+        let moves = crate::folder_move::past(cx).seen_from(&asked.root.to_string_lossy());
         let answers = cx.background_executor().spawn(async move {
             let home = trunkr_config::paths::home_dir().unwrap_or_default();
             let mut resolve = terminal_path_resolver(&asked.root, Some(&asked.base), &home);
             let answer = |raw: String| {
-                let rel = resolve(&raw);
+                let now = moves.printed(&raw, &home.to_string_lossy());
+                let rel = resolve(&raw).or_else(|| resolve(&now?));
                 (raw, rel)
             };
             raws.into_iter().map(answer).collect::<Vec<_>>()
@@ -3959,6 +3962,32 @@ mod window_tests {
         let known =
             cx.update(|_, cx| pane.update(cx, |p, _| p.path_answers.known(&context, "src/a.ts")));
         assert_eq!(known, Some((Some("src/a.ts".into()), true)));
+    }
+
+    /// What an agent printed before its folder got another name is a link to the same file still.
+    #[gpui::test]
+    fn a_path_printed_before_a_rename_leads_to_its_file(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let dir = tempfile::tempdir().unwrap();
+        let (was, root) = (dir.path().join("shop"), dir.path().join("store"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.ts"), "").unwrap();
+        let context = PathContext { workspace: "w".into(), root: root.clone(), base: root };
+        let raw = was.join("a.ts").to_string_lossy().into_owned();
+        let known = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                pane.update(cx, |p, cx| {
+                    p.path_answers = PathAnswers::default();
+                    assert_eq!(p.path_answers.known(&context, &raw), None);
+                    p.look_up_paths(context.clone(), vec![raw.clone()], cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| pane.update(cx, |p, _| p.path_answers.known(&context, &raw)))
+        };
+        assert_eq!(known(cx), Some((None, true)), "nobody knows of a rename");
+        cx.update(|_, cx| crate::folder_move::note_for_test(&was, "store", cx));
+        assert_eq!(known(cx), Some((Some("a.ts".into()), true)));
     }
 
     /// Shift+PageUp/PageDown page through the scrollback, as in xterm.js: sent to the shell, they

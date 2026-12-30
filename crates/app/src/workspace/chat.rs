@@ -204,7 +204,7 @@ impl Workspace {
             Some(was) => {
                 was.update(cx, |was, cx| {
                     was.rest(cx);
-                    was.starts(cwd.clone(), first);
+                    was.starts(cwd.clone(), first, cx);
                 });
                 was
             }

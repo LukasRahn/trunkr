@@ -584,10 +584,14 @@ async fn make(
     let data = cx.update(|_, cx| crate::config::data_dir(cx)).ok()?.map(|d| d.join(FOLDER));
     let had = this.read_with(cx, |v, _| {
         let look = v.stills.all.get(key)?.want.look;
-        Some((v.stills.css.clone(), look, v.folder.clone()))
+        let what = match what {
+            Source::File(target) => Source::File(v.by_now(target)),
+            html => html.clone(),
+        };
+        Some((v.stills.css.clone(), look, v.folder.clone(), what))
     });
-    let (css, look, folder) = had.ok()??;
-    let (html, name, own) = (what.clone(), title.to_owned(), data.clone());
+    let (css, look, folder, html) = had.ok()??;
+    let (name, own) = (title.to_owned(), data.clone());
     let found = cx
         .background_spawn(async move {
             static SWEEP: std::sync::Once = std::sync::Once::new();

@@ -398,7 +398,7 @@ impl ChatView {
             let kept = Kept { shown: Shown::Waits, at: now, stamp: None, looked: Instant::now() };
             self.shelf.all.insert(which.clone(), kept);
         }
-        let (data, folder, key) = (data.clone(), self.folder.clone(), which.clone());
+        let (data, folder, key) = (self.data_by_now(data), self.folder.clone(), which.clone());
         let known = was.as_ref().map(|(_, stamp)| *stamp);
         let made = cx.background_spawn(async move {
             let stamp = stamp_of(&data, &folder);

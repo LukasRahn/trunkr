@@ -109,6 +109,14 @@ impl Moves {
         self.all.iter().find_map(|(folder, name)| self.renamed(path, folder, name))
     }
 
+    /// [`Self::to`] of a path as something printed it: `~` is `home`.
+    pub fn printed(&self, path: &str, home: &str) -> Option<String> {
+        match path.strip_prefix('~').filter(|rest| rest.starts_with(['/', '\\'])) {
+            Some(rest) => self.to(&format!("{}{rest}", home.trim_end_matches(['/', '\\']))),
+            None => self.to(path),
+        }
+    }
+
     /// `path`, where it is after the renames if it is in one of the folders.
     pub fn now(&self, path: &str) -> String {
         self.to(path).unwrap_or_else(|| path.to_owned())
@@ -326,6 +334,22 @@ impl Past {
         since.fold(folder.to_owned(), |folder, (_, moves)| moves.now(&folder))
     }
 
+    /// Where what is named in `folder` is now, whenever it was named: `folder` by every name it had, then
+    /// all the others. A name of its own that another folder has by now means `folder` there.
+    pub fn seen_from(&self, folder: &str) -> Moves {
+        let Some(windows) = self.0.first().map(|(_, moves)| moves.windows) else {
+            return Moves::default();
+        };
+        let mut names = vec![folder.to_owned()];
+        let mut others = Vec::new();
+        for (at, moves) in self.0.iter().rev() {
+            names.extend(moves.back().to(&names[names.len() - 1]));
+            others.extend(moves.folders().map(|(old, new)| (old, self.now(&new, *at))));
+        }
+        let own = names.into_iter().map(|name| (name, folder.to_owned()));
+        Moves { all: own.chain(others).collect(), windows }
+    }
+
     /// What `name` is now, which `made` makes of a folder's path.
     pub fn name_now(&self, name: &str, made: impl Fn(&str) -> String) -> String {
         let folders = self.0.iter().flat_map(|(_, moves)| moves.folders());
@@ -384,6 +408,48 @@ mod tests {
         for path in ["/code/Shop", "/code/shop\\x", "code/shop", "//code/shop/x"] {
             assert_eq!(linux.to(path), None, "{path}");
         }
+    }
+
+    /// What was named before a rename is found by the folder it was named in, also where its old name is
+    /// another's by now; a name that is there again leads to nothing else.
+    #[test]
+    fn what_was_named_before_a_rename_is_found_after_it() {
+        let mut config = Map::new();
+        assert_eq!(Past::load(&config, true).seen_from(r"C:\code\shop"), Moves::default());
+        let renames = [("shop", "store"), ("store", "mart"), ("mart", "store"), ("till", "shop")];
+        for (at, (old, new)) in renames.into_iter().enumerate() {
+            let moves = Moves::rename(&format!(r"C:\code\{old}"), new, true, true);
+            Past::note(&mut config, &moves, at as u64);
+        }
+        let past = Past::load(&config, true);
+        for (folder, path, now) in [
+            (r"C:\code\store", r"C:\code\shop\src\a", Some(r"C:\code\store\src\a")),
+            (r"C:\code\store", "c:/Code/Mart/a", Some(r"C:\code\store/a")),
+            (r"C:\code\store", "~/shop/a", Some(r"C:\code\store/a")),
+            (r"C:\code\store", r"C:\code\store\a", Some(r"C:\code\store\a")),
+            // The other project has that name now, and had this one.
+            (r"C:\code\shop", r"C:\code\shop\a", Some(r"C:\code\shop\a")),
+            (r"C:\code\shop", r"C:\code\till\a", Some(r"C:\code\shop\a")),
+            (r"C:\code\store", r"C:\code\till\a", Some(r"C:\code\shop\a")),
+            (
+                r"C:\code\store.worktrees\fix",
+                r"C:\code\shop.worktrees\fix\a",
+                Some(r"C:\code\store.worktrees\fix\a"),
+            ),
+            (r"C:\code\store", r"src\a", None),
+            (r"C:\code\store", "~shop/a", None),
+            (r"C:\code\store", r"C:\code\else\a", None),
+        ] {
+            let found = past.seen_from(folder).printed(path, r"C:\code\");
+            assert_eq!(found.as_deref(), now, "{path} in {folder}");
+        }
+        // One that went into its own old place is not looked for deeper.
+        let mut config = Map::new();
+        let deeper = Moves::elsewhere("/code/shop", "/code/shop/app", false, false);
+        Past::note(&mut config, &deeper, 1);
+        let seen = Past::load(&config, false).seen_from("/code/shop/app");
+        assert_eq!(seen.now("/code/shop/app/a"), "/code/shop/app/a");
+        assert_eq!(seen.now("/code/shop/a"), "/code/shop/app/a");
     }
 
     /// A page of a file goes along, and one of the net does not, whatever its path is called.
