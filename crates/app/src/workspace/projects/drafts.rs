@@ -11,7 +11,6 @@ use chrono::Local;
 use gpui::{Action, App, AppContext as _, Context, Window};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use trunkr_config::repair::Config;
 use trunkr_core::agents::{AgentDef, find};
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
@@ -92,7 +91,7 @@ impl Workspace {
             return;
         }
         let config = cx.try_global::<AppConfig>().map(|c| c.0.config.clone());
-        let config = config.unwrap_or_else(Config::new);
+        let config = config.unwrap_or_default();
         let (built, home) = (self.projects.built.clone(), home());
         let were = self.projects.drafting.were.clone();
         let day = Local::now().format("%Y-%m-%d").to_string();

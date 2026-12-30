@@ -519,9 +519,7 @@ impl Workspace {
             .border_color(line)
             .bg(hsla(ground))
             .shadow(vec![shadow])
-            .when(arrival.from.is_none() && !arrival.was_cloned, |d| {
-                d.opacity(smooth(0.0, 0.5, p))
-            })
+            .when(arrival.from.is_none() && !arrival.was_cloned, |d| d.opacity(smooth(0.0, 0.5, p)))
             .child(
                 light::in_card(arrival, (at.w, at.h), t)
                     .absolute()
@@ -563,10 +561,12 @@ impl Workspace {
         Some((tall.max(0.0) * left, left))
     }
 
-    /// How far "Just start" is there: it comes once the box over it is out of the way.
+    /// How far "Just start" is there: it comes once the box over it is out of the way. Under a
+    /// project that was added or cloned to others it stood before.
     pub(super) fn begin_shows(&self, rail: &Rail) -> f32 {
         let now = self.sidebar.arrivals.now.borrow();
-        let now = now.as_ref().filter(|arrival| rail.keys && arrival.whole);
+        let is_new = |arrival: &&Arrival| arrival.from.is_some() || arrival.first;
+        let now = now.as_ref().filter(|arrival| rail.keys && arrival.whole).filter(is_new);
         now.map_or(1.0, |arrival| smooth(0.55, 1.0, arrival.room.now))
     }
 }
