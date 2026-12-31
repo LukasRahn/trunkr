@@ -84,6 +84,7 @@ fn a_quiet_command_shows_with_its_ways_on(cx: &mut TestAppContext) {
     set_status(&view, 1, Status::Working, cx);
     assert_eq!(quiet(&view, cx), None, "the agent went on");
     assert!(rows(&view, cx).is_empty());
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
     draw(cx);
     assert!(cx.debug_bounds("pane-row-close-1").is_some());
     assert!(cx.debug_bounds("pane-row-quiet-1").is_none());
