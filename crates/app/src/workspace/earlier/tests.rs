@@ -17,7 +17,14 @@ const MENU: &str = "0197a111-0000-7000-8000-000000000004";
 const DOCS: &str = "0197a111-0000-7000-8000-000000000005";
 
 /// One of Claude Code's under `account` that was in `folder`, `age` seconds old.
-fn claude(ws: &Workspace, account: Option<&str>, folder: &str, id: &str, title: &str, age: u64) {
+pub(in crate::workspace) fn claude(
+    ws: &Workspace,
+    account: Option<&str>,
+    folder: &str,
+    id: &str,
+    title: &str,
+    age: u64,
+) {
     let side = ws.launcher.side(Agent::Claude, account).unwrap().folder;
     let dir = side.join("projects").join(trunkr_pulse::memory::mangle_project_dir(folder));
     let rows = [

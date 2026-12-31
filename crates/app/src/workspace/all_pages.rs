@@ -154,7 +154,7 @@ impl Workspace {
         match goes {
             None => {}
             Some(Goes::Opens(id)) => self.open_page(&OpenPage { id: id.clone() }, window, cx),
-            Some(Goes::ToAnswer(id)) => self.go_to_answer(id, window, cx),
+            Some(Goes::ToAnswer(id)) => self.go_to_answer(id, None, window, cx),
             Some(Goes::Way(file, way)) => self.open_page_way(self.active, file, *way, window, cx),
         }
     }
@@ -279,8 +279,15 @@ impl Workspace {
     }
 
     /// Shows the answer the page with this id is from: in the pane that has its conversation, else
-    /// that is opened again as from the earlier ones.
-    pub(super) fn go_to_answer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// that is opened again as from the earlier ones: beside `beside`, which shows the page, where that
+    /// leaves room.
+    pub(super) fn go_to_answer(
+        &mut self,
+        id: &str,
+        beside: Option<PaneId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(page) = store(cx).read(cx).pages().page(id).cloned() else { return };
         let talk = page.conversation.as_deref().and_then(|id| Thread::recorded(&page.agent, id));
         if let Some(pane) = self.home_of_page(&page, cx) {
@@ -309,7 +316,7 @@ impl Workspace {
                     None => flash_refused(window, cx, NO_ANSWER),
                     Some((talk, there)) => {
                         let at = ws.where_is(&talk.folder, there);
-                        ws.goes_on_with(&talk, &at, None, window, cx);
+                        ws.goes_on_with(&talk, &at, None, beside, window, cx);
                         ws.answer_shows(page, cx);
                     }
                 })

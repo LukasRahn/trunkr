@@ -271,7 +271,9 @@ fn a_page_leads_to_its_answer(cx: &mut TestAppContext) {
     let (view, cx, _two, _data) = window(cx);
     let [sales, guide] = ["Sales", "Guide"].map(|name| page(name, cx).unwrap());
     let go = |page: &Page, cx: &mut Cx| {
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.go_to_answer(&page.id, window, cx)));
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.go_to_answer(&page.id, None, window, cx))
+        });
     };
     cx.update(|window, cx| {
         view.update(cx, |ws, cx| {

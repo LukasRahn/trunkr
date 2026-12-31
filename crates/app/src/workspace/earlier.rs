@@ -209,17 +209,19 @@ impl Workspace {
         self.open.earlier = None;
         self.card_closed(back, None, window, cx);
         if let Some((talk, at)) = pick {
-            self.goes_on_with(talk, at, pane, window, cx);
+            self.goes_on_with(talk, at, pane, None, window, cx);
         }
     }
 
     /// Conversation `talk`, which was `at` that place, goes on: in `pane`, if that is an empty chat of
-    /// the same agent's in the same folder, else in a new tab.
+    /// the same agent's in the same folder, else in a new tab; beside `page`, a page from it, where that
+    /// leaves room.
     pub(super) fn goes_on_with(
         &mut self,
         talk: &Talk,
         at: &Where,
         pane: Option<PaneId>,
+        page: Option<PaneId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -260,7 +262,7 @@ impl Workspace {
                             return ws.goes_on_here(pane, account, on, window, cx);
                         }
                         let launch = ws.launcher.agent_launch(def, account.as_deref(), &folder);
-                        ws.open_tab_on(launch, place, on, window, cx);
+                        ws.open_tab_on(launch, place, on, page, window, cx);
                     }
                     Err(why) => flash_refused(window, cx, why.to_string()),
                 })
@@ -318,18 +320,21 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A new tab in `place` whose agent goes on with the conversation of `on`.
+    /// A new tab in `place`, or a pane beside `page`, whose agent goes on with the conversation of `on`.
     fn open_tab_on(
         &mut self,
         launch: PaneLaunch,
         place: Option<Place>,
         on: Continue,
+        page: Option<PaneId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let id = self.tabs.next_pane_id();
-        let index = self.tabs.add_tab(id, &launch);
-        self.tabs.set_place(index, place);
+        if !page.is_some_and(|page| self.opens_beside_page(page, id, &launch)) {
+            let index = self.tabs.add_tab(id, &launch);
+            self.tabs.set_place(index, place);
+        }
         self.refresh_projects(cx);
         self.start_pane_on(id, launch, Some(on), None, window, cx);
         self.mend_active();
@@ -360,4 +365,4 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
