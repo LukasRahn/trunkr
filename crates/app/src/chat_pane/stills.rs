@@ -225,6 +225,8 @@ pub(super) struct Stills {
     grown: Option<(u64, f32)>,
     /// The addresses the panes beside the chat show.
     beside: Vec<String>,
+    /// The chat is not drawn: the width it had last may be one it had on its way out of sight.
+    away: bool,
     /// The page the keys are at, or else the pin; and the page the chat is on its way to, with how
     /// many frames that may take.
     pub at: Option<Key>,
@@ -649,6 +651,21 @@ impl ChatView {
         }
     }
 
+    /// Whether the chat is not drawn, as another pane has the tab or its tab is not in front.
+    pub(crate) fn is_away(&self) -> bool {
+        self.stills.away
+    }
+
+    pub(crate) fn set_away(&mut self, away: bool, cx: &mut Context<Self>) {
+        self.stills.away = away;
+        if !away {
+            // It comes back as narrow as it went, and grows from there.
+            let now = cx.background_executor().now();
+            let there = |kept: &&mut Kept| matches!(kept.shown, Shown::Here(_));
+            self.stills.all.values_mut().filter(there).for_each(|kept| kept.since = now);
+        }
+    }
+
     /// The panes beside the chat show `urls`.
     pub(crate) fn hear_beside(&mut self, urls: &[String], cx: &mut Context<Self>) {
         if self.stills.beside != urls {
@@ -749,7 +766,8 @@ impl ChatView {
     /// take each other's place then where they are too many.
     fn in_sight(&self, key: &Key) -> bool {
         let is = |(row, _): &(Row, u64)| matches!(row, Row::Text(id) if *id == key.entry);
-        let row = self.shown.iter().position(is).filter(|_| self.place == key.place);
+        let there = self.place == key.place && !self.stills.away;
+        let row = self.shown.iter().position(is).filter(|_| there);
         let lies = row.and_then(|row| self.list.bounds_for_item(row));
         lies.is_some_and(|at| at.top() < self.list.viewport_bounds().bottom())
     }
@@ -964,11 +982,12 @@ async fn make(
     // It may have been scrolled away while others had their turn: then it waits until it shows.
     let want = this.read_with(cx, |v, _| {
         let kept = v.stills.all.get(key).filter(|_| v.in_sight(key))?;
-        Some(kept.want)
+        Some((kept.want, clock.now().duration_since(kept.since) >= STEADY))
     });
-    let want = want.ok()??;
-    if want.look != look || !want.whole {
-        // The theme is another one since: the file has the look of the one before.
+    let (want, rests) = want.ok()??;
+    if want.look != look || !want.whole || !rests {
+        // The theme is another one since: the file has the look of the one before. Or the chat is
+        // being drawn wider again.
         return Some(true);
     }
     let shot = shot::take(turn, file, want.wide, want.zoom, cx).await;
@@ -1200,6 +1219,36 @@ pub(super) mod tests {
             assert_eq!(asked(cx).len(), tried);
             assert!(cx.debug_bounds("chat-page-image").is_some());
         }
+    }
+
+    /// WHEN the chat goes out of sight as it gets narrower THEN no picture is taken for that width, and
+    /// the one it had is there as it comes back.
+    #[gpui::test]
+    fn a_chat_on_its_way_out_keeps_its_pictures(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let (view, _, cx) = chat(PAGE, false, 300.0, data.as_path(), cx);
+        let wide = cx.update(|_, cx| cx.global::<Fake>().asked[0].1);
+        cx.simulate_resize(gpui::size(px(400.0), px(700.0)));
+        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        cx.update(|_, cx| view.update(cx, |view, cx| view.set_away(true, cx)));
+        settle(cx);
+        let widths = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.global::<Fake>().asked.iter().map(|a| a.1).collect::<Vec<_>>())
+        };
+        assert_eq!(widths(cx), [wide]);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.set_away(false, cx);
+                cx.notify();
+            })
+        });
+        // It is as narrow as it went for a moment.
+        cx.run_until_parked();
+        cx.simulate_resize(gpui::size(px(1600.0), px(900.0)));
+        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+        settle(cx);
+        assert!(widths(cx).iter().all(|its| *its == wide), "{:?}", widths(cx));
     }
 
     /// WHEN the agent is still writing a page THEN no picture is taken of what is there of it.
