@@ -28,6 +28,7 @@ keys ctrl-shift-up
 pause 300ms
 keys shift-f10
 wait "Open in browser" 5s
+wait "Save as" 1s
 picture ways
 keys escape
 gone "Open in browser" 5s
