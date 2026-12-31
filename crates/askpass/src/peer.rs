@@ -130,13 +130,8 @@ pub fn children(pid: u32, since: Instant) -> Vec<Child> {
 pub fn program(pid: u32) -> Option<String> {
     #[cfg(windows)]
     {
-        let line = sys::command_line(pid)?;
-        let line = line.trim_start();
-        let file = match line.strip_prefix('"') {
-            Some(rest) => rest.split('"').next()?,
-            None => line.split(' ').next()?,
-        };
-        let name = std::path::Path::new(file).file_stem()?.to_str()?;
+        let file = sys::image(pid)?;
+        let name = std::path::Path::new(&file).file_stem()?.to_str()?;
         Some(name.to_owned()).filter(|name| !name.is_empty())
     }
     #[cfg(target_os = "linux")]
@@ -210,7 +205,8 @@ mod sys {
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
     use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
 
@@ -283,6 +279,26 @@ mod sys {
         // SAFETY: checked above: the text lies within the buffer, at a place aligned for u16.
         let text = unsafe { std::slice::from_raw_parts(base.add(at).cast::<u16>(), units) };
         Some(String::from_utf16_lossy(text))
+    }
+
+    /// The file of the program that process `pid` runs. Its command line would not do: one without
+    /// quotes says no word of where a path with spaces ends.
+    pub fn image(pid: u32) -> Option<String> {
+        // SAFETY: plain call; a null handle is a failure.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        let mut path = [0u16; 1024];
+        let mut length = path.len() as u32;
+        // SAFETY: an open process handle and `length` writable units.
+        let read = unsafe {
+            QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length)
+        };
+        // SAFETY: opened above, closed once.
+        unsafe { CloseHandle(process) };
+        let path = path.get(..length as usize).filter(|_| read != 0)?;
+        Some(String::from_utf16_lossy(path))
     }
 
     /// Each running process's parent, from one snapshot taken now.

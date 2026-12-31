@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, BoxShadow, Context, DispatchPhase, Hsla, MouseButton, MouseDownEvent,
+    AnyElement, App, Bounds, BoxShadow, Context, DispatchPhase, Hsla, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Task, Window, black, canvas, div, fill, point,
     prelude::*, px, size,
 };
@@ -285,6 +285,18 @@ impl TerminalView {
         out
     }
 
+    /// How wide the lane is: at rest only what the cells leave free at their right, so that a press
+    /// on the last column is the text's; under the pointer all of it.
+    fn lane_width(&self, cx: &App) -> f32 {
+        if self.thumb.held.is_some() || self.thumb.pointer.is_some() {
+            return LANE;
+        }
+        let place = self.placement.get();
+        let cells = self.cell.width * f32::from(place.grid.0);
+        let free = crate::theme::frame(cx).pad + f32::from(place.width - cells);
+        free.clamp(SLIM + EDGE, LANE)
+    }
+
     fn thumb_lane(
         &self,
         place: &Place,
@@ -351,7 +363,7 @@ impl TerminalView {
             .top(px(over))
             .bottom(px(4.0))
             .right_0()
-            .w(px(LANE))
+            .w(px(self.lane_width(cx)))
             .occlude()
             .cursor_default()
             .on_hover(cx.listener(|view, inside: &bool, _, cx| {
@@ -620,6 +632,12 @@ mod tests {
         let (pane, cx) = pane_window(Mode::Off, cx);
         feed(&pane, &"line\r\n".repeat(300), cx);
         let lane = cx.debug_bounds("thumb").expect("the lane");
+        let cells = cx.update(|_, cx| {
+            let pane = pane.read(cx);
+            let place = pane.placement.get();
+            place.origin.x + pane.cell.width * f32::from(place.grid.0)
+        });
+        assert!(lane.left() >= cells, "the last column is the text's");
         let history = cx.update(|_, cx| pane.read(cx).terminal.place().history);
         let foot = point(lane.center().x, lane.bottom() - px(5.0));
         cx.simulate_mouse_move(foot, None, Modifiers::default());
