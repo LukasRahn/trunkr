@@ -648,7 +648,7 @@ impl PagesCard {
         let mut items = page_rows::menu(ways.filter(|row| !own(row)).collect(), way);
         if self.ws.upgrade().is_some_and(|ws| ws.read(cx).has_page_answer(page, cx)) {
             let to = goes(Goes::ToAnswer(page.id.clone()));
-            items.insert(items.len().min(1), item("Go to the answer".into(), icons::CHAT, to));
+            items.insert(items.len().min(1), item("Go to its answer".into(), icons::CHAT, to));
         }
         let keep = page_rows::keep(page.kept);
         let (id, kept) = (page.id.clone(), page.kept);

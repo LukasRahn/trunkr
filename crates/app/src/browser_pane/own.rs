@@ -45,6 +45,14 @@ pub(crate) enum Home {
     There { name: SharedString, mark: PaneMark },
 }
 
+/// The way back from a page that has the whole tab, as the bar says it.
+#[derive(Clone)]
+pub(crate) struct Back {
+    pub label: &'static str,
+    /// Where to, in full.
+    pub tip: SharedString,
+}
+
 /// The look a page wears.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Look {
@@ -88,8 +96,8 @@ pub(super) struct Own {
     pub home: Home,
     /// The text size of the pane its conversation is in.
     text: f32,
-    /// It has the whole tab, for want of room beside its chat.
-    pub whole: bool,
+    /// Where the way back leads: it has the whole tab, for want of room beside where it was opened.
+    pub back: Option<Back>,
     /// A newer version came, and the pane did not go there.
     pub news: bool,
     /// The conversation it was opened from: the same words may stand in two.
@@ -282,11 +290,11 @@ impl BrowserPane {
         self.own.as_ref().map(|own| (own.file.as_str(), own.page.as_ref()))
     }
 
-    /// Where its page is from, as the workspace has it now, with the text size there, and whether it
-    /// has the whole tab.
-    pub(crate) fn set_home(&mut self, home: Home, text: f32, whole: bool) {
+    /// Where its page is from, as the workspace has it now, with the text size there, and the way
+    /// back where it has the whole tab.
+    pub(crate) fn set_home(&mut self, home: Home, text: f32, back: Option<Back>) {
         if let Some(own) = &mut self.own {
-            (own.home, own.text, own.whole) = (home, text, whole);
+            (own.home, own.text, own.back) = (home, text, back);
         }
     }
 
@@ -642,6 +650,13 @@ impl BrowserPane {
         self.fake = Some(PageState { url, committed, title, can_back: false, can_forward: false });
         self.settled = true;
         self.read_page(window, cx);
+    }
+
+    /// What its way back says, and its tooltip.
+    #[cfg(page)]
+    pub(crate) fn way_back(&self) -> Option<(String, String)> {
+        let back = self.own.as_ref()?.back.as_ref()?;
+        Some((back.label.to_owned(), back.tip.to_string()))
     }
 
     /// Which version it shows and of how many, and whether it says that a newer one is there.

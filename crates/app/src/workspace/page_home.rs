@@ -9,14 +9,14 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 
 use super::Workspace;
-use crate::browser_pane::{Home, Words};
+use crate::browser_pane::{Back, Home, Words};
 use crate::page_store::{known, store};
 
 /// A page has the whole tab where the half beside its chat would be narrower.
 const NARROW: f32 = 420.0;
 /// What the user hears where its words have nowhere to go.
-const CLOSED: &str = "Its chat is closed";
-const UNKNOWN: &str = "Its chat is not known";
+const CLOSED: &str = "Its agent is closed";
+const UNKNOWN: &str = "Its agent is not known";
 
 impl Workspace {
     /// Before the panes are drawn: each page of an agent's among them hears where it is from.
@@ -49,9 +49,23 @@ impl Workspace {
             };
             let text = pane.and_then(|pane| self.panes.get(&pane));
             let text = text.map_or(self.font_size, |pane| pane.view.read(cx).font_size());
-            let whole = self.browsers.whole.contains_key(&id);
-            view.update(cx, |view, _| view.set_home(home, text, whole));
+            let back = self.browsers.whole.get(&id).map(|to| self.back_from_page(*to, pane, cx));
+            view.update(cx, |view, _| view.set_home(home, text, back));
         }
+    }
+
+    /// The way back to pane `to` from a page that is from the one in `home`: another pane is called by
+    /// its name.
+    fn back_from_page(&self, to: PaneId, home: Option<PaneId>, cx: &gpui::App) -> Back {
+        let (label, tip) = match home == Some(to) {
+            true if self.chat_in(to, cx).is_some() => ("Back to the chat", None),
+            true => ("Back to its agent", None),
+            false => {
+                let name = visible_name(&self.pane_label(to, cx));
+                ("Back", Some(format!("Back to {name}")))
+            }
+        };
+        Back { label, tip: tip.map_or(label.into(), Into::into) }
     }
 
     /// The conversation in the tab of pane `id` whose page `file` is: the same words may stand in two.
@@ -74,6 +88,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Another page in its place leads back to where the one before did.
+        let from = if new == from { self.browsers.whole.get(&new).copied() } else { Some(from) };
+        let Some(from) = from else { return };
         if self.width_in_tab(new).is_some_and(|wide| wide < NARROW) {
             self.maximized.insert(new);
             self.browsers.whole.insert(new, from);
@@ -180,7 +197,7 @@ impl Workspace {
             // The user reads it there and sends it, or goes on on the page.
             true if words.by_mouse() => self.activate(home, window, cx),
             true => {}
-            false => trunkr_ui::flash(window, cx, "In the message field of its chat"),
+            false => trunkr_ui::flash(window, cx, "In the message to its agent"),
         }
         true
     }

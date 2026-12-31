@@ -32,6 +32,7 @@ use super::Workspace;
 use super::earlier::{READABLE, made_for};
 use super::messages::Message;
 use super::sidebar::menus::item;
+use crate::browser_pane::looks_own;
 use crate::icons;
 use crate::page_store::{dress, known, store};
 use crate::page_tiles;
@@ -91,6 +92,11 @@ pub(crate) fn found_pages(query: &str, projects: &[Project], cx: &App) -> Vec<En
         words.iter().all(|word| name.contains(word))
     };
     store.pages().all().into_iter().filter(has).map(entry).collect()
+}
+
+/// The address of the page in `file`, as a pane that shows it says it.
+pub(super) fn address_of(file: &Path) -> Option<String> {
+    html_file(file, &[]).ok().as_ref().map(HtmlFile::url).or_else(|| url_of(file))
 }
 
 impl Workspace {
@@ -176,8 +182,8 @@ impl Workspace {
         self.say(said.action("Undo", undo), cx);
     }
 
-    /// The newest version of a page beside the pane the user is in; without one in front, in a tab
-    /// of its own.
+    /// The newest version of a page, in the pane that has it open. Else beside its agent or the one
+    /// pane the user is in; where neither is in front, in a tab of its own.
     pub(super) fn open_page(
         &mut self,
         OpenPage { id }: &OpenPage,
@@ -205,13 +211,63 @@ impl Workspace {
                 Ok(()) if !Flags::this_build().browser_pane => {
                     ws.open_page_way(ws.active, &file, PageWay::Browser, window, cx);
                 }
-                Ok(()) if ws.panes_in_front() && ws.tabs.count() > 0 => {
-                    ws.open_page_way(ws.active, &file, PageWay::Beside, window, cx);
-                }
-                Ok(()) => ws.page_in_a_tab(&page, &file, window, cx),
+                Ok(()) => match ws.pane_with_page(&page, cx) {
+                    Some(pane) => ws.go_to_page(pane, &file, window, cx),
+                    None => match ws.goes_beside(&page, cx) {
+                        Some(pane) => {
+                            ws.open_page_way(pane, &file, PageWay::Beside, window, cx);
+                        }
+                        None => ws.page_in_a_tab(&page, &file, window, cx),
+                    },
+                },
             });
         })
         .detach();
+    }
+
+    /// To pane `pane`, which has a page open, with the version in `file`.
+    fn go_to_page(
+        &mut self,
+        pane: PaneId,
+        file: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (from, tab) = (self.active, self.tabs.active_index());
+        let in_sight = self.panes_in_front() && self.tabs.tab_of(pane) == Some(tab);
+        // It may be another version that shows, or none yet since the start.
+        if let Some(url) = address_of(file) {
+            match self.browser_view_of(pane) {
+                Some(view) => view.update(cx, |view, cx| {
+                    if view.url() != url || view.has_failed() {
+                        view.come_to(&url, window, cx);
+                    }
+                }),
+                None => _ = self.browsers.first_url.insert(pane, url),
+            }
+        }
+        if !in_sight {
+            return self.show_pane_of(&leaf_id(pane), window, cx);
+        }
+        if from != pane {
+            self.unmaximize_tab_of(pane);
+            self.whole_if_narrow(pane, from, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The pane in front `page` opens beside: its agent's, else the one the user is in if that is alone
+    /// in its tab or has a page beside it already. Several that have nothing to do with the page keep
+    /// their room.
+    fn goes_beside(&self, page: &Page, cx: &App) -> Option<PaneId> {
+        if !self.panes_in_front() || self.tabs.count() == 0 {
+            return None;
+        }
+        let panes = self.panes_in_tab(self.tabs.active_index());
+        let home = self.home_of_page(page, cx).filter(|home| panes.contains(home));
+        let has_page = |pane: &PaneId| self.tabs.leaf(*pane).is_some_and(looks_own);
+        let roomy = panes.len() == 1 || panes.iter().any(has_page);
+        home.or_else(|| roomy.then_some(self.active))
     }
 
     /// The page in `file` in a tab of its own: where the user is, else where its agent worked.
@@ -222,8 +278,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let url = html_file(file, &[]).ok().as_ref().map(HtmlFile::url).or_else(|| url_of(file));
-        let Some(url) = url else { return };
+        let Some(url) = address_of(file) else { return };
         let here = self.chosen_place().filter(|_| self.page.is_none());
         let its = || self.place_at(self.spot_of_folder(&page.folder)?);
         let place = here.or_else(its);

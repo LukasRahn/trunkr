@@ -500,7 +500,7 @@ impl BrowserPane {
             let label =
                 if roomy { format!("Go on from version {left}") } else { "Go on from it".into() };
             let on = Button::new("own-compare-on", label).variant(ButtonVariant::Text);
-            let tip = "Writes that into the message field";
+            let tip = "Writes that into your message";
             let on =
                 on.size(Size::Compact).on_press(cx.listener(|this, _: &Pressed, window, cx| {
                     this.go_on_from_before(window, cx);

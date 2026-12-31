@@ -9,13 +9,14 @@ use gpui::{AppContext as _, Context, Task, Window};
 use trunkr_core::browser_pane::stored_url;
 use trunkr_core::layout::Dir;
 use trunkr_core::layout::PaneId;
-use trunkr_core::page_files::{HtmlFile, html_file, there_without_links, url_of};
+use trunkr_core::page_files::there_without_links;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::terminal_paths::parse_terminal_path;
 use trunkr_core::workspace_files::terminal_path_resolver;
 
 use super::Workspace;
+use super::all_pages::address_of;
 use crate::browser_pane::own_file;
 use crate::page_store::FOLDER as PAGES;
 use crate::pane::{FileWay, PageWay, WebWay};
@@ -167,8 +168,7 @@ impl Workspace {
     ) {
         let Some(tab) = self.tab_index_of_pane(id) else { return };
         // As the disk has it, which is what a pane says of its page.
-        let page = html_file(file, &[]).ok();
-        let Some(url) = page.as_ref().map(HtmlFile::url).or_else(|| url_of(file)) else { return };
+        let Some(url) = address_of(file) else { return };
         let own = own_file(&url, cx).is_some();
         let views = self.panes_in_tab(tab).into_iter().filter_map(|pane| {
             let view = self.browser_view_of(pane)?;

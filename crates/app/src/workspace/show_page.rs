@@ -30,10 +30,11 @@ const NOT_STORED: &str = "The page could not be stored, or the user removed this
     their list.";
 /// What the agent hears of a page the user does not look at any more.
 const STAYS_SHUT: &str = "It is stored. The user closed this page or did not want it beside their \
-    terminal, so it stays closed. It is in Trunkr's list of pages: Ctrl+K, \"Pages\". When they ask \
-    to see it again, call show_page with `again`.";
+    terminal, so it stays closed. It is in Trunkr's list of pages, which its search finds as \
+    \"Pages\u{2026}\". When they ask to see it again, call show_page with `again`.";
 pub(super) const DECLINED: &str = "The user does not want it beside their terminal now. It is in \
-    Trunkr's list of pages all the same: Ctrl+K, \"Pages\". Do not ask again unless they do.";
+    Trunkr's list of pages all the same, which its search finds as \"Pages\u{2026}\". Do not ask \
+    again unless they do.";
 
 /// The page a card asks about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,7 +176,7 @@ impl Workspace {
             let _ = reply.try_send(Outcome::ok(what));
         };
         // The panes that had the newest version go on to this one by themselves.
-        if self.page_shows(&page, cx) {
+        if self.pane_with_page(&page, cx).is_some() {
             let which = if number > 1 { format!("version {number} ") } else { String::new() };
             return says(format!("The user has the page open: {which}is there now."));
         }
@@ -190,12 +191,16 @@ impl Workspace {
         self.ask_to_open_page(pane, card, reply, cx);
     }
 
-    /// Whether a browser pane has `page` open, in any version.
-    fn page_shows(&self, page: &Page, cx: &mut App) -> bool {
-        let urls: Vec<_> =
-            self.browser_views().map(|view| view.read(cx).url().to_owned()).collect();
-        let mut files = urls.iter().filter_map(|url| own_file(url, cx));
-        files.any(|file| page.number_of(&file).is_some())
+    /// The browser pane that has `page` open, in any version, the tab in front before the others.
+    /// Also one that was not on screen since the start.
+    pub(super) fn pane_with_page(&self, page: &Page, cx: &mut App) -> Option<PaneId> {
+        let mut tabs: Vec<usize> = (0..self.tabs.count()).collect();
+        tabs.sort_by_key(|index| *index != self.tabs.active_index());
+        let panes = tabs.into_iter().flat_map(|index| self.panes_in_tab(index));
+        panes.into_iter().filter(|pane| self.is_browser(*pane)).find(|pane| {
+            let file = own_file(&self.page_address(*pane, cx), cx);
+            file.is_some_and(|file| page.number_of(&file).is_some())
+        })
     }
 
     /// The user did not want page `id` beside the terminal, or it opens now.

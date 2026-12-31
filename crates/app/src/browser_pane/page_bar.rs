@@ -8,7 +8,7 @@ use trunkr_core::page_keys::PageKey;
 use trunkr_ui::ButtonVariant;
 
 use super::bar::{BUTTON, GAP, MakeRow, PAD, bar_button, menu_button, with_key};
-use super::own::{Home, Own};
+use super::own::{Back, Home, Own};
 use super::*;
 use crate::page_rows;
 use crate::pane::PageWay;
@@ -25,7 +25,7 @@ impl BrowserPane {
     pub(super) fn own_row(&self, inner: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let Some(own) = &self.own else { return div() };
         let roomy = inner >= ROOMY;
-        let back = own.whole.then(|| self.back_button(roomy, t, cx));
+        let back = own.back.as_ref().map(|back| self.back_button(back, roomy, t, cx));
         let news = own.news.then(|| self.news_button(own, roomy, cx));
         // What is always there takes its room first.
         let taken = f32::from(back.is_some()) * if roomy { 130.0 } else { BUTTON + GAP }
@@ -55,11 +55,17 @@ impl BrowserPane {
             .child(self.own_more(fit, has, t, cx))
     }
 
-    fn back_button(&self, roomy: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn back_button(
+        &self,
+        Back { label, tip }: &Back,
+        roomy: bool,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tip = SharedString::from(format!("{tip} (Esc)"));
         let back = cx.listener(|this, _: &Pressed, _, cx| this.back_to_chat(cx));
         if !roomy {
-            let tip = "Back to the chat (Esc)";
-            return bar_button("own-back", icons::BACK, tip.into(), true, t.text, t, back);
+            return bar_button("own-back", icons::BACK, tip, true, t.text, t, back);
         }
         let chip = div()
             .id("own-back")
@@ -77,9 +83,9 @@ impl BrowserPane {
             .whitespace_nowrap()
             .hover(|s| s.bg(hsla(t.hover)))
             .child(icon(icons::BACK, 14.0).flex_none().text_color(hsla(t.text_dim)))
-            .child("Back to the chat");
+            .child(*label);
         let chip = pressable("own-back", chip, tokens::RADIUS_XS, back);
-        Tip::new("own-back-tip", "Esc", chip).flex_none().into_any_element()
+        Tip::new("own-back-tip", tip, chip).flex_none().into_any_element()
     }
 
     /// Which conversation the page is from: a click goes to its answer. One no pane has can be opened.
@@ -116,7 +122,7 @@ impl BrowserPane {
                 Tip::new("own-talk-tip", tip, chip).min_w(px(0.0)).into_any_element()
             }
             Home::Closed { opens: may } => {
-                let chip = chip.child(line("Its chat is closed".into()));
+                let chip = chip.child(line("Its agent is closed".into()));
                 let open = may.then(|| {
                     let open = Button::new("own-open", "Open it").size(Size::Compact);
                     div().flex_none().child(open.variant(ButtonVariant::Text).on_press(opens))
@@ -257,7 +263,7 @@ impl BrowserPane {
         let mut talk = Vec::new();
         if at < of && !matches!(own.home, Home::Unknown) {
             let go = act("Go on from this one", None, |p, _, cx| p.go_on_from_this(cx));
-            talk.push(go.icon(icons::TURN).tip("Writes that into the message field"));
+            talk.push(go.icon(icons::TURN).tip("Writes that into your message"));
         }
         if !matches!(own.home, Home::Unknown | Home::Closed { opens: false }) {
             let to = act("Go to its answer", None, |p, _, cx| p.go_to_answer(cx));
@@ -304,11 +310,11 @@ impl BrowserPane {
         })
     }
 
-    /// To the answer the page stands in; one whose chat is closed opens that.
+    /// To the answer the page stands in; one whose agent is closed opens that.
     fn go_to_answer(&self, cx: &mut Context<Self>) {
         let Some(own) = &self.own else { return };
         let Some(page) = own.page.as_ref().map(|page| page.id.clone()) else { return };
-        match own.whole {
+        match own.back.is_some() {
             true => self.leaves(|keep| BrowserEvent::ToAnswer { page, keep }, cx),
             false => cx.emit(BrowserEvent::ToAnswer { page, keep: true }),
         }

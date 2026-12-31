@@ -126,7 +126,7 @@ impl BrowserPane {
 
     /// "Back to the chat", where the page has the whole tab. What the user wrote on it stays.
     pub(crate) fn back_to_chat(&mut self, cx: &mut Context<Self>) {
-        if self.own.as_ref().is_some_and(|own| own.whole) {
+        if self.own.as_ref().is_some_and(|own| own.back.is_some()) {
             self.leaves(|keep| BrowserEvent::BackToChat { keep }, cx);
         }
     }

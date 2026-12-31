@@ -96,7 +96,7 @@ use crate::icons::{self, PaneMark, icon};
 
 pub use bar::bind_keys;
 pub use data::{Project, forget};
-pub(crate) use own::{Home, decoded, looks_own, own_file};
+pub(crate) use own::{Back, Home, decoded, looks_own, own_file};
 pub(crate) use pick::PickAgent;
 pub(crate) use says::Words;
 
@@ -1980,7 +1980,7 @@ impl Render for BrowserPane {
                 if e.keystroke.key != "escape" {
                     return;
                 }
-                let whole = this.own.as_ref().is_some_and(|own| own.whole);
+                let whole = this.own.as_ref().is_some_and(|own| own.back.is_some());
                 if this.escape_pick(window, cx).is_break() {
                     cx.stop_propagation();
                 } else if whole && !this.is_at_a_button(window, cx) {

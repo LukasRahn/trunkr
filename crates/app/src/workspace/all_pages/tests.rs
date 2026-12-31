@@ -265,6 +265,115 @@ fn a_page_opens_beside_or_in_a_tab(cx: &mut TestAppContext) {
     assert!(page("Checkout", cx).is_some());
 }
 
+/// WHEN a page that is open is chosen again THEN the pane that has it comes in front, from Home, from
+/// another tab and while it was not on screen since the start, and no second one opens. WHEN several
+/// panes are in front that have nothing to do with a page THEN it has a tab of its own.
+#[cfg(page)]
+#[gpui::test]
+fn a_page_that_is_open_is_gone_to(cx: &mut TestAppContext) {
+    trunkr_core::flags::set_page_support(true);
+    cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
+    let (view, cx, _two, data) = window(cx);
+    // How many tabs, how many panes the first has, which tab is in front, and the active pane.
+    let stands = |cx: &mut Cx| {
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let first = ws.panes_in_tab(0).len();
+            (ws.tabs.count(), first, ws.tabs.active_index(), ws.active, ws.panes_in_front())
+        })
+    };
+    let open = OpenPage { id: page("Guide", cx).unwrap().id };
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_page(&open, window, cx)));
+    until(cx, "the first page", |cx| stands(cx).3 > 2);
+    draw(cx);
+    let guide = stands(cx).3;
+    assert_eq!(stands(cx), (2, 2, 1, guide, true), "it squeezed the panes");
+
+    let checkout = page("Checkout", cx).unwrap();
+    change(&view, cx, |ws, window, cx| {
+        ws.show_pane_of(&leaf_id(1), window, cx);
+        ws.open_page(&OpenPage { id: checkout.id.clone() }, window, cx);
+    });
+    until(cx, "the page beside", |cx| stands(cx).1 == 3);
+    let beside = cx.update(|_, cx| view.update(cx, |ws, cx| ws.pane_with_page(&checkout, cx)));
+    let beside = beside.expect("it is open nowhere");
+    for round in 0..3 {
+        match round {
+            0 => change(&view, cx, |ws, window, cx| ws.show_home(window, cx)),
+            1 => change(&view, cx, |ws, window, cx| ws.show_pane_of(&leaf_id(guide), window, cx)),
+            _ => change(&view, cx, |ws, window, cx| {
+                ws.show_pane_of(&leaf_id(guide), window, cx);
+                ws.was_not_seen(beside);
+            }),
+        }
+        choose_until(&view, &checkout, beside, cx);
+        assert_eq!(stands(cx), (2, 3, 0, beside, true), "round {round}");
+    }
+    let folder = data.path().join(crate::page_store::FOLDER);
+    let url = url_of(&folder.join(&checkout.newest().file));
+    let shows = cx.update(|_, cx| {
+        view.read(cx).browser_view_of(beside).map(|view| view.read(cx).url().to_owned())
+    });
+    assert_eq!(shows, url);
+}
+
+/// `page` chosen in the list, until pane `pane` is the active one.
+#[cfg(page)]
+fn choose_until(view: &Entity<Workspace>, page: &Page, pane: PaneId, cx: &mut Cx) {
+    let open = OpenPage { id: page.id.clone() };
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_page(&open, window, cx)));
+    until(cx, "the pane it is open in", |cx| {
+        cx.update(|_, cx| view.read(cx).active == pane && view.read(cx).panes_in_front())
+    });
+    draw(cx);
+}
+
+#[cfg(page)]
+fn change(
+    view: &Entity<Workspace>,
+    cx: &mut Cx,
+    f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+) {
+    cx.update(|window, cx| view.update(cx, |ws, cx| f(ws, window, cx)));
+    cx.run_until_parked();
+    draw(cx);
+}
+
+/// WHEN a page has the whole tab THEN its way back says where that leads: to its chat or its agent, and to
+/// any other pane by its name.
+#[cfg(page)]
+#[gpui::test]
+fn the_way_back_says_where_it_leads(cx: &mut TestAppContext) {
+    trunkr_core::flags::set_page_support(true);
+    cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
+    let (view, cx, _two, _data) = window(cx);
+    cx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(700.0)));
+    change(&view, cx, |ws, window, cx| {
+        ws.rename_pane(2, "Dev server", cx);
+        ws.activate(1, window, cx);
+    });
+    let open = |name: &str, cx: &mut Cx| {
+        let open = OpenPage { id: page(name, cx).unwrap().id };
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_page(&open, window, cx)));
+        until(cx, "the page", |cx| cx.update(|_, cx| view.read(cx).active > 2));
+        draw(cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            (ws.active, ws.browser_view_of(ws.active).unwrap().read(cx).way_back())
+        })
+    };
+    let says = |label: &str, tip: &str| Some((label.to_owned(), tip.to_owned()));
+    let (new, back) = open("Checkout", cx);
+    assert_eq!(back, says("Back to its agent", "Back to its agent"));
+    change(&view, cx, |ws, window, cx| {
+        ws.close_pane(new, window, cx);
+        ws.close_pane(1, window, cx);
+        ws.activate(2, window, cx);
+    });
+    let (_, back) = open("Guide", cx);
+    assert_eq!(back, says("Back", "Back to Dev server"));
+}
+
 /// WHEN the answer a page is from is asked for THEN the pane with its conversation comes in front; a
 /// conversation that is gone is said, and one nobody knows has no such row.
 #[gpui::test]
