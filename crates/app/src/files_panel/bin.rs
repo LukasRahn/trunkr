@@ -106,7 +106,12 @@ impl FilesPanel {
                             ),
                         }
                     }
-                    Err(Why::Gone | Why::NoBin) => {}
+                    Err(Why::NoBin) => {
+                        let said = format!("{} not deleted", file_name(&path));
+                        let why = format!("It cannot go to the {NAME}");
+                        crate::workspace::say(window, cx, Message::failed(visible_name(&said), why))
+                    }
+                    Err(Why::Gone) => {}
                 }
             });
         })
@@ -175,30 +180,28 @@ impl FilesPanel {
                     }
                 }
                 let here = this.root.as_ref() == Some(&undo.root);
-                match done {
-                    Err(why) => {
-                        let title = format!("{name} did not come back");
-                        crate::workspace::say(window, cx, Message::failed(title, why.to_string()))
-                    }
-                    Ok(()) if here => {
-                        this.keys.mark(undo.path);
-                        this.refresh(cx);
-                        // Nothing the user opened since gives way to it.
-                        if let Some(open) = undo.open
-                            && !this.doc.read(cx).is_open()
-                            && this.loading.is_none()
-                        {
-                            this.open_file(open, window, cx);
-                        }
-                        cx.notify();
-                    }
-                    Ok(()) => {}
+                if let Err(why) = done {
+                    let title = format!("{name} did not come back");
+                    return crate::workspace::say(
+                        window,
+                        cx,
+                        Message::failed(title, why.to_string()),
+                    );
                 }
-                if here && this.shown {
-                    return;
+                if here {
+                    this.keys.mark(undo.path);
+                    this.refresh(cx);
+                    // Nothing the user opened since gives way to it.
+                    if let Some(open) = undo.open
+                        && !this.doc.read(cx).is_open()
+                        && this.loading.is_none()
+                    {
+                        this.open_file(open, window, cx);
+                    }
+                    cx.notify();
                 }
                 // Nobody sees it come back in the tree.
-                if !kept {
+                if !(here && this.shown) {
                     let back = Message::news(format!("{name} is back"), "Where it was");
                     crate::workspace::say(window, cx, back.sign(icons::BRING_BACK).brief());
                 }
