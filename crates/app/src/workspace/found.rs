@@ -8,6 +8,7 @@ use trunkr_core::doc_tabs::DocKind;
 use trunkr_core::picker::{Entry, Target};
 use trunkr_core::projects;
 use trunkr_core::sftp::visible_name;
+use trunkr_core::text_find::few_words;
 use trunkr_ui::flash_refused;
 
 use super::Workspace;
@@ -164,6 +165,10 @@ impl Workspace {
         // What is marked in a document in front is looked for: the keyboard is still in it.
         let front =
             (self.side.front() == Some(DocKind::File)).then(|| window.focused(cx)).flatten();
+        let text = match action.text.as_str() {
+            "" => self.marked_in_pane(window, cx).unwrap_or_default(),
+            text => text.to_owned(),
+        };
         self.show_side_tab(&ShowSideTab { tab: SideTab::Files.id().into() }, window, cx);
         let Some(files) = self.files.clone().filter(|_| self.page.is_none()) else { return };
         if let Some(front) = front {
@@ -172,8 +177,21 @@ impl Workspace {
         let context = self.side_context(SideTab::Files);
         files.update(cx, |files, cx| {
             files.set_context(&context, window, cx);
-            files.open_search(&action.text, window, cx);
+            files.open_search(&text, window, cx);
         });
+    }
+
+    /// A few words that are marked in the terminal or the chat the user is in.
+    fn marked_in_pane(&self, window: &Window, cx: &App) -> Option<String> {
+        if !self.panes_in_front() || self.side.has_keys(window, cx) {
+            return None;
+        }
+        let view = self.panes.get(&self.active_docked()?)?.view.read(cx);
+        let marked = match view.chat() {
+            Some(chat) => chat.read(cx).picked(),
+            None => view.selection_text(),
+        };
+        few_words(marked?.trim()).map(str::to_owned)
     }
 }
 

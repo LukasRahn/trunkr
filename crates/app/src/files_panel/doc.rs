@@ -20,6 +20,7 @@ use trunkr_core::syntax::{Kind, Lang, highlight};
 use trunkr_core::terminal_paths::text_position;
 use trunkr_core::text_edit::utf16_to_byte;
 use trunkr_core::text_eol::Eol;
+use trunkr_core::text_find::few_words;
 use trunkr_core::theme_file::Palette;
 use trunkr_core::unsaved::{At, Unsaved};
 use trunkr_core::workspace_files::{BOM, FileError, FileText};
@@ -179,9 +180,7 @@ impl FileDoc {
     /// What is marked in the text, if that is a few words on one line.
     pub fn marked_words(&self, cx: &App) -> Option<String> {
         let input = self.input.read(cx);
-        let marked = input.content().get(input.selection())?;
-        let few = !marked.trim().is_empty() && marked.len() <= 200 && !marked.contains('\n');
-        few.then(|| marked.to_owned())
+        few_words(input.content().get(input.selection())?).map(str::to_owned)
     }
 
     /// The whole of it: the text, the bar over it and its head.

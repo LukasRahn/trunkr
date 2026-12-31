@@ -7,7 +7,7 @@ use trunkr_core::layout::Tab;
 use trunkr_sftp::RemoteFs;
 
 const BOX: &str = "build-box";
-const ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+pub(super) const ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
 
 pub(super) fn sftp() -> Option<Arc<RemoteFs>> {
     let known = [
@@ -137,7 +137,7 @@ pub(super) fn is(path: &str, text: &str, dirty: bool) -> Option<(String, String,
     Some((path.into(), text.into(), dirty))
 }
 
-fn type_in(view: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) {
+pub(super) fn type_in(view: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         let doc = view.read(cx).files.clone().unwrap().read(cx).doc_for_test();
         doc.update(cx, |doc, cx| doc.type_text(text, cx));
@@ -147,7 +147,7 @@ fn type_in(view: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) {
     draw(cx);
 }
 
-fn save(cx: &mut VisualTestContext) {
+pub(super) fn save(cx: &mut VisualTestContext) {
     cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
     draw(cx);
 }

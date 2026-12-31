@@ -2,7 +2,8 @@
 //! server the real `sftp-server` on this disk stands for it, as for the rest of Files.
 
 use super::files::{
-    from_menu, hand_out, hides, is, link, open, painted, press, sftp, shows, ssh_tab,
+    ALL,
+    from_menu, hand_out, hides, is, link, open, painted, press, save, sftp, shows, ssh_tab, type_in,
 };
 use super::*;
 use crate::file_lists::ONLY_TRUSTED;
@@ -193,6 +194,64 @@ fn the_search_follows_the_folder(cx: &mut TestAppContext) {
     look(cx);
     shows(&["No hold here"], cx);
     hides(&["a hold"], cx);
+}
+
+/// WHEN the file a line was found in is saved THEN what was found is as the file is now, and the mark
+/// is next to where it was.
+#[gpui::test]
+fn what_is_found_goes_with_a_save(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [shop] = &folders(&dir, ["shop"]);
+    write(shop, &[("a.txt", "hold on\n"), ("b.txt", "one\ntwo\nto hold\nhousehold\n")]);
+    let (view, cx) = projects(&[shop], cx);
+    search(&view, "hold", cx);
+    shows(&["3 in 2 files"], cx);
+    press("to hold", MouseButton::Left, cx);
+    assert_eq!(marked(&view, cx), "3:hold");
+    // The word goes, and what stands under it is a line further up.
+    type_in(&view, "keep\n", cx);
+    shows(&["3 in 2 files"], cx);
+    save(cx);
+    look(cx);
+    shows(&["2 in 2 files", "household"], cx);
+    hides(&["to hold"], cx);
+    // Not back at the first file.
+    search(&view, "", cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(open(&view, cx).map(|open| open.0).as_deref(), Some("b.txt"));
+}
+
+/// WHEN a few words are marked in the terminal the user is in THEN the search is on them, and what
+/// was typed there stays where nothing is marked.
+#[gpui::test]
+fn what_is_marked_in_a_terminal_is_looked_for(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [shop] = &folders(&dir, ["shop"]);
+    write(shop, &[("src/cart.ts", CART), ("a.txt", "a hold\n")]);
+    let (view, cx) = projects(&[shop], cx);
+    let prints = |view: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let pane = view.read(cx).panes[&1].view.clone();
+            window.focus(&pane.read(cx).focus_handle().clone(), cx);
+            pane.update(cx, |pane, cx| {
+                pane.feed_output(format!("\x1b[2J\x1b[3J\x1b[H{text}").as_bytes());
+                pane.select_all(cx);
+            });
+        });
+        draw(cx);
+    };
+    prints(&view, "addToCart", cx);
+    search(&view, "", cx);
+    shows(&["addToCart", "1 in 1 file", "function addToCart(item) {"], cx);
+    // From the field itself what stands in it stays.
+    cx.simulate_keystrokes(ALL);
+    types("hold", cx);
+    search(&view, "", cx);
+    shows(&["a hold"], cx);
+    // More than a line is nothing to look for.
+    prints(&view, "addToCart\r\nfailed", cx);
+    search(&view, "", cx);
+    shows(&["a hold"], cx);
 }
 
 /// In a repository the user did not say they trust git is not asked for it: a walk finds it.

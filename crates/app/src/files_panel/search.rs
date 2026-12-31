@@ -363,8 +363,12 @@ impl Search {
             }
         }
         self.rows = rows;
-        let there = self.mark.as_ref().is_some_and(|mark| self.place(mark).is_some());
-        if !there {
+        let mark = self.mark.take().and_then(|mark| match self.place(&mark) {
+            Some(_) => Some(mark),
+            None => self.nearest(&mark),
+        });
+        self.mark = mark;
+        if self.mark.is_none() {
             // The first that opens something.
             let first = self.rows.iter().find(|row| matches!(row, Row::Name(_) | Row::Line(..)));
             self.mark = first.and_then(|row| self.key(row));
@@ -399,6 +403,17 @@ impl Search {
 
     fn place(&self, key: &Key) -> Option<usize> {
         self.rows.iter().position(|row| self.key(row).as_ref() == Some(key))
+    }
+
+    /// The line next to the one that stood at `mark`: its file was written meanwhile.
+    fn nearest(&self, mark: &Key) -> Option<Key> {
+        let Key::Line(path, number) = mark else { return None };
+        let lines = self.rows.iter().filter_map(|row| match self.key(row)? {
+            Key::Line(of, line) if of == *path => Some(line),
+            _ => None,
+        });
+        let line = lines.min_by_key(|line| line.abs_diff(*number))?;
+        Some(Key::Line(path.clone(), line))
     }
 
     fn marked(&self) -> Option<usize> {

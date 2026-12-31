@@ -41,6 +41,12 @@ impl Needle {
     }
 }
 
+/// What is `marked`, as something to look for: a few words on one line, and nothing for more.
+pub fn few_words(marked: &str) -> Option<&str> {
+    let few = !marked.trim().is_empty() && marked.len() <= 200 && !marked.contains(['\r', '\n']);
+    few.then_some(marked)
+}
+
 /// How much is kept.
 pub const MOST_FILES: usize = 1000;
 pub const MOST_LINES: usize = 5000;

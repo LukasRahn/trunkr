@@ -462,6 +462,8 @@ pub struct FilesPanel {
     search: Entity<Search>,
     searching: bool,
     doc: Entity<FileDoc>,
+    /// The open file as it was on the disk last.
+    on_disk: Option<(String, FileStamp)>,
     /// What the window was told last.
     told_unsaved: bool,
     poll: Option<Task<()>>,
@@ -494,6 +496,7 @@ impl FilesPanel {
                 this.report(false, cx);
             }
             this.move_on_later(window, cx);
+            this.follow_written(cx);
             cx.notify();
         })
         .detach();
@@ -547,6 +550,7 @@ impl FilesPanel {
             search,
             searching: false,
             doc,
+            on_disk: None,
             told_unsaved: false,
             poll: None,
             _doc,
@@ -913,6 +917,17 @@ impl FilesPanel {
                 self.reveal(path, cx);
                 self.open_file_at(path.clone(), spot, window, cx);
             }
+        }
+    }
+
+    /// The open file was written, here or by an agent: what the search found in it may stand
+    /// elsewhere now.
+    fn follow_written(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.doc.read(cx).clean_file() else { return };
+        let was = self.on_disk.replace(now.clone());
+        let written = was.is_some_and(|was| was.0 == now.0 && was.1 != now.1);
+        if written && self.searching {
+            self.search.update(cx, |search, cx| search.again(cx));
         }
     }
 
