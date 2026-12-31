@@ -665,6 +665,7 @@ impl Render for PullRequests {
                 match content {
                     Some(content) => div().flex_1().min_h(px(0.0)).child(
                         ScrollArea::new("pull-scroll", &self.scroll)
+                            .stable_gutter()
                             .padding(0.0, tokens::SPACE_MD)
                             .child(content),
                     ),

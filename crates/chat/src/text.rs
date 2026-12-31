@@ -452,29 +452,47 @@ pub fn inline(text: &str) -> Rich {
 
 /// The words of a Markdown text without its marks, for a place that knows none.
 pub fn words(md: &str) -> String {
+    words_of(&parse(md), false)
+}
+
+/// The words of `blocks` as they show: nothing of what stands in their source alone. `marked`: code and
+/// what is quoted keep their marks, for one who reads them.
+pub fn words_of(blocks: &[Block], marked: bool) -> String {
+    let plain = |rich: &Rich| {
+        let mut text = rich.text.clone();
+        for run in rich.runs.iter().rev().filter(|run| marked && run.code) {
+            text.insert(run.range.end, '`');
+            text.insert(run.range.start, '`');
+        }
+        text
+    };
     let mut out: Vec<String> = Vec::new();
     let mut in_list = false;
-    for block in parse(md) {
+    for block in blocks {
         let item = matches!(block, Block::Item { .. });
         let text = match block {
+            Block::Quote(text) if marked => {
+                let lines = plain(text).lines().map(|line| format!("> {line}")).collect::<Vec<_>>();
+                lines.join("\n")
+            }
             Block::Heading { text, .. } | Block::Para { text, .. } | Block::Quote(text) => {
-                text.text
+                plain(text)
             }
             Block::Item { depth, mark, text } => {
                 let sign = match mark {
                     Mark::Bullet => "-".to_owned(),
-                    Mark::Number(n) => n,
-                    Mark::Task(done) => if done { "[x]" } else { "[ ]" }.to_owned(),
+                    Mark::Number(n) => n.clone(),
+                    Mark::Task(done) => if *done { "[x]" } else { "[ ]" }.to_owned(),
                 };
-                format!("{}{sign} {}", "  ".repeat(usize::from(depth)), text.text)
+                format!("{}{sign} {}", "  ".repeat(usize::from(*depth)), plain(text))
             }
-            Block::Code { text, .. } => text,
-            Block::Page { title, .. } => title,
+            Block::Code { text, .. } if marked => format!("```\n{text}\n```"),
+            Block::Code { text, .. } => text.clone(),
+            Block::Page { title, .. } => title.clone(),
             Block::Table { head, rows, .. } => {
-                let line = |cells: &Vec<Rich>| {
-                    cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join("\t")
-                };
-                std::iter::once(&head).chain(&rows).map(line).collect::<Vec<_>>().join("\n")
+                let line =
+                    |cells: &Vec<Rich>| cells.iter().map(&plain).collect::<Vec<_>>().join("\t");
+                std::iter::once(head).chain(rows).map(line).collect::<Vec<_>>().join("\n")
             }
             Block::Pictures { .. } | Block::Rule => continue,
         };

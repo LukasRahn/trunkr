@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 
 use serde_json::Value;
+use trunkr_core::agent_tools::invisible;
 use trunkr_core::sftp::visible_name;
 
 use crate::checks::{seconds, shorter};
@@ -222,11 +223,15 @@ fn name(author: &Value) -> String {
 /// A text as it is read on its page: without what does not show there, which is in it for a machine
 /// alone. No comment of HTML, no character that draws nothing or turns the text around it.
 fn tidy(text: &str) -> String {
-    let hidden = |c: char| {
-        c.is_control() && c != '\n' && c != '\t'
-            || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{61c}' | '\u{feff}')
-            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
-            || matches!(c, '\u{e0000}'..='\u{e007f}')
+    // What joins letters or picks the look of an emoji stays: no more than two stand in a row.
+    let mut joins = 0;
+    let mut hidden = |c: char| {
+        let joiner = matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}');
+        if !joiner && (c.is_control() && c != '\n' && c != '\t' || invisible(c)) {
+            return true;
+        }
+        joins = if joiner { joins + 1 } else { 0 };
+        joins > 2
     };
     let text = text.replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}'], "\n");
     let plain: String = text.chars().take(LONGEST).filter(|&c| !hidden(c)).collect();
@@ -448,6 +453,12 @@ mod tests {
         );
         assert_eq!(tidy("a\n\nb"), "a\n\nb");
         assert_eq!(tidy("\u{e0041}\u{e0042}"), "");
+        let none = "a\u{fe00}\u{e0100}\u{ad}\u{34f}\u{115f}\u{3164}\u{180e}\u{2800}b";
+        assert_eq!(tidy(none), "ab");
+        // An emoji keeps its look and its parts, and a row of such marks alone is none.
+        let heart = "\u{2764}\u{fe0f}\u{200d}\u{1f525}";
+        assert_eq!(tidy(heart), heart);
+        assert_eq!(tidy("a\u{fe0e}\u{200b}\u{fe0f}\u{fe0e}\u{200d}b"), "a\u{fe0e}\u{fe0f}b");
     }
 
     #[test]

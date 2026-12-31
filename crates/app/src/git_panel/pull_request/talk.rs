@@ -63,18 +63,24 @@ struct Body {
 
 impl Body {
     fn new(md: &str) -> Body {
-        let plain = text::words(md);
+        let blocks = shown(document::read(md));
+        let plain = text::words_of(&blocks, false);
         let lines: Vec<&str> =
             plain.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-        let short = lines[..lines.len().min(FOLDED)].join("\n");
-        let cut: String = short.chars().take(FOLDED_CHARS).collect();
-        let whole = lines.len() <= FOLDED && cut.len() == short.len();
-        let blocks = shown(document::read(md));
+        let all = lines[..lines.len().min(FOLDED)].join("\n");
+        let mut short: String = all.chars().take(FOLDED_CHARS).collect();
+        let whole = lines.len() <= FOLDED && short.len() == all.len();
+        if short.len() < all.len() {
+            short.truncate(short.trim_end().len());
+            short.push('\u{2026}');
+        } else if !whole {
+            short.push_str(" \u{2026}");
+        }
         let simple = |block: &Block| match block {
             Block::Para { text, .. } => text.runs.iter().all(|run| run.link.is_none() && !run.code),
             _ => false,
         };
-        Body { short: cut.into(), whole: whole && blocks.iter().all(simple), blocks }
+        Body { short: short.into(), whole: whole && blocks.iter().all(simple), blocks }
     }
 
     fn is_empty(&self) -> bool {
@@ -101,6 +107,14 @@ fn shown(parts: Vec<Part>) -> Vec<Block> {
         }
     }
     blocks
+}
+
+/// `said` in the words that show here: what an agent is told of it, the user can read too.
+fn as_it_shows(said: &Said, bodies: &[Body]) -> Said {
+    let mut said = said.clone();
+    let words = std::iter::once(&mut said.first).chain(&mut said.answers);
+    words.zip(bodies).for_each(|(words, body)| words.text = text::words_of(&body.blocks, true));
+    said
 }
 
 /// A picture is somewhere on the web, and nothing here asks for it by itself: a link in its place.
@@ -217,11 +231,14 @@ impl PullRequests {
     fn say_to_agent(&mut self, one: Option<&str>, cx: &mut Context<Self>) {
         let Some(kept) = self.now() else { return };
         let (Some(shown), Some(read)) = (kept.shown(), &kept.heard.talk) else { return };
-        let said: Vec<&Said> = match one {
-            Some(one) => read.talk.said.iter().filter(|said| key(said) == one).collect(),
-            None => read.talk.said.iter().filter(|said| said.asks()).collect(),
+        let wanted = |said: &Said| match one {
+            Some(one) => key(said) == one,
+            None => said.asks(),
         };
+        let all = read.talk.said.iter().zip(&read.said).filter(|(said, _)| wanted(said));
+        let said: Vec<Said> = all.map(|(said, bodies)| as_it_shows(said, bodies)).collect();
         if !said.is_empty() {
+            let said: Vec<&Said> = said.iter().collect();
             let text = told(shown.pull.number, &shown.pull.branch, &said);
             cx.emit(PullOut::Say(text));
         }
@@ -633,14 +650,15 @@ mod tests {
         let body = Body::new(
             "# One\n\nTwo **bold**\n\n- three\n- four\n\n![shot](https://example.org/a.png)",
         );
-        assert_eq!(&*body.short, "One\nTwo bold\n- three");
+        assert_eq!(&*body.short, "One\nTwo bold\n- three \u{2026}");
         assert!(!body.whole);
         let Some(Block::Para { text, .. }) = body.blocks.last() else { panic!() };
         assert_eq!(text.text, "shot");
         assert_eq!(text.runs[0].link, Some(Link::Url("https://example.org/a.png".into())));
         assert!(Body::new("Fine by me").whole);
         assert!(!Body::new("See https://example.org").whole);
-        assert!(!Body::new(&"long ".repeat(200)).whole);
+        let long = Body::new(&"long ".repeat(200));
+        assert!(!long.whole && long.short.ends_with("long\u{2026}"));
         // A table is one, however long, and a text made to be slow ends somewhere.
         let rows = |body: &Body| match &body.blocks[0] {
             Block::Table { rows, .. } => rows.len(),
@@ -651,5 +669,28 @@ mod tests {
         assert!(rows(&table(9000)) < 400 && table(9000).blocks.len() == 2);
         assert_eq!(Body::new(&"- a\n".repeat(9000)).blocks.len(), SHOWN + 1);
         assert!(Body::new("").is_empty());
+    }
+
+    #[test]
+    fn an_agent_is_told_what_shows() {
+        let told = |md: &str| {
+            let first = Words { text: md.to_owned(), ..Words::default() };
+            let said = Said { what: What::Comment, first, answers: Vec::new(), page: None };
+            as_it_shows(&said, &[Body::new(md)]).first.text
+        };
+        let md = "# One\nTwo **bold** `a::b()`\n\n- three\n- [four](https://example.org)\n\n> five\n\n\
+                  ```rust\nlet six = 6;\n```\n\n|a|b|\n|-|-|\n|7|8|";
+        let want = "One\n\nTwo bold `a::b()`\n\n- three\n- four\n\n> five\n\n\
+                    ```\nlet six = 6;\n```\n\na\tb\n7\t8";
+        assert_eq!(told(md), want);
+        for md in [
+            "Fine\n\n[//]: # (Only in the source)",
+            "Fine\n\n<p title=\"Only in the source\"></p>",
+            "Fine\n\n[a]: https://example.org \"Only in the source\"",
+            "Fine\n\n``` a`b\n<!-- Only in the source -->",
+        ] {
+            let told = told(md);
+            assert!(told.starts_with("Fine") && !told.contains("Only"), "{md:?}: {told:?}");
+        }
     }
 }
