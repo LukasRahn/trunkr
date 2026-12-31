@@ -111,6 +111,9 @@ impl GitPanel {
             if let Some(subject) = &mut doc.subject {
                 subject.at = subject.at.moved(moves);
             }
+            if let Some(whole) = &mut doc.whole {
+                whole.at = whole.at.moved(moves);
+            }
         });
         self.history.update(cx, |history, _| history.move_folders(moves));
         self.pulls.update(cx, |pulls, _| pulls.move_folders(moves));

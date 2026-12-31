@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::doc_tabs::{DocInfo, DocKind, DocRow, DocTabs, Effects};
+use trunkr_core::folder_move::Moves;
 use trunkr_core::layout::{self, Dir};
 use trunkr_core::projects::{Place, label};
 use trunkr_core::server_place::ServerPlace;
@@ -418,6 +419,13 @@ impl SidePanel {
     /// Where the document was opened; `None`: with a loose tab in front.
     pub(super) fn place_of(&self, kind: DocKind) -> Option<&Place> {
         self.docs_at.get(&kind)?.as_ref()
+    }
+
+    /// The folders have the names `moves` gives them: what was opened in them is open there.
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        for place in self.docs_at.values_mut().flatten() {
+            *place = moves.place(place);
+        }
     }
 
     fn mount(&self, tab: SideTab) -> Option<&Mount> {

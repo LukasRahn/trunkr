@@ -13,6 +13,7 @@ use trunkr_chat::page;
 pub(crate) use trunkr_chat::pages::FOLDER;
 use trunkr_chat::pages::{Found, INDEX, MAX_INDEX, Page, Pages, Told, Writer, Written};
 use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::folder_move::Moves;
 
 /// The folder is swept again after so many answers with pages.
 const SWEEPS: usize = 64;
@@ -39,6 +40,8 @@ enum Job {
         css: Arc<str>,
         told: Option<Sender<()>>,
     },
+    /// Folders have other names: once the list is read.
+    Move(Moves),
     Save,
     Tidy,
 }
@@ -143,6 +146,11 @@ impl PageStore {
         self.changed(true, cx);
     }
 
+    /// The pages of the agents that worked in the folders of `moves` go by their new names.
+    pub fn move_folders(&self, moves: &Moves) {
+        let _ = self.jobs.try_send(Job::Move(moves.clone()));
+    }
+
     /// A page's file was not there: what has none any more leaves the list.
     pub fn is_missed(&self) {
         let _ = self.jobs.try_send(Job::Tidy);
@@ -181,6 +189,18 @@ async fn work(
     while let Ok(job) = todo.recv().await {
         if matches!(job, Job::Tidy) {
             tidy(&this, cx).await?;
+        } else if let Job::Move(moves) = job {
+            let moved = this.update(cx, |this, cx| {
+                let moved = this.pages.move_folders(|folder| moves.now(folder));
+                if moved {
+                    cx.emit(PageEvent::Changed);
+                    cx.notify();
+                }
+                moved
+            });
+            if !moved.ok()? {
+                continue;
+            }
         } else if let Job::Note { writer, pages, css, told: _told } = job {
             let folder = data.as_ref().map(|data| data.join(FOLDER));
             let write = async move { files_of(folder.as_deref(), &css, pages) };

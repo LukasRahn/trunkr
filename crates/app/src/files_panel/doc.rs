@@ -490,8 +490,12 @@ impl FileDoc {
 
     /// The folders have the names `moves` gives them: the open file is saved where it is now.
     pub(super) fn move_folders(&mut self, moves: &Moves, cx: &mut Context<Self>) {
-        if let Some(Open { files: Files::Here(folder), .. }) = &mut self.open {
+        let Some(open) = &mut self.open else { return };
+        if let Files::Here(folder) = &mut open.files {
             *folder = moves.now(&folder.to_string_lossy()).into();
+            if let Some(page) = &self.page {
+                page.update(cx, |page, _| page.reach(open.files.clone(), &open.path));
+            }
             cx.notify();
         }
     }

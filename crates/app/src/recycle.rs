@@ -10,6 +10,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use trunkr_core::folder_move::Moves;
 use trunkr_sftp::{ErrorKind, Fs as _, LocalFs};
 
 /// What the system calls its bin.
@@ -73,6 +74,16 @@ pub(crate) fn recycle(path: &Path) -> Result<Gone, Why> {
 }
 
 impl Gone {
+    /// Whether `other` is the same thing in the bin.
+    pub(crate) fn is(&self, other: &Gone) -> bool {
+        self.now == other.now
+    }
+
+    /// The folders have the names `moves` gives them: it goes back into them.
+    pub(crate) fn move_folders(&mut self, moves: &Moves) {
+        self.was = moves.path(&self.was);
+    }
+
     /// Back to where it was, with the folders it was in. Never over anything there.
     pub(crate) fn put_back(&self) -> Result<(), NotBack> {
         let failed = |e: io::Error| NotBack::Failed(e.to_string());

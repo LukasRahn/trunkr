@@ -420,6 +420,17 @@ impl Pages {
         news
     }
 
+    /// The folders the agents worked in are called as `now` says. `false`: there is nothing to change.
+    pub fn move_folders(&mut self, now: impl Fn(&str) -> String) -> bool {
+        let mut changed = false;
+        for page in &mut self.all {
+            let folder = now(&page.folder);
+            changed |= folder != page.folder;
+            page.folder = prefix(&folder, MAX_FOLDER).to_owned();
+        }
+        changed
+    }
+
     /// Whether it stays for good. `false`: there is nothing to change.
     pub fn keep(&mut self, id: &str, kept: bool) -> bool {
         self.page_mut(id).is_some_and(|page| std::mem::replace(&mut page.kept, kept) != kept)

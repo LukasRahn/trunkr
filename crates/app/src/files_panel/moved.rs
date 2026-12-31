@@ -60,6 +60,7 @@ impl FilesPanel {
             (self.loading, self.behind) = (None, None);
             self.drop_colours();
         }
+        self.undo.iter_mut().for_each(|undo| undo.move_folders(moves));
         self.doc.update(cx, |doc, cx| doc.move_folders(moves, cx));
         cx.notify();
     }

@@ -2,6 +2,7 @@
 //! ([`crate::recycle`]), and Undo brings it back: on the message that says so, or with Ctrl+Z in the
 //! tree. What the bin does not take, and everything on a server, is asked about first.
 
+use trunkr_core::folder_move::Moves;
 use trunkr_core::workspace_files::entry_path;
 
 use super::*;
@@ -24,6 +25,14 @@ impl Undo {
     /// The title and the line of the message with its button.
     fn said(&self) -> (String, String) {
         (format!("Deleted {}", file_name(&self.path)), format!("In the {NAME}"))
+    }
+
+    /// The folders have the names `moves` gives them: it comes back into them.
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        if let Root::Here(folder) = &mut self.root {
+            *folder = moves.path(folder);
+        }
+        self.gone.move_folders(moves);
     }
 }
 
@@ -123,6 +132,12 @@ impl FilesPanel {
         if self.root.as_ref() == Some(&undo.root) {
             let open = self.doc.read(cx).path().map(str::to_owned);
             undo.open = open.filter(|open| is_under(open, &undo.path));
+            // Its keys go to the tree, if that shows: it stays then, however little room is left to it by
+            // the panes that come up under the file.
+            let doc = self.doc.read(cx).focus(cx);
+            if undo.open.is_some() && self.shown && doc.contains_focused(window, cx) {
+                window.focus(&self.keys.focus.clone(), cx);
+            }
             self.close_under(&undo.path, cx);
             self.changed(cx);
         }
@@ -152,8 +167,11 @@ impl FilesPanel {
         }
     }
 
-    fn bring_back(&mut self, undo: Undo, window: &mut Window, cx: &mut Context<Self>) {
-        self.undo.retain(|one| one.gone != undo.gone);
+    fn bring_back(&mut self, mut undo: Undo, window: &mut Window, cx: &mut Context<Self>) {
+        // The message has it as it was then; its folder can have another name since.
+        if let Some(at) = self.undo.iter().position(|one| one.gone.is(&undo.gone)) {
+            undo = self.undo.remove(at);
+        }
         let (ops, gone, root) = (self.ops.clone(), undo.gone.clone(), undo.root.clone());
         let task = cx.background_executor().spawn(async move {
             let _one = ops.lock().unwrap_or_else(PoisonError::into_inner);
@@ -257,7 +275,7 @@ impl FilesPanel {
 mod tests {
     use std::fs;
 
-    use super::super::tests::{hosted, settle, some, stands};
+    use super::super::tests::{hosted, keys_to, settle, some, stands};
     use super::*;
 
     fn a_bin() -> tempfile::TempDir {
@@ -343,6 +361,57 @@ mod tests {
         fs::rename(old.path().join("store"), &root).unwrap();
         bring(cx);
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "one");
+    }
+
+    /// WHEN the project's folder got another name since in the app, THEN what was deleted from it comes
+    /// back into it: with the key, and with the button of the message that said it was deleted.
+    #[gpui::test]
+    fn what_was_deleted_comes_back_into_the_renamed_folder(cx: &mut gpui::TestAppContext) {
+        let _bin = a_bin();
+        let (host, cx, _dirs) = hosted(cx);
+        let at = tempfile::tempdir().unwrap();
+        let (was, now) = (at.path().join("shop"), at.path().join("store"));
+        fs::create_dir(&was).unwrap();
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        for name in ["a.txt", "b.txt"] {
+            fs::write(was.join(name), name).unwrap();
+            let gone = recycle::recycle(&was.join(name)).unwrap();
+            let root = Root::Here(was.clone());
+            let undo = Undo { gone, root, path: name.into(), open: None };
+            panel.update(cx, |p, _| p.may_come_back(undo));
+        }
+        let of_message = panel.read_with(cx, |p, _| p.undo[0].clone());
+        fs::rename(&was, &now).unwrap();
+        let moves = Moves::rename(&was.to_string_lossy(), "store", true, cfg!(windows));
+        cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.move_folders(&moves, cx);
+                p.root = Some(Root::Here(now.clone()));
+                p.undo_last(window, cx)
+            })
+        });
+        settle(cx);
+        assert!(now.join("b.txt").exists() && !now.join("a.txt").exists());
+        cx.update(|window, cx| panel.update(cx, |p, cx| p.bring_back(of_message, window, cx)));
+        settle(cx);
+        assert!(now.join("a.txt").exists() && !was.exists());
+        assert!(panel.read_with(cx, |p, _| p.undo.is_empty()));
+    }
+
+    /// WHEN a file is deleted while the keys are in it and the tree shows, THEN they go to the tree, which
+    /// is where the next one is deleted and this one comes back.
+    #[gpui::test]
+    fn the_keys_go_from_a_deleted_file_to_the_tree(cx: &mut gpui::TestAppContext) {
+        let _bin = a_bin();
+        let (host, cx, _dirs) = hosted(cx);
+        keys_to(&host, true, cx);
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        cx.update(|window, cx| {
+            panel.update(cx, |p, cx| p.delete_entry("a.txt".into(), false, window, cx))
+        });
+        settle(cx);
+        assert_eq!(stands(&host, cx), (some("Alpha"), None, 0));
+        assert!(cx.update(|window, cx| panel.read(cx).keys.focus.is_focused(window)));
     }
 
     /// WHEN the open file has unsaved text, THEN deleting it asks about that first.

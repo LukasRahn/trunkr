@@ -10,7 +10,9 @@ use trunkr_core::projects::listing_key;
 use trunkr_pulse::carry::folder::Bucket;
 
 use super::{Projects, WINDOWS, clash};
+use crate::file_lists::lists;
 use crate::git_panel::{Unsaved, move_notes};
+use crate::page_store::store;
 use crate::workspace::Workspace;
 use crate::workspace::memory::moved::NewNames;
 
@@ -129,7 +131,10 @@ impl Workspace {
         if let Some(memory) = self.memory.clone() {
             memory.update(cx, |memory, cx| memory.move_folders(moves, names, cx));
         }
+        self.side.move_folders(moves);
         self.move_pages(moves, window, cx);
+        store(cx).read(cx).move_folders(moves);
+        lists(cx).update(cx, |lists, cx| lists.move_folders(moves, cx));
         self.move_left(moves, names, cx);
         self.refresh_projects(cx);
         self.refresh_missing(cx);

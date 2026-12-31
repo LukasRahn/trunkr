@@ -17,6 +17,7 @@ use super::super::tests::{
 };
 use super::*;
 use crate::folder_move::{DRAFTS_FILE, NOTES_FILE};
+use crate::page_store::store;
 use crate::workspace::failover::tests::{SID, Start, claude_in, noted_starts, write};
 use crate::workspace::projects::drafts::JustStart;
 
@@ -268,8 +269,9 @@ fn a_folder_gets_its_name_with_all_that_hangs_on_it(cx: &mut TestAppContext) {
 }
 
 /// What the user wrote is of the same checkouts under their new names, and theirs still once git listed
-/// them anew: the name they gave the worktree, a commit message, a note on a line, a memory note, and a file
-/// that is not saved yet, which is saved where it is now.
+/// them anew: the name they gave the worktree, a commit message, a note on a line, a memory note, a page of
+/// an agent's, the files opened last, and a file that is not saved yet, which keeps its tab and is saved
+/// where it is now.
 #[gpui::test]
 fn what_the_user_wrote_goes_along(cx: &mut TestAppContext) {
     let (view, cx, shop) = open(cx);
@@ -296,6 +298,39 @@ fn what_the_user_wrote_goes_along(cx: &mut TestAppContext) {
         })
     };
     let unsaved = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).unsaved_docs(cx));
+    let writer = trunkr_chat::pages::Writer {
+        agent: "claude".into(),
+        conversation: None,
+        folder: shop.at("shop"),
+    };
+    let html = "<h1>Sales</h1>".into();
+    let page =
+        trunkr_chat::pages::Written { block: 0, title: "Sales".into(), nth: 0, html, at: None };
+    cx.update(|_, cx| store(cx).read(cx).note(writer, vec![page], "a{}\n".into()));
+    let page_in = |folder: &str, cx: &mut Cx| {
+        let of = |cx: &mut App| store(cx).read(cx).pages().all().first().map(|p| p.folder.clone());
+        until(&view, cx, |_| true);
+        cx.update(|_, cx| of(cx)).as_deref() == Some(folder)
+    };
+    let waits_for_page = |folder: &str, cx: &mut Cx| {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !page_in(folder, cx) {
+            assert!(std::time::Instant::now() < end, "the page is not in {folder}");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+    };
+    waits_for_page(&shop.at("shop"), cx);
+    // Its tab in the row, and among the files opened last.
+    let listed = |cx: &mut Cx| {
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let docs = ws.side.docs_in(ws.chosen_place().as_ref()).len();
+            let folder = crate::file_lists::Folder::of(&ws.files_id(1).unwrap(), cx).unwrap();
+            (docs, crate::file_lists::lists(cx).read(cx).recent(&folder))
+        })
+    };
+    assert_eq!(listed(cx), (1, vec!["a.txt".to_owned()]));
     let named = names(cx);
     assert!(named.contains(&Some("Mine".to_owned())), "{named:?}");
     assert_eq!(unsaved(cx), ["a.txt"]);
@@ -322,6 +357,8 @@ fn what_the_user_wrote_goes_along(cx: &mut TestAppContext) {
         shop.texts_are_in(name);
         assert_eq!(names(cx), named);
         assert!(memory(name).is_file() && !memory(was).exists());
+        waits_for_page(&shop.at(name), cx);
+        assert_eq!(listed(cx), (1, vec!["a.txt".to_owned()]), "under {name}");
         assert_eq!(unsaved(cx), ["a.txt"]);
     }
     rename(&view, shop.wish("store"), cx);

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::file_find::{Hits, Names};
 use trunkr_core::file_walk::{self, Until, Walked};
+use trunkr_core::folder_move::Moves;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::{Kind, posix_join};
 use trunkr_core::text_find::{Found, Needle, in_folder};
@@ -19,6 +20,7 @@ use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, NoRepo, NoRoot};
 use trunkr_sftp::Fs;
 
+use crate::files_panel::moved::key_now;
 use crate::files_panel::{effective_root, pane_folder_key};
 use crate::servers::{self, Link};
 
@@ -218,6 +220,23 @@ impl Lists {
         self.opened.retain(|known| *known != opened);
         self.opened.insert(0, opened);
         self.opened.truncate(RECENT);
+        self.keep_opened(cx);
+    }
+
+    /// The folders have the names `moves` gives them: what was opened in them was opened there.
+    pub fn move_folders(&mut self, moves: &Moves, cx: &mut Context<Self>) {
+        let mut moved = false;
+        for opened in &mut self.opened {
+            let folder = key_now(moves, &opened.folder);
+            moved |= folder != opened.folder;
+            opened.folder = folder;
+        }
+        if moved {
+            self.keep_opened(cx);
+        }
+    }
+
+    fn keep_opened(&self, cx: &mut Context<Self>) {
         // Losing it costs only an order.
         if let (Some(file), Ok(text)) = (opened_file(cx), serde_json::to_vec(&self.opened)) {
             cx.background_spawn(async move {
