@@ -8,7 +8,8 @@
 //   work    its turn runs until it is stopped, or ends with the app
 //   ask     asks the user two things
 //   push    asks for the user's leave to run a command
-//   serve   starts a command in the background, and its turn is over
+//   check   starts its tests in the background, and its turn is over
+//   serve   the same with a server, which never ends by itself
 //   else    answers, and its turn is over
 // Told of a restart it goes on: for a moment, or on and on while <home>/long is there.
 import fs from 'node:fs'
@@ -84,9 +85,10 @@ async function hears(text, uuid) {
     await asks('AskUserQuestion', { questions: [{ header: 'Currency', question: 'Which currency should new shops start with?', multiSelect: false, options }] })
   } else if (!restarted && /\bpush\b/.test(text)) {
     await asks('Bash', { command: 'git push origin main', description: 'Publish it' })
-  } else if (/\bserve\b/.test(text)) {
-    const tool = calls('Bash', { command: 'npm run dev', run_in_background: true })
-    out({ type: 'system', subtype: 'task_started', task_id: 'b1', tool_use_id: tool.id, task_type: 'local_bash', description: 'npm run dev', is_backgrounded: true })
+  } else if (!restarted && /\b(serve|check)\b/.test(text)) {
+    const command = /\bserve\b/.test(text) ? 'npm run dev' : 'npm run test:e2e'
+    const tool = calls('Bash', { command, run_in_background: true })
+    out({ type: 'system', subtype: 'task_started', task_id: 'b1', tool_use_id: tool.id, task_type: 'local_bash', description: 'In the background', is_backgrounded: true })
     answered(tool, 'Running in the background')
     out({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: tool.id, content: 'Running in the background' }] } })
     out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b1' }] })

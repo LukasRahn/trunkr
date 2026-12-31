@@ -289,7 +289,7 @@ const cases = {
   /** The window is closed while agents work: the chat goes on, and hears that it was a quit. */
   async quit(world) {
     const cross = windows ? '' : 'click 1256,18\n'
-    world.start(`${field}${types('work on the cart')}pause 2s\npicture works\n${cross}wait "Quit Trunkr?" 30s\npause 500ms\npicture asks\nkeys tab, enter\npause 20s\n`)
+    world.start(`${field}${types('work on the cart')}pause 2s\npicture works\n${cross}wait "Quit Trunkr?" 30s\nwait "It goes on with the next start" 1s\npause 500ms\npicture asks\nkeys tab, enter\npause 20s\n`)
     await until('the turn', () => /^ok .*picture works/m.test(read(path.join(world.last, 'script.txt'))))
     if (windows) world.send(0x10, { seen: true })
     await world.app.gone
@@ -314,7 +314,7 @@ const cases = {
 
   /** Its turn was over, and what it had started ran on: it hears that this is gone too. */
   async background(world) {
-    world.start(`${field}${types('serve the shop')}pause 200s\n`)
+    world.start(`${field}${types('check the shop')}pause 200s\n`)
     await until('the command', () => world.at()['pane-1'] === 'runs')
     await nap(1000)
     await world.cut()
@@ -322,6 +322,18 @@ const cases = {
     await until('the word', () => world.told('chat').length)
     const [told] = world.told('chat')
     holds(told.includes('Your turn was over there') && told.includes('1 background command of yours stopped too'), told)
+  },
+
+  /** It rests beside a server that it started: it waits for nothing, and stays at rest. */
+  async server(world) {
+    world.start(`${field}${types('serve the shop')}pause 200s\n`)
+    await until('the turn', () => world.said('chat').length && world.at()['pane-1'] === 'works')
+    await until('its end', () => !world.note().agents.length)
+    await nap(1000)
+    await world.cut()
+    world.start('wait "Message Claude Code" 60s\npause 12s\npicture rests\n')
+    await world.done()
+    is(world.told('chat'), [], 'told')
   },
 
   /** What is left of the note is half of one: the app starts, and tells nobody. */
