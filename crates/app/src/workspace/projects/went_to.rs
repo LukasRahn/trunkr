@@ -151,11 +151,13 @@ impl Workspace {
     }
 
     /// The same for a narrow row, by what is new of it: "Now store", or "Now in ~\dev" of one that is
-    /// called as it was.
+    /// called as it was. That is "~\dev" where "Follow" stands on the same row.
     pub(in crate::workspace) fn went_says_shortly(&self, project: usize) -> Option<String> {
         let (above, name) = split(self.went_to(project)?)?;
-        let (_, was) = split(&self.projects.built[project].folder)?;
+        let project = &self.projects.built[project];
+        let (_, was) = split(&project.folder)?;
         Some(match same_path(&name, &was, WINDOWS) {
+            true if project.checkouts.len() == 1 => shown_folder(&above),
             true => Trouble::Moved.tip(&shown_folder(&above), false),
             false => format!("Now {}", visible_name(&name)),
         })
@@ -275,8 +277,8 @@ impl Workspace {
     fn offer_others(&mut self, others: Option<(Vec<String>, String)>, cx: &mut Context<Self>) {
         let Some((others, to)) = others else { return };
         let (title, act) = match others.len() {
-            1 => ("1 more project went there".to_owned(), "Follow"),
-            n => (format!("{n} more projects went there"), "Follow all"),
+            1 => ("1 more went there".to_owned(), "Follow"),
+            n => (format!("{n} more went there"), "Follow all"),
         };
         let said = Message::news(title, format!("Now in {}", shown_folder(&to)));
         let follow = move |_: &mut Self, window: &mut Window, cx: &mut Context<Self>| {

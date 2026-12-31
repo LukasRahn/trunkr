@@ -146,13 +146,13 @@ mod on_disk {
         fs::rename(&code, at("dev")).unwrap();
         (0..4).for_each(|project| has_moved(&view, project, cx));
         let says = |at: usize, cx: &mut Cx| cx.update(|_, cx| view.read(cx).went_says_shortly(at));
-        assert_eq!(says(0, cx), Some(format!("Now in {}", shown_folder(&at("dev")))));
+        assert_eq!(says(0, cx), Some(shown_folder(&at("dev"))));
         assert_eq!(says(3, cx).as_deref(), Some("Now apart"));
         change(&view, cx, |ws, window, cx| ws.follow_project("a", window, cx));
         until(&view, cx, |ws| !ws.messages().is_empty());
         assert_eq!(folder_of(&view, 0, cx), at("dev/a"));
         assert_eq!(folder_of(&view, 1, cx), at("code/b"), "never by itself");
-        let line = format!("2 more projects went there: Now in {}", shown_folder(&at("dev")));
+        let line = format!("2 more went there: Now in {}", shown_folder(&at("dev")));
         assert_eq!(said(&view, cx), [line]);
         press_message(&view, cx);
         until(&view, cx, |ws| {

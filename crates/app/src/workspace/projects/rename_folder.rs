@@ -353,7 +353,7 @@ fn rows(found: &Found, wish: &Wish, costs: &Costs) -> Vec<Row> {
     let addresses: Vec<(String, String)> = addresses.collect();
     if let Some(there) = &wish.there {
         // Its address goes with it.
-        let (now, before) = (there.new().shown(), there.repository.shown());
+        let (now, before) = (there.renamed().shown(), there.repository.shown());
         rows.push(row(GITHUB, now.clone(), was(&now, &before)));
     } else if let Some((now, _)) = addresses.first() {
         let tip: Vec<String> = addresses.iter().map(|(now, before)| was(now, before)).collect();

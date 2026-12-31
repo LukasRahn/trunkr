@@ -25,13 +25,13 @@ pub(in crate::workspace) struct There {
 }
 
 impl There {
-    pub(super) fn new(&self) -> Repository {
+    pub(super) fn renamed(&self) -> Repository {
         self.repository.called(&self.name)
     }
 
     /// The way back.
     pub(super) fn undo(&self) -> There {
-        There { repository: self.new(), name: self.repository.name().to_owned(), done: false }
+        There { repository: self.renamed(), name: self.repository.name().to_owned(), done: false }
     }
 }
 
