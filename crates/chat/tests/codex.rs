@@ -159,6 +159,9 @@ fn the_users_own_instructions_stay() {
     assert_eq!(told(&greet(&mut new(), Value::Null)), NOTE);
     let out = greet(&mut new(), json!("Be brief."));
     assert_eq!(told(&out), format!("Be brief.\n\n{NOTE}"));
+    // Where the user wants no pages, their own words come from their settings as ever.
+    let out = greet(&mut new().without_pages(), json!("Be brief."));
+    assert_eq!(told(&out), Value::Null);
 
     let mut old = new();
     let out = old.take_out();

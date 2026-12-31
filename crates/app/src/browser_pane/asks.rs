@@ -5,7 +5,7 @@
 //! minutes without an answer, is a no.
 
 use trunkr_core::browser_pane::{Tag, external_url};
-use trunkr_core::page_asks::{ASK_FOR, Answer, Ask, AskId, AskQueue, DialogKind, DialogRun};
+use trunkr_core::page_asks::{ASK_FOR, Answer, Ask, AskId, AskQueue, DialogKind, DialogRun, Piece};
 use trunkr_ui::{ButtonVariant, GUARD, plain_font, tabbing};
 
 use super::strips::host_line;
@@ -296,6 +296,11 @@ impl BrowserPane {
         }
     }
 
+    /// The words of `ask`, in pieces.
+    pub(super) fn ask_pieces(&self, ask: &Ask) -> Vec<Piece> {
+        ask.pieces(self.files.as_ref().and_then(|server| server.zone().file_base()).as_deref())
+    }
+
     /// What a permission is remembered by: who asks, in whose page, for what, in which profile.
     fn permission_key(&self, ask: &Ask) -> Option<(String, String)> {
         let Ask::Permission { origin, page, kind } = ask else { return None };
@@ -391,7 +396,7 @@ impl BrowserPane {
                     .text_size(px(tokens::UI_FONT_MD))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(hsla(t.text))
-                    .child(host_line("bp-card-title", &ask.pieces()).chrome(t)),
+                    .child(host_line("bp-card-title", &self.ask_pieces(ask)).chrome(t)),
             )
             .children(lines)
             .children(text)

@@ -96,6 +96,8 @@ pub(super) enum Remedy {
     Go(String),
     /// Past the certificate, on a server of this computer or its network.
     Trust,
+    /// To the newest version of an agent's page.
+    Newest,
 }
 
 impl Failed {
@@ -330,9 +332,15 @@ impl BrowserPane {
     /// Why the page is not there, and what to do about it.
     pub(super) fn render_error(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         let failed = self.front_shown().error.as_ref().filter(|_| self.rows.is_none())?;
-        let (title, line) = failed.says();
-        let back = self.popup.is_none() && self.can_go_back();
-        let remedies = failed.remedies(back, history::engine(cx));
+        let gone = failed.why == Why::Load(LoadError::FileGone) && self.popup.is_none();
+        let (title, line, remedies) = match self.own.as_ref().filter(|_| gone) {
+            Some(own) => own.gone(),
+            None => {
+                let (title, line) = failed.says();
+                let back = self.popup.is_none() && self.can_go_back();
+                (title, line, failed.remedies(back, history::engine(cx)))
+            }
+        };
         let buttons = remedies.into_iter().enumerate().map(|(ix, (label, remedy))| {
             Button::new(("bp-remedy", ix), label).size(Size::Compact).on_press(cx.listener(
                 move |this, _, window, cx| {
@@ -341,6 +349,7 @@ impl BrowserPane {
                         Remedy::Back => this.go_back(window, cx),
                         Remedy::Go(url) => this.go(url.clone(), None, window, cx),
                         Remedy::Trust => this.trust_and_reload(window, cx),
+                        Remedy::Newest => this.show_newest(window, cx),
                     }
                     // The button goes, and the keys with it.
                     window.focus(&this.focus, cx);

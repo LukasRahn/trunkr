@@ -47,6 +47,10 @@ pub enum Target {
         id: &'static str,
         keywords: &'static str,
     },
+    /// A page an agent wrote, by its id. Only what is typed finds one.
+    Page {
+        id: String,
+    },
     /// An installed agent to start where the user is, by its id. Listed with the actions.
     NewAgent {
         id: String,
@@ -140,6 +144,7 @@ impl Entry {
             Target::Checkout { .. } => Kind::Checkout,
             Target::Ssh { .. } => Kind::Server,
             Target::Setting { .. } => Kind::Setting,
+            Target::Page { .. } => Kind::Page,
             Target::Action { .. } | Target::NewAgent { .. } => Kind::Action,
             Target::Pane { .. } => Kind::Pane,
             Target::WebPage { .. } => Kind::WebPage,
@@ -278,6 +283,7 @@ enum Kind {
     Project,
     Saved,
     Checkout,
+    Page,
     File,
     Talk,
     Folder,
@@ -292,6 +298,7 @@ impl Kind {
             Kind::Project => "Projects",
             Kind::Saved => "Saved tabs",
             Kind::Checkout => "Worktrees",
+            Kind::Page => "Pages",
             Kind::Server => "Servers",
             Kind::Action => "Actions",
             Kind::Setting => "Settings",
@@ -371,6 +378,8 @@ pub const NEEDS_YOU: &str = "Needs you";
 
 /// How many recently used entries lead the list before anything is typed.
 pub const RECENT_MAX: usize = 5;
+/// So many pages are listed, the best first: the list of all pages has the rest.
+pub const PAGES_MAX: usize = 5;
 /// How many keys the recent-use list keeps (more than it shows: some go stale).
 pub const MRU_MAX: usize = 30;
 
@@ -721,6 +730,11 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
         let tight = tight.or_else(|| at(e.search_key())).unwrap_or(i64::MIN);
         (*fit, e.kind(), !e.needs_you(), std::cmp::Reverse(tight))
     });
+    let mut pages = 0;
+    hits.retain(|(_, e)| {
+        pages += usize::from(e.kind() == Kind::Page);
+        e.kind() != Kind::Page || pages <= PAGES_MAX
+    });
     let mut hits: Vec<Entry> = hits.into_iter().map(|(_, e)| e.clone()).collect();
     if scope == Scope::Ssh {
         with_adhoc(&mut hits, clear, text, entries);
@@ -950,7 +964,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 86] = [
+pub static ACTIONS: [ActionDef; 87] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("go-on", "Waiting agents go on", "restart continue resume all", Needs::Resting, None),
@@ -1071,6 +1085,13 @@ pub static ACTIONS: [ActionDef; 86] = [
         "earlier",
         "Earlier conversations\u{2026}",
         "chats history past resume old sessions search claude codex",
+        Needs::Nothing,
+        None,
+    ),
+    act(
+        "pages",
+        "Pages\u{2026}",
+        "made by agents chat answers artifacts mockups reports charts html all kept",
         Needs::Nothing,
         None,
     ),
@@ -1318,6 +1339,7 @@ mod tests {
             Target::Ssh { .. } => "ssh",
             Target::Action { .. } | Target::NewAgent { .. } => "action",
             Target::Setting { .. } => "setting",
+            Target::Page { .. } => "page",
             Target::Pane { .. } => "pane",
             _ => "found",
         }
@@ -1459,6 +1481,21 @@ mod tests {
         }
         let by_branch = shape(&rows(&entries, "7-hd", &[]));
         assert_eq!(by_branch, ["# Worktrees", "worktree:Header"]);
+    }
+
+    /// WHEN something is typed THEN the pages it names are listed, five at most and under what else is
+    /// called so; the list of all of them has the rest.
+    #[test]
+    fn a_few_pages_are_found_by_their_names() {
+        let mut entries = fixture().entries();
+        entries.extend((1..=7).map(|n| {
+            let target = Target::Page { id: n.to_string() };
+            entry(format!("page:{n}"), format!("Website sketch {n}"), String::new(), target)
+        }));
+        let found = shape(&rows(&entries, "website", &[]));
+        assert_eq!(found[..3], ["# Projects", "project:Website", "# Pages"], "{found:?}");
+        assert_eq!(found.iter().filter(|row| row.starts_with("page:")).count(), PAGES_MAX);
+        assert_eq!(shape(&rows(&entries, "sketch 7", &[])), ["# Pages", "page:Website sketch 7"]);
     }
 
     /// One row per installed agent, before the actions.

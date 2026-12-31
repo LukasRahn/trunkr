@@ -20,11 +20,16 @@ mod foot;
 mod glance;
 mod keys;
 mod library;
+mod lit;
 mod look;
+mod made;
 mod marks;
 pub(crate) mod menus;
 mod offers;
 mod own;
+mod page_foot;
+mod page_keys;
+mod page_notes;
 mod pasted;
 mod picker;
 mod picks;
@@ -126,6 +131,8 @@ pub(crate) enum ChatEvent {
 pub(crate) struct Started {
     pub engine: Box<dyn Engine>,
     pub running: Running,
+    /// The conversation it goes on with.
+    pub talk: Option<String>,
 }
 
 /// Where a chat's agent works.
@@ -207,6 +214,7 @@ pub(crate) struct ChatView {
     composer: Entity<TextArea>,
     shots: Vec<composer::Shot>,
     pasted: Vec<pasted::Pasted>,
+    from_pages: page_notes::FromPages,
     /// How many pictures and texts went along so far.
     along: u64,
     /// The messages sent from here, for Up in the empty field; how far back it is.
@@ -238,6 +246,8 @@ pub(crate) struct ChatView {
     signing_in: Option<sign_in::SigningIn>,
     shelf: pictures::Shelf,
     stills: stills::Stills,
+    made: made::Made,
+    lit: Option<lit::Lit>,
     /// How many pictures came since the start.
     came: u64,
     rail: rail::Rail,
@@ -289,6 +299,8 @@ enum Card {
     Context,
     /// A long text that was pasted.
     Pasted(pasted::Sheet),
+    /// The notes on a page.
+    Notes(Box<page_notes::NotesSheet>),
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -351,6 +363,7 @@ impl ChatView {
             composer,
             shots: Vec::new(),
             pasted: Vec::new(),
+            from_pages: Default::default(),
             along: 0,
             said: Vec::new(),
             recalled: None,
@@ -374,6 +387,8 @@ impl ChatView {
             signing_in: None,
             shelf: pictures::Shelf::default(),
             stills: stills::Stills::default(),
+            made: made::Made::default(),
+            lit: None,
             came: 0,
             rail: rail::Rail::default(),
             card: None,
@@ -547,6 +562,7 @@ impl ChatView {
         self.running = Some(started.running);
         self.shelf.clear();
         self.stills.clear(cx);
+        self.made = made::Made::new(started.talk);
         self.meets(started.engine);
         self.read_said();
         self.pump = Some(cx.spawn(async move |this, cx| {
@@ -615,6 +631,7 @@ impl ChatView {
         self.away.changed(epoch_now_ms());
         let folder = crate::config::data_dir(cx);
         self.pins.follow(self.talk.chat().session.as_deref(), folder.as_deref());
+        self.note_pages(cx);
         self.lay_out();
         self.follow_turns(cx);
         let info = trunkr_chat::status::pulse(self.chat(), self.kind);
@@ -887,6 +904,7 @@ impl ChatView {
         self.texts.borrow_mut().forget();
         self.dragging = hit.is_some();
         self.pick = hit.map(|at| Pick { from: at, to: at });
+        self.leave_page(cx);
         cx.notify();
     }
 
@@ -916,7 +934,7 @@ impl ChatView {
 
     fn copy(&mut self, _: &text::Copy, _: &mut Window, cx: &mut Context<Self>) {
         let own = !self.composer.read(cx).input().read(cx).selection().is_empty()
-            || matches!(self.card, Some(Card::Pasted(_)))
+            || matches!(self.card, Some(Card::Pasted(_) | Card::Notes(_)))
             || self.reviews(cx);
         if let Some(text) = self.picked().filter(|_| !own) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1046,15 +1064,19 @@ impl ChatView {
         slot.1.clone()
     }
 
+    /// How wide a row is. Never asked of the list, which is at work on it while it is drawn.
+    fn row_room(&self) -> f32 {
+        let room = f32::from(self.body.get().size.width - px(2.0 * tokens::SPACE_LG));
+        room.clamp(120.0, COLUMN)
+    }
+
     fn row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some((row, _)) = self.shown.get(index).cloned() else {
             return div().into_any_element();
         };
         let t = *chrome(cx);
         let turn = self.turn_of(&row);
-        // Never asked of the list, which is at work on this very row.
-        let room = f32::from(self.body.get().size.width - px(2.0 * tokens::SPACE_LG));
-        let room = room.clamp(120.0, COLUMN);
+        let room = self.row_room();
         let paper = Paper {
             t: &t,
             size: self.size,
@@ -1074,6 +1096,7 @@ impl ChatView {
             moved: None,
         };
         let body = self.render_row(&row, &paper, cx);
+        let light = self.light_of(&row, &t, cx);
         let key = row.key();
         let above = if index == 0 { tokens::SPACE_LG } else { entry::gap(&row) };
         let below = if index + 1 == self.shown.len() { tokens::SPACE_LG } else { 0.0 };
@@ -1094,7 +1117,15 @@ impl ChatView {
                     cx.notify();
                 }
             }))
-            .child(div().w_full().max_w(px(COLUMN)).min_w(px(0.0)).child(body))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .max_w(px(COLUMN))
+                    .min_w(px(0.0))
+                    .children(light)
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -1147,6 +1178,7 @@ impl Render for ChatView {
         let t = *chrome(cx);
         self.texts.borrow_mut().begin();
         self.shelf.places.clear();
+        self.move_pages(window, cx);
         self.stills.begin_frame();
         self.keep_place();
         if std::mem::take(&mut self.stills.moved) {
@@ -1187,6 +1219,7 @@ impl Render for ChatView {
             Some(Card::Way(way)) => Some(self.render_way(way, &t, cx)),
             Some(Card::Context) => Some(self.render_context(&t, cx)),
             Some(Card::Pasted(sheet)) => Some(self.render_sheet(sheet, &t, cx)),
+            Some(Card::Notes(sheet)) => Some(self.render_notes_sheet(sheet, &t, cx)),
             Some(Card::Picker(_)) | None => picker,
         };
         let (area, this) = (self.body.clone(), cx.entity());
@@ -1222,6 +1255,7 @@ impl Render for ChatView {
             .capture_action(cx.listener(Self::harder))
             .capture_action(cx.listener(Self::easier))
             .capture_action(cx.listener(Self::paste))
+            .capture_action(cx.listener(Self::page_menu_key))
             .capture_action(cx.listener(|this, _: &text::Backspace, window, cx| {
                 this.rail_takes("backspace", window, cx)
             }))

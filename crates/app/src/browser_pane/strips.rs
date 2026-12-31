@@ -87,12 +87,22 @@ impl BrowserPane {
         let rows = self.pick.rows(room.width.into());
         let pick = (rows > 0 && (0..rows).all(|_| fits()))
             .then(|| self.render_pick(room.width.into(), t, cx));
+        let notes = match &self.own {
+            Some(own) if own.compare.is_some() => 1,
+            Some(own) => own.notes.rows(),
+            None => 0,
+        };
+        let notes = if (0..notes).all(|_| fits()) { notes } else { 0 };
+        let own = (notes > 0).then(|| {
+            let wide = room.width.into();
+            self.render_compare_strip(wide, t, cx).or_else(|| self.render_notes(wide, t, cx))
+        });
         let find = (self.finding && fits()).then(|| self.render_find(room.width.into(), t, cx));
         let rows = (0..self.downloads.strips(usize::MAX).len()).take_while(|_| fits()).count();
         let downloads = self.render_downloads(room.width.into(), rows, t, cx);
         let one = [question.is_some(), blocked.is_some(), find.is_some()];
         let picks = if pick.is_some() { self.pick.rows(room.width.into()) } else { 0 };
-        self.strips = one.into_iter().filter(|shown| *shown).count() + picks + rows;
+        self.strips = one.into_iter().filter(|shown| *shown).count() + picks + notes + rows;
         div()
             .size_full()
             .flex()
@@ -100,6 +110,7 @@ impl BrowserPane {
             .children(question)
             .children(blocked)
             .children(pick.flatten())
+            .children(own.flatten())
             .children(find)
             .children(downloads)
             .child(self.render_stage(room.width.into(), t, window, cx))
@@ -112,7 +123,7 @@ impl BrowserPane {
         self.asking.is_up(window);
         let Some(ask) = self.asking.front() else { return div().into_any_element() };
         let (yes, no) = ask.choices();
-        let line = host_line("bp-ask-line", &ask.pieces()).chrome(t).flex_1();
+        let line = host_line("bp-ask-line", &self.ask_pieces(ask)).chrome(t).flex_1();
         let strip = strip(&t)
             .debug_selector(|| "bp-ask".into())
             .child(line)

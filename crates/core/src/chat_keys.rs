@@ -28,7 +28,7 @@ const fn in_empty(key: ChatKey) -> ChatKey {
 }
 
 /// All of them, in the order the page lists them.
-pub fn chat_keys(mac: bool) -> [ChatKey; 10] {
+pub fn chat_keys(mac: bool) -> [ChatKey; 11] {
     // The two that Cmd would take to the pane on a Mac are Ctrl's there too.
     let (now, changes) = ("Ctrl+Enter", "Ctrl+D");
     let find = if mac { "Cmd+F" } else { "Ctrl+F" };
@@ -41,6 +41,7 @@ pub fn chat_keys(mac: bool) -> [ChatKey; 10] {
         key("Next permission mode", "Shift+Tab"),
         key("Stop", "Esc, Esc"),
         hinted("Your message before or after", "Ctrl+Up, Ctrl+Down", "your messages"),
+        key("Page or pin before or after", "Ctrl+Shift+Up, Ctrl+Shift+Down"),
         hinted("Find in the chat", find, "finds in the chat"),
         hinted("Changes of the last turn", changes, "shows the changes"),
     ]

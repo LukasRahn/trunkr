@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use trunkr_chat::page::wrong::{Around, Wrong};
+
 pub const TAKES: bool = false;
 
 pub struct Turn;
@@ -9,7 +11,7 @@ pub struct Turn;
 pub struct Shot {
     pub png: Vec<u8>,
     pub high: f32,
-    pub cut: bool,
+    pub around: Around,
 }
 
 pub async fn turn(_: &mut gpui::AsyncWindowContext) -> Option<Turn> {
@@ -22,6 +24,6 @@ pub async fn take(
     _: f32,
     _: f32,
     _: &mut gpui::AsyncWindowContext,
-) -> Option<Shot> {
-    None
+) -> Result<Shot, Wrong> {
+    Err(Wrong::NoPicture)
 }

@@ -341,15 +341,32 @@ impl ChatView {
 
     /// `text` stands quoted in the message field, for the user to answer to.
     pub(super) fn quote(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.quote_and(text, 12, "", window, cx);
+    }
+
+    /// The first `most` lines of it, with `words` as what the user says to it; it waits for them to
+    /// send it.
+    pub(super) fn quote_and(
+        &mut self,
+        text: &str,
+        most: usize,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = trunkr_chat::page::without(text);
         let mut lines: Vec<String> = text.trim().lines().map(|l| format!("> {l}")).collect();
         // The whole of a long answer is above already.
-        if lines.len() > 12 {
-            lines.truncate(12);
+        if lines.len() > most {
+            lines.truncate(most);
+            // A heading says nothing without what stands below it.
+            let ends = |line: &String| line == "> " || line.starts_with("> #");
+            while lines.len() > 1 && lines.last().is_some_and(ends) {
+                lines.pop();
+            }
             lines.push("> \u{2026}".into());
         }
-        lines.push(String::new());
-        lines.push(String::new());
+        lines.extend([String::new(), words.to_owned()]);
         self.insert(&lines.join("\n"), cx);
         window.focus(&gpui::Focusable::focus_handle(self, cx), cx);
     }

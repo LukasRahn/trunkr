@@ -100,6 +100,7 @@ pub mod onboarding;
 pub mod osc;
 pub mod overview;
 pub mod own_login;
+pub mod own_page;
 pub mod page_asks;
 pub mod page_downloads;
 pub mod page_files;

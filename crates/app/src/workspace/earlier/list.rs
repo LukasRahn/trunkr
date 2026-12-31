@@ -435,7 +435,7 @@ impl Row {
 }
 
 /// `text` with every one of `words` (lower case) in it brought out.
-fn with_found(text: &str, words: &[&str], t: &ChromeTheme) -> StyledText {
+pub(crate) fn with_found(text: &str, words: &[&str], t: &ChromeTheme) -> StyledText {
     let lower = text.to_lowercase();
     let mut found: Vec<_> = Vec::new();
     // Only where lower case keeps the bytes in place.

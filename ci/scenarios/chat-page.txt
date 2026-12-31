@@ -18,14 +18,24 @@ type "Show me a page of the sales"
 keys enter
 wait "Sales this year" 20s
 wait "a fifth more" 20s
-wait "Open in browser" 5s
 gone "Drawing the page" 20s
 gone "No picture" 1s
 pause 500ms
 picture page
 
+# The rest of its ways, and to it by the keys.
+keys ctrl-shift-up
+pause 300ms
+keys shift-f10
+wait "Open in browser" 5s
+wait "Save as" 1s
+picture ways
+keys escape
+gone "Open in browser" 5s
+keys escape
+
 click "Open beside"
-# What the pane's address bar begins with.
-wait "File" 10s
+# What the chat says of it from then on.
+wait "Beside" 10s
 pause 4s
 picture beside

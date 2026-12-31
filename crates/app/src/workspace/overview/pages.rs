@@ -71,7 +71,7 @@ impl Workspace {
         }
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAINTED).await;
-            match this.update(cx, |ws, cx| ws.take_page(pane, cx)) {
+            match this.update(cx, |ws, cx| ws.picture_page(pane, cx)) {
                 Ok(Some(taken)) => taken.await,
                 // It is not on screen any more: it is asked once it is there again.
                 Ok(None) => {
@@ -84,7 +84,11 @@ impl Workspace {
     }
 
     /// Takes the page in browser pane `pane` as it shows now. `None`: it is not on screen.
-    pub(super) fn take_page(&mut self, pane: PaneId, cx: &mut Context<Self>) -> Option<Task<()>> {
+    pub(super) fn picture_page(
+        &mut self,
+        pane: PaneId,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
         let view = self.browser_view_of(pane)?;
         let shot = view.read(cx).picture_now()?;
         let url = self.page_address(pane, cx);
@@ -113,7 +117,11 @@ impl Workspace {
         };
         let shown: Vec<PaneId> = self.on_screen.to_vec();
         let pages = shown.into_iter().filter(|&pane| self.is_browser(pane) && !fresh(self, pane));
-        pages.collect::<Vec<_>>().into_iter().filter_map(|pane| self.take_page(pane, cx)).collect()
+        pages
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|pane| self.picture_page(pane, cx))
+            .collect()
     }
 
     /// Those of panes that are closed go. Asked with every frame.

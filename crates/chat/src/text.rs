@@ -145,7 +145,7 @@ pub fn parse_lines(md: &str) -> Vec<(usize, Block)> {
                 code.push(strip(l, column));
             }
             let (text, open) = (code.join("\n"), !closed);
-            if let Some(title) = page::title_in(info).filter(|_| pages < page::MAX) {
+            if let Some(title) = page::title_in(info).filter(|_| pages < page::MOST) {
                 pages += 1;
                 let title = page::name_of(title, &text);
                 out.push((at, Block::Page { depth, title, what: Source::Html(text), open }));
@@ -261,7 +261,7 @@ fn flush(open: &mut Waiting, out: &mut Vec<(usize, Block)>, pages: &mut usize) {
         out.push((at, Block::Pictures { depth, all }));
     }
     for Named { about, target } in files {
-        if *pages == page::MAX {
+        if *pages == page::MOST {
             // Its name, as if the agent had only named it.
             out.push((at, Block::Para { depth, text: inline(&format!("`{target}`")) }));
             continue;
@@ -574,11 +574,11 @@ mod tests {
         assert_eq!(blocks[4], page("Cover", Source::File("out/a.html".into()), false));
         let halfway = parse("```html page Sales\n<b>1");
         assert_eq!(halfway, [page("Sales", Source::Html("<b>1".into()), true)]);
-        let many = parse(&"```html page\nx\n```\n".repeat(page::MAX + 1));
+        let many = parse(&"```html page\nx\n```\n".repeat(page::MOST + 1));
         assert!(matches!(many.last(), Some(Block::Code { lang, .. }) if lang == "html"));
         // Files count as well, wherever they are named.
-        let many = parse(&"![a](a.html) ![b](b.html)\n\n".repeat(20));
-        assert_eq!(many.iter().filter(|b| matches!(b, Block::Page { .. })).count(), page::MAX);
+        let many = parse(&"![a](a.html) ![b](b.html)\n\n".repeat(page::MOST));
+        assert_eq!(many.iter().filter(|b| matches!(b, Block::Page { .. })).count(), page::MOST);
         assert!(matches!(many.last(), Some(Block::Para { text, .. }) if text.text == "b.html"));
         assert_eq!(words("```html page Sales\n<b>1</b>\n```"), "Sales");
     }

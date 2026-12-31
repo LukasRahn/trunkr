@@ -69,14 +69,16 @@ impl Workspace {
             };
             for id in self.panes_in_tab(index) {
                 let address = self.page_address(id, cx);
-                if !self.is_browser(id) || address.is_empty() {
+                // A page an agent wrote is found among those.
+                let own = self.tabs.leaf(id).is_some_and(crate::browser_pane::looks_own);
+                if !self.is_browser(id) || own || address.is_empty() {
                     continue;
                 }
                 let (name, site) = (self.page_name(id, cx), place_of(&address));
                 let parts = [Some(site.as_ref()).filter(|site| name != *site), Some(&place)];
                 let parts = parts.into_iter().flatten().filter(|part| !part.is_empty());
                 pages.push(Entry {
-                    key: format!("page:{id}"),
+                    key: format!("web:{id}"),
                     label: visible_name(&name),
                     detail: parts.map(visible_name).collect::<Vec<_>>().join(" \u{b7} "),
                     target: Target::WebPage { id },

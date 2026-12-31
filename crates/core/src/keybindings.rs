@@ -23,6 +23,7 @@ pub enum Action {
     Home,
     Launcher,
     Prompts,
+    Pages,
     Sidebar,
     ProjectList,
     SidePanel,
@@ -89,7 +90,7 @@ pub struct ActionDef {
     pub hud: &'static str,
 }
 
-const N: usize = 41;
+const N: usize = 42;
 
 const fn def(
     action: Action,
@@ -112,6 +113,8 @@ pub static ACTIONS: [ActionDef; N] = [
     def(Action::Launcher, "launcher", "Search", Group::App, "search"),
     // The prompt list (#355).
     def(Action::Prompts, "prompts", "Prompts", Group::App, "prompts"),
+    // The pages agents wrote.
+    def(Action::Pages, "pages", "Pages", Group::App, "pages"),
     def(Action::Sidebar, "sidebar", "Toggle sidebar", Group::App, "sidebar"),
     // The keyboard goes into the sidebar's list, and into the right one.
     def(Action::ProjectList, "project-list", "Go to projects", Group::App, "projects"),
@@ -1033,6 +1036,7 @@ mod tests {
                 ("home", Some("Ctrl+Shift+H")),
                 ("launcher", Some("Ctrl+K")),
                 ("prompts", Some("Ctrl+Shift+P")),
+                ("pages", None),
                 ("sidebar", Some("Ctrl+B")),
                 ("project-list", Some("Ctrl+Shift+B")),
                 ("side-panel", Some("Ctrl+J")),
@@ -1095,6 +1099,7 @@ mod tests {
                 ("home", Some("Shift+Cmd+H")),
                 ("launcher", Some("Cmd+K")),
                 ("prompts", Some("Shift+Cmd+P")),
+                ("pages", None),
                 ("sidebar", Some("Cmd+B")),
                 ("project-list", Some("Shift+Cmd+B")),
                 ("side-panel", Some("Cmd+J")),

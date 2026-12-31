@@ -28,6 +28,7 @@ use trunkr_core::shell::PaneLaunch;
 
 use super::{Boot, Message, Workspace};
 use crate::browser_pane::{self, BrowserEvent, BrowserPane, Holes};
+use crate::icons;
 
 // The picker's "Browser pane" and the pane menu's "Browser beside": one beside the active pane.
 actions!(workspace, [SplitBrowser]);
@@ -50,6 +51,10 @@ pub(super) struct Browsers {
     pub(super) by_agent: BTreeMap<PaneId, (PaneId, bool)>,
     /// The browser panes a link of a terminal or a chat opened ([`super::link_ways`]).
     pub(super) links: HashMap<PaneId, super::link_ways::FromLink>,
+    /// The pages with the whole tab, for want of room beside the pane each was opened from.
+    pub(super) whole: HashMap<PaneId, PaneId>,
+    /// The answers of pages in the prompts of terminals.
+    pub(super) answers: HashMap<PaneId, super::page_says::Answer>,
     /// The stores the user has emptied, until they are: no page is made in one meanwhile.
     clearing: Vec<Store>,
 }
@@ -67,6 +72,14 @@ impl Workspace {
     /// Whether `pane` is a browser pane.
     pub(super) fn is_browser(&self, pane: PaneId) -> bool {
         self.tabs.leaf(pane).is_some_and(is_browser_leaf)
+    }
+
+    /// The sign of browser pane `pane`: the web's, or that of a page an agent wrote.
+    pub(super) fn browser_glyph(&self, pane: PaneId) -> &'static [u8] {
+        match self.tabs.leaf(pane).is_some_and(crate::browser_pane::looks_own) {
+            true => icons::PAGES,
+            false => icons::GLOBE,
+        }
     }
 
     /// The ports the terminals on this computer name as a server's: a dev server says there where
@@ -135,6 +148,7 @@ impl Workspace {
         for &id in &new {
             self.make_browser(id, window, cx);
         }
+        self.tell_page_homes(drawn, window, cx);
         let covered = self.browsers_covered(cx);
         let cards = self.cards_over(cx);
         let follow = crate::config::setting(cx, crate::browser_pane::FOLLOW_AGENT, true);
@@ -358,6 +372,17 @@ impl Workspace {
                     }
                 }
                 BrowserEvent::Clear(store) => this.clear_browsing(store, id, window, cx),
+                BrowserEvent::Words { page, words } => {
+                    let Some(page) = this.page_with_id(page, cx) else { return };
+                    if this.words_from_page(id, &page, words, window, cx) {
+                        view.update(cx, |pane, cx| pane.words_are_there(words, cx));
+                    }
+                }
+                BrowserEvent::ToAnswer { page, keep } => {
+                    this.answer_of_page(id, page, *keep, window, cx);
+                }
+                BrowserEvent::BackToChat { keep } => this.back_to_chat(id, *keep, window, cx),
+                BrowserEvent::Way(file, way) => this.open_page_way(id, file, *way, window, cx),
             });
         // The rows, the chips and the window's title say what the page is called.
         let mut named = None;
@@ -463,7 +488,12 @@ impl Workspace {
     }
 
     /// The same with a page at `url` in it, once it is shown. Its tab is the one that shows.
-    fn browser_tab(&mut self, url: &str, place: Option<Place>, cx: &mut Context<Self>) -> PaneId {
+    pub(super) fn browser_tab(
+        &mut self,
+        url: &str,
+        place: Option<Place>,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
         let id = self.tabs.next_pane_id();
         self.tabs.open_tab(id, &PaneLaunch::default());
         self.tabs.set_browser(id, json!({"url": stored_url(url)}));
@@ -662,12 +692,9 @@ mod tests {
         // macOS has a link on the way to it, and Windows' `\\?\` is the spelling of a device.
         let real = data.path().canonicalize().unwrap();
         let real = std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
-        let folder = real.join(crate::chat_pane::stills::FOLDER);
-        std::fs::create_dir_all(&folder).unwrap();
-        let [one, two] = ["one.html", "two.html"].map(|name| folder.join(name));
-        for page in [&one, &two] {
-            std::fs::write(page, "<p>Hi").unwrap();
-        }
+        let folder = real.join(crate::page_store::FOLDER);
+        let write = |title| crate::page_store::write_page(&folder, "a{}\n", title, "<p>Hi");
+        let [one, two] = ["One", "Two"].map(|title| write(title).unwrap());
         cx.update(|_, cx| cx.set_global(AppConfig(crate::config::load_isolated(data.path()))));
         for page in [&one, &one, &two] {
             view.update_in(cx, |ws, window, cx| ws.open_page_way(1, page, Beside, window, cx));

@@ -35,6 +35,10 @@ mod list_keys;
 mod mac_menu;
 mod mcp_library;
 mod mcp_sign_in;
+mod page_files_out;
+mod page_rows;
+mod page_store;
+mod page_tiles;
 mod pane;
 mod pane_start;
 mod paste_confirm;
@@ -335,6 +339,7 @@ fn key_action(
         A::Home => (Box::new(OpenHome), ws),
         A::Launcher => (Box::new(OpenPicker::default()), ws),
         A::Prompts => (Box::new(OpenPrompts), ws),
+        A::Pages => (Box::new(AllPages::default()), ws),
         A::Sidebar => (Box::new(ToggleSidebar), ws),
         A::Settings => (Box::new(OpenSettings), ws),
         A::Find => (Box::new(Find), term),

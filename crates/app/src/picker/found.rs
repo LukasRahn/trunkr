@@ -218,6 +218,7 @@ impl Picker {
             return rows(&all, query, &self.mru);
         }
         all.extend(crate::workspace::found_settings(query, cx));
+        all.extend(crate::workspace::found_pages(query, &self.projects, cx));
         all.extend(self.found.entries(query));
         let mut rows = match files_for(query) {
             picker_found::FILES_ALONE => {

@@ -73,6 +73,8 @@ pub struct Codex {
     open: Vec<Open>,
     folder: String,
     resume: Option<String>,
+    /// Whether it hears [`page::NOTE`].
+    pages: bool,
     /// Model and mode it was started with.
     asked: (Option<String>, Option<String>),
     /// The user's own settings give it Full access.
@@ -142,6 +144,7 @@ impl Codex {
             open: Vec::new(),
             folder: folder.to_owned(),
             resume: resume.map(str::to_owned),
+            pages: true,
             asked: (model.map(str::to_owned), mode.map(str::to_owned)),
             full: false,
             turns: HashMap::new(),
@@ -163,6 +166,11 @@ impl Codex {
                 "capabilities": {"experimentalApi": true, "requestAttestation": false}}),
         );
         codex
+    }
+
+    /// The user wants no pages: it hears nothing of them.
+    pub fn without_pages(self) -> Codex {
+        Codex { pages: false, ..self }
     }
 
     fn at(&self) -> Option<u64> {
@@ -938,7 +946,8 @@ impl Codex {
                 let own = v.pointer("/config/developer_instructions").and_then(Value::as_str);
                 let own = own.map(str::trim).filter(|own| !own.is_empty());
                 let note = page::NOTE;
-                self.begin(Some(own.map_or_else(|| note.into(), |own| format!("{own}\n\n{note}"))));
+                let told = own.map_or_else(|| note.into(), |own| format!("{own}\n\n{note}"));
+                self.begin(self.pages.then_some(told));
             }
             Call::Account => {
                 self.chat.signed_out = v.get("account").is_some_and(Value::is_null)

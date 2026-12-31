@@ -8,6 +8,7 @@ mod agent;
 mod agent_asks;
 mod agent_folder;
 mod agent_place;
+mod all_pages;
 mod apply;
 mod areas;
 mod auto_account;
@@ -51,8 +52,12 @@ mod names;
 pub(crate) mod onboarding;
 mod overview;
 mod own_windows;
+mod page_home;
 mod page_pick;
+mod page_says;
 mod page_tools;
+mod page_ways;
+mod pages_beside;
 mod pane_agent;
 mod parts;
 mod plans;
@@ -72,6 +77,7 @@ mod settings;
 mod settings_account;
 mod settings_admin;
 mod settings_sync;
+mod show_page;
 pub(crate) mod side_panel;
 mod sidebar;
 mod ssh_exit;
@@ -97,6 +103,8 @@ pub use side_panel::{ShowSideTab, ToggleSidePanel};
 pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
 pub(crate) use tab_strip::doc_icon;
 
+pub use all_pages::{AllPages, OpenPage};
+pub(crate) use all_pages::{NAME as PAGES, found_pages};
 pub use browser::SplitBrowser;
 pub use earlier::EarlierConversations;
 pub use messages::{Message, done_elsewhere, say, say_in_main};
@@ -594,6 +602,8 @@ pub struct Workspace {
     codex_offered: bool,
     /// The panes agents started (#439), by the new pane's id.
     started: HashMap<PaneId, agent_asks::Started>,
+    /// The pages agents showed beside their panes, and those the user did not want.
+    answered_pages: show_page::Answered,
     /// When the user last typed into each pane (ms since the epoch): a message an agent sends
     /// there waits while they may be at it (#761).
     typed_at: HashMap<PaneId, u64>,
@@ -721,6 +731,8 @@ struct Open {
     prompts: Option<(Entity<crate::prompt_list::PromptList>, Subscription)>,
     /// The list of earlier conversations.
     earlier: Option<(Entity<earlier::EarlierList>, Subscription)>,
+    /// The list of all pages.
+    pages: Option<(Entity<all_pages::PagesCard>, Subscription)>,
     /// The workspace wizard.
     wizard: Option<saved::OpenWizard>,
     /// A gallery theme on screen for a look, from the library's page (#942).
@@ -737,7 +749,8 @@ struct Open {
 impl Open {
     /// Whether a list lies over the window and has the keys: one at a time.
     fn list(&self) -> bool {
-        self.picker.is_some() || self.prompts.is_some() || self.earlier.is_some()
+        let words = self.prompts.is_some() || self.earlier.is_some();
+        self.picker.is_some() || words || self.pages.is_some()
     }
 }
 
@@ -1045,6 +1058,7 @@ impl Workspace {
             update_notice: titlebar::UpdateNotice::default(),
             codex_offered: false,
             started: HashMap::new(),
+            answered_pages: Default::default(),
             typed_at: HashMap::new(),
             ssh_allowed: HashMap::new(),
             keeps_name: HashSet::new(),
@@ -3107,6 +3121,7 @@ impl Workspace {
         {
             window.focus(&back, cx);
         }
+        self.leave_pages(window, cx);
         // The pane actions need a tab in front; behind Home or the wizard there is none.
         let has_tab = self.panes_in_front() && self.tabs.count() > 0;
         let leaf = layout::leaf_id(self.active);
@@ -3667,6 +3682,8 @@ impl Workspace {
             .on_action(cx.listener(Self::new_agent))
             .on_action(cx.listener(Self::open_prompts))
             .on_action(cx.listener(Self::open_earlier))
+            .on_action(cx.listener(Self::open_pages))
+            .on_action(cx.listener(Self::open_page))
             .on_action(cx.listener(Self::new_workspace_pane))
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::add_server_project))
@@ -3841,6 +3858,7 @@ impl Render for Workspace {
         self.put_on_screen(&drawn, window, cx);
         self.drop_stray_question(window, cx);
         self.prepare_browsers(&drawn, window, cx);
+        self.tell_pages_beside(&drawn, cx);
         self.prepare_block_panes(&drawn);
         self.retain_parts();
         self.set_flash_home(&drawn, cx);
@@ -3973,6 +3991,7 @@ impl Render for Workspace {
             .children(self.open.picker.as_ref().map(|(picker, _)| picker.clone()))
             .children(self.open.prompts.as_ref().map(|(list, _)| list.clone()))
             .children(self.open.earlier.as_ref().map(|(list, _)| list.clone()))
+            .children(self.open.pages.as_ref().map(|(card, _)| card.clone()))
             .children(self.render_hud(cx))
             .when(self.boot != Boot::Gone, |d| {
                 d.child(boot::screen(&t, self.boot == Boot::Fading, cx))

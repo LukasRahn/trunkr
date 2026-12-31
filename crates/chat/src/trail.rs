@@ -6,6 +6,7 @@ use trunkr_pulse::come_back::words::is_told;
 
 use crate::model::{Chat, Entry, Kind, Outcome, Sent, ToolKind, ToolStatus, prefix};
 use crate::page;
+use crate::pages::written_in;
 use crate::rows::Changed;
 
 /// Characters of a message and of its answer that a stop keeps.
@@ -229,7 +230,15 @@ pub fn search(chat: &Chat, stops: &[Stop], find: &str) -> Vec<Hit> {
         };
         // What came of a command is found at the prompt before it, or else at the first.
         let stop = stops.partition_point(|s| s.id <= e.id).saturating_sub(1);
-        if let Some((words, at)) = texts.into_iter().find_map(|text| around(text, &find)) {
+        let mut found = texts.into_iter().find_map(|text| around(text, &find));
+        if found.is_none()
+            && let Kind::Text { text, .. } = &e.kind
+        {
+            // What a page of the answer shows.
+            let mut pages = written_in(text, None).into_iter();
+            found = pages.find_map(|page| around(&page::words(&page.html), &find));
+        }
+        if let Some((words, at)) = found {
             all.push(Hit { stop, entry: e.id, part, words, at });
         }
     }
@@ -237,8 +246,9 @@ pub fn search(chat: &Chat, stops: &[Stop], find: &str) -> Vec<Hit> {
     all
 }
 
-/// The first `find` (lower case) in `text`, with the words around it on one line.
-fn around(text: &str, find: &str) -> Option<(String, std::ops::Range<usize>)> {
+/// The first `find` (lower case) in `text`, with the words around it on one line, and where in them
+/// it is.
+pub fn around(text: &str, find: &str) -> Option<(String, std::ops::Range<usize>)> {
     // A letter whose lower case is longer would move what follows: then letter by letter.
     let lower = text.to_lowercase();
     let from = if lower.len() == text.len() {
@@ -426,5 +436,20 @@ mod tests {
         assert!(around("\u{130}stanbul cart", "cart").is_some());
         let (words, at) = around("Off.\n\nThe\n\n  cart  is", "cart").unwrap();
         assert_eq!((words.as_str(), &words[at]), ("Off. The cart is", "cart"));
+    }
+
+    /// WHEN words stand only in what a page shows THEN the search finds them there, and never in its
+    /// code.
+    #[test]
+    fn a_search_reads_what_a_page_shows() {
+        let mut chat = two_turns();
+        answers(&mut chat, "Here:\n```html page Mails\n<b class=\"wide\">Nine</b> went out\n```\n");
+        let stops = stops(&chat);
+        let hits = search(&chat, &stops, "nine went");
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].part, hits[0].stop), (Part::Answer, 2));
+        assert_eq!(&hits[0].words[hits[0].at.clone()], "Nine went");
+        assert!(search(&chat, &stops, "wide").is_empty());
+        assert_eq!(search(&chat, &stops, "here").len(), 1);
     }
 }
