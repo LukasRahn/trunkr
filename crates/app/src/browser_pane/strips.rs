@@ -123,7 +123,7 @@ impl BrowserPane {
         self.asking.is_up(window);
         let Some(ask) = self.asking.front() else { return div().into_any_element() };
         let (yes, no) = ask.choices();
-        let line = host_line("bp-ask-line", &ask.pieces()).chrome(t).flex_1();
+        let line = host_line("bp-ask-line", &self.ask_pieces(ask)).chrome(t).flex_1();
         let strip = strip(&t)
             .debug_selector(|| "bp-ask".into())
             .child(line)
