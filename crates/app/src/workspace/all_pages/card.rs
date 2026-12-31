@@ -301,7 +301,9 @@ impl PagesCard {
             let project = project.or_insert_with_key(of).clone();
             let agent = find(&page.agent).map_or("", |def| def.name);
             let named = project.as_ref().map_or("", |(_, name)| name);
-            let hay = [&visible_name(page.name()), agent, named].map(|part| part.to_lowercase());
+            // What its agent called it finds it too, after the user gave it a name.
+            let hay = [&visible_name(page.name()), page.title(), agent, named];
+            let hay = hay.map(|part| part.to_lowercase());
             Row { hay: hay.join("\n"), page, project }
         };
         self.rows = all.map(row).collect();

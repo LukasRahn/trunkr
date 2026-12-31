@@ -209,6 +209,9 @@ fn a_page_gets_a_name_of_the_users(cx: &mut TestAppContext) {
     assert_eq!(names(&view, cx), (vec!["Checkout".into(), "What we sold".into()], Some(1)));
     let named = page("What we sold", cx).unwrap();
     assert_eq!((named.kept, named.title()), (true, "Sales"));
+    types(&view, "sales", cx);
+    assert_eq!(names(&view, cx).0, ["What we sold"], "by its agent's name too");
+    press(&view, "ctrl-a backspace right", cx);
     press(&view, "f2", cx);
     types(&view, "x", cx);
     press(&view, "escape", cx);
