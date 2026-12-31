@@ -180,10 +180,20 @@ fn comes_back(view: &Entity<Workspace>, who: Vec<(PaneId, Back)>, world: &World,
 }
 
 /// What was started on a thread of its own is there.
+/// All that goes on by itself is over, the starts on their threads too.
 fn settle(cx: &mut Cx) {
-    for _ in 0..5 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let starts = |cx: &mut Cx| {
+        cx.update(|window, cx| {
+            let ws = window.root::<Workspace>().flatten();
+            ws.is_some_and(|ws| !ws.read(cx).starts.under_way.is_empty())
+        })
+    };
+    let mut rounds = 0;
+    while rounds < 5 || starts(cx) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
         cx.run_until_parked();
+        rounds += 1;
     }
 }
 

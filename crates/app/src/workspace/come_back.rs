@@ -337,27 +337,48 @@ impl Workspace {
     }
 
     /// One line for all that only the user lets go on, and why. Not for one alone in view, which says
-    /// so itself, nor over Home, which lists them.
+    /// so itself, nor over Home, which lists them. What waits for a limit has its own word.
     fn tell_who_waits(&mut self, cx: &mut Context<Self>) {
-        let why = |(id, comes): (&PaneId, &Comes)| match comes.step {
-            Step::Waits(why) if why.stands() => Some((*id, why)),
-            _ => None,
-        };
-        let who: Vec<(PaneId, Why)> = self.comes_back.who.iter().filter_map(why).collect();
+        let mut who = self.who_rests();
+        who.retain(|(_, why)| *why != Why::Limit);
         let seen = matches!(who[..], [(id, _)] if self.panes_in_view().contains(&id));
-        if self.on_home() || seen {
+        let Some(&(_, first)) = who.first().filter(|_| !seen && !self.on_home()) else {
+            return self.unsay(WAITS, cx);
+        };
+        let same = who.iter().all(|(_, why)| *why == first);
+        // The other reasons are one agent's.
+        let same = same && matches!(first, Why::Twice | Why::Offline | Why::SignedOut);
+        let said = match who[..] {
+            [(id, why)] => Message::waits(id, self.pane_label(id, cx), why.line()),
+            _ => {
+                let line = if same { first.line() } else { "Since the restart" };
+                Message::news(format!("{} agents wait", who.len()), line).of_who_waits()
+            }
+        };
+        let said = match first.about().filter(|_| same || who.len() == 1) {
+            Some(about) => said.why(about),
+            None => said,
+        };
+        let told = self.messages.stack.kept(WAITS);
+        if told.is_some_and(|card| (card.title.clone(), card.line.clone()) == said.words()) {
             return;
         }
-        let all: Vec<Why> = who.into_iter().map(|(_, why)| why).collect();
-        let Some(first) = all.first() else { return };
-        let title = match all.len() {
-            1 => "1 agent waits".to_owned(),
-            n => format!("{n} agents wait"),
-        };
-        let twice = all.iter().all(|why| *why == Why::Twice);
-        let line = if twice || all.len() == 1 { first.line() } else { "Since the restart" };
-        let said = Message::news(title, line).of_who_waits().stays(WAITS);
+        let said = said.stays(WAITS);
         self.say(said.action("Go on", |ws, window, cx| ws.go_on_all(window, cx)), cx);
+    }
+
+    /// Why the agent of pane `id`, which went on, is not done though its turn is over.
+    pub(super) fn broke_off(&self, id: PaneId, cx: &App) -> Option<Why> {
+        let step = match self.comes_back.who.get(&id)?.step {
+            step @ (Step::Told(_) | Step::Goes) => {
+                self.stopped_by(id, self.panes.get(&id)?.pulse.last.as_ref()?, step, cx)?
+            }
+            step => step,
+        };
+        match step {
+            Step::Waits(why) => Some(why),
+            _ => None,
+        }
     }
 
     /// Whether the chat that begins in pane `id` waits for its turn to start: it does once the answer
@@ -547,18 +568,20 @@ impl Workspace {
         id: PaneId,
         launched: &mut Result<Launch, String>,
         thread: Option<&Thread>,
+        cx: &mut Context<Self>,
     ) {
         let Some(words) = self.comes_back.says.remove(&id) else { return };
         let why = in_the_way(launched);
         let said = |launch: &mut Launch| thread.is_some_and(|t| says(launch, t, &words));
         if why.is_some() || !launched.as_mut().is_ok_and(said) {
-            self.waits_now(id, why.unwrap_or(Why::Start));
+            self.waits_now(id, why.unwrap_or(Why::Start), cx);
         }
     }
 
-    fn waits_now(&mut self, id: PaneId, why: Why) {
+    fn waits_now(&mut self, id: PaneId, why: Why, cx: &mut Context<Self>) {
         if let Some(comes) = self.comes_back.who.get_mut(&id) {
             comes.steps_to(Step::Waits(why));
+            self.tell_who_waits(cx);
         }
     }
 
@@ -596,7 +619,7 @@ impl Workspace {
             let _ = this.update(cx, |ws, cx| {
                 let step = ws.comes_back.who.get(&id).map(|c| c.step);
                 if step == Some(told) && !ws.asks_user(id, cx) {
-                    ws.waits_now(id, Why::Silent);
+                    ws.waits_now(id, Why::Silent, cx);
                     ws.note_work(cx);
                     cx.notify();
                 }
@@ -614,30 +637,33 @@ impl Workspace {
         if again || matches!(comes.step, Step::Waits(_)) {
             comes.steps_to(Step::InLine);
             self.goes_on_now(id, again, window, cx);
-            self.none_waits(cx);
+            self.fewer_wait(cx);
             self.note_work(cx);
             cx.notify();
         }
     }
 
-    /// The line about those that wait goes with the last of them.
-    fn none_waits(&mut self, cx: &mut Context<Self>) {
-        let waits = |c: &Comes| matches!(c.step, Step::Waits(why) if why.stands());
-        if !self.comes_back.who.values().any(waits) {
-            self.unsay(WAITS, cx);
+    /// The line about those that wait follows them, where it still stands, and goes with the last.
+    fn fewer_wait(&mut self, cx: &mut Context<Self>) {
+        if self.messages.stack.kept(WAITS).is_some() {
+            self.tell_who_waits(cx);
         }
     }
 
-    /// Those that rest until the user lets them go on. Not where that is known to help nothing yet.
-    fn who_rests(&self) -> impl Iterator<Item = PaneId> {
-        let rests = |(id, comes): (&PaneId, &Comes)| {
-            (matches!(comes.step, Step::Waits(_)) && !self.limit_holds(*id)).then_some(*id)
+    /// Those that rest until the user lets them go on, and why. Not where that is known to help
+    /// nothing: at a limit that holds, and before the user agreed to the pane's command.
+    fn who_rests(&self) -> Vec<(PaneId, Why)> {
+        let held = |id: PaneId| self.panes.get(&id).is_some_and(|pane| pane.held.is_some());
+        let rests = |(id, comes): (PaneId, &Comes)| match comes.step {
+            Step::Waits(Why::Command) if held(id) => None,
+            Step::Waits(why) => (!self.limit_holds(id)).then_some((id, why)),
+            _ => None,
         };
-        self.comes_back.who.iter().filter_map(rests)
+        self.who_comes_back().into_iter().filter_map(rests).collect()
     }
 
     pub(super) fn any_rests(&self) -> bool {
-        self.who_rests().next().is_some()
+        !self.who_rests().is_empty()
     }
 
     /// Home shows, which lists them all.
@@ -647,7 +673,7 @@ impl Workspace {
 
     /// All that wait, one after the other.
     pub(super) fn go_on_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for id in self.who_rests().collect::<Vec<_>>() {
+        for (id, _) in self.who_rests() {
             if let Some(comes) = self.comes_back.who.get_mut(&id) {
                 comes.steps_to(Step::InLine);
             }
@@ -691,7 +717,7 @@ impl Workspace {
     /// The user had their say about pane `id`.
     fn after_that(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.turn_over(id, window, cx);
-        self.none_waits(cx);
+        self.fewer_wait(cx);
         self.note_work(cx);
         self.feed_chat(id, cx);
         cx.notify();
@@ -755,15 +781,22 @@ impl Workspace {
                 Step::InLine | Step::Asked | Step::Waits(_) if works => None,
                 Step::InLine | Step::Asked | Step::Waits(_) => Some(step),
             };
-            // Its first turn is over, well or by the user's stop.
+            // Its first turn is over, well or by the user's stop. But that it has started one says
+            // when it is at work already, as it was told on its start line; a stop there is typed
+            // ([`Self::typed_on_the_way`]).
+            let starts = info.agent == Agent::Claude && info.key == Some(Key::Ready);
+            let starts = starts && !self.chats.contains_key(&id);
             let at_it =
                 matches!(self.raw_state(id), Some(AgentState::Working | AgentState::NeedsYou));
-            let rests = step == Step::Goes && !at_it;
+            let rests = step == Step::Goes && !at_it && !starts;
             match next.filter(|next| !(rests && *next == Step::Goes)) {
                 Some(next) => {
                     let new = self.comes_back.who.get_mut(&id).is_some_and(|c| c.steps_to(next));
                     if new && next == Step::Goes {
                         self.line_ends(id, cx);
+                    }
+                    if new && matches!(next, Step::Waits(_)) {
+                        self.tell_who_waits(cx);
                     }
                     if new {
                         cx.notify();
@@ -778,7 +811,7 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            self.none_waits(cx);
+            self.fewer_wait(cx);
             if !matches!(next, Some(Step::Told(_) | Step::InLine)) {
                 self.turn_over(id, window, cx);
             }
@@ -818,7 +851,7 @@ impl Workspace {
     ) {
         let told = |c: &Comes| matches!(c.step, Step::InLine | Step::Told(_));
         if self.comes_back.who.get(&id).is_some_and(told) {
-            self.waits_now(id, why);
+            self.waits_now(id, why, cx);
             self.turn_over(id, window, cx);
             self.note_work(cx);
         }
@@ -841,7 +874,7 @@ impl Workspace {
         self.comes_back.who.remove(&id);
         self.comes_back.went.remove(&id);
         self.comes_back.says.remove(&id);
-        self.none_waits(cx);
+        self.fewer_wait(cx);
         self.note_work(cx);
     }
 
@@ -886,7 +919,9 @@ impl Workspace {
     fn at_work(&self, cx: &App) -> Vec<Entry> {
         let entry = |(&id, pane): (&PaneId, &super::Pane)| {
             let kept = pane.view.read(cx).on_holder() && !self.chats.contains_key(&id);
-            if let Some(comes) = self.comes_back.who.get(&id).filter(|c| c.step != Step::Goes) {
+            let now = self.at(id, cx);
+            let says = |c: &&Comes| c.step != Step::Goes || now.is_none();
+            if let Some(comes) = self.comes_back.who.get(&id).filter(says) {
                 let (at, waits) = match comes.step {
                     Step::Stops => return None,
                     Step::Waits(Why::Limit) => (At::Limit, Some(Why::Limit)),
@@ -897,7 +932,7 @@ impl Workspace {
                 return Some(Entry { at, waits, kept, ..comes.back.entry.clone() });
             }
             let thread = pane.agent.remembered.clone().filter(|_| pane.launch.ssh.is_none())?;
-            let (at, agents, commands) = self.at(id, cx)?;
+            let (at, agents, commands) = now?;
             let since = pane.pulse.leaves()?.since;
             let pane = leaf_id(id);
             Some(Entry { pane, thread, at, since, agents, commands, kept, waits: None })

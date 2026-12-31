@@ -94,8 +94,25 @@ fn one_the_user_stops_is_not_said_to_wait(cx: &mut TestAppContext) {
     let (view, cx, world) = window(1, cx);
     comes_back(&view, vec![world.back(1, Fate::GoesOn)], &world, cx);
     works(&world, &view, 1, cx);
+    change(&view, cx, |ws, _, cx| ws.typed_on_the_way(1, cx));
     rests(&world, &view, 1, cx);
     assert!(steps(&view, cx).is_empty() && home(&view, cx).is_empty());
+}
+
+/// WHEN an agent says that it has started once it is at work already THEN it is on its way still, for
+/// the user and for the next start.
+#[gpui::test]
+fn one_that_says_late_that_it_started_goes_on(cx: &mut TestAppContext) {
+    let (view, cx, world) = window(1, cx);
+    comes_back(&view, vec![world.back(1, Fate::GoesOn)], &world, cx);
+    works(&world, &view, 1, cx);
+    rests(&world, &view, 1, cx);
+    assert_eq!(steps(&view, cx), [(1, Step::Goes)]);
+    assert_eq!(home(&view, cx), [(1, Since::GoesOn, false)]);
+    after(GAP * 2, cx);
+    assert_eq!(world.noted(), [("pane-1".into(), At::Works, None)]);
+    says_it(&view, 1, world.info(Status::Done, Key::Done, 1), cx);
+    assert!(steps(&view, cx).is_empty());
 }
 
 /// WHEN agents wait for the user THEN each has the mark of one that does and a line under its pane
@@ -156,6 +173,36 @@ fn a_turn_that_breaks_off_says_what_of(cx: &mut TestAppContext) {
     assert_eq!(whys, [Some(Why::Failed), Some(Why::Offline), Some(Why::SignedOut)]);
 }
 
+/// WHEN agents break off where the user does not look THEN one line says so of all of them and lets
+/// them go on, none is said to be done, and it follows who still waits.
+#[gpui::test]
+fn those_that_break_off_have_one_line(cx: &mut TestAppContext) {
+    let (view, cx, world) = window_of(Agent::OpenCode, 3, cx);
+    comes_back(&view, [1, 2].map(|id| world.back(id, Fate::GoesOn)).into(), &world, cx);
+    change(&view, cx, |ws, window, cx| ws.maximize_pane(3, window, cx));
+    let breaks_off = |id: PaneId, cx: &mut Cx| {
+        works(&world, &view, id, cx);
+        let broke = Some(Why::Offline);
+        let failed = PulseInfo { failed: true, broke, ..world.info(Status::Done, Key::Done, id) };
+        says_it(&view, id, failed, cx);
+    };
+    let of = |id: PaneId, cx: &mut Cx| {
+        let name = cx.update(|_, cx| view.read(cx).pane_label(id, cx));
+        Some((name.to_string(), "No connection".to_owned()))
+    };
+    breaks_off(1, cx);
+    assert_eq!(line(&view, cx), of(1, cx));
+    after(TURN, cx);
+    breaks_off(2, cx);
+    assert_eq!(line(&view, cx), Some(("2 agents wait".into(), "No connection".into())));
+    let all = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).messages.stack.visible().len());
+    assert_eq!(all(cx), 1, "one is said to be done");
+    change(&view, cx, |ws, window, cx| ws.go_on(1, window, cx));
+    assert_eq!(line(&view, cx), of(2, cx));
+    change(&view, cx, |ws, window, cx| ws.stays_put(2, window, cx));
+    assert_eq!((line(&view, cx), all(cx)), (None, 0));
+}
+
 /// WHEN an agent waits at its limit THEN the line of the limit is the one there is, and once it is
 /// over the pane says that there is room again.
 #[gpui::test]
@@ -206,6 +253,7 @@ fn home_lists_who_came_back(cx: &mut TestAppContext) {
         world.back(1, Fate::GoesOn),
         world.back(2, Fate::Waits(Why::Twice)),
         world.back(3, Fate::Waits(Why::Folder)),
+        world.back(4, Fate::Asked),
     ];
     comes_back(&view, who, &world, cx);
     cx.simulate_resize(size(px(1000.0), px(700.0)));
@@ -218,9 +266,12 @@ fn home_lists_who_came_back(cx: &mut TestAppContext) {
     let rows = [
         (2, Since::Waits(Why::Twice.line().into()), true),
         (3, Since::Waits(Why::Folder.line().into()), true),
+        (4, Since::Waits("Its question is open again".into()), false),
         (1, Since::GoesOn, false),
     ];
     assert_eq!(home(&view, cx), rows);
+    let messages = cx.update(|_, cx| view.read(cx).messages.stack.visible().len());
+    assert_eq!(messages, 0, "a message says what Home lists");
     let _ = world.started();
     click("home-back-go-2".into(), cx);
     assert_eq!(world.started(), [2]);

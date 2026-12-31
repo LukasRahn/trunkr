@@ -2328,7 +2328,7 @@ impl Workspace {
                 None => Some(waited),
             };
         }
-        self.says_at_start(id, &mut launched, thread.as_ref());
+        self.says_at_start(id, &mut launched, thread.as_ref(), cx);
         // Two programs in one conversation would tear it apart.
         self.rest_chat(id, cx);
         if let Ok(started) = &mut launched {

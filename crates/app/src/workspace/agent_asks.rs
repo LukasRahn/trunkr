@@ -1950,7 +1950,10 @@ impl Workspace {
     /// Each question whose pane is not on screen stands among the messages, until it is answered or
     /// the pane is there. A notice has its Cancel there.
     fn tell_questions(&mut self, cx: &mut Context<Self>) {
-        let told = |a: &&AgentAsk| a.away && !a.hushed && !a.auto;
+        // Home lists those that waited for the user before a restart.
+        let home = self.on_home();
+        let listed = |a: &AgentAsk| home && matches!(a.card, Card::Asked(_));
+        let told = |a: &&AgentAsk| a.away && !a.hushed && !a.auto && !listed(a);
         let keys: HashSet<String> =
             self.asks.iter().filter(told).map(|a| question_key(a.pane)).collect();
         let now = trunkr_ui::mono_ms();

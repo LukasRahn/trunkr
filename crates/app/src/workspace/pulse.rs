@@ -465,6 +465,12 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        // One that went on after a restart and broke off did not get done.
+        let broke = self.broke_off(id, cx).filter(|_| notice.kind == Kind::Done);
+        let notice = match broke {
+            Some(why) => display::Notice { kind: Kind::NeedsYou, line: why.line().into() },
+            None => notice,
+        };
         let (pulse, kind) = (settings(cx), notice.kind);
         let (active, watched) = (window.is_window_active(), self.is_watched(id));
         let asks = kind == Kind::NeedsYou;
@@ -477,6 +483,8 @@ impl Workspace {
         let channel = notify_channel(&pulse.0, active, watched);
         let last = &mut pane.pulse.last_shown;
         let channel = channel.filter(|_| display::notice_due(last, kind, mono_ms()));
+        // One line here is about all of those.
+        let channel = channel.filter(|channel| broke.is_none() || *channel == Channel::Os);
         self.raise(id, notice, channel, watched && active, cx);
         // A pane that came to need the user rings the bell (#687).
         self.bell_rings += usize::from(asks);
