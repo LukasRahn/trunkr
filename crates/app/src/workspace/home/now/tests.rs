@@ -258,6 +258,20 @@ fn what_got_done_goes_once_it_is_seen(cx: &mut TestAppContext) {
     assert_eq!(ids(cx), [5]);
 }
 
+/// WHEN more ask than there are rows THEN the question that can be answered is in sight all the same.
+#[gpui::test]
+fn the_open_question_is_never_folded_up(cx: &mut TestAppContext) {
+    let (view, _, cx) = home(9, cx);
+    change(&view, cx, |ws, window, cx| _ = ws.leave_home(window, cx));
+    for id in 1..=8 {
+        ask_approval(&view, id, cx);
+    }
+    ask(&view, 9, PathBuf::from("/site"), cx);
+    change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+    draw(cx);
+    assert!(there("home-now-asks-9", cx) && there("home-now-more", cx));
+}
+
 /// Many agents: the first rows, and the rest on a click.
 #[gpui::test]
 fn many_agents_fold_up(cx: &mut TestAppContext) {

@@ -297,8 +297,12 @@ impl Home {
             self.opened = Opened::This(id);
         }
         let states: Vec<AgentState> = rows.iter().map(|row| row.state).collect();
-        let folded = folded(&states);
-        let folds = folded.len() < rows.len();
+        let mut folded = folded(&states);
+        // The question that stands open is in sight, however many wait for longer.
+        let asks = rows.iter().position(|row| Some(row.id) == open);
+        folded.extend(asks.filter(|at| !folded.contains(at)));
+        folded.sort();
+        let more = rows.len() - folded.len();
         let shown = if self.all_now { (0..rows.len()).collect() } else { folded };
         let mut list = div().flex().flex_col();
         for row in shown.iter().map(|at| &rows[*at]) {
@@ -311,7 +315,7 @@ impl Home {
                 list = list.child(self.glides.part(format!("now-asks-{id}"), question));
             }
         }
-        let more = folds.then(|| self.more_line(&rows, t, cx));
+        let more = (more > 0).then(|| self.more_line(more, t, cx));
         Some(
             div()
                 .debug_selector(|| "home-now".into())
@@ -376,11 +380,11 @@ impl Home {
             .child(div().flex().gap(px(tokens::SPACE_MD)).children(go).children(clear))
     }
 
-    /// The line that stands for the rows that do not show, or folds them up again.
-    fn more_line(&self, rows: &[NowRow], t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    /// The line that stands for the `more` rows that do not show, or folds them up again.
+    fn more_line(&self, more: usize, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let says = match self.all_now {
             true => "Fewer".to_owned(),
-            false => format!("{} more", rows.len() - ROWS),
+            false => format!("{more} more"),
         };
         super::fold_line("home-now-more", says, self.all_now, HEADING, t, cx)
             .on_press(
