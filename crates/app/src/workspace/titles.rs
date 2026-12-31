@@ -77,6 +77,9 @@ impl Workspace {
                 p.agent.waits.take_if(|waits| thread.as_ref() == Some(waits));
             }
         }
+        if let Some(thread) = &thread {
+            self.promise_is_for(pane, thread, cx);
+        }
         self.name_is_about(pane, thread.as_ref().map(|thread| thread.id.as_str()));
         self.look_for_title(pane, cx);
         self.follow_topics(cx);

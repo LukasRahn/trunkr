@@ -833,6 +833,8 @@ pub struct TerminalView {
     command_look: CommandLook,
     /// Text the user typed that no Enter took yet ([`Self::has_draft`]).
     draft: Cell<bool>,
+    /// The same whatever program it is ([`Self::may_hold_words`]).
+    typed: Cell<bool>,
     /// When it was read last as far back as [`KEPT_LINES`].
     read_back: Cell<Option<Instant>>,
     /// Whether the pane's shell ran a program when it was last looked at ([`Self::ran_program`]).
@@ -1054,6 +1056,7 @@ impl TerminalView {
             command: None,
             command_look: CommandLook { ran_on: attached, ..CommandLook::default() },
             draft: Cell::new(false),
+            typed: Cell::new(false),
             read_back: Cell::default(),
             busy: Cell::new(true),
             rest_look: Look::default(),
@@ -1421,6 +1424,15 @@ impl TerminalView {
         &self.focus
     }
 
+    /// Whether a key typed now goes to its program, or into its chat with nothing open there that
+    /// takes keys itself.
+    pub fn keys_at_agent(&self, window: &Window, cx: &App) -> bool {
+        match &self.chat {
+            Some(chat) => chat.view.read(cx).keys_at_agent(window, cx),
+            None => self.focus.is_focused(window),
+        }
+    }
+
     /// The last `lines` rows of its output, scrollback included (#439).
     pub fn tail_text(&self, lines: usize) -> String {
         self.terminal.tail_text(lines)
@@ -1450,6 +1462,10 @@ impl TerminalView {
     fn note_typed(&self, bytes: &[u8]) {
         let after = draft_after(bytes, self.draft.get(), || self.shows_claude_composer());
         self.draft.set(after);
+        // A key that answers its question is no word for its prompt.
+        let asks = || self.pulse().is_some_and(|info| info.status == Status::Waiting);
+        let typed = !bytes.ends_with(b"\r") && draft_after(bytes, self.typed.get(), || !asks());
+        self.typed.set(typed);
     }
 
     /// Whether the pane's shell has a program running; `None` where no shell runs. It reads the
@@ -1487,6 +1503,12 @@ impl TerminalView {
         self.chat.as_ref().map_or(self.draft.get(), |chat| chat.face.draft.get())
     }
 
+    /// Whether the user's words may wait in the prompt of `agent`, which runs here. Where nobody can
+    /// tell that prompt on the screen, any text counts that no Enter has taken since.
+    pub fn holds_words(&self, agent: &AgentDef) -> bool {
+        self.has_draft() || !agent.prompt_ready && self.chat.is_none() && self.typed.get()
+    }
+
     /// Whether such words still stand in Claude's prompt: they end with the pane.
     pub fn has_unsent(&self) -> bool {
         if let Some(chat) = &self.chat {
@@ -1498,6 +1520,7 @@ impl TerminalView {
     #[cfg(test)]
     pub fn set_draft(&self, draft: bool) {
         self.draft.set(draft);
+        self.typed.set(draft);
     }
 
     /// Whether Claude's prompt row shows `text` as it was typed there: its echo, which a shell under
