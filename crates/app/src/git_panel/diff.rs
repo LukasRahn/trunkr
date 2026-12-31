@@ -25,6 +25,7 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::diff_lines::{DiffKind, DiffLine, hunk_start};
+use trunkr_core::diff_words::changed_words;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::syntax::{Lang, Token, highlight};
 use trunkr_core::theme_file::Palette;
@@ -47,7 +48,7 @@ use super::pictures::{self, Found, Looks, Pictures};
 use super::{GitPanel, PATIENCE, middle, running};
 use crate::files_panel::doc::{HIGHLIGHT_MAX, token_style};
 use crate::finder::{self, Finder};
-use crate::found::{self, FoundLook};
+use crate::found::{self, FoundLook, Styles};
 use crate::icons;
 use crate::workspace::onboarding::probe;
 use crate::workspace::{BUTTON, git_on, nav_button};
@@ -272,6 +273,8 @@ pub(crate) struct Line {
     pub(crate) text: SharedString,
     /// In bytes of `text`.
     pub(crate) tokens: Vec<Token>,
+    /// What of it changed, where the line is one that became another. In bytes of `text`.
+    pub(crate) words: Vec<Range<usize>>,
     /// It ends in a carriage return, and that is a part of the change.
     pub(crate) ends_in_cr: bool,
 }
@@ -280,12 +283,14 @@ pub(crate) struct Line {
 pub(crate) fn drawn(rows: &[DiffLine], lang: Lang) -> Vec<Line> {
     let texts: Vec<String> = rows.iter().map(row_text).collect();
     let colours = colours(rows, &texts, lang);
-    let line = |((row, text), tokens): ((&DiffLine, String), Vec<Token>)| Line {
+    let words = changed_words(|at| rows[at].kind, &texts);
+    let line = |(((row, text), tokens), words): (((&DiffLine, String), _), _)| Line {
         text: text.into(),
         tokens,
+        words,
         ends_in_cr: is_change(row.kind) && row.text.ends_with('\r'),
     };
-    rows.iter().zip(texts).zip(colours).map(line).collect()
+    rows.iter().zip(texts).zip(colours).zip(words).map(line).collect()
 }
 
 impl Sheet {
@@ -1157,6 +1162,7 @@ impl DiffDoc {
             let style = token_style(&look.paper, token.kind);
             (token.range.clone(), style)
         });
+        let styles = with_words(styles.collect(), line, row.kind, t);
         let marked = self.marked.and_then(|marked| marked.part(at, line.text.len()));
         let (part, over) = marked.map_or((None, false), |(part, over)| (Some(part), over));
         // The match stepped to is marked, and has a look of its own.
@@ -1164,7 +1170,7 @@ impl DiffDoc {
         let hits = || self.looked.of_row(at).map(|hit| (here(&hit), hit));
         let stands = hits().any(|(here, _)| here);
         let ink = hsla(t.text);
-        let styles = look.found.over(styles.collect(), hits().map(|(here, hit)| (hit, here)), ink);
+        let styles = look.found.over(styles, hits().map(|(here, hit)| (hit, here)), ink);
         let styles = match part.filter(|_| !stands) {
             Some(part) => found::selected(styles, part, hsla(t.selection())),
             None => styles,
@@ -1375,8 +1381,16 @@ fn hunk_word(group: Group, tick: Tick, more: bool) -> Option<&'static str> {
     }
 }
 
+/// `styles` with a stronger ground under what of `line` changed.
+pub(crate) fn with_words(styles: Styles, line: &Line, kind: DiffKind, t: &ChromeTheme) -> Styles {
+    let colour = if kind == DiffKind::Del { t.danger } else { t.added };
+    found::grounded(styles, &line.words, hsla(colour).opacity(WORD))
+}
+
 /// How strong the ground of an added or a removed line is.
 const CHANGED: f32 = 0.12;
+/// How much of its colour what changed in such a line has besides.
+const WORD: f32 = 0.24;
 /// How strong the ground of a line is that is picked for a note.
 const HELD: f32 = 0.1;
 /// The room for a note's dot.

@@ -72,7 +72,7 @@ use crate::workspace::{Message, Workspace, git_on, say};
 use branch_list::BranchList;
 use changes::{Group, Later, Row};
 use diff::{DiffDoc, DiffOut, Place, Subject};
-pub(crate) use diff::{Line as DrawnLine, drawn as drawn_lines};
+pub(crate) use diff::{Line as DrawnLine, drawn as drawn_lines, with_words};
 use drafts::DraftFile;
 pub(crate) use drafts::{Written, give_written, take_written};
 use history::{Here, History, HistoryOut, Picked};

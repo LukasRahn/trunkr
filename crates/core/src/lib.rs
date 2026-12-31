@@ -50,6 +50,7 @@ pub mod confirmed_commands;
 pub mod contrast;
 pub mod dialog;
 pub mod diff_lines;
+pub mod diff_words;
 pub mod doc_tabs;
 pub mod drop_path_quote;
 pub mod file_kind;

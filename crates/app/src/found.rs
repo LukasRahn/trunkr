@@ -69,6 +69,15 @@ pub(crate) fn selected(styles: Styles, part: Range<usize>, ground: Hsla) -> Styl
     })
 }
 
+/// `styles` with `ground` under each of `parts`, which are in order.
+pub(crate) fn grounded(styles: Styles, parts: &[Range<usize>], ground: Hsla) -> Styles {
+    if parts.is_empty() {
+        return styles;
+    }
+    let parts = parts.iter().map(|part| (part.clone(), ()));
+    restyle(styles, parts, |style, ()| HighlightStyle { background_color: Some(ground), ..style })
+}
+
 /// `styles` with each of `parts` drawn as `look` makes of what is there. Both are in order.
 fn restyle<T: Copy>(
     styles: Styles,
