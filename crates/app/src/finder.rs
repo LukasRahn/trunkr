@@ -9,7 +9,7 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::find_text;
-use trunkr_ui::{FieldLook, Size, TextField, TextFieldEvent, TextFieldOptions};
+use trunkr_ui::{FieldLook, Size, TextField, TextFieldEvent, TextFieldOptions, Tip, hsla};
 
 use crate::find_bar::{FindPress, Over, find_bar};
 
@@ -48,6 +48,10 @@ pub(crate) trait Finds: Sized + 'static {
     fn own_focus(&self) -> FocusHandle;
     /// How wide it was drawn last.
     fn wide(&self) -> Pixels;
+    /// So many files of it were not read: what is looked for may stand in them too.
+    fn unread(&self) -> usize {
+        0
+    }
     /// Whether something to press stands at the end of its first line, which the bar must not cover.
     const TOP_IS_TAKEN: bool = false;
 }
@@ -66,7 +70,7 @@ pub(crate) struct Placed {
 pub(crate) fn placed(bar: Stateful<Div>, wide: Pixels) -> Placed {
     let end = div().flex().justify_end();
     if wide > px(0.0) && wide < px(NARROW) {
-        return in_line(bar);
+        return in_line(bar, None::<Div>);
     }
     // The room it has: never past the document's left edge.
     let over = end
@@ -77,11 +81,11 @@ pub(crate) fn placed(bar: Stateful<Div>, wide: Pixels) -> Placed {
     Placed { line: None, over: Some(over.child(bar)) }
 }
 
-/// `bar` in a line of its own.
-fn in_line(bar: Stateful<Div>) -> Placed {
-    let line = div().flex().justify_end().flex_none().w_full();
+/// `bar` in a line of its own, and what stands `before` it there.
+fn in_line(bar: Stateful<Div>, before: Option<impl IntoElement>) -> Placed {
+    let line = div().flex().items_center().justify_end().flex_none().w_full();
     let line = line.px(px(tokens::SPACE_SM)).py(px(tokens::SPACE_XS));
-    Placed { line: Some(line.child(bar.shadow(Vec::new()))), over: None }
+    Placed { line: Some(line.children(before).child(bar.shadow(Vec::new()))), over: None }
 }
 
 /// Opens the bar, or goes back to it with its words selected.
@@ -173,6 +177,7 @@ pub(crate) fn hears<V: Finds>(doc: Div, cx: &mut Context<V>) -> Div {
 /// The bar of `view`, while it is open.
 pub(crate) fn render<V: Finds>(view: &mut V, t: &ChromeTheme, cx: &mut Context<V>) -> Placed {
     let (this, wide, finds) = (cx.weak_entity(), view.wide(), view.can_find());
+    let unread = view.unread();
     let Some(bar) = view.finder().as_ref().filter(|_| finds) else { return Placed::default() };
     let press = move |press, window: &mut Window, cx: &mut App| {
         let _ = this.update(cx, |view, cx| {
@@ -187,7 +192,20 @@ pub(crate) fn render<V: Finds>(view: &mut V, t: &ChromeTheme, cx: &mut Context<V
         });
     };
     let count = (bar.current, bar.count);
+    let unread = (unread > 0 && !bar.query.is_empty()).then(|| {
+        let files = if unread == 1 { "1 file".into() } else { format!("{unread} files") };
+        let said = div()
+            .flex_none()
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_faint))
+            .child(format!("{files} not read"));
+        let tip = "What is large is looked through once it shows";
+        Tip::new("doc-find-unread", tip, said).flex_none().mr(px(tokens::SPACE_SM))
+    });
     let bar = find_bar(Over::Document, bar.field.clone(), &bar.query, count, true, t, press);
     let bar = bar.debug_selector(|| "doc-find".into()).key_context(CONTEXT);
-    if V::TOP_IS_TAKEN { in_line(bar) } else { placed(bar, wide) }
+    if !V::TOP_IS_TAKEN {
+        return placed(bar, wide);
+    }
+    in_line(bar, unread)
 }

@@ -33,6 +33,7 @@ use super::notes;
 use super::rows::{Place, Rows, Shows};
 use super::{GitPanel, pictures, stash};
 use crate::finder;
+use crate::picture::is_picture;
 use crate::workspace::git_on;
 use crate::workspace::side_panel::DocEvent;
 
@@ -149,6 +150,8 @@ enum What {
     Waits,
     /// Somebody did.
     Reading,
+    /// Its pictures are read next: nobody waits for those to see the rest. What it is known by.
+    Soon(u64),
     Failed(String),
     /// And what it is known by ([`trunkr_git::whole::Read::seal`]).
     Here(Arc<Sheet>, u64),
@@ -178,10 +181,18 @@ impl File {
         }
     }
 
+    /// What it is known by, where it was read.
+    fn seal(&self) -> Option<u64> {
+        match self.what {
+            What::Here(_, seal) | What::Soon(seal) => Some(seal),
+            _ => None,
+        }
+    }
+
     pub(super) fn seen(&self) -> Seen {
-        match (self.looked, &self.what) {
+        match (self.looked, self.seal()) {
             (None, _) => Seen::No,
-            (Some(was), What::Here(_, now)) if was != *now => Seen::Changed,
+            (Some(was), Some(now)) if was != now => Seen::Changed,
             // It does not say what it changed: what is known stays.
             (Some(_), _) => Seen::Yes,
         }
@@ -216,6 +227,8 @@ struct Ask {
     of: Of,
     listed: Option<Arc<WholeFiles>>,
     last: HashMap<String, Last>,
+    /// Nothing shows yet.
+    first: bool,
 }
 
 /// What is on screen of a file.
@@ -270,6 +283,9 @@ impl Ask {
                 if pictures > PICTURES {
                     return (What::Waits, more, large);
                 }
+                if self.first {
+                    return (What::Soon(read.seal), more, large);
+                }
             }
             let (seal, same) =
                 (read.seal, last.as_ref().and_then(|last| last.pictures(file, &read)));
@@ -306,21 +322,18 @@ impl Whole {
 
     fn ask(&self) -> Ask {
         let last = |file: &File| {
-            let seal = match file.what {
-                What::Here(_, seal) => Some(seal),
-                _ => None,
-            };
             let last = Last {
                 side: file.own.side.clone(),
                 sheet: file.sheet().cloned(),
-                seal,
+                seal: file.seal(),
                 more: file.more.clone(),
                 large: file.large,
             };
             (file.own.entry.path.clone(), last)
         };
         let last = self.files.iter().map(last).collect();
-        Ask { at: self.at.clone(), of: self.of.clone(), listed: self.listed.clone(), last }
+        let (at, of, listed) = (self.at.clone(), self.of.clone(), self.listed.clone());
+        Ask { at, of, listed, last, first: !self.known }
     }
 
     /// The sheets it had: their pictures are to be freed.
@@ -359,6 +372,12 @@ impl Whole {
     /// How many files were looked at and are as they were then.
     pub(super) fn seen(&self) -> usize {
         self.files.iter().filter(|file| file.seen() == Seen::Yes).count()
+    }
+
+    /// How many files have a text that was not read.
+    pub(super) fn unread(&self) -> usize {
+        let text = |file: &&File| file.seal().is_none() && !is_picture(&file.own.entry.path);
+        self.files.iter().filter(text).count()
     }
 
     /// The lines added and removed in all of them.
@@ -468,7 +487,9 @@ impl DiffDoc {
                     whole.took = mono_ms().saturating_sub(began);
                 }
                 this.take_whole(read, cx);
-                if std::mem::take(&mut this.again) {
+                let soon = |file: &File| matches!(file.what, What::Soon(_));
+                let rest = this.whole.as_ref().is_some_and(|whole| whole.files.iter().any(soon));
+                if std::mem::take(&mut this.again) || !known && rest {
                     this.read(cx);
                 }
             });
@@ -638,10 +659,10 @@ impl DiffDoc {
         let Of::Branch { branch, .. } = &whole.of else { return };
         let (root, branch) = (whole.at.key(), branch.clone());
         let Some(file) = whole.files.get_mut(n) else { return };
-        let seal = match &file.what {
-            What::Here(_, seal) => *seal,
+        let seal = match (file.seal(), &file.what) {
+            (Some(seal), _) => seal,
             // What it changed is not known before it is read.
-            What::Waits | What::Failed(_) if seen => {
+            (None, What::Waits | What::Failed(_)) if seen => {
                 return self.read_file(n, None, Then::Looked, cx);
             }
             _ if seen => return,

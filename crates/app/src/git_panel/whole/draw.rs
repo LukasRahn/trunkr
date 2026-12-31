@@ -440,7 +440,7 @@ impl DiffDoc {
         Some(match &file.what {
             What::Waits if file.own.changed() > LARGE => "Large file".into(),
             What::Waits => "Not read yet".into(),
-            What::Reading => "Reading\u{2026}".into(),
+            What::Reading | What::Soon(_) => "Reading\u{2026}".into(),
             What::Failed(why) => why.clone().into(),
             What::Here(sheet, _) => sheet.diff.note?.into(),
         })

@@ -285,3 +285,32 @@ fn many_pictures_wait_until_they_are_asked_for(cx: &mut TestAppContext) {
     look_again(&view, cx);
     assert_eq!((count(small, cx), count("Not read yet", cx)), (40, 2), "it stays");
 }
+
+/// WHEN a word is looked for in a branch with a file too large to be read by itself, THEN the bar says
+/// that one was not read, until it is.
+#[gpui::test]
+fn the_search_says_what_it_did_not_read(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [shop] = &folders(&dir, ["shop"]);
+    real_repository(shop, &[("a.txt", "a\n")], cx);
+    git(shop, &["checkout", "-qb", "feat"]);
+    commit(shop, "a.txt", "a\nbasket\n", "Basket");
+    commit(shop, "long.txt", &"basket\n".repeat(4_100), "All of them");
+    let (view, cx) = tabs_in(&[shop], cx);
+    draw(cx);
+    click("git-all-of-branch", cx);
+    cx.update(|window, _| window.record_painted_text(true));
+    let says = |cx: &mut VisualTestContext| {
+        draw(cx);
+        let painted = |line: &gpui::PaintedText| line.text.ends_with("not read");
+        cx.update(|window, _| {
+            let said = window.painted_text().iter().filter(|line| painted(line));
+            said.map(|line| line.text.to_string()).collect::<Vec<_>>()
+        })
+    };
+    let found = |cx: &mut VisualTestContext| panel(&view, cx, |panel, cx| panel.diff_finds(cx));
+    super::finding::look_for("basket", cx);
+    assert_eq!((found(cx).unwrap().1, says(cx)), (1, vec!["1 file not read".to_owned()]));
+    click("whole-read-1", cx);
+    assert_eq!((found(cx).unwrap().1, says(cx)), (4_101, Vec::new()));
+}
