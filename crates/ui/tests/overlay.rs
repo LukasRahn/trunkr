@@ -1296,6 +1296,30 @@ fn the_labels_line_up_and_the_check_is_at_the_end(cx: &mut TestAppContext) {
     assert!(behind[0] >= bare[0] + px(20.0), "a label is under the icons: {behind:?}");
 }
 
+/// A menu is as wide as a row with two ways needs: neither of them is cut.
+#[gpui::test]
+fn a_row_with_another_way_has_room_for_both(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    let (label, other) = ("Open in here", "Your browser");
+    let item = MenuItem::item(label, |_, _| {}).or(other, |_, _| {});
+    open_at(cx, point(px(300.0), px(100.0)), vec![item.icon(trunkr_ui::icons::CHECK)]);
+    let needs = cx.update(|window, _| {
+        let run = gpui::TextRun {
+            len: label.len(),
+            font: gpui::font(trunkr_ui::ui_font()),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let size = px(trunkr_core::chrome::tokens::UI_FONT_SM);
+        window.text_system().shape_line(label.into(), size, &[run], None).width()
+    });
+    let has = bounds(cx, "menu-label-0").size.width;
+    assert!(has >= needs, "{has:?} for {needs:?}");
+    assert!(bounds(cx, "menu-other-0").right() <= bounds(cx, "menu").right());
+}
+
 /// WHEN a menu has a row of pictures THEN one opened by key stands on the first, the arrows go along
 /// the pictures and down to the rows, a letter
 /// finds a picture as it finds a row, Enter and a click choose, and it keeps its width as the mark

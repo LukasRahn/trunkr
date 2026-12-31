@@ -1,11 +1,12 @@
-//! Settings › Terminal: the shell, the font, scrolling, what a quit keeps running, the clipboard and
-//! what a new terminal starts with.
+//! Settings › Terminal: the shell, scrolling, what a quit keeps running, the text and the cursor
+//! ([`super::terminal_text`]), the mouse and the clipboard, and what a new terminal starts with.
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, KeyDownEvent, WeakEntity, Window, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::link_ways::{self, LinksOpen};
 use trunkr_core::settings_index::row_of;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_font_size, clamp_to_range};
 use trunkr_ui::{Button, Pressed, Size, TextArea, Tip, hsla, pressable};
@@ -16,6 +17,7 @@ use super::rows::{
 use super::{SettingsPanel, set_setting, setting, setting_value};
 use crate::helpers::Program;
 use crate::icons::{self, icon};
+use crate::pane::menu::RIGHT_CLICK_PASTES;
 use crate::workspace::Workspace;
 
 /// The scrollback choices.
@@ -95,33 +97,33 @@ impl SettingsPanel {
         div()
             .child(heading("Shell & rendering", true, t))
             .child(card(self.shell_rows(t, cx), t))
-            .child(heading("Clipboard", false, t))
-            .child(card(clipboard_rows(cx), t))
+            .child(heading("Text & cursor", false, t))
+            .child(card(self.text_rows(t, cx), t))
+            .child(heading("Mouse & clipboard", false, t))
+            .child(card(clipboard_rows(t, cx), t))
             .child(heading("Startup", false, t))
             .child(card(vec![self.startup_block(t, cx)], t))
     }
 
-    /// Terminal's Shell & rendering: the shell, the font size, the zoom, the scrollback and the
-    /// wheel in full-screen apps.
-    fn shell_rows(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Terminal's Text & cursor: how it looks, live; the font and its size, the zoom, the cursor.
+    fn text_rows(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let per_pane = setting_value(cx, "zoomScope").and_then(Value::as_str) == Some("pane");
+        let mut rows = self.terminal_text.rows(t, cx);
+        let zoom =
+            seg("set-zoomscope", &[("Global", !per_pane), ("Per pane", per_pane)], t, |i, cx| {
+                set_setting(cx, "zoomScope", json!(if i == 0 { "global" } else { "pane" }))
+            });
+        // Behind the live line and the font.
+        rows.splice(2..2, [font_row(t, cx), irow("set-zoom", zoom, t)]);
+        rows
+    }
+
+    /// Terminal's Shell & rendering: the shell, the scrollback and the wheel in full-screen apps.
+    fn shell_rows(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lines = setting_value(cx, "scrollback").and_then(Value::as_u64).unwrap_or(10_000);
         let page = setting_value(cx, "fullscreenWheel").and_then(Value::as_str) == Some("page");
         let mut rows = vec![
             irow("set-shell", div().w(px(220.0)).child(self.shell.clone()), t),
-            font_row(t, cx),
-            irow(
-                "set-zoom",
-                seg(
-                    "set-zoomscope",
-                    &[("Global", !per_pane), ("Per pane", per_pane)],
-                    t,
-                    |i, cx| {
-                        set_setting(cx, "zoomScope", json!(if i == 0 { "global" } else { "pane" }))
-                    },
-                ),
-                t,
-            ),
             irow(
                 "set-scrollback",
                 seg("set-scrollback", &SCROLLBACK.map(|(l, n)| (l, lines == n)), t, |i, cx| {
@@ -145,7 +147,7 @@ impl SettingsPanel {
         // folder this run's), or that it cannot: the holder beside the app is gone.
         if keeps_terminals(cx) {
             let keep = keep_terminals_rows(t, self.workspace.clone(), cx);
-            rows.splice(4..4, keep);
+            rows.splice(2..2, keep);
         }
         rows
     }
@@ -310,9 +312,21 @@ fn save_start_command(area: &Entity<TextArea>, command: &str, cx: &mut App) {
     crate::config::confirm_commands(cx, [command]);
 }
 
-/// Terminal's Clipboard: auto-copy, and the question before a multi-line paste.
-fn clipboard_rows(cx: &App) -> Vec<AnyElement> {
+/// Terminal's Mouse & clipboard: where a link opens, what a right-click does, auto-copy, and the
+/// question before a multi-line paste.
+fn clipboard_rows(t: &ChromeTheme, cx: &App) -> Vec<AnyElement> {
+    let open = LinksOpen::of(setting_value(cx, link_ways::KEY));
+    let links = LinksOpen::ALL.map(|(way, name)| (name, way == open));
+    let links = seg("set-links-seg", &links, t, |i, cx| {
+        let all = LinksOpen::ALL[i].0.into_setting(setting_value(cx, link_ways::KEY));
+        set_setting(cx, link_ways::KEY, all);
+    });
+    let pastes = icheck("set-right-click", setting(cx, RIGHT_CLICK_PASTES, false), |on, _, cx| {
+        set_setting(cx, RIGHT_CLICK_PASTES, json!(on))
+    });
     vec![
+        irow("set-links", links, t),
+        pastes.into_any_element(),
         icheck("set-autocopy", setting(cx, "autoCopyPaste", true), |on, _, cx| {
             set_setting(cx, "autoCopyPaste", json!(on))
         })

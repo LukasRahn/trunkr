@@ -46,11 +46,11 @@ use crate::workspace::projects::{
 };
 use crate::workspace::tour::ShowTour;
 use crate::workspace::{
-    AddProject, AddServer, AddServerProject, CloneRepository, ConnectServer, FindInPane, GitFetch,
-    GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder,
-    OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane, RenameProject, RenameTab,
-    ShowPane, ShowSetting, ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh,
-    WriteCommit, row_button,
+    AddProject, AddServer, AddServerProject, ClearTerminal, CloneRepository, CloseFinished,
+    CloseOthers, ConnectServer, FindInPane, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush,
+    HideProject, NewAgent, NewSavedTab, OpenFolder, OpenSsh, OpenWorkspace, ProjectNote, ROW,
+    RemoveWorktree, RenamePane, RenameProject, RenameTab, SelectTerminal, ShowPane, ShowSetting,
+    ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh, WriteCommit, row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -616,6 +616,10 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "rename-pane" => Box::new(RenamePane),
         // Its shortcut is the terminal's alone.
         "find" => Box::new(FindInPane),
+        "clear-terminal" => Box::new(ClearTerminal),
+        "close-others" => Box::new(CloseOthers),
+        "close-finished" => Box::new(CloseFinished),
+        "select-terminal" => Box::new(SelectTerminal),
         "git" => Box::new(ShowSideTab { tab: "git".into() }),
         "commit" => Box::new(WriteCommit),
         "git-pull" => Box::new(GitPull),
@@ -653,7 +657,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "git-fetch" => icons::FETCH,
         "add-server-project" | "connect-server" | "add-server" => icons::SERVER,
         "new-saved-tab" => icons::SAVED,
-        "close-tab" | "close-pane" => icons::CLOSE,
+        "close-tab" | "close-pane" | "close-others" | "close-finished" => icons::CLOSE,
         "reopen-tab" => icons::EARLIER,
         "rename-tab" | "rename-pane" | "rename-project" => icons::PENCIL,
         "split-row" | "split-col" => icons::SPLIT,
@@ -665,6 +669,8 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "worktree-setup" => icons::WRENCH,
         "clean-up-worktrees" => icons::BROOM,
         "update-worktrees" => icons::FETCH,
+        "clear-terminal" => icons::CLEAR,
+        "select-terminal" => icons::SELECT_ALL,
         "sidebar" => icons::PANEL_LEFT,
         "side-panel" | "panel-keys" => icons::PANEL_RIGHT,
         "commit" => icons::CHECK,
@@ -805,12 +811,16 @@ mod tests {
             flags: crate::workspace::picker_flags(),
             has_tab: true,
             can_flip: true,
+            other_tabs: true,
+            finished_tabs: true,
             has_closed_tab: true,
             has_project: true,
             has_repo: true,
             has_worktree: true,
             restarts: true,
             reconnects: true,
+            clears: true,
+            terminal: true,
         };
         let offered: Vec<&str> = available_actions(&state).iter().map(|a| a.id).collect();
         assert!(offered.contains(&"sftp"), "{offered:?}");

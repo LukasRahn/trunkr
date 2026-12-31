@@ -40,6 +40,9 @@ pub const EXIT: u8 = 9;
 pub const SEEN: u8 = 10;
 /// App → holder: how many lines of history to keep (u32 LE), after each attach and at a change.
 pub const SCROLLBACK: u8 = 11;
+/// App → holder: the user cleared the screen (`Terminal::clears`), with one byte: 0 its rows, where
+/// the holder's hello said it can, 1 by the command `cls`, which is typed next.
+pub const CLEAR: u8 = 12;
 
 #[derive(Serialize, Deserialize)]
 pub struct AppHello {
@@ -52,6 +55,9 @@ pub struct HolderHello {
     pub version: u32,
     /// The program's process id (0: unknown).
     pub pid: u32,
+    /// It takes a [`CLEAR`] of the rows.
+    #[serde(default)]
+    pub clears: bool,
 }
 
 /// What the first paint does not carry. The paint is for a terminal of this size: the app sizes

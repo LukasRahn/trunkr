@@ -117,8 +117,8 @@ impl Workspace {
         Some(Chips { row, width: BEFORE + before + chips_width(count) })
     }
 
-    /// The chip of pane `id`: a click goes there, a right-click has its menu, and a header let go on it
-    /// moves its pane into this one's tab, as on its row.
+    /// The chip of pane `id`: a click goes there, a right-click has its menu, a drag takes the pane
+    /// along, and one let go on it moves into this one's tab, as on its row.
     fn pane_chip(
         &self,
         id: PaneId,
@@ -151,6 +151,10 @@ impl Workspace {
                     this.open_row_menu(menu.clone(), e.position, items, window, cx);
                 }),
             )
+            .when(!self.detached.panes.contains_key(&id), |d| {
+                let label = self.pane_label(id, cx);
+                d.on_drag(PaneDrag { pane: id, label }, Self::pane_in_hand(cx))
+            })
             .on_drop(cx.listener(move |this, dragged: &PaneDrag, window, cx| {
                 this.move_pane_to_tab_of(dragged.pane, id, window, cx)
             }))

@@ -329,8 +329,9 @@ mod tests {
         assert_eq!(held_modifier(mods("alt ctrl"), WIN, &win()), None);
         let ctrl = held_modifier(mods("ctrl"), WIN, &win()).unwrap();
         assert!(!descs(&ctrl).contains(&"bring to front"));
-        // macOS with the Alt preset and session cycling unbound: no binding starts with Ctrl.
-        let unbound = json!({"next-session": null, "prev-session": null});
+        // macOS with the Alt preset and the two pairs that cycle unbound: no binding starts with Ctrl.
+        let unbound = json!({"next-session": null, "prev-session": null,
+                             "next-worktree": null, "prev-worktree": null});
         let r = resolve_bindings(MAC, false, PaneModifier::Alt, Some(&unbound));
         assert_eq!(held_modifier(mods("ctrl"), MAC, &r), None);
     }

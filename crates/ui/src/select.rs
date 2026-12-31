@@ -101,6 +101,8 @@ pub struct Select {
     leads: Vec<SelectLead>,
     /// What stands behind an entry's name, each in its place.
     ends: Vec<Option<SharedString>>,
+    /// The font family each name is written in, where it is not the app's own.
+    fonts: Vec<Option<SharedString>>,
     /// What stands under each entry, for those that have a line.
     lines: Vec<OptionLine>,
     search: Option<Search>,
@@ -135,6 +137,7 @@ impl Select {
             options,
             leads: Vec::new(),
             ends: Vec::new(),
+            fonts: Vec::new(),
             lines: Vec::new(),
             search: None,
             selected,
@@ -160,6 +163,12 @@ impl Select {
     /// With something behind the names ("Work \u{b7} 40% left"): it stays whole where a name is cut.
     pub fn with_ends(mut self, ends: Vec<Option<SharedString>>) -> Self {
         self.ends = ends;
+        self
+    }
+
+    /// With each name in a font of its own: a list of fonts shows what they look like.
+    pub fn with_fonts(mut self, fonts: Vec<Option<SharedString>>) -> Self {
+        self.fonts = fonts;
         self
     }
 
@@ -202,6 +211,29 @@ impl Select {
         field.is_some_and(|field| field.is_focused(window))
     }
 
+    /// The entry `i`.
+    pub fn option(&self, i: usize) -> Option<&SharedString> {
+        self.options.get(i)
+    }
+
+    /// Other entries, each in its font ([`Self::with_fonts`]), `selected` being the one it has: for a
+    /// list that takes a while to know. One that is open stays so, with what is typed over it.
+    pub fn set_options(
+        &mut self,
+        options: Vec<SharedString>,
+        fonts: Vec<Option<SharedString>>,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let under = self.options.get(self.highlighted).cloned();
+        (self.options, self.fonts) = (options, fonts);
+        self.selected = selected.min(self.options.len().saturating_sub(1));
+        let shown = self.shown(cx);
+        let same = shown.iter().find(|i| self.options.get(**i) == under.as_ref());
+        let at = same.or(shown.first()).copied().unwrap_or(self.selected);
+        self.highlight(at, cx);
+    }
+
     /// Something new stands behind the names ([`Self::with_ends`]).
     pub fn set_ends(&mut self, ends: Vec<Option<SharedString>>, cx: &mut Context<Self>) {
         if ends != self.ends {
@@ -215,6 +247,8 @@ impl Select {
         let lead = self.leads.get(i).map(|draw| draw(cx));
         let lead = lead.map(|lead| div().flex_none().mr(px(tokens::SPACE_SM)).child(lead));
         let name = crate::cut_text(id, self.options.get(i).cloned().unwrap_or_default());
+        let font = self.fonts.get(i).cloned().flatten();
+        let name = div().min_w(px(0.0)).when_some(font, |d, font| d.font_family(font)).child(name);
         let end = self.ends.get(i).cloned().flatten();
         let end = end.map(|end| div().flex_none().child(format!("\u{a0}\u{b7} {end}")));
         let row = div().min_w(px(0.0)).flex().items_center().whitespace_nowrap();
@@ -772,6 +806,15 @@ mod tests {
         assert!(!state(cx).0);
         cx.simulate_keystrokes("o");
         assert_eq!(state(cx), (true, 3, vec![1, 2]), "a letter begins the search");
+
+        // Its entries come while it is open: what is typed stays, and finds the new ones.
+        select.update(cx, |s, cx| {
+            let options = ["main", "old", "new"].map(Into::into);
+            s.set_options(options.into(), Vec::new(), 2, cx)
+        });
+        assert_eq!(state(cx), (true, 2, vec![1]));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(cx).1, 1);
     }
 
     #[test]

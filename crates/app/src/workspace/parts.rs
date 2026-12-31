@@ -59,18 +59,21 @@ impl Render for PartView {
             }
             Part::Sidebar => {
                 let area = keeps_keys(ws.render_sidebar(cx)).debug_selector(|| "area-left".into());
-                motion::fade_in(area.size_full(), "sidebar", cx).into_any_element()
+                area.size_full().into_any_element()
             }
             Part::Strip => {
                 let t = *chrome(cx);
                 keeps_keys(ws.render_tab_strip(&t, window, cx)).into_any_element()
             }
-            // It fades in when it is shown, as the sidebar does.
+            // Beside the panes it slides in, as the sidebar does (`gliding`); over them it fades in.
             Part::SidePanel => {
                 let t = *chrome(cx);
                 let area = keeps_keys(ws.render_side_panel(&t, cx));
                 let area = area.debug_selector(|| "area-right".into());
-                motion::fade_in(area.size_full(), "side-panel", cx).into_any_element()
+                match ws.side.shown_width().is_some() && ws.side.beside().is_none() {
+                    true => motion::fade_in(area.size_full(), "side-panel", cx).into_any_element(),
+                    false => area.size_full().into_any_element(),
+                }
             }
         });
         drawn.unwrap_or_else(|_| div().into_any_element())

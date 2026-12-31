@@ -327,20 +327,34 @@ impl Workspace {
         seen: bool,
         cx: &mut Context<Self>,
     ) {
+        let title = self.pane_label(id, cx).to_string();
+        self.raise_as((title, true), id, notice, channel, seen, cx);
+    }
+
+    /// [`Self::raise`] with a title of its own; `by_pane`: it is the pane's name, and goes with that.
+    pub(super) fn raise_as(
+        &mut self,
+        (title, by_pane): (String, bool),
+        id: PaneId,
+        notice: Notice,
+        channel: Option<Channel>,
+        seen: bool,
+        cx: &mut Context<Self>,
+    ) {
         let now = mono_ms();
-        let (title, place) = (self.pane_label(id, cx).to_string(), self.place_label(id, cx));
+        let place = self.place_label(id, cx);
         let leaf = layout::leaf_id(id);
         let target = Target::Pane(leaf.clone());
         let bell = &mut self.messages.bell;
         let entry = (notice.kind != Kind::NeedsYou).then(|| {
             bell.add(notice.kind, target.clone(), &title, &place, &notice.line, seen, now)
         });
-        entry.into_iter().for_each(|entry| bell.goes_by_pane(entry));
+        entry.filter(|_| by_pane).into_iter().for_each(|entry| bell.goes_by_pane(entry));
         match channel {
             Some(Channel::Os) => self.notify_system(id, title, notice.line, cx),
             Some(Channel::InApp) => {
                 let mut card = Card::new(notice.kind, target, &title, &notice.line);
-                card.by_pane = true;
+                card.by_pane = by_pane;
                 card.entry = entry;
                 self.show_message(card, now);
             }
@@ -372,10 +386,24 @@ impl Workspace {
     /// A tab or a pane called `name` was closed (`what`: "Tab closed"), and comes back with Undo. The
     /// message of the one closed before goes: its Undo would bring this one back.
     pub(super) fn say_closed(&mut self, what: &str, name: String, cx: &mut Context<Self>) {
-        self.drop_undo();
         let undo = Message::news(what, name)
             .action("Undo", |ws, window, cx| ws.reopen_tab(&ReopenTab, window, cx));
+        self.offer_undo(undo, cx);
+    }
+
+    /// Says `undo` in the place of the one before.
+    pub(super) fn offer_undo(&mut self, undo: Message, cx: &mut Context<Self>) {
+        self.drop_undo();
         self.messages.undo = Some(self.put(undo, cx));
+    }
+
+    /// As a click on the Undo of the message about what closed.
+    #[cfg(test)]
+    pub(super) fn undo_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.messages.undo.expect("no Undo");
+        let card = self.press_message(id, window, cx).expect("it is gone");
+        let (_, run) = card.action.expect("no button");
+        run(self, window, cx);
     }
 
     /// What its message offers is open again, or no longer the last one closed.
@@ -1172,6 +1200,28 @@ impl Workspace {
         let mut panes: Vec<PaneId> = self.panes.keys().copied().filter(needs).collect();
         panes.sort_by_key(|&id| (Reverse(self.held_ms(id, now)), id));
         panes
+    }
+
+    /// The taskbar shows how many those are, and its button flashes once as the first one comes while
+    /// another app is in front, where the user wants to hear of it there.
+    pub(super) fn tell_taskbar(&mut self, cx: &mut Context<Self>) {
+        let count = self.needing(mono_ms(), cx).len();
+        let colour = trunkr_ui::chrome(cx).state(AgentState::NeedsYou.color());
+        if !self.taskbar.show(count, colour)
+            || cx.active_window().is_some()
+            || trunkr_pulse::notify_channel(&super::pulse::settings(cx).0, false, false).is_none()
+        {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.taskbar.flashes += 1;
+        }
+        let main = self.main_window;
+        // The window may be busy with what brought this.
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, _| window.request_attention());
+        });
     }
 
     /// Where the bell was drawn last.

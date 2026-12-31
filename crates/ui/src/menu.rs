@@ -1208,7 +1208,9 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
                     .h_full()
                     .my(px(-tokens::MENU_ITEM_PAD_Y))
                     .py(px(tokens::MENU_ITEM_PAD_Y))
-                    .ml(px(tokens::SPACE_SM))
+                    // No less than the margin at its right takes away: the layout sizes a menu too
+                    // narrow for an item whose margins are less than nothing.
+                    .ml(px(tokens::MENU_ITEM_PAD_X))
                     .mr(px(-tokens::MENU_ITEM_PAD_X))
                     .px(px(tokens::MENU_ITEM_PAD_X))
                     .rounded(crate::rpx(tokens::MENU_ITEM_RADIUS))

@@ -30,6 +30,19 @@ pub fn find_urls(line: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// Whether a program may name `url` as a link's address (OSC 8): a web page's, as [`is_url`] has
+/// it, or a file's, with nothing in it that shows nothing or turns the text around it.
+pub fn can_be_named(url: &str) -> bool {
+    let plain = |c: char| !js_space(c) && !c.is_control() && !crate::agent_tools::invisible(c);
+    let starts =
+        |scheme: &str| url.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme));
+    url.chars().all(plain)
+        && match () {
+            () if starts("https://") || starts("http://") => is_url(url),
+            () => starts("file://") && url.len() > "file://".len(),
+        }
+}
+
 /// The first match of the regex at or after byte `from`: `(https?|HTTPS?)://`, then the longest
 /// run of inner characters that is followed by an allowed last one.
 fn match_at_or_after(line: &str, from: usize) -> Option<(usize, usize)> {

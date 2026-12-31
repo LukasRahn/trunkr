@@ -115,8 +115,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match way {
-            WebWay::Here => self.open_browser_tab(url, false, id, window, cx),
-            WebWay::System => crate::pane::open_link(url, cx),
+            // The browser on this computer does not reach a server's own address.
+            WebWay::System if self.servers_own(id, url).is_none() => {
+                crate::pane::open_link(url, cx)
+            }
+            _ => self.open_link_here(id, url, window, cx),
         }
     }
 

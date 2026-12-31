@@ -117,6 +117,8 @@ const TERM_STACK: &[&str] = if cfg!(windows) {
 static UI: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 static TERM: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+/// The terminals' font the user picked, over [`TERM`].
+static TERM_OWN: std::sync::RwLock<Option<&'static str>> = std::sync::RwLock::new(None);
 /// Every family this computer has, as gpui listed them at the start.
 static INSTALLED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
@@ -183,9 +185,27 @@ pub fn mono_font() -> &'static str {
     MONO.get().copied().unwrap_or(MONO_STACK[0])
 }
 
-/// The font a terminal pane draws its cells in.
+/// The font a terminal pane draws its cells in: the user's own while this computer has it.
 pub fn term_font() -> &'static str {
+    let own = *TERM_OWN.read().unwrap_or_else(|e| e.into_inner());
+    own.unwrap_or_else(own_term_font)
+}
+
+/// The one the app picks where the user names none.
+pub fn own_term_font() -> &'static str {
     TERM.get().copied().unwrap_or(TERM_STACK[0])
+}
+
+/// The terminals are drawn in `family` from their next look at [`term_font`] on; in the app's own
+/// for `None`, and for one this computer does not have. Once the fonts are known ([`init_fonts`]).
+pub fn set_term_font(family: Option<&str>) {
+    let own = family.and_then(installed_font);
+    *TERM_OWN.write().unwrap_or_else(|e| e.into_inner()) = own;
+}
+
+/// Every family this computer has.
+pub(crate) fn families() -> impl Iterator<Item = &'static str> {
+    INSTALLED.get().into_iter().flatten().map(String::as_str)
 }
 
 #[cfg(test)]

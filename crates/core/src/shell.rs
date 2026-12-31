@@ -181,29 +181,42 @@ fn resolve_windows(kind: ShellKind, env: &ShellEnv) -> ShellSpec {
     }
 }
 
-/// What a PowerShell pane runs after its profile (#1036): the `prompt` the profile left, with an
-/// OSC 7 of the folder in front while the location is one on disk (a `%` escaped, `\` as `/`).
-/// The profile's prompt runs first, so it still reads the last command's `$?` and sees none of
-/// these variables; its text stays as it was.
+/// What a PowerShell pane runs after its profile (#1036): the `prompt` the profile left, with what
+/// a pane reads in front: how the last command ended (OSC 133 D, only where one ran), the folder
+/// while the location is one on disk (OSC 7, a `%` escaped, `\` as `/`), and that a prompt begins
+/// (OSC 133 A). The profile's prompt runs within the first statement, so it still reads the last
+/// command's `$?`, as this does, and sees none of these variables; its text stays as it was.
 pub const POWERSHELL_REPORT: &str = r#"$global:__trunkrPrompt = $function:prompt
 function global:prompt {
-  $__trunkrOwn = & $global:__trunkrPrompt
+  $__trunkrOk, $__trunkrOwn = $?, (& $global:__trunkrPrompt)
+  $__trunkrEsc = [string][char]27
+  $__trunkrOut = ''
+  $__trunkrRan = Get-History -Count 1
+  if ($__trunkrRan -and $__trunkrRan.Id -ne $global:__trunkrLast) {
+    $global:__trunkrLast = $__trunkrRan.Id
+    $__trunkrOut = $__trunkrEsc + ']133;D;' + [int](-not $__trunkrOk) + $__trunkrEsc + '\'
+  }
   $__trunkrAt = $executionContext.SessionState.Path.CurrentLocation
-  if ($__trunkrAt.Provider.Name -ne 'FileSystem') { return $__trunkrOwn }
-  $__trunkrPath = $__trunkrAt.ProviderPath -replace '%', '%25' -replace '\\', '/'
-  [string][char]27 + ']7;file:///' + $__trunkrPath + [char]27 + '\' + $__trunkrOwn
+  if ($__trunkrAt.Provider.Name -eq 'FileSystem') {
+    $__trunkrPath = $__trunkrAt.ProviderPath -replace '%', '%25' -replace '\\', '/'
+    $__trunkrOut += $__trunkrEsc + ']7;file:///' + $__trunkrPath + $__trunkrEsc + '\'
+  }
+  $__trunkrOut + $__trunkrEsc + ']133;A' + $__trunkrEsc + '\' + $__trunkrOwn
 }"#;
 
 /// cmd's folder report in front of a prompt: `$P` is the folder, which cmd cannot escape. A `%`
 /// in it is read as an escape: such a folder reports nothing (the badge stays where it was) or,
 /// rarely, another folder that exists.
 const CMD_REPORT: &str = r"$E]7;file:///$P$E\";
+/// That a prompt begins. How the last command ended is nothing cmd can say there.
+const CMD_MARK: &str = r"$E]133;A$E\";
 
-/// cmd's `PROMPT` (#1036): the report, then the user's own prompt (cmd's default `$P$G` without
-/// one). One the app inherited from a pane of its own keeps a single report.
+/// cmd's `PROMPT` (#1036): the report and the mark, then the user's own prompt (cmd's default
+/// `$P$G` without one). One the app inherited from a pane of its own keeps a single report.
 pub fn cmd_prompt(own: Option<&str>) -> String {
-    let own = own.map(|p| p.strip_prefix(CMD_REPORT).unwrap_or(p)).filter(|p| !p.is_empty());
-    format!("{CMD_REPORT}{}", own.unwrap_or("$P$G"))
+    let bare = |p: &'_ str, part: &str| p.strip_prefix(part).unwrap_or(p).to_owned();
+    let own = own.map(|p| bare(&bare(p, CMD_REPORT), CMD_MARK)).filter(|p| !p.is_empty());
+    format!("{CMD_REPORT}{CMD_MARK}{}", own.as_deref().unwrap_or("$P$G"))
 }
 
 /// `script` as `-EncodedCommand` takes it: UTF-16LE in base64.
@@ -663,9 +676,112 @@ pub fn shell_switch_confirm(
     ("Switch shell".into(), body.trim_end().into(), "Restart terminal".into())
 }
 
+/// What was typed at a prompt, of its whole line `C:\\code> npm test`: what follows the prompt's
+/// sign, and nothing where there is none.
+pub fn typed_at(line: &str) -> &str {
+    let signs = [">", "$ ", "# ", "% ", "\u{276f} "];
+    let after = signs.iter().filter_map(|sign| Some(line.find(sign)? + sign.len())).min();
+    after.map_or("", |at| line[at..].trim())
+}
+
+/// The same for a title: the line itself where nothing was typed.
+pub fn command_of(line: &str) -> &str {
+    let command = typed_at(line);
+    if command.is_empty() { line.trim() } else { command }
+}
+
+/// How the screen of a terminal is emptied, the line of its prompt going to the top and all of the
+/// text into the scrollback. On Windows a console stands between the program and the terminal, with
+/// rows of its own that a prompt is drawn on: what clears it must know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clear {
+    /// Ctrl+L: the shell does it, and draws its prompt anew.
+    CtrlL,
+    /// The command `cls`, for cmd, which has no key for it. What was typed is typed again.
+    Cls,
+    /// The rows go, the program hears nothing of it.
+    Rows,
+}
+
+/// Where the cursor of a terminal is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorAt {
+    /// At the very start of a line: a program that prints lines, and nobody at a prompt.
+    pub line_start: bool,
+    /// How many rows above the cursor's line a prompt begins that the shell marked, if near.
+    pub prompt: Option<i32>,
+}
+
+/// How the terminal that runs `program` is cleared now, `None` where nothing would do it well: a
+/// program in the middle of a line that is no prompt we know keeps its rows. `remote`: the program
+/// is a login to another computer; `rows`: the console can clear its rows ([`Clear::Rows`]).
+pub fn clear_by(
+    windows: bool,
+    program: Option<&Path>,
+    remote: bool,
+    rows: bool,
+    at: CursorAt,
+) -> Option<Clear> {
+    if !windows || at.line_start {
+        return rows.then_some(Clear::Rows);
+    }
+    let name = program.and_then(Path::file_stem).map(|name| name.to_string_lossy().to_lowercase());
+    match name.as_deref() {
+        Some("powershell" | "pwsh") if !remote => at.prompt.map(|_| Clear::CtrlL),
+        // Its prompt may have several rows, but then it is not surely one.
+        Some("cmd") if !remote => at.prompt.filter(|up| *up == 0).map(|_| Clear::Cls),
+        // A shell of Linux or macOS, which all take the key at their prompt.
+        Some("wsl" | "bash" | "zsh" | "fish" | "sh") => Some(Clear::CtrlL),
+        _ => remote.then_some(Clear::CtrlL),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_read_off_its_prompts_line() {
+        for (line, command) in [
+            ("PS C:\\my code> git log > out.txt", "git log > out.txt"),
+            ("C:\\code>dir", "dir"),
+            ("mara@till:~/box$ echo '5 > 3 $ 2'", "echo '5 > 3 $ 2'"),
+            ("~/box \u{276f} npm test", "npm test"),
+            ("C:\\code> ", "C:\\code>"),
+            ("mysql", "mysql"),
+        ] {
+            assert_eq!(command_of(line), command);
+        }
+        assert_eq!((typed_at("C:\\code> "), typed_at("mysql")), ("", ""));
+    }
+
+    #[test]
+    fn a_screen_is_cleared_as_its_program_takes_it() {
+        let by = |windows, program: &str, remote, line_start, prompt| {
+            clear_by(
+                windows,
+                Some(Path::new(program)),
+                remote,
+                true,
+                CursorAt { line_start, prompt },
+            )
+        };
+        // Lines run through, whoever prints them.
+        for program in ["cmd.exe", "powershell.exe", "node.exe"] {
+            assert_eq!(by(true, program, false, true, Some(1)), Some(Clear::Rows), "{program}");
+        }
+        let at = CursorAt { line_start: true, prompt: None };
+        assert_eq!(clear_by(true, None, false, false, at), None, "a console that cannot");
+        // At a prompt each shell in its own way; in the middle of another program's line none.
+        assert_eq!(by(true, "powershell.exe", false, false, Some(1)), Some(Clear::CtrlL));
+        assert_eq!(by(true, "powershell.exe", false, false, None), None);
+        assert_eq!(by(true, "CMD.EXE", false, false, Some(0)), Some(Clear::Cls));
+        assert_eq!(by(true, "cmd.exe", false, false, Some(2)), None);
+        assert_eq!(by(true, "wsl.exe", false, false, None), Some(Clear::CtrlL));
+        assert_eq!(by(true, "cmd.exe", true, false, None), Some(Clear::CtrlL), "a server");
+        // No console in between: the rows are the terminal's own.
+        assert_eq!(by(false, "/bin/zsh", false, false, None), Some(Clear::Rows));
+    }
 
     #[test]
     fn a_shell_switch_names_the_shell_or_the_default() {
@@ -798,8 +914,11 @@ mod tests {
         let e = env(true, &which, Some("C:\\WINDOWS"), None);
         // cmd: the report in front of cmd's default prompt, or of the user's own.
         let cmd = resolve_shell(ShellKind::Cmd, &e);
-        assert_eq!(cmd.env, [("PROMPT".to_owned(), r"$E]7;file:///$P$E\$P$G".to_owned())]);
-        assert_eq!(cmd_prompt(Some("[me]$G")), r"$E]7;file:///$P$E\[me]$G");
+        let prompt = r"$E]7;file:///$P$E\$E]133;A$E\$P$G".to_owned();
+        assert_eq!(cmd.env, [("PROMPT".to_owned(), prompt)]);
+        assert_eq!(cmd_prompt(Some("[me]$G")), r"$E]7;file:///$P$E\$E]133;A$E\[me]$G");
+        // From a pane of an older version of the app, which had no mark.
+        assert_eq!(cmd_prompt(Some(r"$E]7;file:///$P$E\[me]$G")), cmd_prompt(Some("[me]$G")));
         // Inherited from a pane of this app: one report, not two.
         assert_eq!(cmd_prompt(Some(&cmd_prompt(Some("[me]$G")))), cmd_prompt(Some("[me]$G")));
         assert_eq!(cmd_prompt(Some(&cmd_prompt(None))), cmd_prompt(None));

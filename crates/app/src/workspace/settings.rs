@@ -54,6 +54,7 @@ mod search;
 pub(super) mod ssh;
 mod ssh_sessions;
 mod terminal;
+mod terminal_text;
 #[cfg(test)]
 mod tests;
 mod theme_history;
@@ -257,6 +258,7 @@ pub(super) struct SettingsPanel {
     problem: Problem,
     scroll: ScrollHandle,
     shell: Entity<Select>,
+    terminal_text: terminal_text::TerminalText,
     /// The themes' tiles, one Tab stop, and the one the arrows went to.
     themes: FocusHandle,
     theme_key: Option<ThemePick>,
@@ -430,6 +432,7 @@ impl SettingsPanel {
             problem: Problem::default(),
             scroll: ScrollHandle::new(),
             shell,
+            terminal_text: terminal_text::TerminalText::new(cx),
             themes: cx.focus_handle().tab_stop(true),
             theme_key: None,
             theme_typed: TypeAhead::new(),

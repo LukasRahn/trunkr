@@ -1,14 +1,16 @@
 //! Settings › Keyboard: the panes' modifier, every action's shortcut with its recorder, and the way
 //! back.
 
-use gpui::{AnyElement, App, Context, Div, KeyDownEvent, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Div, KeyDownEvent, SharedString, Window, div, prelude::*, px,
+};
 use serde_json::{Map, Value, json};
 use trunkr_core::chat_keys::{ChatKey, chat_keys};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::keybindings::{
-    Action as KeyAction, Group, PaneModifier, Refusal, ResolvedBindings, Verdict, Warning,
-    actions_for, chord_from_key, chord_tokens, default_pane_modifier, fixed_chords,
-    pane_modifier_options, record_verdict, reset_binding, set_binding,
+    Action as KeyAction, Group, PaneModifier, Refusal, ResolvedBindings, TAB_NUMBERS, Verdict,
+    Warning, actions_for, chord_from_key, chord_tokens, default_pane_modifier, fixed_chords,
+    pane_modifier_options, record_verdict, reset_binding, set_binding, tab_number_chord,
 };
 use trunkr_core::settings_index::row_of;
 use trunkr_ui::{
@@ -74,7 +76,10 @@ impl SettingsPanel {
         let rows = chat_keys(MAC).into_iter().map(|key| spot(key.name, chat_row(key, t)));
         page = page.child(heading("Chat", false, t)).child(card(rows.collect(), t));
         let fixed = fixed_chords(MAC).into_iter();
-        let rows = fixed.filter_map(|(chord, does)| Some(fixed_row(does.name()?, chord, t)));
+        let rows = fixed.filter_map(|(chord, does)| Some(fixed_row(does.name()?, chord.into(), t)));
+        let [first, last] = [1, TAB_NUMBERS].map(|number| tab_number_chord(MAC, number));
+        let numbers = fixed_row("Tab by its number", format!("{first} to {last}").into(), t);
+        let rows = std::iter::once(numbers).chain(rows);
         page = page.child(heading("Fixed", false, t)).child(card(rows.collect(), t));
         let foot = div().flex().items_center().gap(px(tokens::SPACE_SM)).mt(px(tokens::SPACE_LG));
         let button =
@@ -306,7 +311,7 @@ fn pane_modifier_id(m: PaneModifier) -> &'static str {
 }
 
 /// A shortcut no setting moves: plain words instead of caps, as nothing here can be clicked.
-fn fixed_row(name: &'static str, chord: &'static str, t: &ChromeTheme) -> AnyElement {
+fn fixed_row(name: &'static str, chord: SharedString, t: &ChromeTheme) -> AnyElement {
     let keys = div().px(px(tokens::SPACE_SM)).text_size(px(tokens::UI_FONT_SM));
     key_line(t)
         .debug_selector(move || format!("set-key-{name}"))

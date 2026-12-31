@@ -14,6 +14,7 @@ mod keys;
 mod list;
 mod mark;
 mod menu;
+pub mod mono_fonts;
 pub mod motion;
 mod overlay;
 mod popup;
@@ -98,7 +99,7 @@ pub use text_field::{AreaLook, FieldLook, TextArea, TextField, TextFieldOptions,
 pub use text_input::{TextFieldEvent, TextInput, submit_on_enter};
 pub use theme::{
     Chrome, chrome, focus_ring, focus_visible, has_font, hsla, init_fonts, installed_font, link,
-    mono_font, set_chrome, shadow, term_font, ui_font,
+    mono_font, own_term_font, set_chrome, set_term_font, shadow, term_font, ui_font,
 };
 pub use tooltip::{
     InfoTip, LinkText, LinkTip, Tip, cut_text, explained_row, info_tip, link_text, link_text_with,

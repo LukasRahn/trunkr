@@ -9,7 +9,7 @@ use gpui::{
     ModifiersChangedEvent, MouseDownEvent, SharedString, Task, Window, div, prelude::*, px,
 };
 use trunkr_core::chat_keys::with_chat;
-use trunkr_core::chord_hints::{ChordHud, HudLine, Mods, held_modifier};
+use trunkr_core::chord_hints::{ChordHud, HudLine, Mods, SHOW_DELAY_MS, held_modifier};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::{between, chrome, hsla, mono_ms, shadow};
@@ -38,8 +38,22 @@ pub(super) struct HudState {
     hud: ChordHud,
     /// The modifiers as the last change left them.
     mods: Modifiers,
+    /// Since when the tabs' own key alone is held (`tab_numbers`).
+    numbers: Option<u64>,
     /// Wakes the window when what shows changes next.
     timer: Option<Task<()>>,
+}
+
+impl HudState {
+    /// Whether the tabs show their numbers: that key was held as long as the line takes to show.
+    pub(super) fn shows_numbers(&self, now: u64) -> bool {
+        self.numbers.is_some_and(|since| now >= since + SHOW_DELAY_MS)
+    }
+
+    fn next_change(&self, now: u64) -> Option<u64> {
+        let numbers = self.numbers.map(|since| since + SHOW_DELAY_MS).filter(|&at| at > now);
+        self.hud.next_change(now).into_iter().chain(numbers).min()
+    }
 }
 
 /// The modifiers of `k`. Shift comes from the window: on Windows gpui folds it into a digit's or
@@ -87,6 +101,7 @@ impl Workspace {
     /// The window lost the focus: nothing is held any more.
     pub(super) fn hud_reset(&mut self, cx: &mut Context<Self>) {
         self.hud.mods = Modifiers::default();
+        self.hud.numbers = None;
         self.hud.hud.reset();
         self.hud_follow(cx);
     }
@@ -106,6 +121,8 @@ impl Workspace {
             (before.platform, after.platform),
         ];
         let now = mono_ms();
+        let numbers = self.asks_for_numbers(&after, window, cx) && !self.hud_blocked(window, cx);
+        self.hud.numbers = numbers.then(|| self.hud.numbers.unwrap_or(now));
         if pairs.iter().any(|&(b, a)| b && !a) {
             self.hud.hud.release(now);
         }
@@ -168,7 +185,7 @@ impl Workspace {
     fn hud_follow(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let now = mono_ms();
-        self.hud.timer = self.hud.hud.next_change(now).map(|at| {
+        self.hud.timer = self.hud.next_change(now).map(|at| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(at - now)).await;
                 let _ = this.update(cx, |this, cx| this.hud_follow(cx));

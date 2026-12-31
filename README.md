@@ -110,6 +110,8 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 | Ctrl+K | Cmd+K | Search projects, agents and actions |
 | Ctrl+T / Ctrl+W | Cmd+T / Cmd+W | New tab / close tab |
 | Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp | the same | Next / previous tab |
+| Alt+1 to Alt+9 | Cmd+1 to Cmd+9 | A tab by its number, which it shows while Alt (Cmd) is held |
+| Ctrl+Shift+PgDn / Ctrl+Shift+PgUp | the same | Next / previous worktree |
 | Alt+S / Alt+E | Cmd+D / Shift+Cmd+D | Split right / down |
 | Alt+W | Shift+Cmd+W | Close pane |
 | Ctrl+B / Ctrl+J | Cmd+B / Cmd+J | Show / hide the sidebar / the right sidebar |
@@ -123,10 +125,13 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 | Alt+G | Cmd+G | Even out all panes |
 | Alt+Shift+arrows | Ctrl+Cmd+arrows | Swap pane with its neighbour |
 | select | the same | Copy |
-| Ctrl+Shift+C / Ctrl+Shift+V, right-click | Cmd+C / Cmd+V, right-click | Copy / paste |
+| Ctrl+C with marked text, Ctrl+Shift+C / Ctrl+V, Ctrl+Shift+V | Cmd+C / Cmd+V | Copy / paste |
+| right-click | the same | Menu of the text or the link |
+| Ctrl+click a link | Cmd+click | Open it the other way: here, or in your browser |
 | drag a gap between panes or beside the sidebar | the same | Resize |
 | drag a tab | the same | Reorder tabs |
-| wheel | the same | Scrollback (10 000 lines) |
+| wheel, Shift+PgUp / Shift+PgDn | the same | Scrollback (10 000 lines) |
+| Shift+End / Shift+Home, scrolled up | the same | Newest / oldest line |
 
 Alt is the Option key of a Mac. Settings → Keyboard lists every shortcut, and changes it.
 

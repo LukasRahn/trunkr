@@ -8,10 +8,11 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::{self, Rect};
-use trunkr_core::sidebar::{fit_side_columns, panel_over};
+use trunkr_core::sidebar::panel_over;
 use trunkr_core::window_layout::Block;
 use trunkr_ui::{chrome, hsla};
 
+use super::gliding::{Stand, sliding};
 use super::parts::Part;
 use super::side_panel::SideTab;
 use super::tab_strip;
@@ -34,26 +35,12 @@ impl Workspace {
     pub(super) fn render_body(
         &mut self,
         panes: Div,
-        window: &Window,
+        stand: &Stand,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *chrome(cx);
-        let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
-        let wide = Self::row_width(window);
         let across = self.panes_across();
-        let keys = self.side.has_keys(window, cx);
-        let over = self.side.over_at();
-        self.side.lay_out(wide, sidebar, across, keys);
-        if self.side.over_at() != over {
-            // The agents' questions have their places already: the next frame gives them those beside
-            // it.
-            let workspace = cx.entity_id();
-            window.on_next_frame(move |_, cx| cx.notify(workspace));
-        }
-        let panel = self.side.beside();
-        let (left, right) = fit_side_columns(wide, sidebar, panel, GUTTER);
-        let beside = |shown: bool, width: f32| if shown { width + GUTTER } else { 0.0 };
-        let middle = wide - beside(sidebar.is_some(), left) - beside(panel.is_some(), right);
+        let middle = stand.middle;
         self.strip_width = middle;
         let own = StyleRefinement::default().flex_none();
         let at = own.clone().w_full().h(px(tab_strip::HEIGHT));
@@ -61,18 +48,26 @@ impl Workspace {
         let panes = panes.debug_selector(|| "area-panes".into());
         let column = div().flex_1().min_w(px(0.0)).min_h(px(0.0)).flex().flex_col();
         let column = column.child(strip).child(panes.flex_1().min_w(px(0.0)).min_h(px(0.0)));
-        let row = self.body_row(left, &t, cx);
+        let row = self.body_row(stand, &t, cx);
+        if self.side.shown_width().is_some() {
+            // Now, not as it draws: the tabs are told of this frame before that.
+            let (_, shown) = self.side_tabs();
+            self.side.drawn.insert(shown);
+        }
+        // Beside the panes, or on its way out from there.
+        if self.side.beside().is_some() || stand.right.moves {
+            let area = self.cached_part(Part::SidePanel, own.w(px(stand.right.wide - GUTTER)), cx);
+            let grip = self.render_side_divider(&t, cx);
+            let row = row.child(column);
+            let row = match stand.right.moves {
+                true => row.child(sliding(stand.right, false, div().child(grip).child(area))),
+                false => row.child(grip).child(area),
+            };
+            return row.into_any_element();
+        }
         let Some(width) = self.side.shown_width() else {
             return row.child(column).into_any_element();
         };
-        // Now, not as it draws: the tabs are told of this frame before that.
-        let (_, shown) = self.side_tabs();
-        self.side.drawn.insert(shown);
-        if panel.is_some() {
-            let area = self.cached_part(Part::SidePanel, own.w(px(right)), cx);
-            let row = row.child(column).child(self.render_side_divider(&t, cx)).child(area);
-            return row.into_any_element();
-        }
         // Over the panes, under their tabs. A press beside it takes it away and does what it would.
         let column = column.capture_any_mouse_down(
             cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_over(window, cx)),
@@ -103,36 +98,36 @@ impl Workspace {
     pub(super) fn render_page_body(
         &mut self,
         page: AnyElement,
-        window: &Window,
+        stand: &Stand,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *chrome(cx);
-        self.side.under_page();
         // The introduction has the whole body: nothing beside it asks for a click.
         if self.on_first_steps() {
             return div().flex_1().min_h(px(0.0)).child(page).into_any_element();
         }
-        let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
-        let wide = Self::row_width(window);
-        let (left, _) = fit_side_columns(wide, sidebar, None, GUTTER);
-        let width = if sidebar.is_some() { wide - left - GUTTER } else { wide };
+        let width = stand.middle;
         self.home.update(cx, |home, _| home.width = width);
         if let Some(library) = &self.library {
             library.update(cx, |library, _| library.width = width);
         }
         let page = div().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(page);
-        self.body_row(left, &t, cx).child(page).into_any_element()
+        self.body_row(stand, &t, cx).child(page).into_any_element()
     }
 
-    /// The body's row, with the sidebar in it while it shows, `left` wide.
-    fn body_row(&mut self, left: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+    /// The body's row, with the sidebar in it while it shows or is on its way out.
+    fn body_row(&mut self, stand: &Stand, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let row = div().flex_1().min_h(px(0.0)).flex().px(px(GUTTER)).pb(px(GUTTER));
-        if !self.sidebar.visible {
+        if !self.sidebar.visible && !stand.left.moves {
             return row;
         }
-        let own = StyleRefinement::default().flex_none().w(px(left));
+        let own = StyleRefinement::default().flex_none().w(px(stand.left.wide - GUTTER));
         let area = self.cached_part(Part::Sidebar, own, cx);
-        row.child(area).child(self.render_sidebar_divider(t, cx))
+        let grip = self.render_sidebar_divider(t, cx);
+        match stand.left.moves {
+            true => row.child(sliding(stand.left, true, div().child(area).child(grip))),
+            false => row.child(area).child(grip),
+        }
     }
 
     /// The SFTP browser's view in the main window, made the first frame a pane shows it (#940), in

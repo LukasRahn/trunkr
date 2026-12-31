@@ -29,14 +29,25 @@ impl Workspace {
         browser: PaneId,
         cx: &App,
     ) -> (Vec<PickAgent>, Option<PaneId>) {
-        let Some(tab) = self.tab_index_of_pane(browser) else { return Default::default() };
-        let agents = match self.place_of_tab(tab) {
+        self.agents_near(browser, |_| true, cx)
+    }
+
+    /// The same of any pane, for those agents that `may` be offered.
+    pub(super) fn agents_near(
+        &self,
+        pane: PaneId,
+        may: impl Fn(PaneId) -> bool,
+        cx: &App,
+    ) -> (Vec<PickAgent>, Option<PaneId>) {
+        let Some(tab) = self.tab_index_of_pane(pane) else { return Default::default() };
+        let mut agents = match self.place_of_tab(tab) {
             Some(place) => self.agents_in(&place, cx),
             None => {
                 let beside = self.panes_in_tab(tab).into_iter();
                 beside.filter(|pane| self.runs_agent(*pane, cx)).collect()
             }
         };
+        agents.retain(|id| may(*id));
         let near = |id: PaneId| (self.tab_index_of_pane(id) == Some(tab), self.activated.when(id));
         let first = agents.iter().copied().rev().max_by_key(|id| near(*id));
         let named = |id: PaneId| {

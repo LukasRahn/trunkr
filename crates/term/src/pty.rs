@@ -17,7 +17,7 @@ use alacritty_terminal::term::cell::{Flags, LineLength};
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{
-    Handler, NamedColor, NamedPrivateMode, Processor, Rgb as AnsiRgb,
+    self, CursorStyle, Handler, NamedColor, NamedPrivateMode, Processor, Rgb as AnsiRgb,
 };
 use anyhow::Result;
 use portable_pty::{
@@ -25,7 +25,9 @@ use portable_pty::{
 };
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::palette::Theme;
-use trunkr_core::shell::find_in_path;
+use trunkr_core::servers;
+use trunkr_core::shell::{Clear, CursorAt, find_in_path};
+use trunkr_core::terminal_look::{CursorLook, CursorShape};
 use trunkr_pulse::asking;
 use trunkr_pulse::program::{self, Report, program_status};
 use trunkr_pulse::scan::{CAN, Cut, Osc, OscScanner};
@@ -40,6 +42,7 @@ use crate::guard::{Ending, Guard, Utf8Chunks};
 use crate::marks::{MAX_PUSHES, MarkCap};
 use crate::mouse::{Action, MouseEvent, Tracking, encode, wanted};
 use crate::network::on_network;
+use crate::notes::{Notes, prompt_in};
 use crate::osc::{hostname, resolve_osc7};
 use crate::search;
 use trunkr_core::osc::decode_osc52_payload;
@@ -90,6 +93,8 @@ struct Shared {
     /// it is a directory: the reader never waits for the disk.
     cwd: Mutex<Option<PathBuf>>,
     cwd_changed: AtomicBool,
+    /// The output named a server of this computer since the last look.
+    names_server: AtomicBool,
     /// When it did, the same folder too: Windows' shells do at each prompt.
     prompt_at: Mutex<Option<SystemTime>>,
     /// The payloads of the Pulse lines (OSC 777) not yet taken, oldest first, still unparsed.
@@ -114,9 +119,23 @@ struct Shared {
     /// How often its text changed (output, a resize, the scrollback's length), counted under the
     /// terminal's lock: a search that found nothing holds while it stays ([`search::Missed`]).
     changes: AtomicU64,
+    /// What the output says beside its text: its links' addresses, its prompts.
+    notes: Mutex<Notes>,
+    /// When the screen was cleared by a command that takes the scrollback with it ([`Clear::Cls`]):
+    /// what it says about that is left out once.
+    keeps: Mutex<Option<Instant>>,
+    /// The cursor of a program that asks for none ([`Terminal::set_cursor`]).
+    cursor: Mutex<CursorLook>,
 }
 
 impl Shared {
+    /// The options of its terminal, as the settings are now.
+    fn config(&self) -> Config {
+        let default_cursor_style = cursor_style(*self.cursor.lock().unwrap());
+        let lines = self.scrollback.load(Ordering::Relaxed);
+        Config { default_cursor_style, ..term_config(lines) }
+    }
+
     fn new(
         writer: PtyWriter,
         replies: mpsc::SyncSender<Vec<u8>>,
@@ -134,6 +153,7 @@ impl Shared {
             theme: Mutex::new(theme),
             clipboard: Mutex::new(None),
             cwd_changed: AtomicBool::new(before.cwd.is_some()),
+            names_server: AtomicBool::new(false),
             cwd: Mutex::new(before.cwd),
             prompt_at: Mutex::new(None),
             pulse: Mutex::new(Vec::new()),
@@ -146,6 +166,18 @@ impl Shared {
             scrollback: AtomicUsize::new(before.scrollback.unwrap_or(SCROLLBACK)),
             keys_of: AtomicU32::new(0),
             changes: AtomicU64::new(0),
+            notes: Mutex::default(),
+            keeps: Mutex::default(),
+            cursor: Mutex::default(),
+        }
+    }
+
+    /// Whether `chunk` names a server of this computer or a port that is taken. Of a flood only the
+    /// end is read: a server says little when it starts.
+    fn look_servers(&self, chunk: &[u8]) {
+        let end = &chunk[chunk.len().saturating_sub(4096)..];
+        if servers::names_server(end) || servers::names_taken(end) {
+            self.names_server.store(true, Ordering::Relaxed);
         }
     }
 
@@ -513,10 +545,17 @@ fn retheme(term: &mut Term<Listener>, shared: &Shared, theme: Theme) {
 
 /// `chunk` as the parser is to get it, into `bytes` (emptied first): with the scanner's `cuts`, a
 /// CAN where an OSC ran past its cap (alacritty's parser keeps every byte of one, so one that
-/// never ends would grow it until the app dies) and no links (every cell would keep its own), and
-/// without the zero-width characters past `marks`'s cap, which would grow a cell the same way.
-/// Done before the terminal is locked.
-fn parser_bytes(marks: &mut MarkCap, chunk: &[u8], cuts: &[Cut], bytes: &mut Vec<u8>) {
+/// never ends would grow it until the app dies), a word of `notes` in place of a link's address
+/// (every cell would keep its own) and at a prompt's first character, and without the zero-width
+/// characters past `marks`'s cap, which would grow a cell the same way. Done before the terminal
+/// is locked.
+fn parser_bytes(
+    marks: &mut MarkCap,
+    notes: &Mutex<Notes>,
+    chunk: &[u8],
+    cuts: &[Cut],
+    bytes: &mut Vec<u8>,
+) {
     bytes.clear();
     let mut from = 0;
     for cut in cuts {
@@ -530,9 +569,43 @@ fn parser_bytes(marks: &mut MarkCap, chunk: &[u8], cuts: &[Cut], bytes: &mut Vec
                 marks.feed(&chunk[from..link.start], bytes);
                 from = link.end;
             }
+            Cut::Note(at, note) => {
+                marks.feed(&chunk[from..*at], bytes);
+                if let Some(one) = notes.lock().unwrap().take(note, bytes) {
+                    marks.tag_one(one);
+                }
+                from = *at;
+            }
         }
     }
     marks.feed(&chunk[from..], bytes);
+}
+
+/// The style of a cursor that looks like `look`.
+pub(crate) fn cursor_style(look: CursorLook) -> CursorStyle {
+    let shape = match look.shape {
+        CursorShape::Block => ansi::CursorShape::Block,
+        CursorShape::Bar => ansi::CursorShape::Beam,
+        CursorShape::Underline => ansi::CursorShape::Underline,
+    };
+    CursorStyle { shape, blinking: look.blinks }
+}
+
+/// How long after [`Clear::Cls`] its output is waited for.
+const CLS_WAIT: Duration = Duration::from_secs(5);
+
+/// Takes the first "forget the scrollback" out of `bytes` that comes after `since`. The console
+/// writes it in one piece, right behind the emptying of the screen.
+fn keep_history(since: &Mutex<Option<Instant>>, bytes: &mut Vec<u8>) {
+    const FORGET: &[u8] = b"\x1b[3J";
+    let mut since = since.lock().unwrap();
+    let Some(at) = *since else { return };
+    if at.elapsed() > CLS_WAIT {
+        *since = None;
+    } else if let Some(found) = bytes.windows(FORGET.len()).position(|part| part == FORGET) {
+        bytes.drain(found..found + FORGET.len());
+        *since = None;
+    }
 }
 
 /// [`parser_bytes`] into the terminal.
@@ -566,6 +639,9 @@ pub struct Remote {
     pub resize: Box<dyn Fn(WindowSize) + Send>,
     /// Whoever keeps the text for the next terminal keeps this many lines of history.
     pub scrollback: Box<dyn Fn(usize) + Send>,
+    /// The console between the program and this terminal does its part of
+    /// [`Terminal::clear_screen`]. `None`: it cannot, and would go on where it was.
+    pub clear: Option<Box<dyn Fn(Clear) + Send>>,
     /// The program: its pid, its end, and ending it.
     pub child: Box<dyn Child + Send + Sync>,
     /// What was so before this terminal.
@@ -591,11 +667,99 @@ impl Remote {
     ) -> Result<Self> {
         let (reader, writer) = (master.try_clone_reader()?, master.take_writer()?);
         // The pty goes with the terminal: closing ConPTY's ends the console's programs.
+        let master = Arc::new(Mutex::new(master));
+        let clears = !cfg!(windows) || master.lock().unwrap().clears();
+        let console = master.clone();
+        let clear = move |how| {
+            if how == Clear::Rows {
+                console.lock().unwrap().clear();
+            }
+        };
+        let clear = clears.then(|| Box::new(clear) as Box<dyn Fn(Clear) + Send>);
         let resize = Box::new(move |size| {
-            let _ = master.resize(pty_size(size));
+            let _ = master.lock().unwrap().resize(pty_size(size));
         });
         let scrollback = Box::new(|_| {});
-        Ok(Remote { reader, writer, resize, scrollback, child, before: Before::default() })
+        Ok(Remote { reader, writer, resize, scrollback, clear, child, before: Before::default() })
+    }
+}
+
+/// Where a view stands in its text ([`Terminal::place`]), in lines.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Place {
+    /// How far the view is scrolled up from the bottom.
+    pub offset: usize,
+    /// The lines above the screen, and the screen's.
+    pub history: usize,
+    pub rows: usize,
+    /// A full-screen program shows, which has no history.
+    pub alt: bool,
+    /// How many lines came below the view and were not looked at yet.
+    pub below: usize,
+}
+
+/// Where the view stood when it was last looked at, and the lines that had come below it.
+#[derive(Default)]
+struct Below {
+    offset: usize,
+    lines: usize,
+}
+
+/// The rows worth finding again, counted from the oldest: they stay where they are while more
+/// comes below them. None on a full-screen program's screen.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Landmarks {
+    /// The text's count of changes, and how many rows it had.
+    pub changes: u64,
+    pub rows: usize,
+    /// The rows a prompt begins in, and whether its command failed.
+    pub prompts: Vec<(usize, bool)>,
+    /// The rows a match of the search begins in.
+    pub hits: Vec<usize>,
+}
+
+/// A terminal's text, for a thread of its own ([`Terminal::text`]).
+pub struct Text {
+    term: Arc<FairMutex<Term<Listener>>>,
+    shared: Arc<Shared>,
+}
+
+/// The rows read under one lock of the terminal, so its output and its paint never wait long.
+const ROWS_AT_ONCE: usize = 1000;
+
+impl Text {
+    /// The whole text's landmarks, with the matches of `search`. Output that comes meanwhile moves
+    /// a row by a few at most, and shows in [`Landmarks::changes`].
+    pub fn landmarks(&self, search: Option<&str>) -> Landmarks {
+        let changes = self.shared.changes.load(Ordering::Relaxed);
+        let mut found = Landmarks { changes, ..Landmarks::default() };
+        let mut from = 0;
+        loop {
+            let term = self.term.lock();
+            if term.mode().contains(TermMode::ALT_SCREEN) {
+                return Landmarks { changes, ..Landmarks::default() };
+            }
+            let (top, rows) = (term.topmost_line(), term.total_lines());
+            found.rows = rows;
+            let to = (from + ROWS_AT_ONCE).min(rows);
+            let line = |row: usize| top + row;
+            {
+                let notes = self.shared.notes.lock().unwrap();
+                let prompt = |row| Some((row, prompt_in(&term, &notes, line(row))?));
+                found.prompts.extend((from..to).filter_map(prompt));
+            }
+            if let Some(text) = search.filter(|_| from < to) {
+                let hits = search::rows(&term, text, line(from), line(to - 1));
+                found.hits.extend(hits.into_iter().map(|hit| (hit.0 - top.0) as usize));
+            }
+            from = to;
+            if from >= rows {
+                break;
+            }
+        }
+        found.hits.sort_unstable();
+        found.hits.dedup();
+        found
     }
 }
 
@@ -603,6 +767,8 @@ pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     shared: Arc<Shared>,
     sizer: Box<dyn Fn(WindowSize) + Send>,
+    /// [`Remote::clear`].
+    clearer: Option<Box<dyn Fn(Clear) + Send>>,
     keeper: Box<dyn Fn(usize) + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     /// The program's process id; `None` when it never started.
@@ -615,6 +781,8 @@ pub struct Terminal {
     missed: Mutex<Option<search::Missed>>,
     /// Where the matches of the last text it did find are.
     counted: Mutex<Option<search::Counted>>,
+    /// What came below a view that is scrolled up.
+    below: Mutex<Below>,
     /// An ssh pane's guards (stored password, init lines) while they are armed.
     guard: Ending,
     /// A [`Terminal::pending`]'s: what the user typed, kept for its program.
@@ -625,6 +793,15 @@ pub struct Terminal {
     /// A test's [`Terminal::keyboard_flags`].
     #[cfg(feature = "test-support")]
     flags: Mutex<Option<u8>>,
+}
+
+/// Ctrl+C ends what runs in a shell started from now on. A process that begins a group of its own, as
+/// a kept terminal's holder does, passes Ctrl+C over, and so would every program it starts.
+#[cfg(windows)]
+fn hears_interrupts() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    // SAFETY: a plain call that only takes this process' own mark away.
+    unsafe { SetConsoleCtrlHandler(None, 0) };
 }
 
 impl Terminal {
@@ -640,6 +817,8 @@ impl Terminal {
         guards: Option<SshGuards>,
     ) -> Result<Self> {
         crate::conpty::ensure();
+        #[cfg(windows)]
+        hears_interrupts();
         let pair = native_pty_system().openpty(pty_size(size))?;
         let child = pair.slave.spawn_command(spec.command(theme))?;
         drop(pair.slave);
@@ -700,6 +879,7 @@ impl Terminal {
             term: Arc::new(FairMutex::new(term)),
             shared,
             sizer: Box::new(sized),
+            clearer: Some(Box::new(|_| {})),
             keeper: Box::new(|_| {}),
             killer: Box::new(NeverRan),
             pid: None,
@@ -707,6 +887,7 @@ impl Terminal {
             search_text: Mutex::new(None),
             missed: Mutex::new(None),
             counted: Mutex::new(None),
+            below: Mutex::default(),
             guard: Ending(None),
             typed: Some(Mutex::new(typed)),
             #[cfg(feature = "test-support")]
@@ -731,8 +912,9 @@ impl Terminal {
         guards: Option<SshGuards>,
         quiet: bool,
     ) -> Result<Self> {
-        let Remote { mut reader, writer: input, resize: sizer, scrollback, mut child, before } =
-            pty;
+        let Remote { mut reader, writer: input, child, before, .. } = pty;
+        let (sizer, scrollback, clearer, mut child) =
+            (pty.resize, pty.scrollback, pty.clear, child);
         let killer = child.clone_killer();
         let pid = child.process_id();
         // The user's bytes and the terminal's replies queue apart, so that only replies are ever
@@ -794,10 +976,13 @@ impl Terminal {
                             }
                             reporter.watch_answer(&chunk);
                         }
-                        parser_bytes(&mut marks, &buf[..n], oscs.cuts(), &mut bytes);
+                        reporter.look_servers(&buf[..n]);
+                        let (cuts, notes) = (oscs.cuts(), &reporter.notes);
+                        parser_bytes(&mut marks, notes, &buf[..n], cuts, &mut bytes);
+                        keep_history(&reporter.keeps, &mut bytes);
                         let keys_of = marks.take_asked().then(|| pid.and_then(own_keys));
                         let mut term = parsed.lock();
-                        let config = || term_config(reporter.scrollback.load(Ordering::Relaxed));
+                        let config = || reporter.config();
                         // A program that is gone left its keys behind: whoever prints now never
                         // asked for them, unless this chunk says so.
                         if keyboard_flags(*term.mode()) != 0 && reporter.keys(&term, pid) == 0 {
@@ -862,6 +1047,7 @@ impl Terminal {
             term,
             shared,
             sizer,
+            clearer,
             keeper: scrollback,
             killer,
             pid,
@@ -869,6 +1055,7 @@ impl Terminal {
             search_text: Mutex::new(None),
             missed: Mutex::new(None),
             counted: Mutex::new(None),
+            below: Mutex::default(),
             guard,
             typed: None,
             #[cfg(feature = "test-support")]
@@ -915,6 +1102,7 @@ impl Terminal {
             writer: Box::new(std::io::sink()),
             resize: Box::new(|_| {}),
             scrollback: Box::new(|_| {}),
+            clear: Some(Box::new(|_| {})),
             child: Box::new(PrintedProgram(Mutex::new(ended))),
             before,
         };
@@ -923,16 +1111,19 @@ impl Terminal {
     }
 
     /// Shows `bytes` as if the program had printed them, what they say of a status too.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn feed_output(&self, bytes: &[u8]) {
-        let found = OscScanner::default().feed(bytes);
+        let (mut oscs, mut parsed) = (OscScanner::default(), Vec::new());
+        let found = oscs.feed(bytes);
         for osc in found.iter().filter(|osc| osc.number == 7501) {
             self.shared.take_osc(osc, "");
         }
         let mut parser: Processor = Processor::new();
+        parser_bytes(&mut MarkCap::default(), &self.shared.notes, bytes, oscs.cuts(), &mut parsed);
         let mut term = self.term.lock();
-        parser.advance(&mut *term, bytes);
+        parser.advance(&mut *term, &parsed);
         self.shared.changed();
+        self.shared.look_servers(bytes);
         let status = Replay::read(&found);
         if status.line.is_some() || status.report.is_some() {
             self.shared.replay.lock().unwrap().note(status);
@@ -949,7 +1140,7 @@ impl Terminal {
 
     /// Bytes the user sends (keys, a paste): the view jumps back to the bottom, as xterm's does.
     pub fn input(&self, bytes: &[u8]) {
-        self.term.lock().scroll_display(Scroll::Bottom);
+        self.move_view(&mut self.term.lock(), Scroll::Bottom);
         // Esc and Ctrl+C, as they are and under the Kitty keyboard protocol (#1153).
         let key: Option<&[u8]> = match bytes {
             b"\x1b" | b"\x1b[27u" => Some(b"\x1b"),
@@ -1014,11 +1205,19 @@ impl Terminal {
     /// Keeps `lines` of history from now on (`settings.scrollback`), here and in the pane's holder.
     pub fn set_scrollback(&self, lines: usize) {
         let mut term = self.term.lock();
-        term.set_options(term_config(lines));
         self.shared.scrollback.store(lines, Ordering::Relaxed);
+        term.set_options(self.shared.config());
         self.shared.changed();
         drop(term);
         (self.keeper)(lines);
+    }
+
+    /// The cursor looks like this where the program asks for no other.
+    pub fn set_cursor(&self, look: CursorLook) {
+        let mut term = self.term.lock();
+        *self.shared.cursor.lock().unwrap() = look;
+        term.set_options(self.shared.config());
+        self.shared.changed();
     }
 
     /// How many lines of history it keeps.
@@ -1029,7 +1228,7 @@ impl Terminal {
     /// The logical line under visible cell (`col`, `row`), read off the grid: its links are looked
     /// for with the terminal unlocked.
     pub fn line_at(&self, col: usize, row: usize) -> Option<crate::link::LogicalLine> {
-        crate::link::logical_line(&self.term.lock(), col, row)
+        crate::link::logical_line(&self.term.lock(), &self.shared.notes.lock().unwrap(), col, row)
     }
 
     /// Whether the cursor may blink: no program asked for a steady one.
@@ -1056,13 +1255,158 @@ impl Terminal {
                 drop(term);
                 self.write(key);
             }
-            None => term.scroll_display(Scroll::Delta(lines)),
+            None => self.move_view(&mut term, Scroll::Delta(lines)),
         }
     }
 
     /// Shift+PageUp (`back`) / Shift+PageDown: a page through the scrollback, see [`scroll_page`].
     pub fn scroll_page(&self, back: bool) {
-        scroll_page(&mut self.term.lock(), back);
+        let mut term = self.term.lock();
+        self.place_in(&term);
+        scroll_page(&mut term, back);
+        self.stands(&term);
+    }
+
+    /// The view `offset` lines above the bottom, or as far up as there is text.
+    pub fn scroll_to(&self, offset: usize) {
+        let mut term = self.term.lock();
+        let now = term.grid().display_offset();
+        let by = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+        self.move_view(&mut term, Scroll::Delta(by(offset).saturating_sub(by(now))));
+    }
+
+    /// Whether the rows of the screen can be cleared ([`Clear::Rows`]): a holder says so to its app.
+    pub fn clears_rows(&self) -> bool {
+        self.clearer.is_some()
+    }
+
+    /// Where the program is on the screen, for [`trunkr_core::shell::clear_by`]; `None` where
+    /// there is nothing to clear: under a full-screen program, and once it ended.
+    pub fn cursor_at(&self) -> Option<CursorAt> {
+        let ended = self.exit_code().is_some();
+        let term = self.term.lock();
+        if ended || term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let (start, prompt) = prompt_above(&term, &self.shared.notes.lock().unwrap());
+        let line_start = term.grid().cursor.point == Point::new(start, Column(0));
+        Some(CursorAt { line_start, prompt })
+    }
+
+    /// Empties the screen but for the line of the cursor, the prompt with what is typed there: that
+    /// one goes to the top. All of the text stays in the scrollback.
+    pub fn clear_screen(&self, how: Clear) {
+        self.clear_selection();
+        self.scroll_to(0);
+        match how {
+            Clear::CtrlL => self.input(b"\x0c"),
+            Clear::Cls => {
+                self.clears(how);
+                // End and Ctrl+Home empty the line (an Esc in front of a letter is Alt with it);
+                // what was typed there comes back behind the command.
+                let typed = self.typed_line();
+                self.input(format!("\x1b[F\x1b[1;5Hcls\r{typed}").as_bytes());
+            }
+            Clear::Rows => self.clears(how),
+        }
+    }
+
+    /// This terminal's part of `how`, and that of whoever is between it and the program.
+    pub fn clears(&self, how: Clear) {
+        if let Some(clearer) = &self.clearer {
+            clearer(how);
+        }
+        match how {
+            Clear::CtrlL => {}
+            Clear::Cls => *self.shared.keeps.lock().unwrap() = Some(Instant::now()),
+            Clear::Rows => {
+                let mut term = self.term.lock();
+                let (start, prompt) = prompt_above(&term, &self.shared.notes.lock().unwrap());
+                // The prompt above a program's lines is that of its own command.
+                let running = term.grid().cursor.point == Point::new(start, Column(0));
+                let up = prompt.filter(|_| !running).unwrap_or(0);
+                push_out(&mut term, (start.0 - up).max(0) as usize);
+                drop(term);
+                self.shared.changed();
+            }
+        }
+    }
+
+    /// What is typed behind the prompt of the cursor's line.
+    fn typed_line(&self) -> String {
+        let term = self.term.lock();
+        let (grid, cursor) = (term.grid(), term.grid().cursor.point);
+        let (start, _) = prompt_above(&term, &self.shared.notes.lock().unwrap());
+        let mut end = cursor.line;
+        while end < term.bottommost_line()
+            && grid[end][term.last_column()].flags.contains(Flags::WRAPLINE)
+        {
+            end += 1;
+        }
+        let line = term
+            .bounds_to_string(Point::new(start, Column(0)), Point::new(end, term.last_column()));
+        let line = line.replace(['\r', '\n'], "");
+        trunkr_core::shell::typed_at(&line).to_owned()
+    }
+
+    /// Where the view stands in the text, and how much came below it since it was scrolled up.
+    pub fn place(&self) -> Place {
+        self.place_in(&self.term.lock())
+    }
+
+    fn place_in(&self, term: &Term<Listener>) -> Place {
+        let grid = term.grid();
+        let (offset, rows, history) =
+            (grid.display_offset(), grid.screen_lines(), grid.history_size());
+        let mut below = self.below.lock().unwrap();
+        // The view keeps its text in place, so each new line puts it one further up.
+        below.lines = (below.lines + offset.saturating_sub(below.offset)).min(offset);
+        below.offset = offset;
+        let alt = term.mode().contains(TermMode::ALT_SCREEN);
+        Place { offset, history, rows, alt, below: below.lines }
+    }
+
+    /// Moves the view by the user's hand: the lines that came below it meanwhile are counted, and
+    /// those it reaches are seen.
+    fn move_view(&self, term: &mut Term<Listener>, scroll: Scroll) {
+        self.place_in(term);
+        term.scroll_display(scroll);
+        self.stands(term);
+    }
+
+    /// The view was moved to where it is now.
+    fn stands(&self, term: &Term<Listener>) {
+        let offset = term.grid().display_offset();
+        let mut below = self.below.lock().unwrap();
+        *below = Below { offset, lines: below.lines.min(offset) };
+    }
+
+    /// The line that begins in `row`, counted from the oldest: without the blanks around it, and no
+    /// more than a few rows of it. `None` when there is nothing in it.
+    pub fn line_of(&self, row: usize) -> Option<String> {
+        let term = self.term.lock();
+        let first = term.topmost_line() + row;
+        let end = term.bottommost_line().min(first + 4);
+        let last = term.last_column();
+        let mut line = first;
+        while line < end && term.grid()[line][last].flags.contains(Flags::WRAPLINE) {
+            line += 1;
+        }
+        let there = first <= term.bottommost_line();
+        let text = there
+            .then(|| term.bounds_to_string(Point::new(first, Column(0)), Point::new(line, last)))?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
+    /// A handle to look through the whole text off the UI thread.
+    pub fn text(&self) -> Text {
+        Text { term: self.term.clone(), shared: self.shared.clone() }
+    }
+
+    /// The text's count of changes: what was read of it holds while this stays.
+    pub fn changes(&self) -> u64 {
+        self.shared.changes.load(Ordering::Relaxed)
     }
 
     /// How many lines the view is scrolled back (a drag selection's scroll asks it, #893).
@@ -1103,7 +1447,7 @@ impl Terminal {
     /// held ones if that is seen (look at a streaming Claude pane).
     pub fn attach(&self, tap: impl FnOnce(Vec<u8>) -> Tap) {
         let mut term = self.term.lock();
-        let mut paint = crate::paint::first_paint(&mut term);
+        let mut paint = crate::paint::first_paint(&mut term, &self.shared.notes.lock().unwrap());
         self.shared.replay.lock().unwrap().write(&mut paint);
         let tapped = tap(paint);
         *self.shared.tap.lock().unwrap() = Some(tapped);
@@ -1166,7 +1510,9 @@ impl Terminal {
         let mut term = self.term.lock();
         (self.sizer)(size);
         let prompt = cfg!(windows) && in_cmd(self.title().as_deref());
+        self.place_in(&term);
         resize_term(&mut term, size, prompt);
+        self.stands(&term);
         drop(term);
         self.shared.changed();
     }
@@ -1211,7 +1557,7 @@ impl Terminal {
                 term.selection = Some(selection);
                 let want = search::offset_to_show(&term, &m) as i32;
                 let now = term.grid().display_offset() as i32;
-                term.scroll_display(Scroll::Delta(want - now));
+                self.move_view(&mut term, Scroll::Delta(want - now));
                 let mut counted = self.counted.lock().unwrap();
                 let known = counted.take().filter(|c| c.covers(text, changes));
                 let known = known.unwrap_or_else(|| search::Counted::new(&term, text, changes));
@@ -1271,9 +1617,21 @@ impl Terminal {
         *self.shared.prompt_at.lock().unwrap()
     }
 
+    /// Whether the shell's last command failed; `None` where it said nothing since the last call
+    /// (cmd, and a shell without its marks, never do).
+    pub fn take_failed(&self) -> Option<bool> {
+        self.shared.notes.lock().unwrap().take_ended()
+    }
+
     /// Whether the reported folder changed since the last call.
     pub fn take_cwd_change(&self) -> bool {
         self.shared.cwd_changed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether the output named a server of this computer since the last call, or said that a port
+    /// is taken: which one is in the text.
+    pub fn take_names_server(&self) -> bool {
+        self.shared.names_server.swap(false, Ordering::Relaxed)
     }
 
     /// Arms a one-shot answer: the first output `watch` says yes to gets `reply` typed into the
@@ -1338,6 +1696,21 @@ impl Terminal {
         }
     }
 
+    /// Selects all of the text, the scrollback's too, up to its last line.
+    pub fn select_all(&self) {
+        let mut term = self.term.lock();
+        let grid = term.grid();
+        let mut last = term.bottommost_line();
+        while last > grid.cursor.point.line && grid[last].is_clear() {
+            last = Line(last.0 - 1);
+        }
+        let ends =
+            (Point::new(term.topmost_line(), Column(0)), Point::new(last, term.last_column()));
+        let mut selection = Selection::new(SelectionType::Simple, ends.0, Side::Left);
+        selection.update(ends.1, Side::Right);
+        term.selection = Some(selection);
+    }
+
     /// The last `lines` rows of output, see [`tail_text`].
     pub fn tail_text(&self, lines: usize) -> String {
         tail_text(&self.term.lock(), lines)
@@ -1363,6 +1736,15 @@ impl Terminal {
     /// The selected text, `None` when nothing (or only an empty range) is selected.
     pub fn selection_text(&self) -> Option<String> {
         self.term.lock().selection_to_string().filter(|s| !s.is_empty())
+    }
+
+    /// The cell on the screen where the marked text ends, or the edge it lies beyond.
+    pub fn selection_end(&self) -> Option<(usize, usize)> {
+        let term = self.term.lock();
+        let end = term.selection.as_ref()?.to_range(&term)?.end;
+        let last = term.screen_lines() as i32 - 1;
+        let row = (end.line.0 + term.grid().display_offset() as i32).clamp(0, last);
+        Some((end.column.0, row as usize))
     }
 
     pub fn clear_selection(&self) {
@@ -1473,6 +1855,22 @@ fn console_row<T>(term: &Term<T>, size: WindowSize) -> i32 {
     screen.grid_mut().cursor = grid.cursor.clone();
     fit(&mut screen, size);
     screen.grid().cursor.point.line.0
+}
+
+/// How far above the line of the cursor its prompt may begin, for one of several rows.
+const PROMPT_ROWS: i32 = 3;
+
+/// The first row of the cursor's own line, and how many rows above it the shell marked the
+/// beginning of a prompt.
+fn prompt_above<T: EventListener>(term: &Term<T>, notes: &Notes) -> (Line, Option<i32>) {
+    let (grid, last) = (term.grid(), term.last_column());
+    let mut row = grid.cursor.point.line;
+    while row > Line(0) && grid[Line(row.0 - 1)][last].flags.contains(Flags::WRAPLINE) {
+        row = Line(row.0 - 1);
+    }
+    let up =
+        (0..=PROMPT_ROWS.min(row.0)).find(|up| prompt_in(term, notes, Line(row.0 - up)).is_some());
+    (row, up)
 }
 
 /// Moves the top `rows` rows into the scrollback, the cursor and the selection with the text.
@@ -1735,6 +2133,7 @@ mod tests {
     use crate::frame::frame;
     use crate::marks::{MAX_MARKS, MAX_PUSHES};
     use crate::mouse::{Action, Button, MouseEvent};
+    use crate::notes::{Notes, prompt_in};
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::{Column, Line, Point, Side};
     use alacritty_terminal::selection::{Selection, SelectionType};
@@ -1989,6 +2388,7 @@ mod tests {
                 writer: Box::new(Sink(sent)),
                 resize: Box::new(|_: WindowSize| {}),
                 scrollback: Box::new(|_| {}),
+                clear: Some(Box::new(|_| {})),
                 child: Box::new(NeverRan),
                 before: Before::default(),
             };
@@ -2011,6 +2411,7 @@ mod tests {
             writer: Box::new(std::io::sink()),
             resize: Box::new(|_: WindowSize| {}),
             scrollback: Box::new(|_| {}),
+            clear: Some(Box::new(|_| {})),
             child: Box::new(NeverRan),
             before: Before::default(),
         };
@@ -2092,16 +2493,22 @@ mod tests {
     }
 
     /// `out` as the reader gets it, `size` bytes at a time, with the scanner's cuts.
-    fn scanned_in(term: &mut Term<Listener>, out: &[u8], size: usize) {
+    fn scanned_in(term: &mut Term<Listener>, out: &[u8], size: usize) -> Mutex<Notes> {
+        let notes = Mutex::default();
+        noted_in(term, &notes, out, size);
+        notes
+    }
+
+    fn noted_in(term: &mut Term<Listener>, notes: &Mutex<Notes>, out: &[u8], size: usize) {
         let mut parser: Processor = Processor::new();
         let (mut oscs, mut marks) = (OscScanner::default(), MarkCap::default());
         for chunk in out.chunks(size) {
             oscs.feed(chunk);
-            read_chunk(&mut parser, term, &mut marks, chunk, oscs.cuts());
+            read_noted(&mut parser, term, &mut marks, notes, chunk, oscs.cuts());
         }
     }
 
-    /// The links' addresses the cells of the first row and the pen keep.
+    /// What the cells of the first row, then the pen, keep of links.
     fn links_kept(term: &Term<Listener>) -> Vec<String> {
         let grid = term.grid();
         let row = &grid[Line(0)];
@@ -2109,7 +2516,8 @@ mod tests {
         cells.filter_map(|cell| Some(cell.hyperlink()?.uri().to_owned())).collect()
     }
 
-    /// The app opens no link a program names (OSC 8), and each cell would keep its whole address.
+    /// Each cell would keep its link's whole address: it keeps a short word, and an address of any
+    /// length is none.
     #[test]
     fn a_links_address_does_not_grow_the_cells() {
         let (mut term, _, _) = term(ThemeId::Graphite);
@@ -2121,26 +2529,147 @@ mod tests {
         assert_eq!(term.grid().cursor.point.column.0, 5, "its text shows");
     }
 
-    /// Its text is there, however the link comes in, and none of its address.
+    /// Its text is there, however the link comes in, and of its address only our word for it.
     #[test]
-    fn a_link_shows_its_text_alone() {
+    fn a_link_shows_its_text_and_keeps_a_word_for_its_address() {
         let whole = "see \x1b]8;id=a;https://x.test/\u{e9}\x1b\\here\x1b]8;;\x1b\\ end";
-        let left_open = "see \x1b]8;;https://x.test\x07here end";
-        for out in [whole, left_open] {
+        // One a program tries to name itself is no word of ours.
+        let forged = "see \x1b]8;;l1\x07here\x1b]8;;p1\x07 end";
+        for (out, kept) in [(whole, vec!["l1"; 4]), (forged, vec![])] {
             for size in 1..=out.len() {
                 let (mut term, _, _) = term(ThemeId::Graphite);
                 scanned_in(&mut term, out.as_bytes(), size);
                 let row = &term.grid()[Line(0)];
                 let text: String = (0..term.columns()).map(|col| row[Column(col)].c).collect();
                 assert_eq!(text.trim_end(), "see here end", "{out:?} in reads of {size}");
-                assert_eq!(links_kept(&term), Vec::<String>::new());
+                assert_eq!(links_kept(&term), kept, "{out:?} in reads of {size}");
             }
         }
-        // One without its end says nothing until the next sequence ends it.
+        // One without its end begins with the next sequence.
         let (mut term, _, _) = term(ThemeId::Graphite);
         scanned_in(&mut term, b"see \x1b]8;;https://x.test\x1b[1mhere", 7);
         assert_eq!(term.grid().cursor.point.column.0, 8);
-        assert_eq!(links_kept(&term), Vec::<String>::new());
+        assert_eq!(links_kept(&term), ["l1"; 5], "its text and the pen");
+    }
+
+    /// A prompt is known by its first character alone, however it comes in, behind a line break or
+    /// a colour, and its command's end is told apart.
+    #[test]
+    fn a_prompt_is_marked_at_its_first_character() {
+        let out = "\x1b]133;D\x07\x1b]133;A\x07\r\n\x1b[32m\u{276f}\x1b[m ls\r\nno such file\r\n\
+                   \x1b]133;D;1\x1b\\\x1b]133;A\x1b\\$ true\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ";
+        for size in 1..=out.len() {
+            let (mut term, _, _) = term(ThemeId::Graphite);
+            let notes = scanned_in(&mut term, out.as_bytes(), size);
+            let notes = notes.lock().unwrap();
+            let prompts: Vec<_> =
+                (0..6).filter_map(|n| Some((n, prompt_in(&term, &notes, Line(n))?))).collect();
+            assert_eq!(prompts, [(1, true), (3, false), (4, false)], "in reads of {size}");
+            let tagged = (0..term.columns())
+                .filter(|col| term.grid()[Line(1)][Column(*col)].hyperlink().is_some());
+            assert_eq!(tagged.count(), 1, "one character of it");
+        }
+    }
+
+    /// An app that attaches to a kept terminal finds the same links and prompts.
+    #[test]
+    fn links_and_prompts_come_with_the_first_paint() {
+        let out = "\x1b]133;A\x07$ false\r\n\x1b]133;D;1\x07\x1b]133;A\x07$ ls\r\n\
+                   \x1b]8;;file:///tmp/a\x07a\x1b[1mb\x1b[m\r\nc\x1b]8;;https://x.test/\x07d\x1b]8;;\x07e";
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        let notes = scanned_in(&mut term, out.as_bytes(), 7);
+        let paint = crate::paint::first_paint(&mut term, &notes.lock().unwrap());
+        let seen = |term: &Term<Listener>, notes: &Mutex<Notes>| -> Vec<_> {
+            let notes = notes.lock().unwrap();
+            let row = |line: i32| {
+                let row = &term.grid()[Line(line)];
+                (0..10)
+                    .map(|col| (row[Column(col)].c, notes.of(&row[Column(col)])))
+                    .collect::<Vec<_>>()
+            };
+            (0..5).map(row).collect()
+        };
+        let (mut again, _, _) = self::term(ThemeId::Graphite);
+        let notes_again = scanned_in(&mut again, &paint, 5);
+        assert_eq!(seen(&again, &notes_again), seen(&term, &notes));
+        assert!(notes.lock().unwrap().of(&term.grid()[Line(2)][Column(1)]).is_some());
+        // Links that would fill the paint stop at its bound.
+        let long: String = (0..2000)
+            .map(|n| format!("\x1b]8;;https://x.test/{n}{}\x07a", "y".repeat(2000)))
+            .collect();
+        let notes = scanned_in(&mut term, long.as_bytes(), 64 * 1024);
+        let paint = crate::paint::first_paint(&mut term, &notes.lock().unwrap());
+        assert!(paint.len() < 2 << 20, "{} bytes", paint.len());
+    }
+
+    /// A named link leads where the program says, over the characters it named, and tells what it
+    /// says it is; a file's address is asked about as a printed path.
+    #[test]
+    fn a_named_link_has_its_address_and_its_label() {
+        use crate::link::{Found, Target};
+        let file = if cfg!(windows) { "file:///C:/a%20b/c.txt" } else { "file:///a%20b/c.txt" };
+        let path = if cfg!(windows) { "C:\\a b\\c.txt" } else { "/a b/c.txt" };
+        let t = read_all(&format!(
+            "see \x1b]8;;https://x.test/1\x07https://y.test\x1b]8;;\x07 or \x1b]8;;{file}#L3\x07c\x1b[1m.txt\x1b]8;;\x07."
+        ));
+        let mut asked = Vec::new();
+        let mut files = |p: &str| {
+            asked.push(p.to_owned());
+            Some(Found::Outside(p.into()))
+        };
+        let link = t.line_at(8, 0).unwrap().link(Some(&mut files)).unwrap();
+        assert_eq!(link.target, Target::Url("https://x.test/1".into()));
+        assert_eq!(link.label.as_deref(), Some("https://y.test"));
+        assert_eq!(link.spans, [(0, 4, 17)]);
+        let link = t.line_at(24, 0).unwrap().link(Some(&mut files)).unwrap();
+        assert_eq!(link.target, Target::Outside(path.into()));
+        assert_eq!((link.label.as_deref(), link.spans), (Some("c.txt"), vec![(0, 22, 26)]));
+        assert_eq!(asked, [path]);
+        assert_eq!(t.line_at(27, 0).unwrap().link(None), None, "the dot behind it");
+        assert_eq!(t.line_at(24, 0).unwrap().link(None), None, "no pane to ask about files");
+    }
+
+    /// WHEN the view is scrolled up and lines come THEN they are counted until it reaches them.
+    #[test]
+    fn what_comes_below_a_scrolled_view_is_counted_until_it_is_reached() {
+        let lines = |n: usize| "line\r\n".repeat(n);
+        let t = read_all(&lines(100));
+        let at = |t: &Terminal| (t.place().offset, t.place().below);
+        assert_eq!(at(&t), (0, 0));
+        t.feed_output(lines(3).as_bytes());
+        assert_eq!(at(&t), (0, 0), "at the bottom nothing waits");
+        t.scroll(10);
+        assert_eq!(at(&t), (10, 0));
+        t.feed_output(lines(4).as_bytes());
+        assert_eq!(at(&t), (14, 4));
+        t.scroll(5);
+        assert_eq!(at(&t), (19, 4), "further up they still wait");
+        t.scroll_to(2);
+        assert_eq!(at(&t), (2, 2), "the last two");
+        t.scroll_to(usize::MAX);
+        let place = t.place();
+        assert_eq!((place.offset, place.history, place.rows), (84, 84, 24));
+        t.scroll_to(0);
+        assert_eq!(at(&t), (0, 0));
+    }
+
+    #[test]
+    fn landmarks_are_rows_from_the_oldest() {
+        let mut out = String::new();
+        for n in 0..1500 {
+            out += &format!("\x1b]133;A\x07$ cmd {n}\r\nhit HIT\r\n\x1b]133;D;{}\x07", n % 2);
+        }
+        let t = read_all(&out);
+        let marks = t.text().landmarks(Some("hit"));
+        assert_eq!(marks.rows, 3001);
+        assert_eq!(marks.changes, t.changes());
+        let prompts: Vec<_> = (0..1500).map(|n| (2 * n, n % 2 == 1)).collect();
+        assert_eq!(marks.prompts, prompts);
+        assert_eq!(marks.hits, (0..1500).map(|n| 2 * n + 1).collect::<Vec<_>>(), "a row once");
+        assert_eq!(t.line_of(14).as_deref(), Some("$ cmd 7"));
+        assert_eq!((t.line_of(3000), t.line_of(99_999)), (None, None));
+        t.feed_output(b"\x1b[?1049h");
+        assert_eq!(t.text().landmarks(None).rows, 0, "a full-screen program has none");
     }
 
     /// What was installed since the app started is on the panes' `PATH` alone, and found there.
@@ -2276,8 +2805,19 @@ mod tests {
         chunk: &[u8],
         cuts: &[Cut],
     ) {
+        read_noted(parser, term, marks, &Mutex::default(), chunk, cuts);
+    }
+
+    fn read_noted(
+        parser: &mut Processor,
+        term: &mut Term<Listener>,
+        marks: &mut MarkCap,
+        notes: &Mutex<Notes>,
+        chunk: &[u8],
+        cuts: &[Cut],
+    ) {
         let mut bytes = Vec::new();
-        parser_bytes(marks, chunk, cuts, &mut bytes);
+        parser_bytes(marks, notes, chunk, cuts, &mut bytes);
         advance(parser, term, &bytes);
     }
 
@@ -2734,6 +3274,7 @@ mod tests {
             writer: Box::new(std::io::sink()),
             resize: Box::new(|_| {}),
             scrollback: Box::new(|_| {}),
+            clear: Some(Box::new(|_| {})),
             child: Box::new(NeverRan),
             before: Before::default(),
         };

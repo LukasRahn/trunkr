@@ -49,6 +49,7 @@ mod ssh_ask;
 mod ssh_exec;
 mod sync;
 mod sync_dialogs;
+mod taskbar;
 mod theme;
 mod theme_files;
 mod theme_gallery;
@@ -56,6 +57,7 @@ mod theme_history;
 mod theme_sync;
 mod timing;
 mod updates;
+mod way_card;
 mod window_chrome;
 mod window_picture;
 mod wizard;
@@ -400,6 +402,13 @@ fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
             keys.push(KeyBinding::new("ctrl-shift-t", workspace::ReopenTab, ws));
         }
     }
+    for number in 1..=trunkr_core::keybindings::TAB_NUMBERS {
+        let chord = trunkr_core::keybindings::tab_number_chord(mac, number);
+        // One the user has for an action stays that action's.
+        let free = bindings.action(&chord).is_none();
+        let k = trunkr_core::keybindings::keystroke_of(&chord, cfg!(windows)).filter(|_| free);
+        keys.extend(k.map(|k| KeyBinding::new(&k, workspace::ShowTabNumber { number }, ws)));
+    }
     for def in &trunkr_core::keybindings::ACTIONS {
         let Some(k) = stroke_of(&bindings, def.action) else { continue };
         let Some((action, context)) = key_action(def.action) else { continue };
@@ -447,6 +456,11 @@ fn stroke_of(
 ) -> Option<String> {
     let chord = bindings.chord(action)?;
     trunkr_core::keybindings::keystroke_of(chord, cfg!(windows))
+}
+
+/// The terminals' font the settings name.
+fn term_font_of(config: &trunkr_config::repair::Config) -> Option<&str> {
+    trunkr_core::terminal_look::font(config.get("settings"))
 }
 
 /// Every key binding of the app, from scratch: the UI kit's, the views', and the chords. Again
@@ -788,6 +802,7 @@ fn main() {
         let line = themes.line(theme_file.as_deref());
         let text = app.text_system();
         trunkr_ui::init_fonts(&text);
+        trunkr_ui::set_term_font(term_font_of(&config.config));
         first.sized(&first_sizes(&first.tabs, &config.config, (w, h), line, &text));
     }
     // Whether the browser pane can show a page here (#487), refined by the window gpui opens.
@@ -816,6 +831,7 @@ fn main() {
         // The folder first: the file's style comes from it (#997).
         cx.set_global(themes);
         theme::activate(palette, theme_file, cx);
+        trunkr_ui::set_term_font(term_font_of(&cx.global::<config::AppConfig>().0.config));
         theme_files::watch(cx);
         theme_gallery::init(cx);
         cx.set_global(theme::ActiveFrame(frame_size));

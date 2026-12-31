@@ -15,7 +15,8 @@ use trunkr_chat::model::Kind;
 use trunkr_chat::rows::{self, Row};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::Dir;
-use trunkr_core::markdown::{around_host, link_misleads};
+use trunkr_core::link_ways::{self, Goes, LinksOpen};
+use trunkr_core::markdown::link_misleads;
 use trunkr_ui::{
     Checkbox, MarkChoice, MenuFamily, MenuItem, Place, Popup, flash_refused, hsla, mono_font,
     open_menu,
@@ -27,11 +28,12 @@ use super::{Card, ChatEvent, ChatView};
 use crate::config::{set_setting, setting_value};
 use crate::icons;
 use crate::pane::{ChatAsks, FileWay, WebWay};
+use crate::way_card;
 use crate::workspace::chat_ways;
 
 /// `settings.chatLinks`: what a click does without asking, for files and for pages apart; this
 /// device's.
-pub(crate) const CHAT_LINKS: &str = "chatLinks";
+pub(crate) const CHAT_LINKS: &str = link_ways::KEY;
 /// A larger file shows none of its lines.
 const PEEK: u64 = 1_000_000;
 
@@ -86,7 +88,7 @@ fn is_page(url: &str) -> bool {
 
 /// The ways a file or a page can go, each with its letter.
 fn ways(to: &To, gone: bool) -> Vec<(Go, &'static str, &'static str)> {
-    let here = if cfg!(target_os = "macos") { "\u{2318}+Click" } else { "Ctrl+Click" };
+    let here = way_card::OTHER_CLICK;
     match to {
         To::Url(url) if !is_page(url) => vec![(Go::Copy, "Copy", "C")],
         To::Url(_) => vec![
@@ -131,14 +133,20 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kind = if matches!(to, To::Url(_)) { "web" } else { "file" };
-        let kept = setting_value(cx, CHAT_LINKS).and_then(|v| v.get(kind)?.as_str());
-        let kept = kept.and_then(Go::read);
-        let honest = !matches!(to, To::Url(url) if link_misleads(label, url) || !is_page(url));
-        if honest && window.modifiers().secondary() {
-            return self.go_way(to, Go::Here, window, cx);
-        }
-        if let Some(go) = kept.filter(|_| honest) {
+        let (kept, other) = (setting_value(cx, CHAT_LINKS), window.modifiers().secondary());
+        let go = match to {
+            To::Url(url) => {
+                let misleads = link_misleads(label, url) || !is_page(url);
+                match link_ways::goes(LinksOpen::of(kept), url, misleads, other) {
+                    Goes::Ask => None,
+                    Goes::Trunkr => Some(Go::Here),
+                    Goes::Browser => Some(Go::System),
+                }
+            }
+            To::File(..) if other => Some(Go::Here),
+            To::File(..) => kept.and_then(|v| v.get("file")?.as_str()).and_then(Go::read),
+        };
+        if let Some(go) = go {
             return self.go_way(to, go, window, cx);
         }
         let at = window.mouse_position();
@@ -193,7 +201,8 @@ impl ChatView {
     fn take_way(&mut self, go: Go, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Card::Way(way)) = &self.card else { return };
         let (to, keep) = (way.to.clone(), way.keep);
-        if keep {
+        // Where links open is one of two browsers.
+        if keep && !(go == Go::Copy && matches!(to, To::Url(_))) {
             let mut all = setting_value(cx, CHAT_LINKS).cloned().unwrap_or_else(|| json!({}));
             let kind = if matches!(to, To::Url(_)) { "web" } else { "file" };
             if !all.is_object() {
@@ -245,11 +254,8 @@ impl ChatView {
         let all = ways(&way.to, gone);
         let room = self.list.viewport_bounds().size.width - px(36.0);
         // Where it leads reads bright, the way there does not.
-        let (before, bright, after) = match &way.to {
-            To::Url(url) => {
-                let whole = || (url.trim().to_owned(), String::new(), String::new());
-                around_host(url).unwrap_or_else(whole)
-            }
+        let leads = match &way.to {
+            To::Url(url) => way_card::parts(url),
             To::File(path, line) => {
                 let short = self.short(path);
                 let at = short.rfind(['/', '\\']).map_or(0, |i| i + 1);
@@ -261,20 +267,6 @@ impl ChatView {
             To::File(_, Some(line)) => *line,
             _ => 0,
         };
-        let head = div()
-            .flex()
-            .px(px(tokens::SPACE_MD))
-            .pt(px(10.0))
-            .pb(px(7.0))
-            .font_family(mono_font())
-            .text_size(px(tokens::UI_FONT_XS))
-            .line_height(px(16.0))
-            .text_color(hsla(t.text_faint))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(before))
-            .child(div().flex_none().text_color(hsla(t.text)).child(bright))
-            .child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(after));
         let lines = div()
             .mx(px(6.0))
             .mb(px(2.0))
@@ -314,26 +306,8 @@ impl ChatView {
                     .child(div().whitespace_nowrap().child(text.clone()))
             }));
         let choice = |(i, (go, name, key)): (usize, (Go, &'static str, &'static str))| {
-            div()
-                .id(("way", i))
+            way_card::choice(("way", i), name, key, i == way.at, t)
                 .debug_selector(move || format!("chat-way-{}", go.word()))
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .p(px(6.0))
-                .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-                .when(i == way.at, |d| d.bg(hsla(t.bg_active)))
-                .hover(|s| s.bg(hsla(t.bg_active)))
-                .cursor_pointer()
-                .child(div().whitespace_nowrap().text_size(px(tokens::UI_FONT_SM)).child(name))
-                .child(
-                    div()
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .line_height(px(16.0))
-                        .text_color(hsla(t.text_faint))
-                        .child(key),
-                )
                 .on_click(cx.listener(move |this, _, window, cx| this.take_way(go, window, cx)))
         };
         let card = popover(t)
@@ -342,8 +316,8 @@ impl ChatView {
             .track_focus(&self.over)
             .on_key_down(cx.listener(Self::card_key))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_card(window, cx)))
-            .w(px(348.0).min(room))
-            .child(head)
+            .w(px(way_card::WIDE).min(room))
+            .child(way_card::address(leads, t))
             .when(!way.lines.is_empty(), |d| d.child(lines))
             .when(gone, |d| {
                 d.child(
@@ -355,33 +329,17 @@ impl ChatView {
                         .child("Not there any more"),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .gap(px(2.0))
-                    .p(px(6.0))
-                    .children(all.into_iter().enumerate().map(choice)),
-            )
+            .child(way_card::choices(all.into_iter().enumerate().map(choice)))
             .when(!gone, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(px(34.0))
-                        .px(px(tokens::SPACE_MD))
-                        .border_t_1()
-                        .border_color(hsla(t.border))
-                        .child(
-                            Checkbox::new("way-keep", way.keep)
-                                .title("Don\u{2019}t ask again")
-                                .on_toggle(cx.listener(|this, on: &bool, _, cx| {
-                                    if let Some(Card::Way(way)) = &mut this.card {
-                                        way.keep = *on;
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
-                )
+                let keep = Checkbox::new("way-keep", way.keep)
+                    .title("Don\u{2019}t ask again")
+                    .on_toggle(cx.listener(|this, on: &bool, _, cx| {
+                        if let Some(Card::Way(way)) = &mut this.card {
+                            way.keep = *on;
+                            cx.notify();
+                        }
+                    }));
+                d.child(way_card::foot(keep, t))
             });
         deferred(Popup::new(Place::Beside(way.word, 6.0)).child(card)).into_any_element()
     }
@@ -700,7 +658,7 @@ impl ChatView {
 pub(super) const FIND_KEY: &str = if cfg!(target_os = "macos") { "\u{2318}F" } else { "Ctrl+F" };
 
 /// The box a card over the chat is drawn in.
-pub(super) fn popover(t: &ChromeTheme) -> gpui::Div {
+pub(crate) fn popover(t: &ChromeTheme) -> gpui::Div {
     div()
         .occlude()
         .bg(hsla(t.bg_elev))
@@ -764,6 +722,8 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
+    use trunkr_core::markdown::around_host;
+
     use super::*;
 
     /// WHEN a link opens a card THEN the host that shows is the one a browser goes to.

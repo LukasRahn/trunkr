@@ -181,10 +181,44 @@ pub fn close_question(what: &str, name: Option<&str>, ends: Ends) -> CloseQuesti
         Some(_) => format!("Close {what}?"),
         None => format!("Close this {what}?"),
     };
-    let (name, lost) = (name.map(|name| format!("\u{201c}{name}\u{201d}")), ends.said());
+    // Several come as [`names_of`] quotes them.
+    let several = name.is_some_and(|name| name.starts_with('\u{201c}'));
+    let quoted = |name: &str| match several {
+        true => name.to_owned(),
+        false => format!("\u{201c}{name}\u{201d}"),
+    };
+    let of_all = |said: String| match several {
+        true => said.replace(" in it ", " in them ").replace("Its connection", "A connection"),
+        false => said,
+    };
+    let (name, lost) = (name.map(quoted), ends.said().map(of_all));
     let loses = lost.is_some();
     let lines: Vec<String> = name.into_iter().chain(lost).collect();
     CloseQuestion { title, body: (!lines.is_empty()).then(|| lines.join("\n")), loses }
+}
+
+/// What several tabs are called in one line: the first three, and how many more.
+pub fn names_of<T: AsRef<str>>(names: &[T]) -> String {
+    let quoted = |name: &T| format!("\u{201c}{}\u{201d}", name.as_ref());
+    let shown = if names.len() == 4 { 4 } else { names.len().min(3) };
+    let mut said: Vec<String> = names[..shown].iter().map(quoted).collect();
+    if names.len() > shown {
+        said.push(format!("{} more", names.len() - shown));
+    }
+    match said.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => said.concat(),
+    }
+}
+
+/// The same shorter, for a message: the first one and how many more.
+pub fn first_of<T: AsRef<str>>(names: &[T]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.as_ref().to_owned(),
+        [one, two] => format!("{} and {}", one.as_ref(), two.as_ref()),
+        [first, rest @ ..] => format!("{} and {} more", first.as_ref(), rest.len()),
+    }
 }
 
 /// The body of "Quit Trunkr?" (`onConfirmQuit`): the agents and terminals that end (`live`), and
@@ -207,11 +241,24 @@ pub fn unsaved_line(path: &str) -> String {
 mod tests {
     use super::{
         ChoiceKind, ChoiceSpec, Ends, Running, UnsafeDialog, check_safe_defaults, close_question,
-        enter_target, quit_question,
+        enter_target, first_of, names_of, quit_question,
     };
 
     fn spec(kind: ChoiceKind) -> ChoiceSpec {
         ChoiceSpec { kind, validates: false }
+    }
+
+    #[test]
+    fn several_tabs_are_named_in_one_line() {
+        assert_eq!(names_of(&["a", "b"]), "\u{201c}a\u{201d} and \u{201c}b\u{201d}");
+        let four = names_of(&["a", "b", "c", "d"]);
+        assert!(four.ends_with("and \u{201c}d\u{201d}"), "{four}");
+        let many = names_of(&["a", "b", "c", "d", "e"]);
+        assert!(many.ends_with("\u{201c}c\u{201d} and 2 more"), "{many}");
+        let asked = close_question("5 tabs", Some(&many), Ends::default());
+        assert_eq!((asked.title.as_str(), asked.body), ("Close 5 tabs?", Some(many)));
+        assert_eq!(first_of(&["a", "b", "c"]), "a and 2 more");
+        assert_eq!((first_of(&["a", "b"]), first_of(&["a"])), ("a and b".into(), "a".into()));
     }
 
     #[test]
@@ -252,6 +299,12 @@ mod tests {
         assert_eq!(asked(None, one), of("Close this pane?", works, true));
         let body = format!("\u{201c}Web\u{201d}\n{works}");
         assert_eq!(asked(Some("Web"), one), of("Close tab?", &body, true));
+        // Several tabs at once.
+        let names = names_of(&["Web", "Api"]);
+        let question = close_question("2 tabs", Some(&names), Ends { commands: 2, ..one });
+        let runs = "An agent in them is still working. 2 commands in them are still running.";
+        assert_eq!(question.title, "Close 2 tabs?");
+        assert_eq!(question.body, Some(format!("{names}\n{runs}")));
         let more = Ends { working: 2, commands: 1, ..nothing };
         let body = "2 agents in it are still working. A command in it is still running.";
         assert_eq!(asked(None, more).1.as_deref(), Some(body));

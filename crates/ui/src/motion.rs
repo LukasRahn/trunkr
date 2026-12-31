@@ -3,6 +3,7 @@
 //! asks for reduced motion) gpui's `reduce_motion` is on: each `with_animation` draws its end
 //! state at once (a repeating one its first) and asks for no frame, so nothing waits on one.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use std::f32::consts::TAU;
@@ -84,7 +85,15 @@ pub fn moving(cx: &App) -> bool {
 
 /// `base_ms` at the set speed; 0 while nothing moves.
 pub fn ms(cx: &App, base_ms: u64) -> u64 {
-    if moving(cx) { state(cx).motion.speed.scale(base_ms) } else { 0 }
+    if moving(cx) { state(cx).motion.speed.scale(base_ms) * slowed() } else { 0 }
+}
+
+/// How many times longer everything takes: a debug build's `TRUNKR_SLOW_MOTION`, for pictures of
+/// what is on its way.
+fn slowed() -> u64 {
+    static SLOWED: LazyLock<Option<u64>> =
+        LazyLock::new(|| std::env::var("TRUNKR_SLOW_MOTION").ok()?.parse().ok());
+    if cfg!(debug_assertions) { SLOWED.unwrap_or(1) } else { 1 }
 }
 
 pub fn duration(cx: &App, base_ms: u64) -> Duration {

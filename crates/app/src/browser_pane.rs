@@ -73,6 +73,7 @@ use trunkr_core::browser_pane::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
+use trunkr_core::glide::Edges;
 use trunkr_core::layout::{PaneId, Rect};
 use trunkr_core::page_downloads::Downloads;
 use trunkr_core::page_files::{FileServer, html_file};
@@ -150,8 +151,8 @@ fn is_its_address(title: &str, url: &str) -> bool {
 }
 
 /// Those of `ports` a server answers on right now, asked on loopback in both families at once.
-#[cfg(not(test))]
-fn listening_ports(ports: Vec<u16>) -> Vec<u16> {
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn listening_ports(ports: Vec<u16>) -> Vec<u16> {
     use trunkr_core::browser_pane::dev_url;
     let wait = Duration::from_millis(150);
     std::thread::scope(|s| {
@@ -275,6 +276,8 @@ pub struct BrowserPane {
     pub over: Vec<Bounds<Pixels>>,
     /// Where its page lay in the last frame, shown or not, in the window's pixels.
     pub page_at: Rc<Cell<Bounds<Pixels>>>,
+    /// While its card glides ([`BrowserPane::set_way`]).
+    way: Rc<Way>,
     /// How many strips the last frame had under the bar.
     strips: usize,
     /// Its tab is not shown, or another pane fills it ([`BrowserPane::set_hidden`]).
@@ -477,6 +480,7 @@ impl BrowserPane {
             covered: false,
             over: Vec::new(),
             page_at: Rc::default(),
+            way: Rc::default(),
             strips: 0,
             hidden: false,
             hidden_since: Instant::now(),
@@ -1243,6 +1247,31 @@ impl BrowserPane {
         }
     }
 
+    /// The page is to show `url`: one that does stays as the user left it.
+    pub(crate) fn be_on(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_on(url) || self.shown.error.is_some() {
+            self.come_to(url, window, cx);
+        }
+    }
+
+    /// The address of a page that is there and goes nowhere else just now.
+    pub(crate) fn rests_at(&self) -> Option<&str> {
+        let rests = self.asked.is_none() && !self.shown.loading && !self.shown.url.is_empty();
+        rests.then_some(self.shown.url.as_str())
+    }
+
+    /// It shows that its page did not come, and waits for no other.
+    pub(crate) fn has_failed(&self) -> bool {
+        self.shown.error.is_some() && self.asked.is_none()
+    }
+
+    /// The load asked for finds no server.
+    #[cfg(test)]
+    pub(crate) fn refuse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.under_way = self.asked.take().map(|asked| asked.url);
+        self.failed(Why::Load(LoadError::Refused), window, cx);
+    }
+
     /// Whether the page is on exactly `url`, or on its way there.
     pub(crate) fn is_on(&self, url: &str) -> bool {
         self.bar_url() == url
@@ -1351,6 +1380,21 @@ impl BrowserPane {
             self.pick.note().focus_handle(cx),
         ];
         self.focus.contains_focused(window, cx) && !others.iter().any(|f| f.is_focused(window))
+    }
+
+    /// Its card glides: how far each of its edges still has to go; `None`: it is where it belongs.
+    /// The page is not moved along: it is put once where it is to be, or left where it is until the
+    /// end if that is all within it, and the card shows what of it lies in there.
+    pub fn set_way(&self, way: Option<[f32; 4]>) {
+        self.way.left.set(way);
+        if way.is_none() {
+            self.way.stage.set(None);
+        }
+    }
+
+    /// Its card is where it belongs from this frame on.
+    pub fn arrive(&self) {
+        self.way.left.set(self.way.left.get().map(|_| [0.0; 4]));
     }
 
     /// Whether something of the app lies over the whole pane, and where cards lie over the window:
@@ -1636,7 +1680,7 @@ impl BrowserPane {
         let show = self.shows_page() && !login && (LIES_UNDER || !under);
         let device = self.state.device.unwrap_or(Device::Fit);
         let rotated = self.state.rotated;
-        let (holes, page_at) = (self.holes.clone(), self.page_at.clone());
+        let (holes, page_at, way) = (self.holes.clone(), self.page_at.clone(), self.way.clone());
         let (ground, line) = (hsla(t.bg), hsla(t.border_soft()));
         let radius = trunkr_ui::inner_rpx(tokens::RADIUS_MD);
         #[cfg(page)]
@@ -1714,21 +1758,25 @@ impl BrowserPane {
         });
         let stage = canvas(
             move |bounds, _, _| {
-                let w = f32::from(bounds.size.width) as f64;
-                let h = f32::from(bounds.size.height) as f64;
+                let stage = way.stage(bounds);
+                let w = f32::from(stage.size.width) as f64;
+                let h = f32::from(stage.size.height) as f64;
                 let (b, zoom) = preview_viewport(w, h, device, rotated);
-                let page = page_bounds(bounds, b);
+                let page = page_bounds(stage, b);
                 page_at.set(page);
                 let over = over.into_iter().filter(|card| card.intersects(&page));
                 let over: Vec<_> = over.map(|card| under_card(card, page)).collect();
                 let show = show && (LIES_UNDER || over.is_empty());
-                let hole = (show && b.width > 0 && b.height > 0).then_some(page);
+                let page_box = page;
+                let page = (show && b.width > 0 && b.height > 0).then_some(page);
+                // What of it shows: all, but while its card is on its way to it.
+                let hole = page.map(|page| page.intersect(&bounds)).filter(|h| !h.is_empty());
                 if let Some(hole) = hole {
                     holes.borrow_mut().push(hole);
                 }
-                (page, hole, zoom, over)
+                (page_box, page, hole, zoom, over)
             },
-            move |bounds, (page_box, hole, zoom, over), window, cx| {
+            move |bounds, (page_box, shown, hole, zoom, over), window, cx| {
                 let holes: Vec<Rect> = hole.iter().map(|h| rect_of(*h)).collect();
                 let whole = rect_of(bounds);
                 for part in around(whole, &holes) {
@@ -1759,11 +1807,11 @@ impl BrowserPane {
                 if let Some(page) = &page {
                     let scale = window.scale_factor();
                     let over: Vec<_> = over.iter().map(|card| physical(*card, scale)).collect();
-                    let at = hole.map(|h| (physical(h, scale), zoom * user_zoom));
+                    let at = shown.map(|page| (physical(page, scale), zoom * user_zoom));
                     page.place(at, under, &over);
                     // The user went on from the field to another part of the app: not to the page.
                     // Nor beneath something: it takes them once that is gone.
-                    let shows = hole.is_some() && !under;
+                    let shows = shown.is_some() && !under;
                     let asked = shows && window.is_window_active() && keys.take();
                     if asked && focus.is_focused(window) {
                         // X11 never says that a key is held: the one that closed the pane before
@@ -1773,7 +1821,7 @@ impl BrowserPane {
                         page.take_keys();
                     }
                 }
-                let _ = (zoom, user_zoom, under, cx);
+                let _ = (zoom, user_zoom, under, shown, cx);
             },
         )
         .absolute()
@@ -1921,6 +1969,36 @@ pub fn note_page_support(window: Option<&Window>) {
         cfg!(page)
     };
     trunkr_core::flags::set_page_support(yes);
+}
+
+/// The stage of a page whose card glides to another place.
+#[derive(Default)]
+struct Way {
+    /// How far each of its edges still has to go.
+    left: Cell<Option<[f32; 4]>>,
+    /// Where it is taken to be meanwhile, and where it was drawn last.
+    stage: Cell<Option<Bounds<Pixels>>>,
+    last: Cell<Bounds<Pixels>>,
+}
+
+impl Way {
+    /// Where the stage drawn at `now` is taken to be.
+    fn stage(&self, now: Bounds<Pixels>) -> Bounds<Pixels> {
+        let Some(left) = self.left.get() else {
+            self.last.set(now);
+            return now;
+        };
+        let end = Edges::of(rect_of(now)).moved(left);
+        let before = self.stage.get().unwrap_or(self.last.get());
+        // One that is squeezed out shows until then.
+        let goes = end.rect().w < 1.0 || end.rect().h < 1.0;
+        // Where the page lies over the window's drawing, it would lie over the other cards.
+        let stays = LIES_UNDER && (goes || Edges::of(rect_of(before)).holds(end));
+        let stage = if stays { before } else { bounds_of(end.rect()) };
+        self.stage.set(Some(stage));
+        self.last.set(stage);
+        stage
+    }
 }
 
 /// The page's box in the window, from its place in the stage.

@@ -511,12 +511,12 @@ fn a_terminal_on_a_holder_ends_with_the_programs_code() {
 fn an_app_that_read_the_exit_code_says_so_and_the_holder_ends() {
     let mut holder = Holder::start(shell(), BYE_EXIT_3);
     let attached = client::attach(&holder.address, holder.child.id(), &holder.token).unwrap();
-    let Remote { mut reader, writer, resize, scrollback, mut child, .. } = attached.remote;
+    let Remote { mut reader, writer, resize, scrollback, clear, mut child, .. } = attached.remote;
     let read = within(WAIT, move || reader.read_to_end(&mut Vec::new()).is_ok());
     assert_eq!(read, Some(true), "the output ends");
     assert_eq!(child.try_wait().unwrap().map(|status| status.exit_code()), Some(3));
     // No kill: the rest of the app's end goes as a quit leaves it.
-    drop((writer, resize, scrollback, child));
+    drop((writer, resize, scrollback, clear, child));
     assert!(holder.ends(), "told, the holder's work is done");
 }
 

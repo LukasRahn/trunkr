@@ -31,7 +31,8 @@ use crate::workspace::{ConnectServer, EditWorkspace, ReopenTab};
 const AGENTS: usize = 4;
 const SAVED_TABS: usize = 2;
 
-type Act = Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+pub(in crate::workspace) type Act =
+    Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 /// A row that runs `f` on the workspace.
 pub(in crate::workspace) fn item(
@@ -723,6 +724,7 @@ impl Workspace {
         let front = self.tab_index_of_pane(pane).is_some_and(|index| self.is_front_tab(index));
         let close = if front { with_key(close, KeyAction::CloseTab, cx) } else { close };
         let mut rows = vec![MenuItem::Separator, close];
+        rows.extend(self.close_many_rows(pane, cx));
         rows.extend(self.reopen_item(cx));
         rows
     }
@@ -1028,7 +1030,8 @@ mod tests {
         let tabs = vec![tab(1, "One", "/x", None), tab(2, "Two", "/x", None)];
         let (view, cx) = window(json!([]), tabs, cx);
         let close = |pane, cx: &mut gpui::VisualTestContext| {
-            change(&view, cx, |ws, _, cx| read(ws.close_rows(pane, cx)).pop().unwrap())
+            let rows = change(&view, cx, |ws, _, cx| read(ws.close_rows(pane, cx)));
+            rows.into_iter().find(|row| row.starts_with("Close tab")).unwrap()
         };
         assert!(close(1, cx).starts_with("Close tab ["));
         assert_eq!(close(2, cx), "Close tab (red)");

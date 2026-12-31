@@ -56,6 +56,11 @@ fn last_lines(rows: Vec<Row>, lines: usize) -> Vec<Row> {
 }
 
 impl Glance {
+    /// `frame`, taken in `theme`, in the terminals' font as it is now.
+    pub(crate) fn of(frame: Frame, theme: Theme) -> Glance {
+        Glance { frame, theme, fonts: Rc::new(Fonts::now()) }
+    }
+
     /// The colour they stand on.
     pub(crate) fn ground(&self) -> Rgba {
         let Rgb { r, g, b } = self.frame.background;
@@ -64,12 +69,21 @@ impl Glance {
 
     /// The lines at `font_size`, as tall as they are and cut at the right.
     pub(crate) fn draw(&self, font_size: f32, cx: &App) -> impl IntoElement + use<> {
+        self.draw_as(false, font_size, cx)
+    }
+
+    /// The same with the cursor of a pane that has the keyboard.
+    pub(crate) fn draw_focused(&self, font_size: f32, cx: &App) -> impl IntoElement + use<> {
+        self.draw_as(true, font_size, cx)
+    }
+
+    fn draw_as(&self, focused: bool, font_size: f32, cx: &App) -> impl IntoElement + use<> {
         let cell: Size<Pixels> = cell_size(font_size, cx.text_system());
         let height = cell.height * self.frame.rows.len() as f32;
         let Glance { frame, theme, fonts } = self.clone();
         let draw = move |bounds, (), window: &mut gpui::Window, cx: &mut App| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                paint(bounds, (frame, &theme), &fonts, cell, px(font_size), false, window, cx)
+                paint(bounds, (frame, &theme), &fonts, cell, px(font_size), focused, window, cx)
             });
         };
         canvas(|_, _, _| (), draw).w_full().h(height)

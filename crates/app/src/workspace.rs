@@ -21,11 +21,13 @@ mod chat_picks;
 mod chat_unsent;
 pub(crate) mod chat_ways;
 mod chord_hud;
+mod close_many;
 mod context;
 mod conversation;
 mod failover;
 pub(crate) mod first_steps;
 mod git;
+mod gliding;
 mod handoff;
 mod helpers;
 mod hints;
@@ -35,10 +37,12 @@ mod host_paste;
 mod keyboard;
 pub(crate) mod library;
 mod limits;
+mod link_ways;
 mod memory;
 mod messages;
 mod names;
 pub(crate) mod onboarding;
+mod own_windows;
 mod page_pick;
 mod page_tools;
 mod pane_agent;
@@ -47,9 +51,11 @@ pub(crate) mod projects;
 mod prompts;
 mod pulse;
 mod quit;
+mod quote;
 mod saved;
 mod send;
 mod server_folder;
+mod servers;
 mod settings;
 mod settings_account;
 mod settings_admin;
@@ -59,6 +65,7 @@ mod sidebar;
 mod ssh_exit;
 mod ssh_menu;
 pub(crate) mod start;
+mod tab_numbers;
 mod tab_strip;
 mod tearoff;
 mod titlebar;
@@ -93,8 +100,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     Action, AnyElement, AnyView, AnyWindowHandle, Bounds, Context, Div, DragMoveEvent, ElementId,
     Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, StyleRefinement, Subscription, Task,
-    Window, actions, canvas, div, prelude::*, px, relative,
+    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Subscription, Task, Window, actions,
+    canvas, div, prelude::*, px, relative,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -224,6 +231,13 @@ pub struct ShowSetting {
     pub place: String,
 }
 
+/// Shows the tab with this number in the strip, from 1 ([`tab_numbers`]).
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct ShowTabNumber {
+    pub number: usize,
+}
+
 /// Opens the Ctrl+K picker (#16), its field filled with `query`.
 #[derive(Clone, Default, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
@@ -270,6 +284,12 @@ pub struct OpenFolder {
 
 // The picker's "Find": the active pane's find bar, as Ctrl+F there opens it.
 actions!(workspace, [FindInPane]);
+// The picker's "Clear terminal": as the terminal's own menu does it.
+actions!(workspace, [ClearTerminal]);
+// The search's and a tab's menu's.
+actions!(workspace, [CloseOthers, CloseFinished]);
+// The picker's "Select all text", likewise.
+actions!(workspace, [SelectTerminal]);
 
 /// A new tab with one SSH pane on `target` (a leaf's `ssh`), titled `name`: the picker's SSH rows.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
@@ -454,6 +474,12 @@ pub struct Workspace {
     strip_at: Rc<Cell<Bounds<Pixels>>>,
     /// How wide the body has the tab strip.
     strip_width: f32,
+    /// The panes and the columns beside them on their way to another layout.
+    gliding: gliding::Gliding,
+    /// The dev servers the terminals run.
+    servers: servers::Servers,
+    /// The app's button in the taskbar.
+    taskbar: crate::taskbar::Taskbar,
     /// The window's size as it was drawn last.
     window_size: (f32, f32),
     /// The panes this window draws, as of its last frame.
@@ -633,7 +659,7 @@ pub(super) const NO_ROOM: &str = "No room for another pane here";
 struct Drags {
     /// A divider being dragged: between two panes, beside the sidebar or the right panel.
     divider: Option<Drag>,
-    /// The pane-header drag now in flight, until GPUI reports that no drag remains.
+    /// The drag of a pane or a tab now in flight, until GPUI reports that no drag remains.
     header: Option<tearoff::HeaderDrag>,
     /// A tab is being dragged, until GPUI reports that no drag remains.
     tab: bool,
@@ -750,11 +776,12 @@ struct SaveJob {
     key: String,
 }
 
-/// A pane header being dragged, and the chip that follows the pointer (as a tab row's).
+/// A pane being dragged, by its header or its row in the sidebar, and the chip that follows the
+/// pointer (as a tab row's).
 #[derive(Clone)]
 pub(crate) struct PaneDrag {
     pub(crate) pane: PaneId,
-    label: SharedString,
+    pub(crate) label: SharedString,
 }
 
 impl Render for PaneDrag {
@@ -763,7 +790,7 @@ impl Render for PaneDrag {
     }
 }
 
-/// The chip that follows the pointer while a pane's header is dragged.
+/// The chip that follows the pointer while a pane is dragged.
 fn drag_label(label: SharedString, cx: &gpui::App) -> Div {
     let t = *chrome(cx);
     div()
@@ -917,6 +944,9 @@ impl Workspace {
             strip_free: Rc::default(),
             strip_at: Rc::default(),
             strip_width: 0.0,
+            gliding: gliding::Gliding::default(),
+            servers: servers::Servers::default(),
+            taskbar: crate::taskbar::Taskbar::of(window),
             window_size: (0.0, 0.0),
             on_screen: Vec::new(),
             window_title: String::new(),
@@ -1026,11 +1056,18 @@ impl Workspace {
         this.launcher.set_agents(crate::agents::found(cx));
         Self::follow_tabs(cx);
         // Whatever changed in the workspace, every chrome part draws it ([`parts`]).
-        cx.observe_self(|this, cx| this.notify_parts(cx)).detach();
+        cx.observe_self(|this, cx| {
+            if !std::mem::take(&mut this.gliding.step) {
+                this.tell_taskbar(cx);
+                this.notify_parts(cx);
+            }
+        })
+        .detach();
         this.mount_side_tabs(window, cx);
         this.refresh_missing(cx);
         Self::observe_app(window, cx);
         cx.observe_window_bounds(window, Self::note_window_place).detach();
+        this.own_windows_back(window, cx);
         Self::watch_keys(window, cx);
         this.watch_focus(window, cx);
         this.watch_list_keys(window, cx);
@@ -1143,6 +1180,7 @@ impl Workspace {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.window_activated();
+                this.servers_seen_again(cx);
                 this.note_window_place(window, cx);
                 crate::account::window_focused(cx);
                 crate::sync::window_focused(cx);
@@ -1555,6 +1593,9 @@ impl Workspace {
         if let Some(place) = &self.window_place {
             ui["window"] = place.clone();
         }
+        if let Some(places) = self.own_windows_to_save() {
+            ui[own_windows::KEY] = places;
+        }
         (snap, ui)
     }
 
@@ -1641,8 +1682,13 @@ impl Workspace {
         let this = cx.weak_entity();
         let source: crate::pane::PathSource =
             Rc::new(move |cx: &gpui::App| this.upgrade()?.read(cx).path_context(id, cx));
+        let this = cx.weak_entity();
+        let agents: crate::pane::menu::AgentSource = Rc::new(move |cx: &gpui::App| {
+            this.upgrade().map(|ws| ws.read(cx).quote_targets(id, cx)).unwrap_or_default()
+        });
         view.update(cx, |view, _| {
             view.set_path_source(source);
+            view.set_agent_source(agents);
             view.font_override = own;
         });
         let events = Self::pane_events(id, &view, window, cx);
@@ -1736,6 +1782,7 @@ impl Workspace {
             PaneEvent::Typed => {
                 this.typed_at_limit(id, window, cx);
                 this.typed_in_started(id, cx);
+                this.typed_at_taken(id, cx);
                 this.pulse_seen(id, cx)
             }
             PaneEvent::Prompted => this.prompted_in_started(id, cx),
@@ -1747,7 +1794,13 @@ impl Workspace {
             PaneEvent::Exited => this.shell_exited(id, cx),
             PaneEvent::AgentLeft => this.agent_over(id, cx),
             PaneEvent::Zoom(intent) => this.zoom(*intent, id, window, cx),
-            PaneEvent::FirstOutput => this.end_boot(cx),
+            PaneEvent::FirstOutput => {
+                this.end_boot(cx);
+                // Its server ran on while the app was closed.
+                if this.panes.get(&id).is_some_and(|pane| pane.view.read(cx).ran_on()) {
+                    this.server_named(id, cx);
+                }
+            }
             PaneEvent::Status(info) => {
                 this.on_pane_status(id, info, window, cx);
                 this.feed_chat(id, cx);
@@ -1756,7 +1809,12 @@ impl Workspace {
                 }
             }
             PaneEvent::Topic => this.topic_said(id, cx),
-            PaneEvent::Command => cx.notify(),
+            PaneEvent::Command => {
+                this.server_may_end(id, cx);
+                cx.notify()
+            }
+            PaneEvent::NamesServer => this.server_named(id, cx),
+            PaneEvent::Ran(ran) => this.command_ended(id, ran, window, cx),
             PaneEvent::Cwd(dir) => this.pane_reported_cwd(id, dir, cx),
             PaneEvent::OpenPath { workspace, rel, line, col } => {
                 this.open_path(id, workspace, rel.clone(), *line, *col, window, cx)
@@ -1764,6 +1822,8 @@ impl Workspace {
             PaneEvent::PasteImageOnHost(image) => {
                 this.paste_image_on_host(id, image.clone(), window, cx)
             }
+            PaneEvent::Web { url, way } => this.open_web_way(id, url, *way, window, cx),
+            PaneEvent::Quote { to, text } => this.quote_to(id, *to, text, window, cx),
             PaneEvent::Hint { text, refused } => this.hint(id, text.clone(), *refused, cx),
             PaneEvent::Chat(asks) => this.chat_asks(id, asks, window, cx),
         })
@@ -2400,6 +2460,18 @@ impl Workspace {
         }
     }
 
+    fn clear_terminal(&mut self, _: &ClearTerminal, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.active_docked().and_then(|id| self.panes.get(&id)) {
+            pane.view.update(cx, |view, cx| view.clear(cx));
+        }
+    }
+
+    fn select_terminal(&mut self, _: &SelectTerminal, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.active_docked().and_then(|id| self.panes.get(&id)) {
+            pane.view.update(cx, |view, cx| view.select_all(cx));
+        }
+    }
+
     fn set_theme(&mut self, action: &SetTheme, _: &mut Window, cx: &mut Context<Self>) {
         let Some(theme) = ThemeId::from_id(&action.id) else {
             log::error!("workspace::SetTheme: there is no theme {:?}", action.id);
@@ -2924,10 +2996,13 @@ impl Workspace {
         // Whether the pane in front, which ended, is one on a server.
         let ended = self.starts_again(self.active).filter(|_| has_tab);
         let ended = ended.and(self.panes.get(&self.active)).map(|pane| pane.launch.ssh.is_some());
+        let closes = |which| !self.tabs_to_close(which, self.active, cx).is_empty();
         let state = ActionState {
             flags: picker_flags(),
             has_tab,
             can_flip: has_tab && tree::can_flip_split(self.tabs.active(), &leaf),
+            other_tabs: has_tab && closes(close_many::Which::Others),
+            finished_tabs: has_tab && closes(close_many::Which::Finished),
             has_closed_tab: self.tabs.has_closed(),
             // A page shows no project as the chosen one.
             has_project: self.page.is_none() && project.as_ref().is_some_and(shown),
@@ -2935,6 +3010,11 @@ impl Workspace {
             has_worktree: self.page.is_none() && self.chosen_worktree().is_some(),
             restarts: ended == Some(false),
             reconnects: ended == Some(true),
+            terminal: has_tab
+                && self.panes.get(&self.active).is_some_and(|p| p.view.read(cx).chat().is_none()),
+            clears: has_tab
+                && ended.is_none()
+                && self.panes.get(&self.active).is_some_and(|pane| pane.view.read(cx).clears()),
         };
         let panes = self.open_panes(cx);
         let projects = &self.projects.built;
@@ -3120,12 +3200,7 @@ impl Workspace {
     fn render_node(&mut self, node: &Node, cx: &mut Context<Self>) -> AnyElement {
         if tree::is_leaf(node) {
             return match layout::pane_of(tree::id_of(node)) {
-                // A page leaves its hole in the ground at every frame: its card is never cached.
-                Some(id) if self.no_shell(id) => self.render_card(id, cx),
-                Some(id) => {
-                    let style = StyleRefinement::default().size_full();
-                    self.cached_part(parts::Part::Card(id), style, cx)
-                }
+                Some(id) => self.render_leaf(id, cx),
                 None => div().into_any_element(),
             };
         }
@@ -3167,7 +3242,7 @@ impl Workspace {
     }
 
     /// The gap after child `index` of `split`, its grip: dragging it moves only the two panes
-    /// beside it.
+    /// beside it, a double click makes those two even.
     fn render_divider(
         &self,
         split: &Node,
@@ -3195,6 +3270,12 @@ impl Workspace {
                 cx.listener({
                     let bounds = bounds.clone();
                     move |this, event: &MouseDownEvent, _, cx| {
+                        if event.click_count == 2 {
+                            let half = (pair.0 + pair.1) / 2.0;
+                            this.tabs.set_sizes(&id, index, half, half);
+                            cx.stop_propagation();
+                            return cx.notify();
+                        }
                         let b = bounds.get();
                         let (from, length) = match dir {
                             Dir::Row => (event.position.x, b.size.width),
@@ -3422,6 +3503,10 @@ impl Workspace {
             .on_action(cx.listener(Self::open_on_server))
             .on_action(cx.listener(Self::switch_pane_ssh))
             .on_action(cx.listener(Self::find_in_pane))
+            .on_action(cx.listener(Self::clear_terminal))
+            .on_action(cx.listener(Self::close_others))
+            .on_action(cx.listener(Self::close_finished))
+            .on_action(cx.listener(Self::select_terminal))
             .on_action(cx.listener(Self::split_browser))
             .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::set_frame_size))
@@ -3450,6 +3535,7 @@ impl Workspace {
             .on_action(cx.listener(Self::show_project))
             .on_action(cx.listener(Self::show_worktree))
             .on_action(cx.listener(Self::next_worktree))
+            .on_action(cx.listener(Self::show_tab_number))
             .on_action(cx.listener(Self::prev_worktree))
             .on_action(cx.listener(Self::new_worktree_here))
             .on_action(cx.listener(Self::new_saved_tab_here))
@@ -3593,9 +3679,10 @@ impl Render for Workspace {
             Some(id) => tree::create_leaf(&layout::leaf_id(id), None),
             None => self.tabs.active().clone(),
         };
+        let mut stand = self.body_stands(window, cx);
         // The browser panes drawn now, before their cards are.
         let empty = self.on_empty_place();
-        let drawn = self.panes_in_view();
+        let drawn = self.panes_drawn(&stand);
         self.put_on_screen(&drawn, window, cx);
         self.drop_stray_question(window, cx);
         self.prepare_browsers(&drawn, window, cx);
@@ -3616,12 +3703,13 @@ impl Render for Workspace {
                 let id = ("page", page.entity_id().as_u64() as usize);
                 let view = div().debug_selector(|| "area-page".into()).size_full().child(page);
                 let view = motion::fade_in(view, id, cx).into_any_element();
-                self.render_page_body(view, window, cx)
+                self.render_page_body(view, &stand, cx)
             }
             None => {
-                let panes = match self.render_empty_place(&t, cx) {
-                    Some(view) => view,
-                    None => self.render_node(&tab, cx),
+                let panes = match (self.render_empty_place(&t, cx), stand.panes.take()) {
+                    (Some(view), _) => view,
+                    (None, Some(on_way)) => self.render_on_way(on_way, &t, cx),
+                    (None, None) => self.render_node(&tab, cx),
                 };
                 let view = div()
                     .relative()
@@ -3632,13 +3720,9 @@ impl Render for Workspace {
                     .children(self.render_all_out(&tab, &t, cx).filter(|_| !empty))
                     .child(self.track_panes_area(cx))
                     .children(self.render_doc_cover(&t, cx))
-                    // The tab fades in when it comes into view, a pane maximized on its own.
-                    .child(fade_cover(("view-in", view_key), &t, cx))
-                    .children(
-                        self.maximized_in_tab()
-                            .map(|id| fade_cover(("maximized-in", id as usize), &t, cx)),
-                    );
-                self.render_body(view, window, cx)
+                    // The tab fades in when it comes into view.
+                    .child(fade_cover(("view-in", view_key), &t, cx));
+                self.render_body(view, &stand, cx)
             }
         };
         self.tell_side_tabs(window, cx);
@@ -3653,10 +3737,14 @@ impl Render for Workspace {
             )
             .on_key_down(cx.listener(|this, e, window, cx| this.escape_over(e, false, window, cx)))
             .capture_key_down(cx.listener(Self::escape_maximized))
+            .capture_key_down(cx.listener(Self::escape_drag))
             // Keep the tear-off position current even while the pointer is between panes or over
             // the sidebar. Pane-level drag handlers additionally decide whether a drop is taken.
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<PaneDrag>, _, _| {
                 this.move_header_drag(event.event.position, event.event.modifiers.shift);
+            }))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<sidebar::DraggedTab>, _, _| {
+                this.move_header_drag(event.event.position, false);
             }))
             .on_mouse_move(cx.listener(Self::drag_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::drag_end))

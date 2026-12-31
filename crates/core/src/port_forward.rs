@@ -714,6 +714,16 @@ pub fn next(state: Reconnect, ended: &Ended) -> Next {
     })
 }
 
+/// Why the ssh of a forward that is not tried again ended, in short.
+pub fn why_ended(ended: &Ended) -> String {
+    match next(Reconnect::default(), ended) {
+        Next::Stop(why) => why,
+        Next::Retry { .. } => {
+            last_said(&ended.stderr).unwrap_or_else(|| "The connection ended".to_owned())
+        }
+    }
+}
+
 /// ssh's last word on stderr, for the reason in a row's tooltip: the last line that is not one
 /// of `LogLevel=VERBOSE`'s running notes, cut to 160 characters. ssh relays the server's banner
 /// and stderr there too, so no control or bidi character gets through.

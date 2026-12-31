@@ -7,6 +7,7 @@
 //! ask. A synced change never runs unasked: a forward whose fingerprint is not the one stored when
 //! it was switched on here is not started again.
 
+pub(crate) mod page;
 pub(crate) mod picture;
 mod run;
 

@@ -89,7 +89,7 @@ impl ChildWatch {
 /// The running processes as they were at `since` or later, `None` where they cannot be read. The
 /// last list is kept for whoever asks next.
 #[cfg(any(windows, target_os = "linux"))]
-fn list_since(since: Instant) -> Option<Arc<Vec<Listed>>> {
+pub(crate) fn list_since(since: Instant) -> Option<Arc<Vec<Listed>>> {
     static LAST: Mutex<Option<(Instant, Arc<Vec<Listed>>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, list)) = last.as_ref().filter(|(at, _)| *at >= since) {
@@ -126,20 +126,61 @@ pub fn children(pid: u32, since: Instant) -> Vec<Child> {
     found.iter().filter_map(child).collect()
 }
 
+/// What the program of process `pid` is called, its file's name without the ending: "node".
+pub fn program(pid: u32) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let line = sys::command_line(pid)?;
+        let line = line.trim_start();
+        let file = match line.strip_prefix('"') {
+            Some(rest) => rest.split('"').next()?,
+            None => line.split(' ').next()?,
+        };
+        let name = std::path::Path::new(file).file_stem()?.to_str()?;
+        Some(name.to_owned()).filter(|name| !name.is_empty())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+        Some(name.trim().to_owned()).filter(|name| !name.is_empty())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// A process as a list of all of them names it: its id, its parent's and its start.
 #[cfg(any(windows, target_os = "linux", test))]
 #[derive(Clone, Copy, Debug)]
-struct Listed {
-    pid: u32,
+pub(crate) struct Listed {
+    pub(crate) pid: u32,
     parent: u32,
     start: u64,
+}
+
+/// Which of the processes `among` started `pid`, or a program that did, or is it; by `list`. A
+/// parent that started later is another process with the id of one that is gone.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn among(pid: u32, among: &[u32], list: &[Listed]) -> Option<u32> {
+    let find = |pid: u32| list.iter().find(|p| p.pid == pid);
+    let mut at = find(pid)?;
+    // No chain is that long.
+    for _ in 0..64 {
+        if among.contains(&at.pid) {
+            return Some(at.pid);
+        }
+        at = find(at.parent).filter(|parent| parent.pid != at.pid && parent.start <= at.start)?;
+    }
+    None
 }
 
 /// Whether `pid` has a child in `list`: a process that names it as parent and started no sooner
 /// than it. Windows keeps a dead parent's id on its children, so one that started before `pid`
 /// did names the process that had the id before (#1083). `pid` not in the list: yes.
 #[cfg(any(windows, target_os = "linux", test))]
-fn has_child(pid: u32, list: &[Listed]) -> bool {
+pub(crate) fn has_child(pid: u32, list: &[Listed]) -> bool {
     !list.iter().any(|p| p.pid == pid) || !children_in(pid, list).is_empty()
 }
 

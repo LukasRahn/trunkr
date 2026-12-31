@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use trunkr_askpass::peer::ChildWatch;
 use trunkr_core::palette::ThemeId;
+use trunkr_core::shell::Clear;
 use trunkr_holder::transport::{self, Closer, Conn, Listener, Reader, Writer};
 use trunkr_holder::wire::{self, AppHello, HolderHello, MAX_FRAME, MAX_HELLO, State};
 use trunkr_holder::{Spec, same, token_ok};
@@ -335,7 +336,8 @@ fn serve(holder: &Holder, conn: Conn, id: u64) {
         closer.close();
         return;
     };
-    let hello = HolderHello { version: wire::VERSION, pid: holder.pid };
+    let clears = lock(&holder.term).as_ref().is_some_and(Terminal::clears_rows);
+    let hello = HolderHello { version: wire::VERSION, pid: holder.pid, clears };
     queue.push(wire::HELLO, &serde_json::to_vec(&hello).unwrap_or_default());
     attach(holder, id, queue);
     loop {
@@ -357,6 +359,11 @@ fn serve(holder: &Holder, conn: Conn, id: u64) {
                     (<[u8; 4]>::try_from(lines.as_slice()), lock(&holder.term).as_ref())
                 {
                     term.set_scrollback(u32::from_le_bytes(lines) as usize);
+                }
+            }
+            Ok((wire::CLEAR, how)) => {
+                if let Some(term) = lock(&holder.term).as_ref() {
+                    term.clears(if how == [1] { Clear::Cls } else { Clear::Rows });
                 }
             }
             Ok((wire::KILL, _)) => {

@@ -1,10 +1,10 @@
 //! A terminal's state as bytes (#765): what a pane's holder sends an app that attaches, so a fresh
 //! terminal of the same size that parses them shows the same screen, scrollback, cursor and modes.
 //! Not kept: the character sets, the scroll region, origin mode, tab stops (a tab's cell is written
-//! as a blank), the saved cursor, links (OSC 8: a pane keeps none, `trunkr_pulse::scan`), urgency
-//! hints (DECSET 1042), the primary screen's keyboard modes while the alternate one shows, a wrap at
-//! the screen's last row, colours a program changed (OSC 4/10/11) and the title (the holder's state
-//! record carries that). A full-screen program redraws those on the resize an attach sends.
+//! as a blank), the saved cursor, a link still open at the cursor, urgency hints (DECSET 1042), the
+//! primary screen's keyboard modes while the alternate one shows, a wrap at the screen's last row,
+//! colours a program changed (OSC 4/10/11) and the title (the holder's state record carries that).
+//! A full-screen program redraws those on the resize an attach sends.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -16,14 +16,18 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor};
 
+use crate::notes::{Notes, Painted};
+
 /// The cursor style a pane starts with (`pty::term_config`): only another one is written.
 pub(crate) const DEFAULT_CURSOR: CursorStyle =
     CursorStyle { shape: CursorShape::Block, blinking: true };
 
-/// `term` as bytes for a fresh terminal of its size. `&mut` only to read the primary screen while
-/// the alternate one shows; `term` shows the same afterwards, but that read drops its selection.
-pub fn first_paint<T: EventListener>(term: &mut Term<T>) -> Vec<u8> {
+/// `term` as bytes for a fresh terminal of its size, its links and prompts as `notes` has them.
+/// `&mut` only to read the primary screen while the alternate one shows; `term` shows the same
+/// afterwards, but that read drops its selection.
+pub(crate) fn first_paint<T: EventListener>(term: &mut Term<T>, notes: &Notes) -> Vec<u8> {
     let mut out = Vec::new();
+    let mut notes = Painted::new(notes);
     out.extend_from_slice(b"\x1b[0m\x1b[H\x1b[2J\x1b[3J");
     let alt = term.mode().contains(TermMode::ALT_SCREEN);
     if alt {
@@ -31,7 +35,7 @@ pub fn first_paint<T: EventListener>(term: &mut Term<T>) -> Vec<u8> {
         // swap back clears the alternate grid, so it is put back from a copy.
         let shown = term.grid().clone();
         term.swap_alt();
-        grid(&mut out, term.grid());
+        grid(&mut out, term.grid(), &mut notes);
         // Where the primary cursor was: entering the alternate screen saves it, leaving restores it.
         cursor(&mut out, term.grid());
         term.swap_alt();
@@ -39,14 +43,14 @@ pub fn first_paint<T: EventListener>(term: &mut Term<T>) -> Vec<u8> {
         // The alternate screen takes the primary cursor's pen along: reset before it is cleared.
         out.extend_from_slice(b"\x1b[?1049h\x1b[m\x1b[H\x1b[2J");
     }
-    grid(&mut out, term.grid());
+    grid(&mut out, term.grid(), &mut notes);
     cursor(&mut out, term.grid());
     modes(&mut out, *term.mode(), term.cursor_style());
     out
 }
 
 /// The grid's scrollback and screen, top to bottom, then its pen at its cursor.
-fn grid(out: &mut Vec<u8>, grid: &Grid<Cell>) {
+fn grid(out: &mut Vec<u8>, grid: &Grid<Cell>, notes: &mut Painted<'_>) {
     let mut pen = Pen::default();
     let (top, lines, cols) = (grid.topmost_line().0, grid.screen_lines() as i32, grid.columns());
     // Whether the row above went on into this one.
@@ -74,7 +78,11 @@ fn grid(out: &mut Vec<u8>, grid: &Grid<Cell>) {
             if second_half(row, col) || (leading && next_wide) {
                 continue;
             }
+            let prompt = notes.before(out, cell);
             pen.write(out, cell);
+            if let Some(failed) = prompt {
+                Painted::after(out, failed);
+            }
         }
         if wrapped && end < cols {
             // A wrap at the bottom scrolled this row in filled with the pen of that moment.
@@ -89,6 +97,7 @@ fn grid(out: &mut Vec<u8>, grid: &Grid<Cell>) {
             out.extend_from_slice(b"\r\n");
         }
     }
+    notes.end(out);
     pen.reset(out);
 }
 
@@ -324,7 +333,7 @@ mod tests {
     #[track_caller]
     fn round_trip_but(bytes: &[u8], ignored: Flags) {
         let mut a = fed(bytes);
-        let paint = first_paint(&mut a);
+        let paint = first_paint(&mut a, &Notes::default());
         let b = fed(&paint);
         let (got, want) = (seen_but(&b, ignored), seen_but(&a, ignored));
         assert_eq!(got, want, "paint: {:?}", String::from_utf8_lossy(&paint));
@@ -397,15 +406,14 @@ mod tests {
         round_trip("123456789012345678界".as_bytes());
     }
 
-    /// A link's address would go into every row its text covers: the paint has none, even of a
-    /// terminal that was given one.
+    /// A cell's link is a word of ours: one that is none stands for nothing, and is not painted.
     #[test]
-    fn a_link_a_program_left_open_is_not_painted() {
+    fn a_link_that_is_no_word_of_ours_is_not_painted() {
         let mut s = format!("\x1b]8;;https://x/{}\x1b\\", "y".repeat(100_000));
         for _ in 0..100 {
             s.push_str("a\r\n");
         }
-        let paint = first_paint(&mut fed(s.as_bytes()));
+        let paint = first_paint(&mut fed(s.as_bytes()), &Notes::default());
         assert!(paint.len() < 1000, "{} bytes of paint for 100 letters", paint.len());
         assert!(!String::from_utf8_lossy(&paint).contains("https"));
     }
@@ -420,7 +428,7 @@ mod tests {
         let a = fed(b"shell\r\nprompt$ \x1b[?1049h\x1b[2;3Hin vim\x1b[?1049l");
         let primary = seen(&a);
         let mut a = fed(b"shell\r\nprompt$ \x1b[?1049h\x1b[2;3Hin vim");
-        let paint = first_paint(&mut a);
+        let paint = first_paint(&mut a, &Notes::default());
         let mut b = fed(&paint);
         assert_eq!(seen(&b), seen(&a), "the alternate screen");
         // Leaving it shows the same primary screen as the original had.
@@ -442,7 +450,7 @@ mod tests {
             let mut a = kitty();
             feed(&mut a, bytes);
             assert_eq!(flags(&a), TermMode::DISAMBIGUATE_ESC_CODES.bits());
-            let paint = first_paint(&mut a);
+            let paint = first_paint(&mut a, &Notes::default());
             let mut b = kitty();
             feed(&mut b, &paint);
             assert_eq!(flags(&b), flags(&a), "paint: {:?}", String::from_utf8_lossy(&paint));
@@ -462,7 +470,7 @@ mod tests {
     fn reading_the_alternate_screen_changes_nothing() {
         let bytes = b"x\x1b[41m\x1b[?1049h\x1b[3;3Hvim";
         let (mut a, mut twin) = (fed(bytes), fed(bytes));
-        let _ = first_paint(&mut a);
+        let _ = first_paint(&mut a, &Notes::default());
         assert_eq!(seen(&a), seen(&twin), "the alternate screen");
         for t in [&mut a, &mut twin] {
             feed(t, b"\x1b[?1049l");

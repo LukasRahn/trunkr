@@ -10,6 +10,8 @@ use trunkr_core::palette::ThemeId;
 use trunkr_core::shell::{Pulse, ShellEnv, ShellKind, ShellSpec, pane_env, resolve_shell};
 use trunkr_term::{SpawnSpec, Terminal, WindowSize, which};
 
+mod beside;
+
 /// What a pane would run for `kind`: the app's own resolution against this machine.
 fn shell(kind: ShellKind) -> ShellSpec {
     let root = std::env::var("SystemRoot").ok();
@@ -300,6 +302,44 @@ fn a_profiles_prompt_still_sees_the_last_commands_failure() {
     pane.wait_for("[ok=True]>");
 }
 
+/// WHEN a command fails THEN its prompt is known as one whose command did, in PowerShell; a prompt
+/// is known in cmd too, which cannot say how a command ended.
+#[test]
+fn a_prompt_is_known_and_powershells_failed_commands_too() {
+    let dir = two_folders();
+    let prompts = |pane: &Pane| -> Vec<bool> {
+        pane.terminal.text().landmarks(None).prompts.into_iter().map(|(_, failed)| failed).collect()
+    };
+    let wait = |pane: &Pane, want: &[bool]| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while prompts(pane) != want {
+            assert!(
+                Instant::now() < deadline,
+                "{:?}, not {want:?}:\n{}",
+                prompts(pane),
+                pane.screen()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let pane = start(shell(ShellKind::Powershell), dir.path(), Pulse::default());
+    wait(&pane, &[false]);
+    pane.type_line("Get-Item no-such-thing-here");
+    wait(&pane, &[true, false]);
+    // An empty line runs nothing, and fails nothing again.
+    pane.type_line("");
+    wait(&pane, &[true, false, false]);
+    pane.type_line("cmd /c exit 3");
+    wait(&pane, &[true, false, true, false]);
+    pane.type_line("cd Env:");
+    wait(&pane, &[true, false, true, false, false]);
+
+    let pane = start(shell(ShellKind::Cmd), dir.path(), Pulse::default());
+    wait(&pane, &[false]);
+    pane.type_line("no-such-program-here");
+    wait(&pane, &[false, false]);
+}
+
 #[test]
 fn pwsh_reports_its_folder_after_cd_when_installed() {
     let name = shell(ShellKind::Pwsh).file.file_name().unwrap().to_string_lossy().to_lowercase();
@@ -308,4 +348,95 @@ fn pwsh_reports_its_folder_after_cd_when_installed() {
         return;
     }
     powershell_reports_its_folder(ShellKind::Pwsh);
+}
+
+/// The screen without its empty rows at the end, and how many rows are above it.
+fn rows_and_history(pane: &Pane) -> (Vec<String>, usize) {
+    let screen = pane.screen();
+    let mut rows: Vec<_> = screen.lines().map(|row| row.trim_end().to_owned()).collect();
+    while rows.last().is_some_and(String::is_empty) {
+        rows.pop();
+    }
+    (rows, pane.terminal.place().history)
+}
+
+/// "Clear" empties the screen in each shell, at its prompt and while a program runs: the text is
+/// in the scrollback, and what is typed after it stands where the shell thinks it does. On the
+/// bundled pseudoconsole, which can empty its rows and says when `cls` ran.
+#[test]
+fn a_cleared_screen_goes_on_from_its_first_row() {
+    beside::beside("a_cleared_screen_goes_on_from_its_first_row", cleared_screens);
+}
+
+fn cleared_screens() {
+    use trunkr_core::shell::{Clear, clear_by};
+    let dir = tempfile::tempdir().unwrap();
+    for (kind, way) in [(ShellKind::Cmd, Clear::Cls), (ShellKind::Powershell, Clear::CtrlL)] {
+        let spec = shell(kind);
+        let program = spec.file.clone();
+        let pane = start(spec, dir.path(), Pulse::default());
+        let by = || {
+            let at = pane.terminal.cursor_at()?;
+            clear_by(true, Some(&program), false, pane.terminal.clears_rows(), at)
+        };
+        let until = |what: &str, met: &dyn Fn(&[String], usize) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let (rows, above) = rows_and_history(&pane);
+                if met(&rows, above) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "{kind:?}, {what}: {above} above {rows:?}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let ends = |rows: &[String], end: &str| rows.last().is_some_and(|row| row.ends_with(end));
+        pane.type_line("echo first");
+        until("a prompt", &|rows, _| rows.iter().any(|r| r == "first") && by() == Some(way));
+        pane.terminal.input(b"echo ha");
+        until("a line", &|rows, _| ends(rows, "echo ha"));
+        assert_eq!(by(), Some(way), "{kind:?}");
+        pane.terminal.clear_screen(way);
+        until("cleared", &|rows, above| rows.len() <= 2 && ends(rows, "echo ha") && above >= 3);
+        // The line goes on where it is: its edits land on it.
+        pane.terminal.input(b"\x1b[Do");
+        until("edited", &|rows, _| ends(rows, "echo hoa"));
+        pane.type_line("");
+        until("run", &|rows, _| rows.iter().any(|row| row == "hoa") && by() == Some(way));
+
+        // A program that prints lines: right behind one, before the next.
+        pane.type_line("ping -n 4 127.0.0.1");
+        until("a program", &|rows, _| {
+            by() == Some(Clear::Rows) && rows.last().is_some_and(|row| row.contains("127.0.0.1:"))
+        });
+        let before = pane.terminal.place().history;
+        pane.terminal.clear_screen(Clear::Rows);
+        // What it prints at that very moment may be there already.
+        let (rows, _) = rows_and_history(&pane);
+        assert!(rows.len() <= 1, "{kind:?} {rows:?}");
+        assert!(pane.terminal.place().history >= before + 5, "{kind:?}");
+        until("the program's end", &|_, _| by() == Some(way));
+        pane.terminal.input(b"echo hi\x1b[D\x1b[Do");
+        until("a second line", &|rows, _| ends(rows, "echo ohi"));
+        pane.type_line("");
+        until("run again", &|rows, _| rows.iter().any(|row| row == "ohi"));
+        let (rows, _) = rows_and_history(&pane);
+        assert!(rows.len() <= 14, "{kind:?} {rows:?}");
+    }
+}
+
+/// WHEN what starts the shell passes Ctrl+C over, as a kept terminal's holder does by the way it is
+/// started THEN Ctrl+C still ends what runs in the shell.
+#[test]
+fn ctrl_c_ends_a_program_whatever_started_the_shell() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    // SAFETY: a plain call on this process.
+    unsafe { SetConsoleCtrlHandler(None, 1) };
+    let dir = tempfile::tempdir().unwrap();
+    let pane = start(shell(ShellKind::Cmd), dir.path(), Pulse::default());
+    pane.type_line("ping -n 90 127.0.0.1");
+    pane.wait_for("127.0.0.1:");
+    pane.terminal.input(b"\x03");
+    pane.type_line("echo it^s over");
+    pane.wait_for("its over");
 }

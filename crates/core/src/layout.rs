@@ -312,7 +312,7 @@ fn plain_tab(title: String, tree: Node) -> Tab {
 }
 
 /// How many closed tabs and panes Alt+T can bring back (`MAX_CLOSED_TABS`).
-pub const MAX_CLOSED_TABS: usize = 10;
+pub const MAX_CLOSED_TABS: usize = 50;
 
 /// One open tab's identity for state that lives outside its layout tree (for example a pane in
 /// its own window). Unlike an index it survives tab reordering. It is process-local and never
@@ -2236,19 +2236,20 @@ mod tests {
     }
 
     #[test]
-    fn at_most_ten_closed_tabs_are_kept() {
+    fn only_the_newest_closed_tabs_are_kept() {
         let mut tabs = Tabs::new(&plain(&[1]));
-        for p in 2..=13 {
+        let most = MAX_CLOSED_TABS as PaneId;
+        for p in 2..=most + 3 {
             tabs.open_tab(p, &none());
         }
-        for _ in 0..12 {
+        for _ in 0..most + 2 {
             tabs.close_tab(0);
         }
         let mut back = Vec::new();
         while let Some(p) = tabs.reopen() {
             back.extend(p);
         }
-        assert_eq!(back, [12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+        assert_eq!(back, (3..=most + 2).rev().collect::<Vec<_>>());
     }
 
     #[test]

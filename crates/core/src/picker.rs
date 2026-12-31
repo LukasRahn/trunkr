@@ -813,6 +813,10 @@ enum Needs {
     Tab,
     /// A split the active pane sits in.
     Flip,
+    /// Other tabs beside the one in front.
+    OtherTabs,
+    /// Tabs there whose agents are done.
+    FinishedTabs,
     /// A closed tab to reopen.
     ClosedTab,
     /// A chosen project the sidebar shows.
@@ -825,6 +829,10 @@ enum Needs {
     Ended,
     /// An active pane whose server is gone.
     Lost,
+    /// An active pane whose screen can be cleared.
+    Clears,
+    /// An active pane that is a terminal.
+    Terminal,
 }
 
 /// An action a user can run by name. The ids are those of the keybinding registry where both
@@ -851,7 +859,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 71] = [
+pub static ACTIONS: [ActionDef; 75] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
@@ -875,6 +883,8 @@ pub static ACTIONS: [ActionDef; 71] = [
     act("add-server", "Add server\u{2026}", "ssh host profile remote new", Needs::Nothing, None),
     act("new-saved-tab", "New saved tab\u{2026}", "workspace layout grid", Needs::Nothing, None),
     act("close-tab", "Close tab", "", Needs::Tab, None),
+    act("close-others", "Close other tabs", "all but this one", Needs::OtherTabs, None),
+    act("close-finished", "Close finished tabs", "done agents tidy", Needs::FinishedTabs, None),
     act("reopen-tab", "Reopen closed tab", "", Needs::ClosedTab, None),
     act("rename-tab", "Rename tab\u{2026}", "name title", Needs::Tab, None),
     act("rename-pane", "Rename pane\u{2026}", "name title", Needs::Tab, None),
@@ -892,6 +902,8 @@ pub static ACTIONS: [ActionDef; 71] = [
         Some(Flag::BrowserPane),
     ),
     act("find", "Find", "search in terminal", Needs::Tab, None),
+    act("clear-terminal", "Clear terminal", "empty screen cls", Needs::Clears, None),
+    act("select-terminal", "Select all text", "terminal mark copy", Needs::Terminal, None),
     act("sidebar", "Show or hide the sidebar", "toggle", Needs::Nothing, None),
     act(
         "side-panel",
@@ -1005,6 +1017,10 @@ pub struct ActionState {
     pub has_tab: bool,
     /// The active pane sits in a split that can be flipped.
     pub can_flip: bool,
+    /// Other tabs beside the one in front.
+    pub other_tabs: bool,
+    /// Tabs there whose agents are done.
+    pub finished_tabs: bool,
     /// A closed tab to reopen.
     pub has_closed_tab: bool,
     /// The user is in a project the sidebar shows.
@@ -1017,6 +1033,10 @@ pub struct ActionState {
     pub restarts: bool,
     /// The active pane's connection ended, and can be made again.
     pub reconnects: bool,
+    /// The active pane's screen can be cleared: a shell waits there.
+    pub clears: bool,
+    /// The active pane is a terminal.
+    pub terminal: bool,
 }
 
 /// The actions worth offering now, in [`ACTIONS`] order. A flagged-off feature is absent: the
@@ -1026,12 +1046,16 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
         Needs::Nothing => true,
         Needs::Tab => s.has_tab,
         Needs::Flip => s.has_tab && s.can_flip,
+        Needs::OtherTabs => s.other_tabs,
+        Needs::FinishedTabs => s.finished_tabs,
         Needs::ClosedTab => s.has_closed_tab,
         Needs::Project => s.has_project,
         Needs::Repo => s.has_repo,
         Needs::Worktree => s.has_worktree,
         Needs::Ended => s.restarts,
         Needs::Lost => s.reconnects,
+        Needs::Clears => s.clears,
+        Needs::Terminal => s.terminal,
     };
     let flag_on = |a: &ActionDef| a.flag.is_none_or(|f| s.flags.contains(&f));
     ACTIONS.iter().filter(|a| flag_on(a) && allowed(a)).collect()
@@ -1761,12 +1785,16 @@ mod tests {
             flags: flags.to_vec(),
             has_tab: true,
             can_flip: true,
+            other_tabs: true,
+            finished_tabs: true,
             has_closed_tab: true,
             has_project: true,
             has_repo: true,
             has_worktree: true,
             restarts: true,
             reconnects: true,
+            clears: true,
+            terminal: true,
         }
     }
 
@@ -1855,6 +1883,9 @@ mod tests {
         assert!(!no_flip.contains(&"flip-split"));
         let nothing_closed = ids(&ActionState { has_closed_tab: false, ..state(&ALL_FLAGS) });
         assert!(!nothing_closed.contains(&"reopen-tab"));
+        let alone =
+            ids(&ActionState { other_tabs: false, finished_tabs: false, ..state(&ALL_FLAGS) });
+        assert!(!alone.contains(&"close-others") && !alone.contains(&"close-finished"));
         let folder = ids(&ActionState { has_repo: false, ..state(&ALL_FLAGS) });
         assert!(!folder.contains(&"new-worktree") && folder.contains(&"hide-project"));
         assert!(!folder.contains(&"worktree-setup") && !folder.contains(&"clean-up-worktrees"));
@@ -1865,6 +1896,11 @@ mod tests {
         assert!(!own_folder.contains(&"remove-worktree"));
         let runs = ids(&ActionState { restarts: false, reconnects: false, ..state(&ALL_FLAGS) });
         assert!(!runs.contains(&"restart") && !runs.contains(&"reconnect"));
+        let agents = ids(&ActionState { clears: false, ..state(&ALL_FLAGS) });
+        assert!(!agents.contains(&"clear-terminal") && runs.contains(&"clear-terminal"));
+        assert!(agents.contains(&"select-terminal"));
+        let page = ids(&ActionState { clears: false, terminal: false, ..state(&ALL_FLAGS) });
+        assert!(!page.contains(&"select-terminal"));
     }
 
     /// What a shortcut does stands here too, all but what needs no command: this list, the

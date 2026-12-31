@@ -787,14 +787,20 @@ impl AgentsPage {
         .into_any_element()
     }
 
-    /// Whether a click on a link in a chat asks where it goes. Off, all opens in this app.
+    /// Whether a click on a file in a chat asks where it goes; off, it opens in this app. Where a
+    /// page opens is Terminal's "Links open in".
     fn links_row(&self, cx: &App) -> AnyElement {
         let r = row_of("set-chat-links");
-        let kept = crate::config::setting_value(cx, CHAT_LINKS).and_then(Value::as_object);
-        let asks = kept.is_none_or(|kept| kept.is_empty());
+        let kept = crate::config::setting_value(cx, CHAT_LINKS);
+        let asks = kept.is_none_or(|kept| kept.get("file").is_none());
         check(r.id, asks, r.label, r.desc, r.tip, |on, _, cx| {
-            let none = if on { json!({}) } else { json!({"web": "here", "file": "here"}) };
-            set_setting(cx, CHAT_LINKS, none)
+            let kept = crate::config::setting_value(cx, CHAT_LINKS).and_then(Value::as_object);
+            let mut kept = kept.cloned().unwrap_or_default();
+            match on {
+                true => drop(kept.shift_remove("file")),
+                false => drop(kept.insert("file".into(), "here".into())),
+            }
+            set_setting(cx, CHAT_LINKS, kept.into())
         })
         .into_any_element()
     }

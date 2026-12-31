@@ -47,7 +47,7 @@ mod projects;
 mod work;
 
 use keys::{Keys, RowIs};
-pub(super) use menus::item;
+pub(super) use menus::{Act, item};
 pub(super) use projects::locked;
 
 /// Below this window width the sidebar and the right panel step aside on their own: the sidebar
@@ -657,6 +657,7 @@ impl Workspace {
         };
         let glyph = if ended { t.text_faint } else { t.text_dim };
         let own = self.panes_beside(id);
+        let whole = label.clone();
         let cut = Cut::default();
         let body = self.renamed_in_row(Renamed::Pane(id)).unwrap_or_else(|| {
             let label = |_| name(label.clone(), &cut, false, t);
@@ -683,7 +684,12 @@ impl Workspace {
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.pick_pane_row(id, event.click_count() == 2, window, cx)
             }))
-            // A header let go here moves its pane into this one's tab, as on a tab's row.
+            // By it a pane goes onto a place, a tab, beside another pane or out of the window, as by
+            // its header. One that is out already has a window to go by.
+            .when(!detached && self.renaming.is_none(), |d| {
+                d.on_drag(PaneDrag { pane: id, label: whole.clone() }, Self::pane_in_hand(cx))
+            })
+            // A pane let go here moves into this one's tab, as on a tab's row.
             .on_drop(cx.listener(move |this, dragged: &PaneDrag, window, cx| {
                 this.move_pane_to_tab_of(dragged.pane, id, window, cx)
             }))

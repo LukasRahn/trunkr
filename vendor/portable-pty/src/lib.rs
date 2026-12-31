@@ -90,6 +90,13 @@ pub trait MasterPty: Downcast + Send {
     /// It will update the winsize information maintained by the kernel,
     /// and generate a signal for the child to notice and update its state.
     fn resize(&self, size: PtySize) -> Result<(), Error>;
+    /// Trunkr: whether the pty has a screen of its own that [`Self::clear`] empties.
+    fn clears(&self) -> bool {
+        false
+    }
+    /// Trunkr: empties that screen but for the cursor's row, which becomes the first. The output
+    /// says nothing of it: the terminal does the same with its own.
+    fn clear(&self) {}
     /// Retrieves the size of the pty as known by the kernel
     fn get_size(&self) -> Result<PtySize, Error>;
     /// Obtain a readable handle; output from the slave(s) is readable
