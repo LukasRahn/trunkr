@@ -6730,6 +6730,28 @@ pub(super) mod tests {
         assert!(!no(cx).1);
     }
 
+    /// WHEN a question comes up while the look before a change of theme still lies over the window
+    /// THEN no press answers it until that is gone and it could be read.
+    #[gpui::test]
+    fn a_card_under_a_themes_wave_waits_until_it_shows(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
+        cx.update(|window, _| window.retouch(Some(Box::new(|_, _| true))));
+        ask(&view, 1, here.path().to_path_buf(), cx);
+        std::thread::sleep(ASK_GUARD);
+        assert!(unread(&view, 1, cx), "nobody saw it yet");
+        press_of(1, "Open", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 1), "answered unseen");
+        cx.update(|window, _| window.retouch(None));
+        draw(cx);
+        press_of(1, "Open", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (1, 1), "it only just shows");
+        std::thread::sleep(ASK_GUARD);
+        draw(cx);
+        press_of(1, "Open", cx);
+        assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 2));
+    }
+
     /// WHEN a question comes up where a message stands, which gives way to it, THEN a press meant for
     /// the message answers nothing. Up long enough, it takes a press right after a message beside it
     /// went: that lay over none of it.
@@ -12038,6 +12060,14 @@ steps"
         let (view, cx) = setup(cx, here.path());
         let themes = tempfile::tempdir().unwrap();
         theme_files_in(themes.path(), cx);
+        // No wave: the next question would wait until it is over.
+        cx.update(|_, cx| {
+            let still = trunkr_core::motion::Mode::Off;
+            trunkr_ui::motion::set(
+                cx,
+                trunkr_ui::motion::Motion { mode: still, ..Default::default() },
+            )
+        });
         let theme = cx.update(|_, cx| crate::config::setting_value(cx, "theme").cloned());
         let heard = asked(&view, set_theme("forest"), cx);
         assert_eq!(cards(&view, cx), 1);

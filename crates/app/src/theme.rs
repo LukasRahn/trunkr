@@ -51,7 +51,7 @@ impl Global for ActiveTheme {}
 pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
     let shown = cx.try_global::<ActiveTheme>().map(|t| (t.palette, t.file.clone()));
     let changed = shown.is_some_and(|shown| shown != (palette, file.clone()));
-    let waves = crate::theme_wave::begin(&palette.chrome, changed, cx);
+    crate::theme_wave::begin(&palette.chrome, changed, cx);
     let style = file
         .as_deref()
         .and_then(|id| cx.try_global::<crate::theme_files::ThemeFiles>()?.look.good.get(id))
@@ -62,18 +62,12 @@ pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
     let image = style.background.as_ref().and_then(image_of);
     let before = cx.try_global::<ActiveTheme>().and_then(|t| t.image.clone());
     if let Some(before) = before.filter(|b| image.as_ref().is_none_or(|i| i.id() != b.id())) {
-        after(waves, cx, move |cx| {
-            // After a wave the same image may be back.
-            let shown = cx.try_global::<ActiveTheme>().and_then(|t| t.image.as_ref());
-            if !waves || shown.is_none_or(|shown| shown.id() != before.id()) {
-                free_images(vec![before], cx);
-            }
-        });
+        free_images(vec![before], cx);
     }
     let before = cx.try_global::<ActiveTheme>().and_then(|t| t.ground.clone());
     let ground = crate::ground::Ground::of(&palette.chrome, &style, before.clone());
     if let Some(gone) = before.filter(|b| ground.as_ref().is_none_or(|g| !Rc::ptr_eq(g, b))) {
-        after(waves, cx, move |cx| gone.let_go(cx));
+        gone.let_go(cx);
     }
     let id = file.as_deref().unwrap_or(palette.base.id());
     if trunkr_core::theme_ours::is_retired(id) && !seen(id, cx) {
@@ -83,19 +77,6 @@ pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
     cx.set_global(ActiveTheme { palette, file, style, image, ground });
     trunkr_ui::set_chrome(palette.chrome, cx);
     cx.refresh_windows();
-}
-
-/// Lets go of what only the last theme drew: at once, or while `waves` go through the windows and show
-/// it still, when they are over.
-fn after(waves: bool, cx: &mut App, go: impl FnOnce(&mut App) + 'static) {
-    if !waves {
-        return go(cx);
-    }
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(crate::theme_wave::over()).await;
-        cx.update(go);
-    })
-    .detach();
 }
 
 /// The themes no longer offered that this run showed, by their ids.

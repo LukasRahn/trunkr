@@ -84,7 +84,9 @@ impl Asking {
     /// Whether the user can have read what a yes answers.
     fn was_read(&self, window: &Window) -> bool {
         let since = self.up.filter(|(id, _)| Some(*id) == self.queue.front_id());
-        window.is_window_active() && since.is_some_and(|(_, since)| since.elapsed() >= GUARD)
+        window.is_window_active()
+            && window.is_as_drawn_for(GUARD)
+            && since.is_some_and(|(_, since)| since.elapsed() >= GUARD)
     }
 
     #[cfg(test)]

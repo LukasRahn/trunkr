@@ -200,12 +200,16 @@
      default_prevented: bool,
      mouse_position: Point<Pixels>,
      mouse_hit_test: HitTest,
-@@ -1303,6 +1310,29 @@
+@@ -1303,6 +1310,33 @@
      #[cfg(feature = "profiler")]
      debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
      pub(crate) a11y: A11y,
 +    /// Trunkr: see [`Window::retouch`]; with it the scene it makes, kept for its room.
 +    retouch: Option<(Retouch, Scene)>,
++    /// Trunkr: the images dropped since then, which what it shows may still have.
++    dropped: Vec<Arc<RenderImage>>,
++    /// Trunkr: when the last [`Window::retouch`] ended.
++    as_drawn_since: Option<Instant>,
 +    /// Trunkr: see [`Window::presses`].
 +    presses: usize,
 +    /// Trunkr: whether painted lines of text are kept ([`Window::record_painted_text`]).
@@ -230,16 +234,16 @@
  }
  
  #[derive(Clone, Debug, Default)]
-@@ -1894,6 +1924,8 @@
+@@ -1894,6 +1928,8 @@
                                      // Bypass cached view reuse so we don't replay stale
                                      // atlas tile references after a GPU device recovery.
                                      window.refresh();
 +                                    // Trunkr: nor does a scene kept from before.
-+                                    window.retouch = None;
++                                    window.retouch(None);
                                  }
                                  let arena_clear_needed = window.draw(cx);
                                  window.present();
-@@ -2157,6 +2189,7 @@
+@@ -2157,6 +2193,7 @@
              focus_listeners: SubscriberSet::new(),
              focus_lost_listeners: SubscriberSet::new(),
              focus_lost_path: SmallVec::new(),
@@ -247,17 +251,19 @@
              default_prevented: true,
              mouse_position,
              mouse_hit_test: HitTest::default(),
-@@ -2205,6 +2238,9 @@
+@@ -2205,6 +2242,11 @@
                  accessibility_force_disabled,
                  initial_window_title,
              ),
 +            retouch: None,
++            dropped: Vec::new(),
++            as_drawn_since: None,
 +            presses: 0,
 +            recording_text: false,
          })
      }
  
-@@ -2415,6 +2451,12 @@
+@@ -2415,6 +2457,12 @@
          self.refresh();
      }
  
@@ -270,7 +276,7 @@
      /// Remove focus from all elements within this context's window.
      pub fn blur(&mut self, cx: &mut App) {
          self.clear_pending_keystrokes(cx);
-@@ -2570,6 +2612,7 @@
+@@ -2570,6 +2618,7 @@
                  &KeystrokeEvent {
                      keystroke: keystroke.clone(),
                      input_preference,
@@ -278,7 +284,7 @@
                      action: action.map(|action| action.boxed_clone()),
                      context_stack: context_stack.clone(),
                  },
-@@ -2583,6 +2626,7 @@
+@@ -2583,6 +2632,7 @@
          &mut self,
          keystroke: &Keystroke,
          input_preference: InputPreference,
@@ -286,7 +292,7 @@
          context_stack: Vec<KeyContext>,
          cx: &mut App,
      ) {
-@@ -2593,6 +2637,7 @@
+@@ -2593,6 +2643,7 @@
                      &KeystrokeEvent {
                          keystroke: keystroke.clone(),
                          input_preference,
@@ -294,7 +300,7 @@
                          action: None,
                          context_stack: context_stack.clone(),
                      },
-@@ -3606,7 +3651,13 @@
+@@ -3606,7 +3657,13 @@
          let _foreground_turn = profiler::journal::foreground_turn();
          #[cfg(feature = "profiler")]
          let present_start = Instant::now();
@@ -309,7 +315,7 @@
          #[cfg(feature = "profiler")]
          self.window_profiler.record_present(
              present_start,
-@@ -4047,6 +4098,7 @@
+@@ -4047,6 +4104,7 @@
      pub(crate) fn paint_index(&self) -> PaintIndex {
          PaintIndex {
              scene_index: self.next_frame.scene.len(),
@@ -317,7 +323,7 @@
              #[cfg(any(test, feature = "test-support"))]
              debug_bounds_index: self.next_frame.debug_bounds_records.len(),
              mouse_listeners_index: self.next_frame.mouse_listeners.len(),
-@@ -4059,6 +4111,11 @@
+@@ -4059,6 +4117,11 @@
      }
  
      pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
@@ -329,13 +335,26 @@
          // Cached elements still exist in the frame even when their paint methods don't run.
          #[cfg(any(test, feature = "test-support"))]
          for (selector, bounds) in &self.rendered_frame.debug_bounds_records
-@@ -5308,6 +5365,21 @@
+@@ -5173,6 +5236,11 @@
+ 
+     /// Removes an image from the sprite atlas.
+     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
++        // Trunkr: it goes once nothing older is shown any more ([`Window::retouch`]).
++        if self.retouch.is_some() {
++            self.dropped.push(data);
++            return Ok(());
++        }
+         for frame_index in 0..data.frame_count() {
+             let params = RenderImageParams {
+                 image_id: data.id,
+@@ -5308,6 +5376,22 @@
          hitbox
      }
  
 +    /// Trunkr: whether something lies over `hitbox` in the frame being painted: a hitbox above it
 +    /// takes the mouse from a part of what its content mask lets show. So it is where nothing of it
-+    /// shows, or the frame does not have it. Only the paint phase knows: every hitbox of the frame is
++    /// shows, the frame does not have it, or an older look lies over the frame
++    /// ([`Window::retouch`]). Only the paint phase knows: every hitbox of the frame is
 +    /// there by then, those of the views it took over as they were too.
 +    pub fn is_covered(&self, hitbox: &Hitbox) -> bool {
 +        self.invalidator.debug_assert_paint();
@@ -345,13 +364,13 @@
 +            over.id == hitbox.id || over.behavior != HitboxBehavior::Normal && !there.is_empty()
 +        };
 +        let top = self.next_frame.hitboxes.iter().rev().find(above);
-+        shown.is_empty() || top.is_none_or(|top| top.id != hitbox.id)
++        self.is_retouched() || shown.is_empty() || top.is_none_or(|top| top.id != hitbox.id)
 +    }
 +
      /// Set a hitbox which will act as a control area of the platform window.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -5607,6 +5679,15 @@
+@@ -5607,6 +5691,15 @@
          if self.last_input_modality != old_modality {
              self.refresh();
          }
@@ -367,7 +386,7 @@
  
          // Handlers may set this to false by calling `stop_propagation`.
          cx.propagate_event = true;
-@@ -6074,9 +6155,12 @@
+@@ -6074,9 +6167,12 @@
          let input_preference = self.input_preference(event, cx);
  
          cx.propagate_event = true;
@@ -380,7 +399,7 @@
              self.context_stack(),
              cx,
          );
-@@ -6461,8 +6545,11 @@
+@@ -6461,8 +6557,11 @@
      }
  
      fn focus_node_id_in_rendered_frame(&self, focus_id: Option<FocusId>) -> DispatchNodeId {
@@ -394,16 +413,32 @@
                  self.rendered_frame
                      .dispatch_tree
                      .focusable_node_id(focus_id)
-@@ -7007,6 +7094,72 @@
+@@ -7007,6 +7106,88 @@
          self.a11y.is_active()
      }
  
 +    /// Trunkr: from now on `with` makes every frame that is shown from the one that was drawn, until
 +    /// it is `None` or the graphics card was lost. It runs each time a frame is shown, so with
 +    /// [`Self::show_again`] something can move over the whole window while no view is drawn. What
-+    /// the pointer hits and what the next frame takes over from this one stay as drawn.
++    /// the pointer hits and what the next frame takes over from this one stay as drawn. An image
++    /// dropped meanwhile stays until then, and then the views are drawn once more: what waited to
++    /// lie free ([`Self::is_covered`]) does.
 +    pub fn retouch(&mut self, with: Option<Retouch>) {
++        let ends = with.is_none() && self.is_retouched();
 +        self.retouch = with.map(|with| (with, Scene::default()));
++        if ends {
++            self.as_drawn_since = Some(Instant::now());
++            for image in std::mem::take(&mut self.dropped) {
++                _ = self.drop_image(image);
++            }
++            self.refresh();
++        }
++    }
++
++    /// Trunkr: whether for `time` now the window has shown what it draws, and nothing older over it
++    /// ([`Self::retouch`]): what is asked in it can have been read.
++    pub fn is_as_drawn_for(&self, time: Duration) -> bool {
++        !self.is_retouched() && self.as_drawn_since.is_none_or(|since| since.elapsed() >= time)
 +    }
 +
 +    /// Trunkr: whether [`Self::retouch`] is in use.

@@ -1312,6 +1312,10 @@ pub struct Window {
     pub(crate) a11y: A11y,
     /// Trunkr: see [`Window::retouch`]; with it the scene it makes, kept for its room.
     retouch: Option<(Retouch, Scene)>,
+    /// Trunkr: the images dropped since then, which what it shows may still have.
+    dropped: Vec<Arc<RenderImage>>,
+    /// Trunkr: when the last [`Window::retouch`] ended.
+    as_drawn_since: Option<Instant>,
     /// Trunkr: see [`Window::presses`].
     presses: usize,
     /// Trunkr: whether painted lines of text are kept ([`Window::record_painted_text`]).
@@ -1925,7 +1929,7 @@ impl Window {
                                     // atlas tile references after a GPU device recovery.
                                     window.refresh();
                                     // Trunkr: nor does a scene kept from before.
-                                    window.retouch = None;
+                                    window.retouch(None);
                                 }
                                 let arena_clear_needed = window.draw(cx);
                                 window.present();
@@ -2239,6 +2243,8 @@ impl Window {
                 initial_window_title,
             ),
             retouch: None,
+            dropped: Vec::new(),
+            as_drawn_since: None,
             presses: 0,
             recording_text: false,
         })
@@ -5230,6 +5236,11 @@ impl Window {
 
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
+        // Trunkr: it goes once nothing older is shown any more ([`Window::retouch`]).
+        if self.retouch.is_some() {
+            self.dropped.push(data);
+            return Ok(());
+        }
         for frame_index in 0..data.frame_count() {
             let params = RenderImageParams {
                 image_id: data.id,
@@ -5367,7 +5378,8 @@ impl Window {
 
     /// Trunkr: whether something lies over `hitbox` in the frame being painted: a hitbox above it
     /// takes the mouse from a part of what its content mask lets show. So it is where nothing of it
-    /// shows, or the frame does not have it. Only the paint phase knows: every hitbox of the frame is
+    /// shows, the frame does not have it, or an older look lies over the frame
+    /// ([`Window::retouch`]). Only the paint phase knows: every hitbox of the frame is
     /// there by then, those of the views it took over as they were too.
     pub fn is_covered(&self, hitbox: &Hitbox) -> bool {
         self.invalidator.debug_assert_paint();
@@ -5377,7 +5389,7 @@ impl Window {
             over.id == hitbox.id || over.behavior != HitboxBehavior::Normal && !there.is_empty()
         };
         let top = self.next_frame.hitboxes.iter().rev().find(above);
-        shown.is_empty() || top.is_none_or(|top| top.id != hitbox.id)
+        self.is_retouched() || shown.is_empty() || top.is_none_or(|top| top.id != hitbox.id)
     }
 
     /// Set a hitbox which will act as a control area of the platform window.
@@ -7097,9 +7109,25 @@ impl Window {
     /// Trunkr: from now on `with` makes every frame that is shown from the one that was drawn, until
     /// it is `None` or the graphics card was lost. It runs each time a frame is shown, so with
     /// [`Self::show_again`] something can move over the whole window while no view is drawn. What
-    /// the pointer hits and what the next frame takes over from this one stay as drawn.
+    /// the pointer hits and what the next frame takes over from this one stay as drawn. An image
+    /// dropped meanwhile stays until then, and then the views are drawn once more: what waited to
+    /// lie free ([`Self::is_covered`]) does.
     pub fn retouch(&mut self, with: Option<Retouch>) {
+        let ends = with.is_none() && self.is_retouched();
         self.retouch = with.map(|with| (with, Scene::default()));
+        if ends {
+            self.as_drawn_since = Some(Instant::now());
+            for image in std::mem::take(&mut self.dropped) {
+                _ = self.drop_image(image);
+            }
+            self.refresh();
+        }
+    }
+
+    /// Trunkr: whether for `time` now the window has shown what it draws, and nothing older over it
+    /// ([`Self::retouch`]): what is asked in it can have been read.
+    pub fn is_as_drawn_for(&self, time: Duration) -> bool {
+        !self.is_retouched() && self.as_drawn_since.is_none_or(|since| since.elapsed() >= time)
     }
 
     /// Trunkr: whether [`Self::retouch`] is in use.
