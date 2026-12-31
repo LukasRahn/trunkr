@@ -1,0 +1,59 @@
+# The list of all pages the agents wrote: one is found in it and by the search, gets a name, goes and comes back
+# (the home is chat.sh's).
+
+wait "Shop" 30s
+# The first start opens a terminal by itself: not while that comes up.
+pause 2s
+click "Shop"
+click "New agent"
+wait "Claude Code" 10s
+click "Claude Code"
+wait "Do you trust this folder?" 20s
+pause 1s
+click "Trust folder"
+wait "Ask first" 20s
+
+type "Show me a page of the sales"
+keys enter
+wait "a fifth more" 20s
+gone "Drawing the page" 20s
+
+keys ctrl-k
+pause 1s
+type "all pages"
+wait "Pages…" 5s
+keys enter
+wait "Search pages…" 5s
+wait "All projects" 5s
+# The agent stops, the time goes on.
+wait "just now" 5s
+gone "Drawing the page" 20s
+picture list
+
+keys f2
+type "What we sold"
+keys enter
+wait "What we sold" 5s
+type "fifth"
+gone "What we sold" 5s
+wait "No page has that" 5s
+keys ctrl-a
+type "with a coupon"
+wait "What we sold" 5s
+picture words
+keys ctrl-a, backspace
+pause 500ms
+keys left, delete
+wait "Removed “What we sold”" 5s
+click "Undo"
+gone "Removed “What we sold”" 5s
+wait "What we sold" 5s
+keys escape
+gone "All projects" 5s
+
+keys ctrl-k
+pause 1s
+type "what we"
+wait "Shop · just now" 5s
+picture search
+keys escape
