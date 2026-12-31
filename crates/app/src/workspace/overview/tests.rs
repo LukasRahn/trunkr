@@ -61,7 +61,7 @@ fn tiles(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<PaneId> {
     draw(cx);
     let spots = cx.update(|_, cx| view.read(cx).wall().expect("no wall").read(cx).spots());
     let spots = spots.borrow().clone();
-    spots.iter().map(|(key, _)| *key as PaneId).collect()
+    spots.iter().map(|(key, _)| *key).collect()
 }
 
 fn chosen(view: &Entity<Workspace>, cx: &mut Cx) -> Option<PaneId> {
@@ -165,6 +165,23 @@ fn a_pane_is_closed_from_the_wall(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|_, cx| view.read(cx).messages())[0].0, "Pane closed");
 }
 
+/// WHEN the last pane is closed from the wall THEN the window is back: nothing is left to look at.
+#[gpui::test]
+fn the_wall_goes_with_the_last_pane(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    press(cx);
+    for left in (0..4).rev() {
+        cx.dispatch_action(crate::workspace::ClosePane);
+        draw(cx);
+        keys("enter", cx);
+        cx.executor().advance_clock(std::time::Duration::from_millis(600));
+        draw(cx);
+        assert_eq!((left, at(&view, cx).0), (left, left > 0));
+    }
+    press(cx);
+    assert!(!at(&view, cx).0, "a wall of nothing");
+}
+
 /// WHEN a message comes while the wall shows THEN it is a line in the title bar and hides no tile.
 #[gpui::test]
 fn a_message_lies_on_no_tile(cx: &mut TestAppContext) {
@@ -213,7 +230,7 @@ fn it_follows_what_happens(cx: &mut TestAppContext) {
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
         beat(cx);
         assert_eq!(tiles(&view, cx), left);
-        assert_eq!(chosen(&view, cx).is_some(), true);
+        assert!(chosen(&view, cx).is_some());
     }
     cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(4, window, cx)));
     beat(cx);

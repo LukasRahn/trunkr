@@ -99,7 +99,7 @@ pub(in crate::workspace) struct Wall {
 
 /// What a flight takes with it of a pane.
 pub(super) fn key_of(pane: PaneId) -> u64 {
-    pane as u64
+    pane
 }
 
 impl Focusable for Wall {
@@ -198,7 +198,7 @@ impl Wall {
         let spots = self.spots.borrow().clone();
         let mine = spots.iter().enumerate().filter(|(n, _)| n % PARTS == self.beat);
         let in_view = mine.filter(|(_, (_, at))| view.is_empty() || at.intersects(&view));
-        let panes: Vec<PaneId> = in_view.map(|(_, (key, _))| *key as PaneId).collect();
+        let panes: Vec<PaneId> = in_view.map(|(_, (key, _))| *key).collect();
         for pane in panes {
             self.look_at(pane, cx);
         }
@@ -228,6 +228,10 @@ impl Wall {
         // Not while all of it is on its way.
         let Some(ws) = self.ws.upgrade().filter(|_| !window.is_retouched()) else { return };
         let now = sections(ws.read(cx), cx);
+        if now.is_empty() {
+            // The last one closed: there is nothing left to look at.
+            return self.back(window, cx);
+        }
         let (now, all, by_screen) = self.found_in(now, cx);
         if now == self.sections {
             self.waits = None;

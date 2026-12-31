@@ -995,7 +995,7 @@ mod tests {
             rows.into_iter().filter_map(label).collect()
         });
         let forwards = Flags::this_build().port_forwards;
-        let want = [trunkr_core::sftp::OPEN, "Port forwards", "Prompts"].into_iter();
+        let want = [trunkr_core::sftp::OPEN, "Port forwards", "Prompts", "Overview"].into_iter();
         let want: Vec<&str> = want.filter(|row| forwards || *row != "Port forwards").collect();
         assert_eq!(labels, want);
         // The library is a folder beside the config.

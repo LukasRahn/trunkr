@@ -110,7 +110,7 @@ impl Workspace {
             let kept = ws.overview.pictures.kept.get(&pane);
             kept.is_some_and(|kept| kept.at.elapsed() < Duration::from_millis(400))
         };
-        let shown: Vec<PaneId> = self.on_screen.iter().copied().collect();
+        let shown: Vec<PaneId> = self.on_screen.to_vec();
         let pages = shown.into_iter().filter(|&pane| self.is_browser(pane) && !fresh(self, pane));
         pages.collect::<Vec<_>>().into_iter().filter_map(|pane| self.take_page(pane, cx)).collect()
     }
