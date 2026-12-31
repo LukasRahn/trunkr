@@ -84,16 +84,21 @@ impl Workspace {
         pages
     }
 
-    /// The documents that are open, wherever they were opened.
+    /// The documents that are open, wherever they were opened: one of another checkout says which, as
+    /// the one in front may have a file of the same name.
     fn document_entries(&self) -> Vec<Entry> {
+        let front = self.chosen_spot();
         let entry = |row: trunkr_core::doc_tabs::DocRow| {
-            let place = self.side.place_of(row.kind).and_then(|place| self.spot_of_place(place));
-            let place = place.map(|spot| projects::label(&self.projects.built, spot));
+            let spot = self.side.place_of(row.kind).and_then(|place| self.spot_of_place(place));
+            let place = spot.map(|spot| projects::label(&self.projects.built, spot));
+            let place = place.unwrap_or_default();
+            let elsewhere = Some(&place).filter(|place| spot != front && !place.is_empty());
+            let parts = [Some(&row.info.tip).filter(|tip| !tip.is_empty()), elsewhere];
             Entry {
                 key: format!("doc:{:?}", row.kind),
                 label: row.info.title,
-                detail: row.info.tip,
-                target: Target::Document { kind: row.kind, place: place.unwrap_or_default() },
+                detail: parts.into_iter().flatten().cloned().collect::<Vec<_>>().join(" \u{b7} "),
+                target: Target::Document { kind: row.kind, place },
             }
         };
         self.side.docs().into_iter().map(entry).collect()

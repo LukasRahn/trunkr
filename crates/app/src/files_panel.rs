@@ -1469,7 +1469,7 @@ impl FilesPanel {
         }
     }
 
-    /// The file that is open in the folder with the key `id`, which the panel may not show yet.
+    /// The file that is open in the folder with the key `id`: none while the panel stays in another.
     pub(crate) fn open_in(&self, id: &str, cx: &App) -> Option<String> {
         let here = self.workspace.as_deref() == Some(id);
         self.doc.read(cx).path().filter(|_| here).map(str::to_owned)
