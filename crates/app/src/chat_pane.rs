@@ -1069,6 +1069,7 @@ impl ChatView {
             about: self.about.clone(),
             of_file: false,
             moved: None,
+            stretch: None,
         };
         let body = self.render_row(&row, &paper, cx);
         let key = row.key();

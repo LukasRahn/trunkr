@@ -214,6 +214,7 @@ impl ChatView {
             about: None,
             of_file: false,
             moved: None,
+            stretch: None,
         }
     }
 

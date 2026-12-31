@@ -26,7 +26,7 @@ use trunkr_ui::{
 };
 
 use super::parent_dir;
-use crate::chat_pane::rich::{At, Paper, Span, Texts, To};
+use crate::chat_pane::rich::{At, Columns, Paper, Span, Stretch, Texts, To};
 use crate::doc_head::EDGE;
 use crate::found::FoundLook;
 use crate::icons;
@@ -45,10 +45,11 @@ pub(super) enum ReadingOut {
 /// How wide the words run: a line longer than this is hard to read.
 const COLUMN: f32 = 760.0;
 const TEXT: f32 = 15.0;
-/// Up to so many blocks are measured at once, for a bar that is right from the start. Of more than
-/// that, one that was not drawn yet counts as so high.
+/// Up to so many blocks, or rows of tables, are measured at once, for a bar that is right from the
+/// start. Of more than that, one that was not drawn yet counts as so high.
 const MEASURED: usize = 1500;
 const BLOCK: f32 = 44.0;
+const ROW: f32 = 35.0;
 /// A text of up to this many bytes is read at once, a longer one off the UI's thread.
 const AT_ONCE: usize = 40_000;
 /// A picture is no taller than this, and drawn from no more pixels a side.
@@ -93,8 +94,12 @@ pub(super) struct Reading {
     /// The hit that is to come into view once it is laid out, and how often that is tried still:
     /// what comes to be drawn over it may be higher than it counted for.
     lead_to: Option<(usize, u8)>,
-    /// How far wide tables and code are moved aside, by their block.
+    /// How far wide tables and code are moved aside, by their block: all of a table together.
     moved: HashMap<usize, ScrollHandle>,
+    /// The columns of the tables that were drawn, by their first block.
+    columns: HashMap<usize, Rc<Columns>>,
+    /// How high a block not drawn yet counts for. `None`: all of them are measured.
+    guess: Option<Pixels>,
     pictures: HashMap<String, Shown>,
     /// Where to go once the text is read.
     then: Option<Spot>,
@@ -128,6 +133,8 @@ impl Reading {
             hits: Vec::new(),
             lead_to: None,
             moved: HashMap::new(),
+            columns: HashMap::new(),
+            guess: None,
             pictures: HashMap::new(),
             then: None,
             read: None,
@@ -161,22 +168,37 @@ impl Reading {
 
     fn put(&mut self, parts: Vec<Part>, cx: &mut Context<Self>) {
         let (was, now) = (self.parts.len(), parts.len());
-        let same = |(a, b): &(&Part, &Part)| a.block == b.block;
-        let head = self.parts.iter().zip(&parts).take_while(same).count();
+        let same = |(a, b): &(&Part, &Part)| a.block == b.block && a.goes_on == b.goes_on;
+        let mut head = self.parts.iter().zip(&parts).take_while(same).count();
         let rest = was.min(now) - head;
         let tail = self.parts.iter().rev().zip(parts.iter().rev()).take(rest);
-        let tail = tail.take_while(same).count();
+        let mut tail = tail.take_while(same).count();
+        // A table is as wide as all of it wants it: where a part of it is another one, all of it is.
+        let goes_on = |parts: &[Part], ix: usize| parts.get(ix).is_some_and(|part| part.goes_on);
+        let cuts = |a: usize, b: usize| goes_on(&self.parts, a) || goes_on(&parts, b);
+        if (was, now) != (head, head) {
+            while head > 0 && cuts(head, head) {
+                head -= 1;
+            }
+            while tail > 0 && cuts(was - tail, now - tail) {
+                tail -= 1;
+            }
+        }
+        let rows: usize = parts.iter().map(rows_in).sum();
+        let high = || parts.iter().map(|part| BLOCK.max(rows_in(part) as f32 * ROW)).sum::<f32>();
+        self.guess = (rows > MEASURED).then(|| px(high() / now.max(1) as f32));
         if was == 0 {
             let list = ListState::new(now, ListAlignment::Top, px(400.0));
-            self.list = match now <= MEASURED {
-                true => list.measure_all(),
-                false => list,
+            self.list = match self.guess {
+                None => list.measure_all(),
+                Some(_) => list,
             };
         } else if was == now {
             self.list.remeasure_items(head..now - tail);
         } else {
             self.list.splice(head..was - tail, now - tail - head);
         }
+        self.columns.clear();
         if was != now {
             self.moved.clear();
         }
@@ -317,6 +339,7 @@ impl Reading {
                     None => "",
                     Some(last) if last == ix && piece.beside => "\t",
                     Some(last) if last == ix || (listed(last) && listed(ix)) => "\n",
+                    Some(_) if self.parts[ix].goes_on => "\n",
                     Some(_) => "\n\n",
                 });
                 out.push_str(text);
@@ -506,7 +529,8 @@ impl Reading {
         let view = self.list.viewport_bounds();
         let place = |byte| self.texts.borrow().place(at, byte);
         let Some(word) = place(range.start) else { return };
-        if let Some((moved, end)) = self.moved.get(ix).zip(place(range.end)) {
+        let moved = self.moved.get(&self.begins(*ix));
+        if let Some((moved, end)) = moved.zip(place(range.end)) {
             let room = moved.bounds();
             if word.left() < room.left() || end.left() > room.right() {
                 let mut offset = moved.offset();
@@ -658,15 +682,43 @@ impl Reading {
 
     // ---- drawing -------------------------------------------------------------------------------
 
+    /// The block the table of block `ix` begins in, or itself.
+    fn begins(&self, ix: usize) -> usize {
+        (0..=ix).rev().find(|ix| !self.parts[*ix].goes_on).unwrap_or(ix)
+    }
+
+    /// Where block `ix` stands in a table that has more than one.
+    fn stretch(&mut self, ix: usize) -> Option<Stretch> {
+        let parts = self.parts.clone();
+        let more = |ix: usize| parts.get(ix).is_some_and(|part| part.goes_on);
+        let Block::Table { align, .. } = &parts[ix].block else { return None };
+        if !more(ix) && !more(ix + 1) {
+            return None;
+        }
+        let begins = self.begins(ix);
+        let columns = self.columns.entry(begins).or_insert_with(|| {
+            let ends = (begins + 1..).find(|ix| !more(*ix)).unwrap_or(begins);
+            let all = parts[begins..ends].iter().filter_map(|part| match &part.block {
+                Block::Table { head, rows, .. } => Some((head, rows)),
+                _ => None,
+            });
+            let all = all.flat_map(|(head, rows)| std::iter::once(head).chain(rows));
+            Rc::new(Columns::of(align.len(), all.map(Vec::as_slice), TEXT, false))
+        });
+        Some(Stretch { columns: columns.clone(), first: ix == begins, last: !more(ix + 1) })
+    }
+
     fn row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let parts = self.parts.clone();
         let Some(part) = parts.get(ix) else { return div().into_any_element() };
         let t = crate::theme::paper(cx).chrome;
         let find =
             (!self.query.is_empty()).then(|| (self.query.to_lowercase().into(), FoundLook::of(cx)));
+        let begins = self.begins(ix);
         let moved = matches!(part.block, Block::Code { .. } | Block::Table { .. })
-            .then(|| self.moved.entry(ix).or_default().clone());
+            .then(|| self.moved.entry(begins).or_default().clone());
         let paper = Paper::of_file(&t, TEXT, self.texts.clone(), ix, self.span(), find, moved);
+        let paper = paper.with_stretch(self.stretch(ix));
         let before = ix.checked_sub(1).map(|ix| &parts[ix].block);
         let wide = f32::from(self.wide.get()) - 2.0 * EDGE;
         let room = if wide > 1.0 { wide.min(COLUMN) } else { COLUMN };
@@ -738,10 +790,18 @@ impl Reading {
             .flex()
             .justify_center()
             .px(px(EDGE))
-            .pt(px(air(before, &part.block)))
+            .pt(px(if part.goes_on { 0.0 } else { air(before, &part.block) }))
             .when(last, |d| d.pb(px(64.0)))
             .child(div().w_full().max_w(px(COLUMN)).child(body))
             .into_any_element()
+    }
+}
+
+/// How many rows a block has for the list: one, but for a table.
+fn rows_in(part: &Part) -> usize {
+    match &part.block {
+        Block::Table { rows, .. } => rows.len().max(1),
+        _ => 1,
     }
 }
 
@@ -828,9 +888,9 @@ impl Render for Reading {
             cx.on_next_frame(window, |this, _, cx| this.lead_on(cx));
         }
         // A list forgets those heights where it gets another width.
-        if self.parts.len() > MEASURED && self.guessed != self.wide.get() {
+        if let Some(guess) = self.guess.filter(|_| self.guessed != self.wide.get()) {
             self.guessed = self.wide.get();
-            let _ = self.list.clone().with_uniform_item_height(px(BLOCK));
+            let _ = self.list.clone().with_uniform_item_height(guess);
         }
         let (list, was, view) = (self.list.clone(), self.wide.clone(), cx.entity_id());
         let rest = std::mem::take(&mut self.settles).then(|| self.rest.clone());
@@ -990,5 +1050,44 @@ mod tests {
         assert_eq!(stands(&host, cx).1, some("docs/plan.md"));
         press(&doc, to("../readme.md"), cx);
         assert_eq!(stands(&host, cx).1, some("readme.md"));
+    }
+
+    /// WHEN a file has a table of thousands of rows, THEN it is read on in like any text: only the
+    /// rows in view are made, each column is as wide all the way down, and what is marked across its
+    /// parts is one table.
+    #[gpui::test]
+    fn a_long_table_is_read_like_any_text(cx: &mut gpui::TestAppContext) {
+        let (host, cx, dirs) = hosted(cx);
+        let row = |n: usize| match n {
+            2990 => "| 2990 | much longer than the others | needle |\n".to_owned(),
+            n => format!("| {n} | b | c |\n"),
+        };
+        let md = (0..3000).map(row).collect::<String>();
+        fs::write(dirs[0].path().join("t.md"), format!("| a | b | c |\n|--|--|--|\n{md}")).unwrap();
+        let doc = opened(&host, "t.md", cx);
+        let page = doc.read_with(cx, |doc, _| doc.read_page().cloned()).unwrap();
+        let drawn = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |page, _| {
+                let texts = page.texts.borrow();
+                let first = (page.list.logical_scroll_top().item_ix as u64, 1);
+                (texts.len(), texts.place(((0, first.0), first.1), 0).map(|at| at.origin.x))
+            })
+        };
+        let (count, left) = drawn(cx);
+        assert!((10..1000).contains(&count), "{count}");
+        cx.dispatch_action(super::super::doc::FindInFile);
+        cx.simulate_input("needle");
+        for _ in 0..4 {
+            settle(cx);
+        }
+        let (count, below) = drawn(cx);
+        assert!((10..1000).contains(&count), "{count}");
+        assert_eq!((left.is_some(), below), (true, left));
+        page.update(cx, |page, _| {
+            assert_eq!((page.count(), page.picked().as_deref()), (1, Some("needle")));
+            let at = |ix, piece| ((0, ix), piece);
+            page.pick = Some(Pick { from: (at(1, 73), 0), to: (at(2, 1), 1) });
+            assert_eq!(page.picked().as_deref(), Some("b\tc\n50\tb"));
+        });
     }
 }

@@ -65,6 +65,7 @@ impl Words {
             about: None,
             of_file: false,
             moved: None,
+            stretch: None,
         };
         let word = |word: &Word| match word {
             Word::Mine(text) => div().w_full().flex().justify_end().child(

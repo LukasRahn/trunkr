@@ -56,6 +56,12 @@ impl Texts {
         self.drawn.clear();
     }
 
+    /// How many are on screen.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.drawn.len()
+    }
+
     /// The place in the text under `at`; the nearest one above or below for a drag (`near`).
     pub(crate) fn hit(&self, at: Point<Pixels>, near: bool) -> Option<(At, usize)> {
         let index = |layout: &TextLayout| layout.index_for_position(at).unwrap_or_else(|i| i);
@@ -156,6 +162,56 @@ pub(crate) struct Paper<'a> {
     pub(super) of_file: bool,
     /// How far a wide table or a long line of code is moved aside, where a search leads to it.
     pub(super) moved: Option<ScrollHandle>,
+    /// Its table is a part of a longer one.
+    pub(super) stretch: Option<Stretch>,
+}
+
+/// How wide the columns of a table want to be, by all that stands in them, and how wide they are at
+/// least.
+pub(crate) struct Columns {
+    wide: Vec<f32>,
+    least: Vec<f32>,
+}
+
+/// A part of a table whose rows are drawn a few at a time.
+pub(crate) struct Stretch {
+    /// Of all of it.
+    pub(crate) columns: Rc<Columns>,
+    pub(crate) first: bool,
+    pub(crate) last: bool,
+}
+
+impl Columns {
+    /// Of the `count` columns of `rows`, written in `size`. `whole`: nothing may lie beside what
+    /// shows.
+    pub(crate) fn of<'a>(
+        count: usize,
+        rows: impl Iterator<Item = &'a [Rich]>,
+        size: f32,
+        whole: bool,
+    ) -> Columns {
+        // A word that is not long stays whole: a table of many columns is wider than its room then,
+        // and moves sideways in it.
+        let many = count > 5;
+        let most = if many { 12 } else { 24 / count.max(1) };
+        let (mut texts, mut words) = (vec![0; count], vec![0; count]);
+        for row in rows {
+            for (i, cell) in row.iter().take(count).enumerate() {
+                texts[i] = cell.text.chars().count().max(texts[i]);
+                let longest = cell.text.split_whitespace().map(|word| word.chars().count()).max();
+                words[i] = longest.unwrap_or(0).min(most).max(words[i]);
+            }
+        }
+        // As wide as the longest text in it, within reason: a column of numbers stays narrow.
+        let wide: Vec<f32> = texts.into_iter().map(|long| long.clamp(4, 40) as f32).collect();
+        let least = |(wide, word): (&f32, usize)| match many {
+            true if whole => 0.0,
+            true => (word as f32 * size * 0.7 + 20.0).max(wide * 5.0),
+            false => word as f32 * size * 0.7 + 20.0,
+        };
+        let least = wide.iter().zip(words).map(least).collect();
+        Columns { wide, least }
+    }
 }
 
 /// How far what stands `depth` deep in a list is moved in.
@@ -198,6 +254,7 @@ impl<'a> Paper<'a> {
             about: None,
             of_file: true,
             moved,
+            stretch: None,
         }
     }
 }
@@ -206,6 +263,12 @@ impl Paper<'_> {
     /// Long lines of code and wide tables stay within its width.
     pub(crate) fn wraps(mut self) -> Self {
         self.whole = true;
+        self
+    }
+
+    /// Its table is `stretch` of a longer one.
+    pub(crate) fn with_stretch(mut self, stretch: Option<Stretch>) -> Self {
+        self.stretch = stretch;
         self
     }
 
@@ -471,32 +534,21 @@ impl Paper<'_> {
 
     fn table(&self, align: &[Align], head: &[Rich], rows: &[Vec<Rich>]) -> Div {
         let t = self.t;
-        let count = head.len().max(1);
-        let texts = |i: usize| rows.iter().filter_map(move |r| r.get(i)).chain(head.get(i));
-        // As wide as the longest text in it, within reason: a column of numbers stays narrow.
-        let wide = |i: usize| texts(i).map(|c| c.text.chars().count()).max().unwrap_or(0);
-        let wide: Vec<f32> = (0..count).map(|i| wide(i).clamp(4, 40) as f32).collect();
-        // A word that is not long stays whole: a table of many columns is wider than its room then,
-        // and moves sideways in it.
-        let many = count > 5;
-        let word = |i: usize| {
-            let words = texts(i).flat_map(|c| c.text.split_whitespace());
-            let most = if many { 12 } else { 24 / count };
-            words.map(|word| word.chars().count()).max().unwrap_or(0).min(most)
+        let own = || {
+            let all = std::iter::once(head).chain(rows.iter().map(Vec::as_slice));
+            let columns = Columns::of(align.len().max(1), all, self.size, self.whole);
+            (Rc::new(columns), true, true)
         };
-        let least = |i: usize| match many {
-            true if self.whole => 0.0,
-            true => (word(i) as f32 * self.size * 0.7 + 20.0).max(wide[i] * 5.0),
-            false => word(i) as f32 * self.size * 0.7 + 20.0,
-        };
-        let least: Vec<f32> = (0..count).map(least).collect();
+        let of_long = |part: &Stretch| (part.columns.clone(), part.first, part.last);
+        let (columns, first, last) = self.stretch.as_ref().map_or_else(own, of_long);
+        let Columns { wide, least } = &*columns;
         let moves = ("table", self.part.get());
         let line = |cells: &[Rich], bold: bool, last: bool| {
             div()
                 .flex()
                 .when(!last, |d| d.border_b_1().border_color(hsla(t.border)))
                 .when(bold, |d| d.bg(hsla(t.bg_elev)))
-                .children(cells.iter().take(count).enumerate().map(|(i, cell)| {
+                .children(cells.iter().take(wide.len()).enumerate().map(|(i, cell)| {
                     let cell = div()
                         .flex_grow(wide[i])
                         .flex_shrink(1.0)
@@ -512,11 +564,17 @@ impl Paper<'_> {
                     }
                 }))
         };
+        let corner = trunkr_ui::rpx(tokens::RADIUS_XS);
+        let head = (!head.is_empty()).then(|| line(head, true, last && rows.is_empty()));
+        let ends = |i: usize| last && i + 1 == rows.len();
+        let rows = rows.iter().enumerate().map(|(i, row)| line(row, false, ends(i)));
         div()
             .w_full()
-            .border_1()
+            .border_l_1()
+            .border_r_1()
+            .when(first, |d| d.border_t_1().rounded_t(corner))
+            .when(last, |d| d.border_b_1().rounded_b(corner))
             .border_color(hsla(t.border))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
             .overflow_hidden()
             .child(
                 div()
@@ -524,15 +582,7 @@ impl Paper<'_> {
                     .when(!self.whole, |d| d.overflow_x_scroll().restrict_scroll_to_axis())
                     .when_some(self.moved.as_ref(), |d, moved| d.track_scroll(moved))
                     .child(
-                        div()
-                            .w_full()
-                            .min_w(px(least.iter().sum()))
-                            .child(line(head, true, rows.is_empty()))
-                            .children(
-                                rows.iter()
-                                    .enumerate()
-                                    .map(|(i, r)| line(r, false, i + 1 == rows.len())),
-                            ),
+                        div().w_full().min_w(px(least.iter().sum())).children(head).children(rows),
                     ),
             )
     }
