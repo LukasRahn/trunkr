@@ -331,6 +331,14 @@ impl Past {
         }
     }
 
+    /// What was noted at `at_ms` was none.
+    pub fn forget(config: &mut Map<String, Value>, at_ms: u64) {
+        let all = config.get_mut("ui").and_then(|ui| ui.get_mut(PAST_KEY)?.as_array_mut());
+        if let Some(all) = all {
+            all.retain(|it| it["at"] != at_ms);
+        }
+    }
+
     /// What `folder`, as something of the time `at_ms` calls it, is called now.
     pub fn now(&self, folder: &str, at_ms: u64) -> String {
         let since = self.0.iter().filter(|(at, _)| *at > at_ms);

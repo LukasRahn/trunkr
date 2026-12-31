@@ -16,7 +16,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::folder_move::{Moves, Past};
 use trunkr_core::workspace_files::same_file;
@@ -29,6 +29,8 @@ use crate::accounts::read_json;
 use crate::memory::{MEMORY_INDEX, extract_cwd, mangle_project_dir, remove_index_entry};
 
 const MEMORY: &str = "memory";
+/// The servers the user added for a folder, in its entry.
+const SERVERS: &str = "mcpServers";
 
 /// A project folder of Claude Code's in one account that went over into another.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,8 +49,41 @@ pub struct Bucket {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Carried {
     pub buckets: Vec<Bucket>,
-    /// The conversations that could not go along. They are where they were.
-    pub left: usize,
+    pub left: Left,
+}
+
+/// What could not go along, or not whole. It is where it was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Left {
+    pub conversations: usize,
+    pub notes: usize,
+}
+
+impl Left {
+    /// `names`: the files that stayed, by their place in a project folder. A conversation is one, whatever
+    /// of it that is; the index of the notes is none.
+    fn of(names: &[PathBuf]) -> Left {
+        let first = |at: &Path| at.components().next().map(|it| PathBuf::from(it.as_os_str()));
+        let (notes, rest): (Vec<_>, Vec<_>) = names.iter().partition(|at| at.starts_with(MEMORY));
+        let talks: BTreeSet<PathBuf> = rest
+            .into_iter()
+            .filter(|at| is_conversation(at) || at.components().count() > 1)
+            .filter_map(|at| Some(first(at)?.with_extension("")))
+            .collect();
+        let notes = notes.into_iter().filter(|at| !at.ends_with(MEMORY_INDEX)).count();
+        Left { conversations: talks.len(), notes }
+    }
+
+    pub fn is_none(self) -> bool {
+        self == Left::default()
+    }
+}
+
+impl std::ops::AddAssign for Left {
+    fn add_assign(&mut self, more: Left) {
+        self.conversations += more.conversations;
+        self.notes += more.notes;
+    }
 }
 
 /// The folder a conversation began in, as its first rows name it.
@@ -155,13 +190,13 @@ impl Goes {
         Some(Goes { to, stay })
     }
 
-    /// It goes from `from` to `to`; `left` counts the conversations that could not.
+    /// It goes from `from` to `to`; `left` counts what could not.
     fn over(
         &self,
         from: &Path,
         to: &Path,
         patience: &mut Duration,
-        left: &mut usize,
+        left: &mut Left,
     ) -> Option<Bucket> {
         let mut bucket = Bucket::new(from, to);
         let there = fs::symlink_metadata(to).is_ok() && !same_file(from, to);
@@ -171,6 +206,7 @@ impl Goes {
         // One by one: another folder's are in either of them, or something holds one of the files.
         bucket.was = listed(to);
         let mut went = false;
+        let mut behind = Vec::new();
         let stays = |at: &Path| {
             let session =
                 at.components().next().map(|part| Path::new(&part).with_extension("jsonl"));
@@ -183,10 +219,11 @@ impl Goes {
                 Ok(put) => went |= put,
                 Err(e) => {
                     log::warn!("something of a renamed project stayed where it was: {e}");
-                    *left += usize::from(is_conversation(&at));
+                    behind.push(at);
                 }
             }
         }
+        *left += Left::of(&behind);
         remove_empty(from);
         went.then_some(bucket)
     }
@@ -272,16 +309,16 @@ impl Bucket {
     }
 
     /// Everything goes back to where it came from, with what was added since; what was there before stays.
-    /// How many conversations could not. Blocks.
-    pub fn undo(&self) -> usize {
+    /// What could not. Blocks.
+    pub fn undo(&self) -> Left {
         let mut patience = PATIENCE;
         let there = fs::symlink_metadata(&self.from).is_ok() && !same_file(&self.from, &self.to);
         let whole = self.was.is_empty() && !there;
         if whole && patient(&mut patience, || fs::rename(&self.to, &self.from)).is_ok() {
-            return 0;
+            return Left::default();
         }
         let mut back = Bucket::new(&self.to, &self.from);
-        let mut left = 0;
+        let mut behind = Vec::new();
         for at in listed(&self.to).into_iter().filter(|at| !self.was.contains(at)) {
             match back.put(&at, false, &mut patience) {
                 // The one it is a copy of is there.
@@ -289,7 +326,7 @@ impl Bucket {
                 Ok(_) => {}
                 Err(e) => {
                     log::warn!("something of a renamed project did not go back: {e}");
-                    left += usize::from(is_conversation(&at));
+                    behind.push(at);
                 }
             }
         }
@@ -311,7 +348,7 @@ impl Bucket {
             }
         }
         remove_empty(&self.to);
-        left
+        Left::of(&behind)
     }
 }
 
@@ -349,6 +386,38 @@ fn join_index(file: &Path, theirs: &str) {
 /// already, of a folder before, fills only what this one has not, and never its trust. Under Claude Code's
 /// own lock, and nothing is written where nothing changes.
 pub fn move_project_entry(file: &Path, moves: &Moves) -> io::Result<()> {
+    change_projects(file, moves, moved_entries)
+}
+
+/// [`move_project_entry`] where nobody can tell whether the new names are the same folders: the servers the
+/// user added are there too, and what they allowed is asked anew. The entries of before stay.
+pub fn copy_project_servers(file: &Path, moves: &Moves) -> io::Result<()> {
+    change_projects(file, moves, |mut all, moves| {
+        let own = all.iter().filter_map(|(key, entry)| {
+            let servers = entry.get(SERVERS)?.as_object().filter(|it| !it.is_empty())?;
+            Some((moves.to(key).filter(|new| new != key)?, servers.clone()))
+        });
+        for (key, servers) in own.collect::<Vec<_>>() {
+            let same = |other: &&String| trunkr_core::home::same_path(other, &key, cfg!(windows));
+            let key = all.keys().find(same).cloned().unwrap_or(key);
+            let Some(entry) = all.entry(key).or_insert_with(|| json!({})).as_object_mut() else {
+                continue;
+            };
+            let there = entry.entry(SERVERS).or_insert_with(|| json!({})).as_object_mut();
+            let Some(there) = there else { continue };
+            for (name, server) in servers {
+                there.entry(name).or_insert(server);
+            }
+        }
+        all
+    })
+}
+
+fn change_projects(
+    file: &Path,
+    moves: &Moves,
+    change: impl FnOnce(Map<String, Value>, &Moves) -> Map<String, Value>,
+) -> io::Result<()> {
     let goes = |config: &Value| {
         let projects = config.get("projects").and_then(Value::as_object);
         projects.is_some_and(|all| all.keys().any(|key| is_new(moves, key)))
@@ -360,7 +429,7 @@ pub fn move_project_entry(file: &Path, moves: &Moves) -> io::Result<()> {
     // The agents that were ended for the move may have left their lock.
     change_config_within(LEFT + LOCK, &fs::canonicalize(file)?, |config| {
         if let Some(Value::Object(projects)) = config.get_mut("projects") {
-            *projects = moved_entries(std::mem::take(projects), moves);
+            *projects = change(std::mem::take(projects), moves);
         }
     })
 }

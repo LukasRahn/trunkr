@@ -85,7 +85,7 @@ fn conversations_and_notes_go_along_in_every_account_and_come_back() {
 
     let there = moves("shop", "store");
     let done = go(&it, &there, &["shop", "shop.worktrees/fix", "shop.worktrees/notes", "docs"]);
-    assert_eq!((done.buckets.len(), done.left), (6, 0));
+    assert_eq!((done.buckets.len(), done.left), (6, Left::default()));
     let after: Vec<_> = before
         .iter()
         .map(|(at, text)| match at.contains("shop-old") {
@@ -102,7 +102,7 @@ fn conversations_and_notes_go_along_in_every_account_and_come_back() {
 
     // What was said and noted meanwhile goes back too.
     it.talk("a", "store", THREE, "store");
-    assert_eq!(done.buckets.iter().map(Bucket::undo).sum::<usize>(), 0);
+    assert!(done.buckets.iter().all(|bucket| bucket.undo().is_none()));
     let mut now = it.tree();
     now.retain(|(at, _)| !(at.contains(THREE) && at.starts_with("a/") && !at.contains("apps")));
     assert_eq!(sorted(now), sorted(before));
@@ -121,7 +121,7 @@ fn a_project_that_only_looks_alike_keeps_its_conversations() {
     it.talk("b", "shop-app", THREE, "shop-app");
     let before = it.tree();
     let done = go(&it, &moves("shop.app", "store"), &["shop.app"]);
-    assert_eq!((done.buckets.len(), done.left), (1, 0));
+    assert_eq!((done.buckets.len(), done.left), (1, Left::default()));
     let one = |project: &str, sid: &str| format!("a/{project}/{sid}.jsonl");
     let want = [
         one("shop-app", TWO),
@@ -131,7 +131,7 @@ fn a_project_that_only_looks_alike_keeps_its_conversations() {
         format!("b/shop-app/{THREE}.jsonl"),
     ];
     assert_eq!(it.names(), want);
-    assert_eq!(done.buckets[0].undo(), 0);
+    assert_eq!(done.buckets[0].undo(), Left::default());
     assert_eq!(it.tree(), before);
     // To the look-alike's name: it is there already.
     let same = Moves::rename(&code("shop.app"), "shop-app", true, cfg!(windows));
@@ -157,7 +157,7 @@ fn a_name_that_was_used_before_loses_nothing() {
     let before = it.tree();
 
     let done = go(&it, &moves("shop", "store"), &["shop"]);
-    assert_eq!((done.buckets.len(), done.left), (1, 0));
+    assert_eq!((done.buckets.len(), done.left), (1, Left::default()));
     let tree = it.tree();
     let text = |at: &str| {
         let found = tree.iter().find(|(name, _)| name.ends_with(at));
@@ -173,7 +173,7 @@ fn a_name_that_was_used_before_loses_nothing() {
         text(&format!("store/{sid}.jsonl"));
     }
 
-    assert_eq!(done.buckets[0].undo(), 0);
+    assert_eq!(done.buckets[0].undo(), Left::default());
     let plain = |tree: Vec<(String, String)>| -> Vec<_> {
         // The last line end of an index is not the user's word.
         tree.into_iter().map(|(at, text)| (at, text.trim_end().to_owned())).collect()
@@ -183,7 +183,7 @@ fn a_name_that_was_used_before_loses_nothing() {
     it.talk("a", "store/api", ONE, "store/api");
     let back = moves("shop", "store").back();
     let more = move_buckets(&it.all(), &back, &[], &Past::default(), &done.buckets);
-    assert_eq!((more.buckets.len(), more.left), (1, 0));
+    assert_eq!((more.buckets.len(), more.left), (1, Left::default()));
     assert!(
         it.names().contains(&format!("a/shop/api/{ONE}.jsonl").replace("shop/api", "shop-api"))
     );
@@ -201,29 +201,33 @@ fn a_second_rename_finds_the_conversations_of_before_the_first() {
     Past::note(&mut config, &moves("shop", "store"), 5);
     let past = Past::load(&config, cfg!(windows));
     let done = move_buckets(&it.all(), &moves("store", "market"), &[], &past, &[]);
-    assert_eq!((done.buckets.len(), done.left), (1, 0));
+    assert_eq!((done.buckets.len(), done.left), (1, Left::default()));
     assert!(it.names().iter().all(|at| at.starts_with("a/market/")), "{:?}", it.names());
 }
 
 #[cfg(windows)]
 #[test]
-fn a_conversation_that_is_held_stays_whole_and_is_counted() {
+fn what_is_held_stays_whole_and_is_counted() {
     let it = Accounts::new();
     it.talk("a", "shop", ONE, "shop");
     it.talk("a", "shop", TWO, "shop");
+    it.write("a", "shop", "memory/a.md", "a");
+    it.write("a", "shop", "memory/b.md", "b");
     let bucket = it.all()[0].join("projects").join(mangle_project_dir(&code("shop")));
     let log = bucket.join(format!("{ONE}.jsonl"));
     // Shared as Windows' own programs do: no one may delete or rename it.
     use std::os::windows::fs::OpenOptionsExt;
-    let held = File::options().read(true).share_mode(1).open(&log).unwrap();
+    let hold = |at: &str| File::options().read(true).share_mode(1).open(bucket.join(at)).unwrap();
+    let sub = format!("{ONE}/subagents/agent-1.jsonl");
+    let held = [&*format!("{ONE}.jsonl"), &sub, "memory/a.md"].map(hold);
     let done = go(&it, &moves("shop", "store"), &["shop"]);
-    assert_eq!((done.buckets.len(), done.left), (1, 1));
+    assert_eq!((done.buckets.len(), done.left), (1, Left { conversations: 1, notes: 1 }));
     drop(held);
     assert!(log.is_file());
     assert!(it.names().contains(&format!("a/store/{TWO}.jsonl")));
     // The next try takes it along.
     let again = go(&it, &moves("shop", "store"), &["shop"]);
-    assert_eq!((again.buckets.len(), again.left), (1, 0));
+    assert_eq!((again.buckets.len(), again.left), (1, Left::default()));
     assert!(it.names().iter().all(|at| at.starts_with("a/store/")));
 }
 
@@ -268,4 +272,27 @@ fn what_the_user_allowed_in_a_folder_goes_along() {
     move_project_entry(&file, &moves("shop", "store")).unwrap();
     let want = json!({"projects": {key("store"): {"allowedTools": ["ours"], "lastCost": 3}}});
     assert_eq!(read(), want);
+}
+
+/// Of a folder nobody can tell to be the one of before: its servers come along, what was allowed does not.
+#[test]
+fn a_folder_that_may_be_another_gets_the_servers_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join(".claude.json");
+    let key = |name: &str| code(name).replace('\\', "/");
+    let shop = json!({TRUSTED: true, "allowedTools": ["Bash"], "mcpServers": {"db": 1, "web": 1}});
+    let write = |config: &Value| fs::write(&file, config.to_string()).unwrap();
+    for (there, want) in [
+        (None, json!({"mcpServers": {"db": 1, "web": 1}})),
+        (Some(json!({"mcpServers": {"db": 2}})), json!({"mcpServers": {"db": 2, "web": 1}})),
+    ] {
+        let mut all = json!({"projects": {key("shop"): shop, key("till"): {TRUSTED: true}}});
+        if let Some(there) = there {
+            all["projects"][key("store")] = there;
+        }
+        write(&all);
+        copy_project_servers(&file, &moves("shop", "store")).unwrap();
+        all["projects"][key("store")] = want;
+        assert_eq!(read_json(&file).unwrap(), all);
+    }
 }
