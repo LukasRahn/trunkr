@@ -15,8 +15,8 @@ use super::{
 };
 use crate::theme::frame;
 
-/// So many rows stand there at once, half of the next one saying that there are more.
-const ROWS: f32 = 3.5;
+/// So many rows stand there at once. Of more the last one is half, which says so.
+const ROWS: usize = 4;
 
 impl Home {
     pub(super) fn render_came_back(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
@@ -38,7 +38,8 @@ impl Home {
             section_title("Since the restart", Some(all.len()), t).child(div().flex_1()).children(
                 go.map(|go| div().debug_selector(|| "home-back-all".into()).flex_none().child(go)),
             );
-        let high = (all.len() as f32).min(ROWS) * (ROW_HEIGHT + ROW_GAP);
+        let rows = if all.len() > ROWS { ROWS as f32 - 0.5 } else { all.len() as f32 };
+        let high = rows * (ROW_HEIGHT + ROW_GAP);
         let rows: Vec<AnyElement> = all.iter().map(|one| self.back_row(one, t, cx)).collect();
         let list =
             ScrollArea::new("home-back", &self.back_scroll).bar_in_margin().padding(BAR, 0.0);
@@ -91,7 +92,7 @@ impl Home {
         let row = item(("home-back", id), false, false, false, t)
             .debug_selector(move || format!("home-back-{id}"))
             .pr(px(tokens::SPACE_MD))
-            .child(row_tile(one.icon.clone().draw_own(tokens::ICON, t.text_dim, t)))
+            .child(row_tile(one.icon.draw_own(tokens::ICON, t.text_dim, t)))
             .child(body(first, ("home-back-line", id), under, t))
             .children(go)
             .child(mark);
