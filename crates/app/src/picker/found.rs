@@ -4,24 +4,20 @@
 //! the best answer, or stays on the row the user moved it to.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Context, Subscription, Task, WeakEntity};
+use gpui::{App, Context, Subscription, Task, WeakEntity};
 use trunkr_core::doc_tabs::DocKind;
 use trunkr_core::file_find::{Hits, Names, Query};
 use trunkr_core::picker::{Entry, Row, Target, parse_query, rows, start_selection};
 use trunkr_core::picker_found::{self, Rest, add_rest, files_for, wants_talks};
-use trunkr_core::sftp::visible_name;
 use trunkr_git::service::Disk;
 use trunkr_pulse::earlier::{Home, Talk};
 
 use super::{For, Picker};
-use crate::file_lists::{Folder, lists};
+use crate::file_lists::{Among, Folder, among, lists};
 use crate::workspace::Workspace;
 use crate::workspace::earlier::{read_all, talk_entry};
 
-/// Up to so many names are looked through at each letter while the window waits.
-const AT_ONCE: usize = 20_000;
 /// How many of the files opened last stand under `/` alone, and how many others.
 const LATELY: usize = 8;
 const NEAREST: usize = 40;
@@ -32,6 +28,8 @@ const TALKS: usize = 1_000;
 pub(crate) struct Places {
     /// The Files key of the folder in front.
     pub folder: Option<String>,
+    /// The file that is open there.
+    pub open_file: Option<String>,
     /// The web pages and the documents that are open.
     pub open: Vec<Entry>,
     /// Where the agents keep their conversations.
@@ -43,6 +41,8 @@ pub(crate) struct Places {
 struct Here {
     key: String,
     folder: Folder,
+    /// The file that is open there.
+    open: Option<String>,
 }
 
 #[derive(Default)]
@@ -100,12 +100,12 @@ impl Found {
         self.talks.get(key).cloned()
     }
 
-    /// The keys of the files opened last, for what `/` alone lists. The one that is `open` is none to
-    /// go back to.
-    fn lately(&self, open: Option<&Entry>, cx: &mut App) -> Vec<String> {
+    /// The keys of the files opened last, for what `/` alone lists. The one that is open is none to go
+    /// back to.
+    fn lately(&self, cx: &mut App) -> Vec<String> {
         let Some(here) = &self.here else { return Vec::new() };
         let recent = lists(cx).read(cx).recent(&here.folder);
-        let others = recent.iter().filter(|path| !open.is_some_and(|doc| is_open(path, doc)));
+        let others = recent.iter().filter(|path| here.open.as_ref() != Some(path));
         others.map(|path| picker_found::file_key(&here.key, path)).collect()
     }
 }
@@ -115,7 +115,7 @@ impl Picker {
     pub(crate) fn finds_in(&mut self, places: Places, cx: &mut Context<Self>) {
         let here = places.folder.and_then(|key| {
             let folder = Folder::of(&key, cx).filter(|folder| !folder.is_vast())?;
-            folder.is_there(cx).then_some(Here { key, folder })
+            folder.is_there(cx).then_some(Here { key, folder, open: places.open_file })
         });
         let lists = here.as_ref().map(|here| {
             let lists = lists(cx);
@@ -168,18 +168,22 @@ impl Picker {
             self.found.hits = Hits::default();
             return;
         };
-        let Some(typed) = self.found.typed.clone() else {
-            self.found.hits = nearest(&names, &recent);
-            return;
+        let typed = self.found.typed.clone();
+        let find = move |names: &Names| match &typed {
+            Some(typed) => names.find(typed, most, &recent),
+            None => nearest(names, &recent),
         };
-        if names.len() <= AT_ONCE {
-            self.found.hits = names.find(&typed, most, &recent);
-            return;
-        }
-        self.found.hits = self.found.hits.narrowed(&typed);
+        let later = match among(names, find, cx) {
+            Among::Now(hits) => {
+                self.found.hits = hits;
+                return;
+            }
+            Among::Later(later) => later,
+        };
+        let typed = self.found.typed.as_ref();
+        self.found.hits = typed.map(|typed| self.found.hits.narrowed(typed)).unwrap_or_default();
         self.found.finding = Some(cx.spawn(async move |this, cx| {
-            let find = async move { names.find(&typed, most, &recent) };
-            let hits = cx.background_spawn(find).await;
+            let hits = later.await;
             let _ = this.update(cx, |this, cx| {
                 this.found.hits = hits;
                 this.come(cx);
@@ -220,12 +224,10 @@ impl Picker {
         all.extend(crate::workspace::found_settings(query, cx));
         all.extend(self.found.entries(query));
         let mut rows = match files_for(query) {
-            picker_found::FILES_ALONE => {
-                let open = all.iter().find(|entry| is_doc(entry));
-                rows(&all, query, &self.found.lately(open, cx))
-            }
+            picker_found::FILES_ALONE => rows(&all, query, &self.found.lately(cx)),
             _ => {
-                without_twins(&mut all);
+                let here = self.found.here.as_ref();
+                without_twins(&mut all, here.and_then(|here| here.open.as_deref()));
                 rows(&all, query, &self.mru)
             }
         };
@@ -255,7 +257,7 @@ fn known(found: &mut Found, entry: Entry, talk: (Talk, bool)) {
 }
 
 /// What there is to see before a letter is typed: the files opened last, then those that lie nearest.
-fn nearest(names: &Arc<Names>, recent: &[String]) -> Hits {
+fn nearest(names: &Names, recent: &[String]) -> Hits {
     let mut near = names.nearest(NEAREST);
     let wanted: HashSet<&str> = recent.iter().map(String::as_str).collect();
     // What is gone meanwhile is none of them.
@@ -272,21 +274,13 @@ fn nearest(names: &Arc<Names>, recent: &[String]) -> Hits {
     Hits { all: best.len(), best }
 }
 
-/// Whether `entry` is the open file.
-fn is_doc(entry: &Entry) -> bool {
-    matches!(entry.target, Target::Document { kind: DocKind::File, .. })
-}
-
-/// Whether the file at `path` is the open one, `doc`.
-fn is_open(path: &str, doc: &Entry) -> bool {
-    visible_name(path) == doc.detail
-}
-
-/// The file that is open is one row: the document, or with a line typed behind its name the file.
-fn without_twins(all: &mut Vec<Entry>) {
-    let Some(doc) = all.iter().position(is_doc) else { return };
+/// The file that is `open` is one row: the document, or with a line typed behind its name the file. An
+/// open one of another folder is none of this one's, whatever it is called.
+fn without_twins(all: &mut Vec<Entry>, open: Option<&str>) {
+    let is_doc = |e: &Entry| matches!(e.target, Target::Document { kind: DocKind::File, .. });
+    let (Some(at_open), Some(doc)) = (open, all.iter().position(is_doc)) else { return };
     let open = |e: &Entry| match &e.target {
-        Target::File { path, line, .. } if is_open(path, &all[doc]) => Some(*line),
+        Target::File { path, line, .. } if path == at_open => Some(*line),
         _ => None,
     };
     match all.iter().enumerate().find_map(|(at, entry)| Some((at, open(entry)?))) {
@@ -304,4 +298,35 @@ fn shorten(rows: &mut Vec<Row>) {
         talks += usize::from(is);
         !is || talks <= picker_found::TALKS
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The open file is found once; one of another folder is no twin of this one's, though it is
+    /// called the same.
+    #[test]
+    fn only_the_open_file_of_this_folder_is_the_same_file() {
+        let doc = Entry {
+            key: "doc".into(),
+            label: "hold.ts".into(),
+            detail: "src/hold.ts".into(),
+            target: Target::Document { kind: DocKind::File, place: "Other".into() },
+        };
+        let found = |line| {
+            let names = Names::new(["src/hold.ts"], false);
+            let typed = Query::read(line, "/shop");
+            let hits = names.find(typed.as_ref().unwrap(), 9, &[]);
+            picker_found::file("shop", &hits.best[0], typed.as_ref())
+        };
+        let left = |line, open| {
+            let mut all = vec![doc.clone(), found(line)];
+            without_twins(&mut all, open);
+            all.into_iter().map(|entry| entry.key).collect::<Vec<_>>()
+        };
+        assert_eq!(left("hold", Some("src/hold.ts")), ["doc"]);
+        assert_eq!(left("hold:2", Some("src/hold.ts")), ["file:shop:src/hold.ts"]);
+        assert_eq!(left("hold", None), ["doc", "file:shop:src/hold.ts"]);
+    }
 }

@@ -26,7 +26,7 @@ use trunkr_ui::{
 };
 
 use super::file_icon;
-use crate::file_lists::{self, Folder, lists};
+use crate::file_lists::{self, Among, Folder, among, lists};
 use crate::icons;
 
 actions!(file_search, [SelectUp, SelectDown, PageUp, PageDown, CloseSearch]);
@@ -98,6 +98,8 @@ pub(crate) struct Search {
     case: bool,
     typed: Option<Query>,
     names: Hits,
+    /// Goes through the names of a large folder.
+    finding: Option<Task<()>>,
     all_names: bool,
     /// What shows of the lines: of the last search what answers what is typed now, until the new
     /// one is through.
@@ -154,6 +156,7 @@ impl Search {
             case: false,
             typed: None,
             names: Hits::default(),
+            finding: None,
             all_names: false,
             found: Found::default(),
             last: None,
@@ -231,6 +234,7 @@ impl Search {
 
     /// Nobody waits for it any more.
     pub(super) fn stop(&mut self) {
+        self.finding = None;
         if let Some((watch, _)) = self.looking.take() {
             watch.cancel();
         }
@@ -320,16 +324,31 @@ impl Search {
         }
     }
 
-    // shortcut: up to 200,000 names are looked through while the window waits (some 20 ms); off its
-    // thread once somebody has such a folder.
     fn find_names_of(&mut self, folder: &Folder, typed: &Query, cx: &mut Context<Self>) {
+        self.finding = None;
         let lists = lists(cx);
         let lists = lists.read(cx);
-        let recent = lists.recent(folder);
-        self.names = match lists.names(folder) {
-            Some(names) => names.find(typed, ALL_NAMES, &recent),
-            None => Hits::default(),
+        let Some(names) = lists.names(folder) else {
+            self.names = Hits::default();
+            return;
         };
+        let (of, recent) = (typed.clone(), lists.recent(folder));
+        let later = match among(names, move |names| names.find(&of, ALL_NAMES, &recent), cx) {
+            Among::Now(hits) => {
+                self.names = hits;
+                return;
+            }
+            Among::Later(later) => later,
+        };
+        self.names = self.names.narrowed(typed);
+        self.finding = Some(cx.spawn(async move |this, cx| {
+            let hits = later.await;
+            let _ = this.update(cx, |this, cx| {
+                (this.finding, this.names) = (None, hits);
+                this.lay_out();
+                cx.notify();
+            });
+        }));
     }
 
     /// The rows of what was found.
@@ -363,7 +382,9 @@ impl Search {
             }
         }
         self.rows = rows;
-        let mark = self.mark.take().and_then(|mark| match self.place(&mark) {
+        // What comes late may be a better answer than what was there first.
+        let mark = self.mark.take().filter(|_| self.moved);
+        let mark = mark.and_then(|mark| match self.place(&mark) {
             Some(_) => Some(mark),
             None => self.nearest(&mark),
         });
@@ -666,7 +687,8 @@ impl Search {
     /// nothing, or why it could not.
     fn render_note(&self, t: &ChromeTheme, cx: &App) -> Option<AnyElement> {
         let reads = self.folder.as_ref().is_some_and(|folder| {
-            self.typed.is_some() && lists_reads(folder, cx) && self.names.best.is_empty()
+            let reads = self.finding.is_some() || lists_reads(folder, cx);
+            self.typed.is_some() && reads && self.names.best.is_empty()
         });
         let busy = self.looking.is_some() || reads;
         let line = div()

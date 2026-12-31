@@ -51,12 +51,10 @@ impl Workspace {
     pub(super) fn picker_places(&self, cx: &Context<Self>) -> Places {
         let mut open = self.page_entries(cx);
         open.extend(self.document_entries());
-        Places {
-            folder: self.side_context(SideTab::Files).files,
-            open,
-            homes: self.conversation_homes(),
-            ws: cx.weak_entity(),
-        }
+        let folder = self.side_context(SideTab::Files).files;
+        let files = self.files.as_ref().zip(folder.as_deref());
+        let open_file = files.and_then(|(files, folder)| files.read(cx).open_in(folder, cx));
+        Places { folder, open_file, open, homes: self.conversation_homes(), ws: cx.weak_entity() }
     }
 
     /// The web pages that are open, in the order of their tabs.

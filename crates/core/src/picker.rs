@@ -239,7 +239,13 @@ pub(crate) fn begins_a_word(name: &str, word: &str) -> bool {
 /// Whether the letters `typed` begin words of `name`, in their order ("newt": new worktree), or lie
 /// close together in one word that begins with the first of them ("setings").
 pub(crate) fn has_letters(name: &str, typed: &str) -> bool {
-    let typed: Vec<char> = typed.chars().filter(|c| !c.is_whitespace()).collect();
+    let typed = || typed.chars().filter(|c| !c.is_whitespace());
+    // Most names of a folder do not even have them in their order: those cost no more than this.
+    let mut letters = name.chars();
+    if !typed().all(|c| letters.any(|letter| letter == c)) {
+        return false;
+    }
+    let typed: Vec<char> = typed().collect();
     let words: Vec<Vec<char>> = name
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())

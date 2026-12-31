@@ -812,6 +812,11 @@ impl FilesPanel {
         {
             return;
         }
+        self.go_on(cx);
+    }
+
+    /// To where the user went while the panel stayed.
+    fn go_on(&mut self, cx: &mut Context<Self>) {
         let Some(Declined { workspace, name }) = self.declined.take() else { return };
         let (root, home) =
             workspace.as_deref().map_or((None, None), |workspace| self.roots(workspace, cx));
@@ -1213,7 +1218,8 @@ impl FilesPanel {
     }
 
     /// [`open_at`](Self::open_at) for a file found by its name or by what stands in it. On a server
-    /// nothing may have needed the files yet.
+    /// nothing may have needed the files yet. Where the panel stayed in another folder for what is
+    /// unsaved there, that is asked about again: a pick that did nothing would read as dead.
     pub(crate) fn open_found(
         &mut self,
         id: &str,
@@ -1223,15 +1229,34 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let id = id.to_owned();
+        let stayed = |to: &Declined| to.workspace.as_ref() == Some(&id);
+        if let Some(open) = self.unsaved(cx).filter(|_| self.declined.as_ref().is_some_and(stayed))
+        {
+            let (this, asked) = (cx.weak_entity(), self.root.clone());
+            let within = Some(self.doc.read(cx).at.within());
+            return ask_save(&file_name(&open), false, within, window, cx, {
+                move |choice, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if choice == Leave::Stay || this.root != asked {
+                            return;
+                        }
+                        this.left_file(choice, window, cx, move |this, window, cx| {
+                            this.go_on(cx);
+                            this.open_found(&id, rel, line, col, window, cx);
+                        });
+                    });
+                }
+            });
+        }
         let there = match &self.root {
             Some(Root::There(place)) if self.files().is_none() => place.clone(),
-            _ => return self.open_at(id, rel, line, col, window, cx),
+            _ => return self.open_at(&id, rel, line, col, window, cx),
         };
         if let Some(off) = off_line(&there.profile, cx) {
             return self.refuse(off.line(), window, cx);
         }
         let answer = servers::files(&there.profile, cx);
-        let id = id.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(reached) = answer.recv().await else { return };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -1442,6 +1467,12 @@ impl FilesPanel {
         if self.doc_in(folder, cx) {
             self.close_now(cx);
         }
+    }
+
+    /// The file that is open in the folder with the key `id`, which the panel may not show yet.
+    pub(crate) fn open_in(&self, id: &str, cx: &App) -> Option<String> {
+        let here = self.workspace.as_deref() == Some(id);
+        self.doc.read(cx).path().filter(|_| here).map(str::to_owned)
     }
 
     /// Whether the open file lies in `folder`: it closes before the panel shows another root.
@@ -2418,6 +2449,43 @@ mod tests {
 
     fn some(text: &str) -> Option<String> {
         Some(text.to_owned())
+    }
+
+    /// WHEN a file of the folder in front is picked while the panel stayed in another for what is
+    /// unsaved there THEN that is asked about, and the picked one opens once it is out of the way.
+    #[gpui::test]
+    fn a_found_file_gets_past_the_one_the_panel_stayed_for(cx: &mut gpui::TestAppContext) {
+        let (host, cx, dirs) = hosted(cx);
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        std::fs::write(dirs[1].path().join("b.txt"), "two\n").unwrap();
+        cx.update(|_, cx| panel.update(cx, |p, cx| p.doc.update(cx, |d, cx| d.type_text("x", cx))));
+        goes(&host, &at("wb", "Beta"), cx);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        let open_in = |id: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| panel.read(cx).open_in(id, cx))
+        };
+        assert_eq!(open_in("wa", cx), some("a.txt"));
+        assert_eq!(open_in("wb", cx), None, "Alpha's file is none of Beta's");
+        let found = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                panel.update(cx, |p, cx| p.open_found("wb", "b.txt".into(), None, None, window, cx))
+            });
+            settle(cx);
+        };
+        found(cx);
+        assert_eq!(stands(&host, cx), (some("Alpha"), some("a.txt"), 1));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(stands(&host, cx), (some("Alpha"), some("a.txt"), 0));
+        found(cx);
+        // Save has the keyboard.
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        settle(cx);
+        let saved = std::fs::read_to_string(dirs[0].path().join("a.txt")).unwrap();
+        assert_eq!(saved, "xone\n");
+        assert_eq!(stands(&host, cx), (some("Beta"), some("b.txt"), 0));
     }
 
     /// The user went on to Beta and stayed with Alpha's file for what is unsaved in it. Once that
