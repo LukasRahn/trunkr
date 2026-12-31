@@ -138,7 +138,8 @@ impl Talk {
             return;
         }
         let mut lost = std::mem::take(&mut self.before);
-        lost.retain(|out| !out.read_in(self.chat()));
+        // A word on a restart is never the user's to send: whoever has the agent go on says it anew.
+        lost.retain(|out| !words::is_told(&out.message.text) && !out.read_in(self.chat()));
         // Where the user wrote first it is theirs, and so is what waits.
         let ready = self.chat().phase == Phase::Ready;
         // Signed out nobody would hear it: the next start does.
@@ -164,10 +165,6 @@ impl Talk {
             let unread = self.lost.iter().filter(begins).any(waits);
             (self.held, self.halt) = (None, None);
             self.queue.iter_mut().for_each(|q| q.kept = false);
-            // The word on an earlier restart that never went out: this one says it all.
-            if back.first.is_some() {
-                self.queue.retain(|q| !words::is_told(&q.message.text));
-            }
             self.opening = back.first.filter(|_| !unread).or(self.opening.take());
         }
     }
@@ -183,9 +180,15 @@ impl Talk {
         self.look();
     }
 
-    /// The user wants it to rest after all: whether that was before it began.
+    /// The user wants it to rest after all: whether that was before it began. What was to go out
+    /// behind the word waits for them.
     pub fn stay(&mut self) -> bool {
-        self.back.take().is_some()
+        let told = |first: &mut Message| words::is_told(&first.text);
+        let taken = self.opening.take_if(told).is_some();
+        if taken && self.flowing() > 0 {
+            self.held = Some(Hold::Stopped);
+        }
+        self.back.take().is_some() || taken
     }
 
     /// How many go out by themselves. They stand in front.
@@ -786,10 +789,32 @@ mod tests {
         let mut talk = Talk::new(Box::new(Starting::default()));
         let told = |n: &str| format!("{} {n}", words::MARK);
         talk.restore(vec![says("later")], vec![(9_000, says(&told("one")))]);
-        talk.come_back(Some(says(&told("two"))), 1_000, 20_000);
+        // That word was what the turn began with.
+        talk.come_back(Some(says(&told("two"))), 9_000, 20_000);
         talk.adopt(Box::<Fake>::default());
         talk.receive("up", 21_000);
         assert_eq!((talk.engine.take_out(), waits(&talk)), (vec![told("two")], vec!["later"]));
+        // Where it is to wait for the user the old word is no message that waits.
+        let mut talk = Talk::new(Box::new(Starting::default()));
+        talk.restore(vec![says("later")], vec![(9_000, says(&told("one")))]);
+        talk.adopt(up());
+        assert_eq!(waits(&talk), ["later"]);
+    }
+
+    /// WHEN the user stops it while the word still waits for the agent's models THEN that never goes
+    /// out, nor what waited behind it.
+    #[test]
+    fn a_word_that_waits_for_the_models_can_be_taken_back() {
+        let (mut talk, slow) = restarted(true);
+        talk.begin_with(Choice { model: Some("b".into()), effort: None, mode: None });
+        let told = format!("{} one", words::MARK);
+        talk.come_back(Some(says(&told)), 9_000, 20_000);
+        talk.adopt(slow);
+        talk.receive("up", 21_000);
+        assert!(talk.waits_for_models() && talk.stay());
+        assert!(talk.tick(30_000));
+        assert!(talk.engine.take_out().is_empty());
+        assert_eq!((waits(&talk), talk.held()), (vec!["later"], Some(Hold::Stopped)));
     }
 
     /// WHEN the user takes the word back, or writes first, THEN the agent does not go on by itself.
