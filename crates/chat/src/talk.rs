@@ -473,11 +473,16 @@ impl Talk {
             self.ended = turn;
             // The message is this turn's alone: none of an earlier one goes out again.
             let last = self.last.take();
-            // Nobody read it: it goes out again once the user is signed in.
+            // Nobody read it: it goes out again once the user is signed in. What the app says of a
+            // restart is said anew by whoever has it go on.
             if outcome != Outcome::Done
                 && self.chat().signed_out
                 && let Some(message) = last
             {
+                if words::is_told(&message.text) {
+                    self.out.retain(|out| out.message != message);
+                    return;
+                }
                 self.next += 1;
                 self.out.retain(|out| out.message != message);
                 self.queue.insert(0, Queued { id: self.next, message, kept: false });
@@ -894,6 +899,18 @@ mod tests {
         talk.adopt(up());
         talk.receive("", 3);
         assert_eq!((talk.engine.take_out(), waits(&talk)), (vec!["a".to_owned()], vec!["b"]));
+    }
+
+    /// WHEN an agent that was told of a restart turns out to be signed out THEN that does not wait
+    /// among the user's messages.
+    #[test]
+    fn signed_out_what_was_said_of_a_restart_does_not_wait() {
+        let mut talk = Talk::new(up());
+        talk.submit(says("[Trunkr restarted] Go on"), false, 0);
+        talk.engine.chat_mut().signed_out = true;
+        talk.receive("failed", 1);
+        assert!(talk.queue().is_empty());
+        assert_eq!(talk.unread().count(), 0);
     }
 
     #[test]

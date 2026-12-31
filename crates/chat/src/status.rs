@@ -1,9 +1,10 @@
 //! What the rest of the app hears of a chat: the same status a terminal's agent reports, so the
 //! sidebar, the messages, the limits and the way back after a restart work alike.
 
+use trunkr_pulse::come_back::{Why, no_connection};
 use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 
-use crate::model::{AskKind, Chat, Kind, Live, Outcome, Phase, ToolKind, ToolStatus};
+use crate::model::{AskKind, Chat, Kind, Level, Live, Outcome, Phase, ToolKind, ToolStatus};
 
 /// `agent`: whose conversation it is; `Agent::Program` for one the app has no more words for.
 pub fn pulse(chat: &Chat, agent: Agent) -> PulseInfo {
@@ -32,6 +33,7 @@ pub fn pulse(chat: &Chat, agent: Agent) -> PulseInfo {
     let took = last.and_then(|t| Some(t.ended?.saturating_sub(t.started?)));
     let running = chat.running().0;
     let approval = |k: &AskKind| matches!(k, AskKind::Permission { .. } | AskKind::Plan { .. });
+    let failed = key == Key::Done && last.is_some_and(|t| t.outcome == Some(Outcome::Failed));
     PulseInfo {
         agent,
         status: if matches!(chat.phase, Phase::Ended(_)) { Status::Exited } else { key.status() },
@@ -53,11 +55,24 @@ pub fn pulse(chat: &Chat, agent: Agent) -> PulseInfo {
         sid: chat.session.clone(),
         title: chat.title.clone(),
         cwd: chat.cwd.clone(),
-        failed: key == Key::Done && last.is_some_and(|t| t.outcome == Some(Outcome::Failed)),
+        failed,
+        broke: if failed { why_broke_off(chat) } else { None },
         limit: chat.limit.is_some(),
         until: chat.limit.as_ref().and_then(|l| l.until),
         ..PulseInfo::default()
     }
+}
+
+/// Why the last turn broke off, by the last error said in it.
+fn why_broke_off(chat: &Chat) -> Option<Why> {
+    if chat.signed_out {
+        return Some(Why::SignedOut);
+    }
+    let error = chat.thread.entries().iter().rev().take(8).find_map(|e| match &e.kind {
+        Kind::Notice { text, level: Level::Error } => Some(text),
+        _ => None,
+    });
+    error.filter(|error| no_connection(error)).map(|_| Why::Offline)
 }
 
 fn doing(chat: &Chat) -> (Key, Option<String>) {

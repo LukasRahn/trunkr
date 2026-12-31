@@ -2,6 +2,7 @@
 //! it, for the marks beside the scroll bar and the search among them. A command is no prompt.
 
 use trunkr_core::diff_lines::DiffKind;
+use trunkr_pulse::come_back::words::is_told;
 
 use crate::model::{Chat, Entry, Kind, Outcome, Sent, ToolKind, ToolStatus, prefix};
 use crate::page;
@@ -60,6 +61,14 @@ pub fn stops(chat: &Chat) -> Vec<Stop> {
     for e in chat.thread.entries() {
         if let Kind::User { text, images, sent } = &e.kind {
             if *sent == Sent::Unread {
+                continue;
+            }
+            if is_told(text) {
+                // After a restart it goes on with the prompt before.
+                before = Some(e.turn);
+                if let Some(stop) = out.last_mut() {
+                    stop.outcome = chat.thread.turn(e.turn).and_then(|t| t.outcome);
+                }
                 continue;
             }
             let begins = before.replace(e.turn) != Some(e.turn);
@@ -191,6 +200,7 @@ pub fn search(chat: &Chat, stops: &[Stop], find: &str) -> Vec<Hit> {
         let said;
         let (texts, part): (Vec<&str>, Part) = match &e.kind {
             kind if is_command(kind) => continue,
+            Kind::User { text, .. } if is_told(text) => continue,
             Kind::User { text, .. } => (vec![text], Part::Prompt),
             Kind::Text { text, .. } => {
                 said = page::without(text);
@@ -292,6 +302,28 @@ mod tests {
         assert_eq!((first.changed[0].added, first.changed.len()), (3, 1));
         assert_eq!((stops[1].ms, stops[1].answer.as_str()), (None, "Done The cart is right."));
         assert_eq!((stops[2].ms, stops[2].outcome), (None, None));
+    }
+
+    /// WHEN the agent went on after a restart THEN what it was told is no stop and is not found, and
+    /// what came of it belongs to the prompt it was at.
+    #[test]
+    fn a_word_on_a_restart_is_no_stop() {
+        let mut chat = two_turns();
+        chat.thread.end(Some(9500), Outcome::Stopped);
+        chat.thread.begin(Some(20_000));
+        says(&mut chat, 20_000, "[Trunkr restarted] Trunkr was quit. Look at the mails first");
+        answers(&mut chat, "The mails go out.");
+        chat.thread.end(Some(21_000), Outcome::Done);
+        let stops = stops(&chat);
+        assert_eq!(stops.len(), 3);
+        let last = &stops[2];
+        assert_eq!(
+            (last.text.as_str(), last.answer.as_str()),
+            ("Now the mails", "The mails go out.")
+        );
+        assert_eq!(last.outcome, Some(Outcome::Done));
+        let hits: Vec<Part> = search(&chat, &stops, "mails").iter().map(|hit| hit.part).collect();
+        assert_eq!(hits, [Part::Prompt, Part::Answer]);
     }
 
     /// WHEN the user gave commands between their prompts THEN only the prompts are stops, none of
