@@ -30,6 +30,9 @@ const WIDE: f32 = 780.0;
 /// Narrower than this a file's head leaves out the words of its tick.
 const WORDS: f32 = 560.0;
 
+/// What a row of a file's menu does.
+type Does = Box<dyn Fn(&mut DiffDoc, &mut Context<DiffDoc>)>;
+
 /// What the line at the top says besides its title, the way to the next change and ×, in the order
 /// it comes with the room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -605,9 +608,7 @@ impl DiffDoc {
         let branch = self.shows_branch().is_some();
         let (entry, why) = (file.own.entry.clone(), why_not_open(&file.own.entry));
         let this = cx.weak_entity();
-        let item = |label: &'static str,
-                    icon: &'static [u8],
-                    does: Box<dyn Fn(&mut Self, &mut Context<Self>)>| {
+        let item = |label: &'static str, icon: &'static [u8], does: Does| {
             let this = this.clone();
             let item = MenuItem::item(label, move |_, cx| {
                 let _ = this.update(cx, |this, cx| does(this, cx));
