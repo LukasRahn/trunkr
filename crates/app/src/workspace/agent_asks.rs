@@ -2069,7 +2069,11 @@ impl Workspace {
     fn tell_questions(&mut self, cx: &mut Context<Self>) {
         // Home lists those that waited for the user before a restart.
         let home = self.on_home();
-        let listed = |a: &AgentAsk| home && matches!(a.card, Card::Asked(_));
+        // The overview has each at its pane; a notice's Cancel only is among the messages.
+        let wall = self.on_overview();
+        let listed = |a: &AgentAsk| {
+            home && matches!(a.card, Card::Asked(_)) || wall && a.countdown.is_none()
+        };
         let told = |a: &&AgentAsk| a.away && !a.hushed && !a.auto && !listed(a);
         let keys: HashSet<String> =
             self.asks.iter().filter(told).map(|a| question_key(a.pane)).collect();

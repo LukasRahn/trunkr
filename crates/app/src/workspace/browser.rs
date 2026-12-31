@@ -288,7 +288,7 @@ impl Workspace {
     /// Where the cards lie that stay up for long: the messages (#394), the update card (#685),
     /// the agents' questions, the side panel while it has no room beside the panes. They take only
     /// their own part of a page. All the last frame's: a card that moved asks for one more frame.
-    fn cards_over(&self, cx: &App) -> Vec<Bounds<Pixels>> {
+    pub(super) fn cards_over(&self, cx: &App) -> Vec<Bounds<Pixels>> {
         let messages = !self.messages.stack.visible().is_empty();
         let messages = messages.then(|| self.messages.at.get());
         let asks = self.asks_at_panes().chain(self.asks_stack_at());
@@ -369,6 +369,7 @@ impl Workspace {
             }
         };
         cx.observe(&view, follow).detach();
+        cx.observe(&view, move |this, _, cx| this.page_changed(id, cx)).detach();
         self.browsers.panes.insert(id, Browser { view, slot, opener: None, _events: events });
     }
 

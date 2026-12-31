@@ -870,7 +870,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 83] = [
+pub static ACTIONS: [ActionDef; 84] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("go-on", "Waiting agents go on", "restart continue resume all", Needs::Resting, None),
@@ -1025,6 +1025,7 @@ pub static ACTIONS: [ActionDef; 83] = [
         Some(Flag::PortForwards),
     ),
     act("next-waiting", "Next waiting agent", "needs you question", Needs::Nothing, None),
+    act("overview", "Overview", "all panes wall zoom out every agent small", Needs::Tab, None),
     act("prompts", "Prompts", "saved text library", Needs::Tab, None),
     act(
         "continue-with",
@@ -1906,6 +1907,7 @@ mod tests {
             "close-pane",
             "maximize",
             "even",
+            "overview",
             "flip-split",
             "browser-pane",
             "rename-tab",

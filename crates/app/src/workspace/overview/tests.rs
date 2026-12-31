@@ -1,0 +1,203 @@
+use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use trunkr_core::layout::PaneId;
+use trunkr_pulse::Status;
+
+use super::super::pulse::tests::{ask_approval, click_on, draw, set_status, setup, waited};
+use super::*;
+
+type Cx = VisualTestContext;
+
+/// The wall's things may move in this test.
+pub(super) struct Flies;
+impl gpui::Global for Flies {}
+
+/// A window with the user in pane 1 of four, of which 2 has waited for a minute and 3 for five.
+fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx) {
+    let (view, cx) = setup(cx, 4);
+    cx.simulate_resize(size(px(1400.0), px(900.0)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |ws, cx| {
+            for (pane, name) in [(1, "server"), (2, "checkout"), (3, "seat map"), (4, "notes")] {
+                ws.rename_pane(pane, name, cx);
+            }
+            ws.activate(1, window, cx);
+        });
+    });
+    ask_approval(&view, 2, cx);
+    ask_approval(&view, 3, cx);
+    waited(&view, 2, 60_000, cx);
+    waited(&view, 3, 5 * 60_000, cx);
+    draw(cx);
+    (view, cx)
+}
+
+fn press(cx: &mut Cx) {
+    cx.dispatch_action(ShowOverview);
+    draw(cx);
+    draw(cx);
+}
+
+fn keys(what: &str, cx: &mut Cx) {
+    cx.simulate_keystrokes(what);
+    draw(cx);
+}
+
+/// Whether the wall shows, and which pane is the active one.
+fn at(view: &Entity<Workspace>, cx: &mut Cx) -> (bool, PaneId) {
+    cx.update(|_, cx| (view.read(cx).on_overview(), view.read(cx).active))
+}
+
+/// Whether the active pane's terminal has the keyboard.
+fn typed_into(view: &Entity<Workspace>, cx: &mut Cx) -> bool {
+    cx.update(|window, cx| {
+        let ws = view.read(cx);
+        ws.panes[&ws.active].view.read(cx).focus_handle().contains_focused(window, cx)
+    })
+}
+
+/// The panes that have a tile, in the order they stand in.
+fn tiles(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<PaneId> {
+    draw(cx);
+    let spots = cx.update(|_, cx| view.read(cx).wall().expect("no wall").read(cx).spots());
+    let spots = spots.borrow().clone();
+    spots.iter().map(|(key, _)| *key as PaneId).collect()
+}
+
+fn chosen(view: &Entity<Workspace>, cx: &mut Cx) -> Option<PaneId> {
+    cx.update(|_, cx| view.read(cx).wall().expect("no wall").read(cx).chosen)
+}
+
+/// WHEN the key is pressed THEN each pane has a tile, those that need the user in front, the longest
+/// wait first, and larger; WHEN Esc or the key is pressed THEN the user is back in their pane.
+#[gpui::test]
+fn the_key_shows_every_pane_and_leads_back(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    press(cx);
+    assert_eq!(at(&view, cx), (true, 1));
+    assert_eq!(tiles(&view, cx), [3, 2, 1, 4]);
+    let wide = |what: &'static str, cx: &mut Cx| cx.debug_bounds(what).unwrap().size.width;
+    assert!(wide("overview-tile-3", cx) > wide("overview-tile-1", cx) * 1.2);
+    assert_eq!(chosen(&view, cx), Some(1), "where the user came from");
+    for back in [true, false] {
+        if back { keys("escape", cx) } else { press(cx) }
+        assert_eq!((at(&view, cx), typed_into(&view, cx)), ((false, 1), true));
+        press(cx);
+        assert!(at(&view, cx).0);
+    }
+}
+
+/// WHEN something is typed THEN only the panes it is found on are there and Enter leads into the
+/// best one; Esc has all of them again first.
+#[gpui::test]
+fn typing_finds_a_pane(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    press(cx);
+    keys("n o t", cx);
+    assert_eq!((tiles(&view, cx), chosen(&view, cx)), (vec![4], Some(4)));
+    keys("escape", cx);
+    assert_eq!(tiles(&view, cx), [3, 2, 1, 4]);
+    keys("q q q", cx);
+    assert_eq!(tiles(&view, cx), [0; 0]);
+    keys("enter", cx);
+    assert!(at(&view, cx).0, "there is nothing to go to");
+    keys("escape c h e c k enter", cx);
+    assert_eq!((at(&view, cx), typed_into(&view, cx)), ((false, 2), true));
+}
+
+/// WHEN the arrows or Tab are pressed THEN another tile is the chosen one, and Enter leads there;
+/// so does a click, and one beside the tiles goes back.
+#[gpui::test]
+fn the_keyboard_and_the_pointer_go_in(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    press(cx);
+    keys("right", cx);
+    assert_eq!(chosen(&view, cx), Some(4));
+    keys("left left", cx);
+    assert_eq!(chosen(&view, cx), Some(2));
+    keys("down", cx);
+    assert!(matches!(chosen(&view, cx), Some(1 | 4)));
+    keys("tab", cx);
+    keys("shift-tab enter", cx);
+    assert!(!at(&view, cx).0);
+    press(cx);
+    click_on("overview-tile-3", cx);
+    assert_eq!(at(&view, cx), (false, 3));
+    press(cx);
+    cx.simulate_click(gpui::point(px(6.0), px(880.0)), gpui::Modifiers::none());
+    draw(cx);
+    assert_eq!(at(&view, cx), (false, 3));
+}
+
+/// WHEN the user came from a page THEN Esc leads back to it.
+#[gpui::test]
+fn it_leads_back_to_the_page(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
+    draw(cx);
+    press(cx);
+    assert!(at(&view, cx).0);
+    keys("escape", cx);
+    assert!(cx.update(|_, cx| view.read(cx).on_home()), "not back on Home");
+    press(cx);
+    click_on("overview-tile-4", cx);
+    assert_eq!(at(&view, cx), (false, 4));
+    assert!(cx.update(|_, cx| view.read(cx).page.is_none()));
+}
+
+/// WHEN a pane comes to need the user while the wall shows, or goes, THEN its tile goes in front, or
+/// is gone; the last one takes the wall with it.
+#[gpui::test]
+fn it_follows_what_happens(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    press(cx);
+    let beat = |cx: &mut Cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(600));
+        draw(cx);
+    };
+    ask_approval(&view, 4, cx);
+    beat(cx);
+    assert_eq!(tiles(&view, cx), [3, 2, 4, 1]);
+    set_status(&view, 3, Status::Working, cx);
+    beat(cx);
+    assert_eq!(tiles(&view, cx), [2, 4, 1, 3]);
+    for (pane, left) in [(1, vec![2, 4, 3]), (2, vec![4, 3]), (3, vec![4])] {
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
+        beat(cx);
+        assert_eq!(tiles(&view, cx), left);
+        assert_eq!(chosen(&view, cx).is_some(), true);
+    }
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(4, window, cx)));
+    beat(cx);
+    assert!(!at(&view, cx).0, "a wall of nothing");
+}
+
+/// WHEN the window steps back THEN it is drawn on its way, and stands still in the end; with nothing
+/// to move it is there at once.
+#[gpui::test]
+fn it_goes_there_as_if_a_camera_did(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    cx.update(|_, cx| cx.set_global(Flies));
+    let step = |cx: &mut Cx| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.is_retouched())
+    };
+    for goes in [true, false] {
+        cx.dispatch_action(ShowOverview);
+        assert!(step(cx), "it did not set out");
+        assert_eq!(at(&view, cx).0, goes);
+        let begun = std::time::Instant::now();
+        while step(cx) {
+            assert!(begun.elapsed().as_secs() < 5, "it never ends");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    cx.update(|_, cx| {
+        let still = trunkr_core::motion::Mode::Off;
+        motion::set(cx, trunkr_core::motion::Motion { mode: still, ..Default::default() });
+    });
+    cx.dispatch_action(ShowOverview);
+    assert!(!step(cx) && at(&view, cx).0);
+}

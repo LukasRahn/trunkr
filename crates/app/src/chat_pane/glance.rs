@@ -49,6 +49,16 @@ impl ChatView {
         let says = chat.asks.first().and_then(asked).or_else(|| said(chat))?;
         Some(ChatLook { revision: chat.revision, says })
     }
+
+    /// The last of what was said, as text to search in.
+    pub(crate) fn last_words(&self) -> String {
+        let text = |kind: &Kind| match kind {
+            Kind::User { text, .. } | Kind::Text { text, .. } => Some(prefix(text, SAID).to_owned()),
+            _ => None,
+        };
+        let entries = self.chat().thread.entries().iter().rev();
+        entries.filter_map(|entry| text(&entry.kind)).take(6).collect::<Vec<_>>().join("\n")
+    }
 }
 
 fn asked(ask: &Ask) -> Option<Says> {
@@ -93,12 +103,17 @@ fn said(chat: &Chat) -> Option<Says> {
 impl ChatLook {
     /// It in a place `wide` px wide, on the ground `t.bg` of a chat.
     pub(crate) fn draw(&self, wide: f32, cx: &App) -> Div {
+        self.draw_within((wide, HIGH), SIZE, cx)
+    }
+
+    /// The same in a place at most `high` px high, its words `size` px large.
+    pub(crate) fn draw_within(&self, (wide, high): (f32, f32), size: f32, cx: &App) -> Div {
         let t = chrome(cx);
         let (inside, long) = match &self.says {
-            Says::Said { words, long } => (words.draw(SIZE, wide, cx), *long),
+            Says::Said { words, long } => (words.draw(size, wide, cx), *long),
             Says::Asks { title, runs, answers, plan } => {
-                let plan = plan.as_ref().map(|plan| plan.draw(SIZE, wide, cx));
-                (question(title, runs.as_deref(), answers, t).children(plan), false)
+                let plan = plan.as_ref().map(|plan| plan.draw(size, wide, cx));
+                (question(title, runs.as_deref(), answers, size, t).children(plan), false)
             }
         };
         let clear = hsla(t.bg.with_alpha(0.0));
@@ -109,21 +124,27 @@ impl ChatLook {
         );
         // Only what does not fit fades: the fade lies where that would begin.
         let fade = div().absolute().left_0().w_full().h(px(FADE)).bg(down);
-        let fade = if long { fade.bottom_0() } else { fade.top(px(HIGH - FADE)) };
+        let fade = if long { fade.bottom_0() } else { fade.top(px(high - FADE)) };
         div()
             .debug_selector(|| "look-chat".into())
             .relative()
             .w_full()
-            .max_h(px(HIGH))
+            .max_h(px(high))
             .overflow_hidden()
-            .text_size(px(SIZE))
+            .text_size(px(size))
             .child(inside)
             .child(fade)
     }
 }
 
 /// What is asked, and between what the user can choose.
-fn question(title: &str, runs: Option<&str>, answers: &[String], t: &ChromeTheme) -> Div {
+fn question(
+    title: &str,
+    runs: Option<&str>,
+    answers: &[String],
+    size: f32,
+    t: &ChromeTheme,
+) -> Div {
     let runs = runs.map(|runs| {
         let cut = runs.lines().count() > RUNS;
         let lines = runs.lines().take(RUNS).map(|line| {
@@ -137,7 +158,7 @@ fn question(title: &str, runs: Option<&str>, answers: &[String], t: &ChromeTheme
             .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
             .bg(hsla(t.bg_active))
             .font_family(mono_font())
-            .text_size(px(SIZE - 1.0))
+            .text_size(px(size - 1.0))
             .children(lines)
             .children(cut.then(|| div().child("\u{2026}")))
     });

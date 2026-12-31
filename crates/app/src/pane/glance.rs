@@ -9,6 +9,12 @@ use trunkr_term::{Frame, Row};
 
 use super::{Fonts, TerminalView, cell_size, paint};
 
+/// How small a screen's letters get, and how large, on a tile, and how many letters its lines are
+/// taken to have at least.
+const SMALLEST: f32 = 6.0;
+const LARGEST: f32 = 12.0;
+const NARROW: usize = 60;
+
 /// The last lines of a pane's screen, in the pane's colours and font.
 #[derive(Clone)]
 pub(crate) struct Glance {
@@ -33,12 +39,26 @@ impl TerminalView {
         let (theme, fonts) = (self.terminal.theme(), self.fonts.clone());
         (!frame.rows.is_empty()).then_some(Glance { frame, theme, fonts })
     }
+
+    /// All of the pane's screen as it is, down to the last line that says something; `None`: it
+    /// shows nothing.
+    pub(crate) fn small(&self) -> Option<Glance> {
+        let mut frame = self.terminal.frame();
+        let last = frame.rows.iter().rposition(|row| !is_blank(row))?;
+        frame.rows.truncate(last + 1);
+        (frame.cursor, frame.caret) = (None, None);
+        Some(Glance { frame, theme: self.terminal.theme(), fonts: self.fonts.clone() })
+    }
+}
+
+fn is_blank(row: &Row) -> bool {
+    row.segments.iter().all(|s| s.text.trim().is_empty())
 }
 
 /// The last `lines` of `rows`, without the blank ones below them; a gap between two of them is one
 /// line tall, as a program with a field at the foot of its screen has all of its room there.
 fn last_lines(rows: Vec<Row>, lines: usize) -> Vec<Row> {
-    let blank = |row: &Row| row.segments.iter().all(|s| s.text.trim().is_empty());
+    let blank = is_blank;
     let mut last: Vec<Row> = Vec::new();
     for row in rows.into_iter().rev() {
         if last.len() == lines {
@@ -61,10 +81,42 @@ impl Glance {
         Glance { frame, theme, fonts: Rc::new(Fonts::now()) }
     }
 
+    /// What they say.
+    pub(crate) fn text(&self) -> String {
+        let row = |row: &Row| row.segments.iter().map(|s| s.text.as_str()).collect::<String>();
+        self.frame.rows.iter().map(row).collect::<Vec<_>>().join("\n")
+    }
+
     /// The colour they stand on.
     pub(crate) fn ground(&self) -> Rgba {
         let Rgb { r, g, b } = self.frame.background;
         Rgba { r, g, b, a: 1.0 }
+    }
+
+    /// As much of the lines as a place of `wide` by `high` px has: they as wide as that where they
+    /// can still be read as text, else cut at the right, and of more lines than fit the last ones.
+    pub(crate) fn draw_within(
+        &self,
+        (wide, high): (f32, f32),
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let cells = |row: &Row| {
+            let ends = row.segments.iter().map(|s| {
+                let cells = s.text.chars().count() * if s.wide { 2 } else { 1 };
+                s.col + cells
+            });
+            ends.max().unwrap_or_default()
+        };
+        let text = cx.text_system();
+        let most = self.frame.rows.iter().map(cells).max().unwrap_or_default().max(NARROW);
+        let one = f32::from(cell_size(100.0, text).width) / 100.0;
+        let font = (wide / (most as f32 * one)).clamp(SMALLEST, LARGEST);
+        // In half points: a line that grows by a letter does not turn all of it into another size.
+        let font = (font * 2.0).floor() / 2.0;
+        let fits = (high / f32::from(cell_size(font, text).height)).floor().max(1.0) as usize;
+        let mut shown = self.clone();
+        shown.frame.rows.drain(..shown.frame.rows.len().saturating_sub(fits));
+        shown.draw(font, cx)
     }
 
     /// The lines at `font_size`, as tall as they are and cut at the right.

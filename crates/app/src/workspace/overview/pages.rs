@@ -1,0 +1,131 @@
+//! What a web page showed last, for its tile: taken as it loaded and as the user steps back from it.
+//! In memory alone, and gone with the pane.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{App, Context, FutureExt as _, RenderImage, Task};
+use image::imageops::{self, FilterType};
+use trunkr_core::layout::PaneId;
+
+use crate::workspace::Workspace;
+
+/// How wide a kept picture is at most.
+const WIDE: u32 = 960;
+/// How long after its load a page is taken: it paints itself first.
+const PAINTED: Duration = Duration::from_millis(900);
+/// A page that gives none by then gives none.
+const WAIT: Duration = Duration::from_secs(3);
+/// How long the step back waits for the picture of what it steps back from.
+pub(super) const PATIENCE: Duration = Duration::from_millis(180);
+
+struct Kept {
+    picture: Arc<RenderImage>,
+    /// The page's address then: another page's picture is none of this one.
+    url: String,
+    at: Instant,
+}
+
+/// The pictures there are, and those that are being taken.
+#[derive(Default)]
+pub(in crate::workspace) struct Pictures {
+    kept: HashMap<PaneId, Kept>,
+    /// With the address of the page, and since when.
+    asked: HashMap<PaneId, (String, Task<()>)>,
+}
+
+impl Pictures {
+    pub(super) fn of(&self, pane: PaneId, url: &str) -> Option<Arc<RenderImage>> {
+        self.kept.get(&pane).filter(|kept| kept.url == url).map(|kept| kept.picture.clone())
+    }
+}
+
+/// `png` as gpui draws it, no wider than [`WIDE`].
+fn drawn(png: &[u8]) -> Option<Arc<RenderImage>> {
+    let picture = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+    let mut picture = picture.into_rgba8();
+    let (wide, high) = picture.dimensions();
+    if wide > WIDE {
+        let high = (u64::from(high) * u64::from(WIDE) / u64::from(wide)).max(1) as u32;
+        picture = imageops::resize(&picture, WIDE, high, FilterType::Triangle);
+    }
+    picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
+}
+
+impl Workspace {
+    /// Browser pane `pane` changed: the page in it is taken once it has loaded, if it is not kept.
+    pub(in crate::workspace) fn page_changed(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let url = self.page_address(pane, cx);
+        let pictures = &self.overview.pictures;
+        let known = pictures.kept.get(&pane).is_some_and(|kept| kept.url == url)
+            || pictures.asked.get(&pane).is_some_and(|(asked, _)| *asked == url);
+        let there = self.browser_view_of(pane).and_then(|view| view.read(cx).picture_now());
+        if url.is_empty() || known || there.is_none() {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAINTED).await;
+            let taken = this.update(cx, |ws, cx| {
+                ws.overview.pictures.asked.remove(&pane);
+                ws.take_page(pane, cx)
+            });
+            if let Ok(Some(taken)) = taken {
+                taken.await;
+            }
+        });
+        self.overview.pictures.asked.insert(pane, (url, task));
+    }
+
+    /// Takes the page in browser pane `pane` as it shows now. `None`: it is not on screen.
+    pub(super) fn take_page(&mut self, pane: PaneId, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let view = self.browser_view_of(pane)?;
+        let shot = view.read(cx).picture_now()?;
+        let url = self.page_address(pane, cx);
+        Some(cx.spawn(async move |this, cx| {
+            let png = shot.with_timeout(WAIT, cx.background_executor()).await;
+            let Some(png) = png.ok().flatten().flatten() else { return };
+            let picture = cx.background_executor().spawn(async move { drawn(&png) }).await;
+            let _ = this.update(cx, |ws, cx| {
+                // The pane is gone, or on another page by now.
+                let Some(picture) = picture.filter(|_| ws.page_address(pane, cx) == url) else {
+                    return;
+                };
+                let kept = Kept { picture, url, at: Instant::now() };
+                let before = ws.overview.pictures.kept.insert(pane, kept);
+                let_go(before, cx);
+            });
+        }))
+    }
+
+    /// The pictures of the pages on screen among `drawn`, taken now but for those that are of this
+    /// moment. Empty: there is nothing to wait for.
+    pub(super) fn take_pages(&mut self, cx: &mut Context<Self>) -> Vec<Task<()>> {
+        let fresh = |ws: &Self, pane| {
+            let kept = ws.overview.pictures.kept.get(&pane);
+            kept.is_some_and(|kept| kept.at.elapsed() < Duration::from_millis(400))
+        };
+        let shown: Vec<PaneId> = self.on_screen.iter().copied().collect();
+        let pages = shown.into_iter().filter(|&pane| self.is_browser(pane) && !fresh(self, pane));
+        pages.collect::<Vec<_>>().into_iter().filter_map(|pane| self.take_page(pane, cx)).collect()
+    }
+
+    /// Those of panes that are closed go.
+    pub(super) fn prune_pages(&mut self, cx: &mut Context<Self>) {
+        let gone: Vec<PaneId> = {
+            let pictures = &self.overview.pictures;
+            let there = |pane: &&PaneId| self.is_browser(**pane);
+            pictures.kept.keys().filter(|pane| !there(pane)).copied().collect()
+        };
+        for pane in gone {
+            let_go(self.overview.pictures.kept.remove(&pane), cx);
+        }
+    }
+}
+
+fn let_go(kept: Option<Kept>, cx: &mut App) {
+    if let Some(Kept { picture, .. }) = kept {
+        cx.defer(move |cx| cx.drop_image(picture, None));
+    }
+}

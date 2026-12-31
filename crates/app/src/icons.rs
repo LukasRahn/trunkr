@@ -698,6 +698,13 @@ pub const MODEL: &[u8] = line_icon!(
     r#"<path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21"/>"#
 );
 /// Panes as wide as each other.
+/// Tiles beside and under each other.
+pub const OVERVIEW: &[u8] = line_icon!(
+    r#"<rect x="3.5" y="4.5" width="7.5" height="6" rx="1.4"/>"#,
+    r#"<rect x="13" y="4.5" width="7.5" height="6" rx="1.4"/>"#,
+    r#"<rect x="3.5" y="13.5" width="7.5" height="6" rx="1.4"/>"#,
+    r#"<rect x="13" y="13.5" width="7.5" height="6" rx="1.4"/>"#
+);
 pub const EVEN: &[u8] = line_icon!(
     r#"<rect x="3" y="4" width="18" height="16" rx="2"/>"#,
     r#"<path d="M9 4v16M15 4v16"/>"#

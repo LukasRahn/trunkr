@@ -686,6 +686,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "split-row" | "split-col" => icons::SPLIT,
         "maximize" => icons::MAXIMIZE,
         "even" => icons::EVEN,
+        "overview" => icons::OVERVIEW,
         "flip-split" => icons::TURN,
         "browser-pane" => icons::GLOBE,
         "find" => icons::SEARCH,

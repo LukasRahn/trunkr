@@ -89,7 +89,7 @@ impl Workspace {
         let (now, still) = self.gliding.now();
         let pull = glide::pull(motion::ms(cx, GLIDE_MS)).filter(|_| !still);
         let wide = Self::row_width(window);
-        let (page, first_steps) = (self.page.is_some(), self.on_first_steps());
+        let (page, whole) = (self.page.is_some(), self.on_first_steps() || self.on_overview());
         let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
         if page {
             self.side.under_page();
@@ -108,14 +108,14 @@ impl Workspace {
         let (left, right) = fit_side_columns(wide, sidebar, panel, GUTTER);
         let (left, right) = (sidebar.map(|_| left + GUTTER), panel.map(|_| right + GUTTER));
         // Nothing slides in beside what was not there before: the panes, after a page.
-        if first_steps {
+        if whole {
             self.gliding.left = Slide::default();
         }
         if page || self.side.shown_width().is_some() && panel.is_none() {
             self.gliding.right = Slide::default();
         }
         let mut stand = Stand {
-            left: self.gliding.left.frame(left.filter(|_| !first_steps), now, pull),
+            left: self.gliding.left.frame(left.filter(|_| !whole), now, pull),
             right: self.gliding.right.frame(right, now, pull),
             ..Stand::default()
         };
