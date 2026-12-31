@@ -193,15 +193,11 @@ async fn save(this: &gpui::WeakEntity<PageStore>, cx: &mut gpui::AsyncApp) -> Op
 async fn tidy(this: &gpui::WeakEntity<PageStore>, cx: &mut gpui::AsyncApp) -> Option<()> {
     let folder = this.read_with(cx, |this, _| Some(this.data.as_ref()?.join(FOLDER))).ok()?;
     let Some(folder) = folder else { return Some(()) };
-    let (from, known) = (folder.clone(), this.read_with(cx, |this, _| this.pages.clone()).ok()?);
-    let look = async move {
-        let files = files_in(&from)?;
-        let unknown = titles_of(&from, known.unknown(&files));
-        Some((files, unknown))
-    };
-    let Some((files, unknown)) = cx.background_spawn(look).await else { return Some(()) };
+    let from = folder.clone();
+    let files = cx.background_spawn(async move { files_in(&from) }).await;
+    let Some(files) = files else { return Some(()) };
     let goes = this.update(cx, |this, cx| {
-        let (goes, changed) = sweep(&mut this.pages, &files, &unknown);
+        let (goes, changed) = sweep(&mut this.pages, &files);
         if changed {
             cx.emit(PageEvent::Changed);
             cx.notify();
@@ -261,7 +257,7 @@ fn load(data: &Path) -> (Pages, bool) {
     let read = small.then(|| std::fs::read_to_string(&index).ok()).flatten();
     let read = read.and_then(|text| Pages::read(&text));
     let lost = read.is_none() && index.exists();
-    let mut pages = read.unwrap_or_default();
+    let (mut pages, whole) = read.unwrap_or_default();
     if lost {
         log::warn!("pages: the list does not read and is moved aside");
         let _ = std::fs::rename(&index, index.with_extension("json.bad"));
@@ -275,21 +271,24 @@ fn load(data: &Path) -> (Pages, bool) {
             }
         }
     }
-    let unknown = titles_of(&folder, pages.unknown(&files));
-    let (goes, changed) = sweep(&mut pages, &files, &unknown);
+    if !whole {
+        for (found, title) in titles_of(&folder, pages.unknown(&files)) {
+            pages.adopt(&found, &title);
+        }
+    }
+    let (goes, changed) = sweep(&mut pages, &files);
     delete(&folder, &goes);
-    (pages, changed || lost)
+    (pages, changed || !whole && !files.is_empty())
 }
 
-/// Brings `pages` up to the folder's `files`, those nobody knew with their titles. Which are to go,
-/// and whether the list is another one.
-fn sweep(pages: &mut Pages, files: &[Found], unknown: &[(Found, String)]) -> (Vec<Found>, bool) {
+/// Brings `pages` and the folder's `files` together. Which are to go, and whether the list is another
+/// one.
+fn sweep(pages: &mut Pages, files: &[Found]) -> (Vec<Found>, bool) {
     let now = epoch_now_ms();
-    unknown.iter().for_each(|(found, title)| pages.adopt(found, title));
     let (mut goes, changed) = pages.sweep(files, now);
     // A chat may still show it, though the user took it out of the list.
     goes.retain(|found| now.saturating_sub(found.used) > SHOWN);
-    (goes, changed || !unknown.is_empty())
+    (goes, changed)
 }
 
 /// Each of `files` with what it is called: its beginning says it, which is the app's.
@@ -428,6 +427,10 @@ mod tests {
         std::fs::write(dir.path().join(INDEX), "{\"pages\": [").unwrap();
         let store = start(dir.path(), cx);
         assert_eq!(names(&store, cx), ["New & <b>"], "it may have been one to keep");
+        let half = write_page(&folder, "", "Half", "x").unwrap();
+        let store = start(dir.path(), cx);
+        assert_eq!(names(&store, cx), ["New & <b>"], "the list is good, and does not have it");
+        assert!(half.is_file(), "a chat shows it");
         assert!(dir.path().join("chat-pages.json.bad").is_file());
         assert!(Pages::read(&std::fs::read_to_string(dir.path().join(INDEX)).unwrap()).is_some());
     }

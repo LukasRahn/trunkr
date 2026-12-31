@@ -108,7 +108,7 @@ fn what_the_user_made_of_a_page_stays() {
         pages.note(&claude("a"), &[told("Map", "1", 1), told("Map", "2", 2)], 0),
         News::default()
     );
-    let read = Pages::read(&pages.to_json()).unwrap();
+    let (read, _) = Pages::read(&pages.to_json()).unwrap();
     assert_eq!(read, pages, "it is known after the next start too");
     assert!(!read.to_json().contains("map"), "and says nothing of the page");
     let news = pages.note(&claude("a"), &[told("Map", "3", 3)], 0);
@@ -127,7 +127,7 @@ fn a_damaged_list_gives_what_reads() {
     let id = pages.note(&claude("a"), &[told("Map", "1", 1)], 0).pages.remove(0);
     pages.rename(&id, "Hall");
     let text = pages.to_json();
-    assert_eq!(Pages::read(&text).unwrap(), pages);
+    assert_eq!(Pages::read(&text), Some((pages.clone(), true)));
     for bad in ["", "[]", "{}", "null", "{\"pages\": 3}", &text[..text.len() - 9]] {
         assert_eq!(Pages::read(bad), None, "{bad}");
     }
@@ -145,7 +145,7 @@ fn a_damaged_list_gives_what_reads() {
         bad[key] = value;
         list.push(bad);
     }
-    assert_eq!(Pages::read(&all.to_string()).unwrap(), pages);
+    assert_eq!(Pages::read(&all.to_string()), Some((pages, false)));
 }
 
 /// WHEN files are there that no list has THEN they are pages too, and a conversation that is read
@@ -188,12 +188,15 @@ fn what_nobody_looks_at_goes() {
         found(&seen.1, now - 60 * DAY, 1),
         found(&newer, now - 29 * DAY, 1),
         found("report.html", 0, 1),
+        found("broke-off-0123456789abcdef.html", now - 29 * DAY, 1),
     ];
     let (goes, changed) = pages.sweep(&there, now);
     assert_eq!((goes, changed), (vec![there[0].clone()], true));
     assert!(pages.with_file(&lost, None).is_none(), "its file is not there");
     assert_eq!(pages.page(&seen.0).unwrap().versions().len(), 2, "one that is seen keeps them all");
     assert_eq!(pages.sweep(&there[1..], now), (vec![], false));
+    let later = pages.clone().sweep(&there[1..], now + 2 * DAY).0;
+    assert!(later.contains(&there[5]), "one in no list goes by its age");
     // What the user took away.
     pages.remove(&seen.0);
     let (goes, _) = pages.sweep(&there[1..], now);

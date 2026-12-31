@@ -278,17 +278,19 @@ pub struct Pages {
 }
 
 impl Pages {
-    /// The list as it was written. `None`: that is no list. What in it is no page is left out; a
-    /// file it named is found again as one nobody knows ([`Pages::unknown`]).
-    pub fn read(text: &str) -> Option<Pages> {
+    /// The list as it was written, and whether all of it reads: what is no page is left out, and its
+    /// file one of those the app looks for then ([`Pages::unknown`]). `None`: that is no list.
+    pub fn read(text: &str) -> Option<(Pages, bool)> {
         let all: Value = serde_json::from_str(text).ok()?;
         let list = |key: &str| all.get(key).and_then(Value::as_array);
         let mut ids = HashSet::new();
-        let pages = list("pages")?.iter().filter_map(Page::read);
-        let pages = pages.filter(|page| ids.insert(page.id.clone())).collect();
+        let told = list("pages")?;
+        let pages = told.iter().filter_map(Page::read);
+        let pages: Vec<Page> = pages.filter(|page| ids.insert(page.id.clone())).collect();
+        let whole = pages.len() == told.len();
         let sums = list("gone").into_iter().flatten().filter_map(Value::as_str);
         let gone = sums.filter(|sum| is_id(sum)).take(GONE).map(str::to_owned).collect();
-        Some(Pages { all: pages, gone })
+        Some((Pages { all: pages, gone }, whole))
     }
 
     pub fn to_json(&self) -> String {
@@ -450,8 +452,9 @@ impl Pages {
         page::sum_in(file).is_none_or(|sum| self.gone.iter().any(|gone| gone == sum))
     }
 
-    /// Those of `files` that are in no list, for the app to look into: from before there was one, or
-    /// from one that was lost.
+    /// Those of `files` that are not in the list, for the app to look into where there was none yet, or
+    /// where it was damaged. With a good list they are what is no page of an answer: one that broke
+    /// off, one of a subagent.
     pub fn unknown<'a>(&self, files: &'a [Found]) -> Vec<&'a Found> {
         let known: HashSet<&str> =
             self.all.iter().flat_map(|page| &page.versions).map(|v| v.file.as_str()).collect();
@@ -481,8 +484,8 @@ impl Pages {
     }
 
     /// Brings the list and the folder's `files` together: a version whose file is not there goes,
-    /// and what nobody has seen for long or what is too much. Which of the files are to go, and
-    /// whether the list is another one.
+    /// and what nobody has seen for long or what is too much. Which of the files are to go, those in
+    /// no list by their age alone, and whether the list is another one.
     pub fn sweep(&mut self, files: &[Found], now: u64) -> (Vec<Found>, bool) {
         let there: HashMap<&str, &Found> = files.iter().map(|f| (f.file.as_str(), f)).collect();
         let before = self.all.clone();
@@ -514,11 +517,18 @@ impl Pages {
             }
         }
         self.all.retain(|page| !goes.contains(&page.id));
-        let stays: HashSet<&str> =
-            self.all.iter().flat_map(|page| &page.versions).map(|v| v.file.as_str()).collect();
-        // The user may have put something there.
-        let ours = files.iter().filter(|f| page::is_file_name(&f.file));
-        let gone = ours.filter(|f| !stays.contains(f.file.as_str())).cloned().collect();
+        fn names(pages: &[Page]) -> HashSet<&str> {
+            pages.iter().flat_map(|page| &page.versions).map(|v| v.file.as_str()).collect()
+        }
+        let (was, stays) = (names(&before), names(&self.all));
+        let goes = |f: &&Found| {
+            let name = f.file.as_str();
+            let old = now.saturating_sub(f.used) > OLD;
+            // The user may have put something there.
+            let ours = page::is_file_name(name) && !stays.contains(name);
+            ours && (old || was.contains(name) || self.is_gone(name))
+        };
+        let gone = files.iter().filter(goes).cloned().collect();
         (gone, self.all != before)
     }
 }
