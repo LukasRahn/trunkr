@@ -84,6 +84,8 @@ pub(super) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("pagedown", PageDown, c),
         KeyBinding::new("home", ToStart, c),
         KeyBinding::new("end", ToEnd, c),
+        KeyBinding::new("secondary-home", ToStart, c),
+        KeyBinding::new("secondary-end", ToEnd, c),
         KeyBinding::new("left", MoveLeft, c),
         KeyBinding::new("right", MoveRight, c),
         KeyBinding::new("secondary-c", CopyMarked, c),
@@ -1614,9 +1616,11 @@ impl DiffDoc {
                 .justify_center()
                 .h(px(LINE))
                 .w(look.columns.gutter - px(tokens::SPACE_SM))
-                .text_color(hsla(t.text_faint))
-                .group_hover(LINE_ROW, |s| s.text_color(hsla(t.text)))
-                .child(icons::icon(icons::UNFOLD, 13.0));
+                .child(
+                    icons::icon(icons::UNFOLD, 13.0)
+                        .text_color(hsla(t.text_faint))
+                        .group_hover(LINE_ROW, |s| s.text_color(hsla(t.text))),
+                );
             Tip::new((id.0, id.1 + 1_000_000), tip, sign).flex_none()
         });
         let room =

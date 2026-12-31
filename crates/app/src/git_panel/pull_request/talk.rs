@@ -273,7 +273,7 @@ impl PullRequests {
             .px(px(tokens::SPACE_MD))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim))
-            .child(cut_text("pull-talk-head", "Reviews and comments"))
+            .child(cut_text("pull-talk-head", "Comments"))
             .child(
                 div()
                     .flex_1()
