@@ -54,13 +54,18 @@ const HOURS: f32 = 18.0;
 /// Whose lane it is, and the same in a page narrower than `NARROW`.
 const NAME: f32 = 200.0;
 const NAME_NARROW: f32 = 132.0;
-const NARROW: f32 = 560.0;
+pub(super) const NARROW: f32 = 560.0;
 /// Between the names and the lanes.
 const NAME_GAP: f32 = 12.0;
 /// From here on the user was away, and so long after they came back that shows.
 const AWAY_MS: u64 = 10 * 60_000;
 const BACK_MS: u64 = 60 * 60_000;
 const CLOSE_TIP: &str = "Fold it up, with every project and folder again (Esc)";
+/// How wide the names stand in a page `width` wide.
+pub(super) fn name_width(width: f32) -> f32 {
+    if width < NARROW { NAME_NARROW } else { NAME }
+}
+
 /// A state this soon after a turn's end is that turn's.
 const NEAR: u64 = 10_000;
 
@@ -388,6 +393,10 @@ impl Home {
             let (read, sum) = look.await;
             let _ = this.update(cx, |home, cx| {
                 let days = self::days(cx);
+                // Until now it was one line that says that it is read.
+                if home.picked.is_some_and(|date| !days.read.contains_key(&date)) {
+                    home.glides.seek("past", "calendar");
+                }
                 if days.read.len() >= KEPT {
                     days.read.retain(|date, _| dates.contains(date));
                 }
@@ -501,8 +510,7 @@ impl Home {
         let spans = lanes.iter().flat_map(|lane| lane.turns.iter().map(|turn| turn.span));
         let scale = band::shown(day, spans, now);
         let sum = Sum::of(lanes.iter().map(|lane| (&*lane.turns, &*lane.waits)), day);
-        let narrow = width < NARROW;
-        let name = if narrow { NAME_NARROW } else { NAME };
+        let (narrow, name) = (width < NARROW, name_width(width));
         let at = Place { scale, name, track: (width - name - NAME_GAP).max(80.0) };
         let away_line = away.and_then(|(away, sum)| {
             Some(self.away_line(away, sum.filter(|sum| sum.turns > 0)?, t))
@@ -645,6 +653,7 @@ impl Home {
         section_title(name, None, t).children(steps).children(close).child(div().flex_1()).child(
             div()
                 .debug_selector(move || band.name("-sum"))
+                .font_weight(gpui::FontWeight::NORMAL)
                 .flex()
                 .gap(px(tokens::SPACE_MD))
                 .text_color(hsla(t.text_dim))
@@ -754,6 +763,7 @@ impl Home {
             .flex_none()
             .items_center()
             .gap(px(tokens::SPACE_SM))
+            .pl(px(tokens::SPACE_SM))
             .w(px(name))
             .child(div().flex_none().child(lane.icon.draw_own(tokens::ICON, t.text_dim, t)))
             .child(

@@ -18,15 +18,15 @@ use trunkr_core::layout::{PaneId, leaf_id};
 use trunkr_pulse::display::{age, done_line};
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::wait::wait_kind_of;
-use trunkr_ui::{Button, ButtonVariant, MenuFamily, Size, Tip, hovering, hsla, mono_ms, open_menu};
+use trunkr_ui::{
+    Button, ButtonVariant, HoverLook, MenuFamily, Size, Tip, hovering, hsla, mono_ms, open_menu,
+};
 
 use super::super::Workspace;
 use super::super::come_back::{Came, Since};
 use super::super::pulse::state_mark;
-use super::super::sidebar::{BUTTON, row_button, swap};
-use super::{
-    HEADING, Home, TILE, body, item, item_look, line, row_tile, section_title, small, starting,
-};
+use super::super::sidebar::{BUTTON, ROW, row_button, swap};
+use super::{CLEAR, HEADING, Home, day, line, section_title, small, starting};
 use crate::chat_pane::ChatView;
 use crate::icons::{self, PaneMark, icon};
 use crate::pane::Glance;
@@ -34,6 +34,9 @@ use crate::theme::frame;
 
 /// So many rows stand there until the user asks for the rest.
 const ROWS: usize = 6;
+const ROW_HEIGHT: f32 = 34.0;
+/// The most the place of an agent takes of its row.
+const PLACE: f32 = 240.0;
 /// The most a question takes of a wide page.
 const QUESTION_WIDTH: f32 = 640.0;
 /// How many lines of a terminal's screen show with what it asks, and how large they are.
@@ -241,7 +244,12 @@ impl Workspace {
 
 impl Home {
     /// The list, or nothing while there is nobody to speak of.
-    pub(super) fn render_now(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn render_now(
+        &self,
+        width: f32,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let ws = self.workspace.upgrade()?;
         let rows = ws.read(cx).now_rows(cx);
         if rows.is_empty() {
@@ -254,7 +262,7 @@ impl Home {
         let mut list = div().flex().flex_col();
         for row in &rows[..shown] {
             let id = row.id;
-            let drawn = self.now_row(row, open == Some(id), t, cx);
+            let drawn = self.now_row(row, open == Some(id), width, t, cx);
             list = list.child(self.glides.part(format!("now-{id}"), drawn));
             if open == Some(id)
                 && let Some(question) = self.question(&ws, id, t, cx)
@@ -344,28 +352,39 @@ impl Home {
             .into_any_element()
     }
 
-    /// An agent: what it is called and where, what it does or asks, for how long, and its mark. While
-    /// the pointer is on the row, what can be done with it stands in place of the time.
+    /// An agent in one line: what it is called, over the names of the day's lanes, what it does or
+    /// asks, where it is, for how long, and its mark. While the pointer is on the row, what can be
+    /// done with it stands in place of the time. One that needs the user stands out.
     fn now_row(
         &self,
         row: &NowRow,
         open: bool,
+        width: f32,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (id, state) = (row.id, row.state);
+        let needs = state == AgentState::NeedsYou;
+        let narrow = width < day::NARROW;
         let place = Some(row.place.clone()).filter(|p| !p.is_empty() && **p != *row.name);
-        let place = place.map(|place| {
+        let place = place.filter(|_| !narrow).map(|place| {
             line(("home-now-place", id), place, tokens::UI_FONT_XS, t.text_faint)
-                .min_w(px(0.0))
-                .flex_shrink(3.0)
+                .flex_none()
+                .max_w(px(PLACE))
         });
-        let first = div()
+        let name = div()
             .flex()
-            .items_baseline()
+            .flex_none()
+            .items_center()
             .gap(px(tokens::SPACE_SM))
-            .child(line(("home-now-name", id), row.name.clone(), tokens::UI_FONT_MD, t.text))
-            .children(place);
+            .w(px(day::name_width(width) - tokens::SPACE_SM))
+            .child(div().flex_none().child(row.icon.draw_own(tokens::ICON, t.text_dim, t)))
+            .child(
+                line(("home-now-name", id), row.name.clone(), tokens::UI_FONT_SM, t.text)
+                    .min_w(px(0.0)),
+            );
+        let does = if needs { t.text } else { t.text_dim };
+        let does = line(("home-now-line", id), row.line.clone(), tokens::UI_FONT_SM, does);
         let held = row.held.filter(|_| !row.may_go_on).map(|ms| small(age(ms), t.text_faint));
         let acts = self.now_acts(row, t);
         let right = match acts.is_empty() {
@@ -389,7 +408,7 @@ impl Home {
         });
         let fold = row.asks.then(|| self.fold_button(id, open, t, cx));
         let dot = frame(cx).status_dot;
-        let mark = state_mark(state, t.bg_elev, dot, t);
+        let mark = state_mark(state, if needs { t.bg_elev } else { t.bg }, dot, t);
         let mark = match self.workspace.upgrade() {
             Some(ws) => {
                 let says = ws.read(cx).mark_tip(id, cx);
@@ -398,23 +417,36 @@ impl Home {
             None => mark,
         };
         let menu_of = ws.clone();
-        let row = item(("home-now", id), false, false, false, t)
+        let ground = if needs { t.bg_elev } else { CLEAR };
+        let hover = if needs { t.hover_on(ground) } else { crate::ground::hover(t, cx) };
+        let row = div()
+            .id(("home-now", id))
             .debug_selector(move || format!("home-now-{id}"))
-            .when(open, |d| d.mb(px(tokens::SPACE_XS)))
+            .group(ROW)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_MD))
+            .h(px(ROW_HEIGHT))
+            .when(needs, |d| d.mb(px(tokens::SPACE_XS)))
+            .pl(px(tokens::SPACE_SM))
             .pr(px(tokens::SPACE_MD))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .bg(hsla(ground))
             .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
                 let items = menu_of.update(cx, |ws, cx| ws.row_menu_items(id, e.position, cx));
                 if let Ok(items) = items {
                     open_menu(window, cx, MenuFamily::Context, e.position, items);
                 }
             })
-            .child(row_tile(row.icon.draw_own(tokens::ICON, t.text_dim, t)))
-            .child(body(first, ("home-now-line", id), row.line.clone(), t))
+            .child(name)
+            .child(div().flex_1().min_w(px(0.0)).child(does))
+            .children(place)
             .child(div().h(px(BUTTON)).flex().items_center().child(right))
             .children(go)
             .children(fold)
             .child(mark);
-        hovering(("home-now", id), row, item_look(false, t))
+        hovering(("home-now", id), row, HoverLook::bg(ground, hover))
             .on_press(tokens::RADIUS_SM, move |_, window, cx| {
                 let _ = ws.update(cx, |ws, cx| ws.show_pane_of(&leaf_id(id), window, cx));
             })
@@ -464,7 +496,7 @@ impl Home {
             .size(px(BUTTON))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
             .child(chevron);
-        let look = trunkr_ui::HoverLook::bg(super::CLEAR, t.button());
+        let look = HoverLook::bg(CLEAR, t.button());
         let button = hovering(("home-now-open", id), button, look).on_press(
             tokens::RADIUS_XS,
             cx.listener(move |this, _, _, cx| {
@@ -499,7 +531,7 @@ impl Home {
                 .debug_selector(move || format!("home-now-asks-{id}"))
                 .track_focus(&self.question)
                 .w_full()
-                .pl(px(tokens::SPACE_SM + TILE + tokens::SPACE_MD))
+                .pl(px(tokens::SPACE_SM + tokens::ICON + tokens::SPACE_SM))
                 .pb(px(tokens::SPACE_MD))
                 .child(div().w_full().max_w(px(QUESTION_WIDTH)).child(card)),
         )
@@ -534,14 +566,13 @@ impl Home {
             }))
             .child(
                 div()
-                    .debug_selector(move || format!("home-now-there-{id}"))
                     .flex()
                     .justify_end()
                     .p(px(tokens::SPACE_SM))
                     .border_t_1()
                     .border_color(hsla(t.border))
                     .bg(hsla(t.bg_elev))
-                    .child(go),
+                    .child(div().debug_selector(move || format!("home-now-there-{id}")).child(go)),
             )
             .into_any_element()
     }

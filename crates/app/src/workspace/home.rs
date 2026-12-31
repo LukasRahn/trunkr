@@ -784,8 +784,8 @@ impl Render for Home {
         let short = f32::from(window.viewport_size().height) < CALENDAR_MIN_HEIGHT;
         let width = self.width.min(PAGE_MAX);
         let main_width = width - self.actions_width() - MAIN_LEFT - MAIN_RIGHT;
-        self.glides.begin(shown.searching, cx);
-        let now = if shown.searching { None } else { self.render_now(&t, cx) };
+        self.glides.begin(shown.searching, &self.page_scroll, cx);
+        let now = if shown.searching { None } else { self.render_now(main_width, &t, cx) };
         // The days and the calendar step aside for a search's results.
         let [today, past] =
             if shown.searching { [None, None] } else { self.render_days(main_width, &t, cx) };

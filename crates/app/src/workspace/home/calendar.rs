@@ -19,7 +19,7 @@ use trunkr_core::flags::Flags;
 use trunkr_core::folder_move::Past;
 use trunkr_pulse::usage::days::{self, Day, Records};
 use trunkr_pulse::usage::{Transcripts, usage_roots};
-use trunkr_ui::{Tip, hsla, row_ring};
+use trunkr_ui::{Tip, hsla, picked_row};
 
 use super::{CLEAR, Home, config_of, section_title};
 
@@ -236,6 +236,9 @@ impl Home {
         self.sel = None;
         self.navigated = false;
         self.day_begins(cx);
+        if day.is_some() {
+            self.glides.seek("past", "calendar");
+        }
         // The day's folders may be gone on this device.
         self.probe(cx);
         cx.notify();
@@ -265,6 +268,9 @@ impl Home {
         let steps = days::shade_steps(worked.range(first..=today).map(|(_, d)| d));
         let (now, best) = days::streaks(&worked, today);
         let right = Tip::new("home-streak-tip", STREAK_TIP, streak_line(now, best, t));
+        let keys = self.year.is_focused(window);
+        // The day the ring is on.
+        let marked = self.picked.or(keys.then_some(today));
         let mut grid = div().flex().gap(px(GAP));
         for week in 0..weeks {
             let mut column = div().flex().flex_col().gap(px(GAP));
@@ -272,7 +278,14 @@ impl Home {
                 let date = first + Duration::days(i64::from(week * 7 + weekday));
                 let cell = (date <= today).then(|| {
                     let day = worked.get(&date);
-                    self.cell(date, day, days::shade(day, steps), size, t, cx)
+                    self.cell(
+                        date,
+                        day,
+                        (days::shade(day, steps), marked == Some(date)),
+                        size,
+                        t,
+                        cx,
+                    )
                 });
                 column =
                     column.child(cell.unwrap_or_else(|| div().size(px(size)).into_any_element()));
@@ -293,32 +306,30 @@ impl Home {
         let title = title.child(div().flex_1()).child(right);
         // As wide as the grid, so the streak line ends where the weeks do.
         let block = div().flex_none().w(px(weeks as f32 * (size + GAP) - GAP)).mb(px(24.0));
-        let ring = self.year.is_focused(window).then(|| row_ring(tokens::RADIUS_SM, t));
-        // The ring stands around the squares, not on them.
-        let ring = div().absolute().inset(px(-5.0)).children(ring);
         let grid = div()
             .relative()
             .debug_selector(|| "home-year".into())
             .track_focus(&self.year)
             .child(grid)
-            .child(ring);
+            // The page follows the keyboard here.
+            .children(keys.then(|| picked_row(0)));
         Some(block.child(title).child(months).child(grid))
     }
 
-    /// One day's square: its tooltip says what was done and where, a click narrows the lists to
-    /// it (a day without work has nothing to narrow to).
+    /// One day's square: its tooltip says what was done and where, a click unfolds it (a day without
+    /// work has nothing in it). While one is unfolded the others stand back.
     fn cell(
         &self,
         date: NaiveDate,
         day: Option<&Day>,
-        shade: u8,
+        (shade, marked): (u8, bool),
         size: f32,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let picked = self.picked == Some(date);
+        let back = self.picked.is_some_and(|picked| picked != date);
         let id = date.format("%Y-%m-%d").to_string();
-        let (hover, ring) = (t.text_dim, t.text);
+        let hover = t.text_dim;
         let own = crate::theme::style(cx).calendar;
         let square = div()
             .id(gpui::ElementId::Name(format!("home-day-{id}").into()))
@@ -326,13 +337,20 @@ impl Home {
             .size(px(size))
             .rounded(trunkr_ui::rpx(2.0))
             .border_1()
-            .border_color(hsla(if picked { ring } else { CLEAR }))
+            .border_color(hsla(CLEAR))
             .bg(hsla(shade_colour(shade, own, t)))
+            .when(back, |d| d.opacity(0.45))
             .when(shade > 0, |d| {
                 d.cursor_pointer()
-                    .hover(move |s| s.border_color(hsla(if picked { ring } else { hover })))
+                    .hover(move |s| s.opacity(1.0).border_color(hsla(hover)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(date, cx)))
             });
+        // In the gap around the square: on a light one no line would show.
+        let ring = marked.then(|| {
+            let ring = div().absolute().inset(px(-GAP)).border(px(1.5)).border_color(hsla(t.text));
+            ring.rounded(trunkr_ui::rpx(4.0))
+        });
+        let square = div().relative().size(px(size)).child(square).children(ring);
         let tip = days::tooltip(date, day);
         Tip::new(gpui::ElementId::Name(format!("home-day-tip-{date}").into()), tip, square)
             .into_any_element()

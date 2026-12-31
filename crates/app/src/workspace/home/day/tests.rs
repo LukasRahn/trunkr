@@ -163,6 +163,32 @@ fn a_picked_day_unfolds(cx: &mut TestAppContext) {
     assert!(!there("home-past-close", cx));
 }
 
+/// WHEN a day unfolds under the window's edge THEN the page goes there, and no further than it has to.
+#[gpui::test]
+fn the_page_goes_to_the_day_that_unfolds(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let day = Local::now().date_naive() - chrono::Duration::days(3);
+    let noon = band::day_of(day, &Local).unwrap().from + 12 * 60 * MIN;
+    write(folder.path(), ONE, &turn(noon, noon + 9 * MIN, "Print the tickets"));
+    for n in 0..6 {
+        let id = format!("33333333-2222-4333-8444-55555555555{n}");
+        write(folder.path(), &id, &turn(today(0.7), today(0.8), "Sort the orders"));
+    }
+    let (_, home, cx) = home(folder.path(), cx);
+    for (tall, goes) in [(1000.0, false), (330.0, true)] {
+        cx.simulate_resize(size(px(1400.0), px(tall)));
+        draw(cx);
+        cx.update(|_, cx| home.update(cx, |home, cx| home.pick(day, cx)));
+        draw(cx);
+        draw(cx);
+        let past = cx.debug_bounds("home-past").expect("no day");
+        assert!(past.bottom() <= px(tall), "{tall}: {past:?}");
+        let moved = cx.update(|_, cx| home.read(cx).page_scroll.offset().y);
+        assert_eq!(moved < px(0.0), goes, "{tall}: {moved:?}");
+        cx.update(|_, cx| home.update(cx, |home, cx| home.pick(day, cx)));
+    }
+}
+
 /// Without anything done today there is no band of an empty day.
 #[gpui::test]
 fn an_empty_day_takes_no_room(cx: &mut TestAppContext) {
