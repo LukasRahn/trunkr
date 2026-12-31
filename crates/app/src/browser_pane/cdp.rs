@@ -876,8 +876,14 @@ mod tests {
         let put = waits.clone();
         let later = "new Promise((r) => setTimeout(() => r('later'), 1500))";
         real.page.run(later, Box::new(move |v| put.set(Some(v))));
-        Real::rest(600);
-        let lines = Real::answer(|done| real.page.console(done));
+        let mut lines = Vec::new();
+        for _ in 0..20 {
+            Real::rest(200);
+            lines = Real::answer(|done| real.page.console(done));
+            if lines.len() > 3 {
+                break;
+            }
+        }
         // What did not load comes whenever its server answers.
         let own = lines.iter().filter(|l| !l.contains(" 404 "));
         let heads: Vec<_> = own.map(|l| l.split(" (").next().unwrap()).collect();
@@ -1091,7 +1097,7 @@ mod tests {
         assert!(got(&real.begins(&hear)).contains("Take A"));
         assert_eq!(got(&real.begins(&hear)), r#"{"escape":true}"#);
         // Another look, in place.
-        real.run(&script("look", &json!("body { color: rgb(1, 2, 3) }")));
+        real.run(&script("look", &json!("body { color: rgb(1, 2, 3); height: 3000px }")));
         let colour = "getComputedStyle(document.body).color";
         assert_eq!(real.run(colour).as_deref(), Some("rgb(1, 2, 3)"));
         real.run(&script("place", &json!([0, 500])));
@@ -1150,10 +1156,11 @@ mod tests {
         real.load();
         let there: Vec<_> = draw(&list).iter().map(|pin| (pin.here, pin.at)).collect();
         assert_eq!(there[1], (true, Some([200.0, 150.0])));
-        real.page.navigate("about:blank", Zone::Web);
-        Real::rest(500);
         real.page.navigate(&format!("{}#next", real.url), Zone::Web);
-        Real::rest(700);
+        Real::rest(300);
+        real.run("location.reload(); ''");
+        let there = "String(document.querySelectorAll('hr').length)";
+        Real::wait(|| real.run(there).as_deref() == Some("1"));
         let there = draw(&list);
         assert_eq!((there[0].here, there[0].at), (false, None));
         let at = there[1].at.unwrap();

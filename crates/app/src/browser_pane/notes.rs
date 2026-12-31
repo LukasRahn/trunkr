@@ -203,7 +203,12 @@ impl BrowserPane {
         // The page went: it waits again once the next one is there.
         let Some(answer) = answer else { return };
         if answer == "null" {
-            return self.end_point(window, cx);
+            // The page waits a few minutes only, and who writes a note may take longer.
+            let field = self.notes().and_then(|notes| notes.field().cloned());
+            return match field.is_some_and(|field| field.focus_handle(cx).is_focused(window)) {
+                true => self.wait_for_click(window, cx),
+                false => self.end_point(window, cx),
+            };
         }
         if let Some(Heard::Pin(id)) = heard(answer) {
             self.open_note(id, false, window, cx);

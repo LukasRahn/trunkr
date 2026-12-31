@@ -7,7 +7,7 @@ use trunkr_core::own_page::{PageFit, page_fit};
 use trunkr_core::page_keys::PageKey;
 use trunkr_ui::ButtonVariant;
 
-use super::bar::{BUTTON, GAP, MakeRow, PAD, bar_button, menu_button};
+use super::bar::{BUTTON, GAP, MakeRow, PAD, bar_button, menu_button, with_key};
 use super::own::{Home, Own};
 use super::*;
 use crate::page_rows;
@@ -140,7 +140,9 @@ impl BrowserPane {
     /// `‹ 2 of 3 ›`
     fn versions(&self, own: &Own, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let (at, of) = own.version().unwrap_or((1, 1));
-        let arrow = |id: &'static str, glyph: &'static str, tip: &'static str, by: isize| {
+        let arrow = |id: &'static str, glyph: &'static str, tip: &str, by: isize| {
+            let key = if by < 0 { PageKey::Back } else { PageKey::Forward };
+            let tip = with_key(tip, key, cx);
             let there = if by < 0 { at > 1 } else { at < of };
             let button = div()
                 .id(id)
@@ -224,9 +226,12 @@ impl BrowserPane {
         let (at, of) = own.version().unwrap_or((1, 1));
         let mut first = Vec::new();
         if has.versions && !fit.versions {
-            let before =
-                act("The version before", None, |p, window, cx| p.step_version(-1, window, cx));
-            let next = act("The next version", None, |p, window, cx| p.step_version(1, window, cx));
+            let before = act("The version before", Some(PageKey::Back), |p, window, cx| {
+                p.step_version(-1, window, cx);
+            });
+            let next = act("The next version", Some(PageKey::Forward), |p, window, cx| {
+                p.step_version(1, window, cx);
+            });
             first.push(if at > 1 { before } else { before.disabled() }.icon(icons::BACK));
             first.push(if at < of { next } else { next.disabled() }.icon(icons::FORWARD));
         }
