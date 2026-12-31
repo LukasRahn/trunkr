@@ -12,15 +12,15 @@ pub fn ending(name: &str) -> String {
 
 /// Documents, pictures, sound, video and archives: what the system's own program only shows. Never
 /// a program, a script, a shortcut or an installer, nor a document with macros of its own: a
-/// project brings those along, and one press would run them. So this names what may, and leaves out
-/// whatever nobody thought of.
+/// project brings those along, and one press would run them; the office files of old (`.doc`) can
+/// hold macros under their plain name. So this names what may, and leaves out whatever nobody
+/// thought of.
 const SHOWN_ELSEWHERE: &[&str] = &[
-    "pdf", "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "csv",
-    "tsv", "txt", "md", "markdown", "log", "html", "htm", "svg", "png", "jpg", "jpeg", "jfif",
-    "gif", "webp", "bmp", "ico", "tif", "tiff", "avif", "heic", "psd", "ai", "eps", "fig",
-    "sketch", "mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "mp4", "m4v", "mov", "mkv",
-    "webm", "avi", "zip", "7z", "tar", "gz", "tgz", "xz", "ttf", "otf", "woff", "woff2", "drawio",
-    "stl", "obj", "glb", "gltf",
+    "pdf", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "csv", "tsv", "txt", "md",
+    "markdown", "log", "html", "htm", "svg", "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp",
+    "ico", "tif", "tiff", "avif", "heic", "psd", "ai", "fig", "sketch", "mp3", "wav", "flac",
+    "ogg", "opus", "m4a", "aac", "mp4", "m4v", "mov", "mkv", "webm", "avi", "zip", "7z", "tar",
+    "gz", "tgz", "xz", "ttf", "otf", "woff", "woff2", "drawio", "stl", "obj", "glb", "gltf",
 ];
 
 /// What of these is never a text to write in, whatever bytes it has: a PDF's first lines would pass
@@ -82,6 +82,8 @@ mod tests {
             "a.url",
             "a.msi",
             "a.docm",
+            "a.doc",
+            "a.XLS",
             "a.sh",
             "a.py",
             "a.jar",
