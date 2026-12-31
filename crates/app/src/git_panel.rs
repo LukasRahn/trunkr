@@ -846,7 +846,7 @@ impl GitPanel {
                 }
                 this.read_to = writes;
                 let old = this.vouching || this.vouched != vouched;
-                if old && matches!(found, Err(Off::Untrusted { .. })) {
+                if old && matches!(found, Err(Off::Untrusted { .. } | Off::NotRepo)) {
                     return None;
                 }
                 this.take(found, cx)
@@ -1402,7 +1402,8 @@ impl GitPanel {
     pub(crate) fn vouched(&mut self, done: bool, cx: &mut Context<Self>) {
         self.vouching = !done;
         self.vouched += 1;
-        if matches!(self.state, State::Off(Off::Untrusted { .. })) {
+        // `NotRepo`: one is made there now.
+        if matches!(self.state, State::Off(Off::Untrusted { .. } | Off::NotRepo)) {
             self.state = State::Reading;
             self.slow = true;
             cx.notify();

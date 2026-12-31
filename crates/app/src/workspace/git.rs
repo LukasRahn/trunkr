@@ -98,7 +98,7 @@ impl PaneGit {
     pub(super) fn goes_back_to(&self) -> Option<&Path> {
         let safe = match &self.root {
             Some(Ok(_)) => matches!(self.status, Some(GitStatus::Repo(_))),
-            Some(Err(why)) => *why == NoRoot::NotRepo,
+            Some(Err(why)) => matches!(why, NoRoot::NotRepo | NoRoot::Bare),
             None => false,
         };
         let here = |dir: &&Path| !is_network_path(&dir.to_string_lossy());
@@ -1176,6 +1176,12 @@ mod tests {
         assert!(cx.debug_bounds("button:git-create").is_none(), "offered for a loose folder");
         change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
         assert_eq!(says(&view, cx), ["This folder has no Git yet"]);
+        // While it is made the tab reads, whatever a look says that began before.
+        change(&view, cx, |ws, _, cx| ws.tell_vouched(false, cx));
+        look_again(&view, cx);
+        assert_eq!(says(&view, cx), ["Reading"]);
+        change(&view, cx, |ws, _, cx| ws.tell_vouched(true, cx));
+        assert_eq!(says(&view, cx), ["This folder has no Git yet"], "it could not be made");
         click("button:git-create", cx);
         let made = PathBuf::from(shop).join(".git");
         assert!(!made.exists(), "before the user said so");

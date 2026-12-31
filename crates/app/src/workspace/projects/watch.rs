@@ -228,7 +228,7 @@ fn list(git: &Git, folder: &str, now: Option<&Listing>) -> (Listing, Option<Stri
     let root = match git.resolve_root(&path) {
         Ok(root) => root,
         Err(NoRoot::Unsafe) => return (state(GitState::Unsafe), None, None),
-        Err(NoRoot::NotRepo) => return (state(GitState::Folder), None, None),
+        Err(NoRoot::NotRepo | NoRoot::Bare) => return (state(GitState::Folder), None, None),
         Err(NoRoot::NoFolder) if !git.is_here() => {
             let own = Checkout { folder: folder.to_owned(), gone: true, ..Checkout::default() };
             return (Listing { rows: vec![own], ..state(GitState::Folder) }, None, None);

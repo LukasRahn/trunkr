@@ -214,7 +214,7 @@ impl Look {
         }
         let at = match git.repo_at(&folder) {
             Ok(at) => Some(at),
-            Err(NoRepo::No(NoRoot::NotRepo)) if !has_git(Path::new(&folder)) => None,
+            Err(NoRepo::No(NoRoot::NotRepo | NoRoot::Bare)) if !has_git(Path::new(&folder)) => None,
             Err(why) => return Err(no_repo(why)),
         };
         // Of a linked worktree it is the repository's own checkout.

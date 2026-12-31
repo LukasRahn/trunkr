@@ -46,6 +46,8 @@ pub(crate) enum Off {
     Share,
     Gone,
     NotRepo,
+    /// A repository without files ([`NoRoot::Bare`]).
+    Bare,
     NoGit,
     /// The server of this name has none.
     NoGitOn(String),
@@ -78,6 +80,7 @@ impl Off {
     fn of(no: NoRepo, git: &Git, path: &str) -> Off {
         match no {
             NoRepo::No(NoRoot::NotRepo) => Off::NotRepo,
+            NoRepo::No(NoRoot::Bare) => Off::Bare,
             NoRepo::No(NoRoot::NoGit) => Off::NoGit,
             NoRepo::No(NoRoot::Unknown) => Off::NoAnswer,
             NoRepo::No(NoRoot::Unsafe) => Off::Outside,
@@ -108,6 +111,7 @@ impl Off {
             Off::NoServer => trunkr_core::projects::NO_SERVER.into(),
             Off::Gone => "This folder is gone".into(),
             Off::NotRepo => "This folder has no Git yet".into(),
+            Off::Bare => "This repository has no files of its own".into(),
             Off::NoGit => "git not found".into(),
             Off::NoGitOn(name) => format!("git not found on {name}"),
             Off::OldGit(_) => "Git 2.31 or newer is needed".into(),
@@ -142,6 +146,7 @@ impl Off {
             Off::NoServer => Some("Add it in Settings under Servers".into()),
             Off::Share => Some("This folder is on a network share".into()),
             Off::Gone | Off::NotRepo => Some(shown()),
+            Off::Bare => Some("Its worktrees show their changes".into()),
             Off::OldGit(Some(found)) => Some(format!("Found {}", visible_name(found))),
             Off::Outside => Some("Its git files name a path outside this folder".into()),
             Off::Owner => Some(format!("git config --global --add safe.directory \"{}\"", shown())),
