@@ -428,8 +428,8 @@ pub enum TurnEnd {
 }
 
 /// The rows a turn begins and ends with, under both of their names.
-const BEGINS: [&str; 2] = ["task_started", "turn_started"];
-const ENDS: [&str; 3] = ["task_complete", "turn_complete", "turn_aborted"];
+pub(crate) const BEGINS: [&str; 2] = ["task_started", "turn_started"];
+pub(crate) const ENDS: [&str; 3] = ["task_complete", "turn_complete", "turn_aborted"];
 /// The error of a turn that met the plan's limit.
 const LIMIT: &str = "usage_limit_exceeded";
 

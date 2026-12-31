@@ -33,7 +33,7 @@ pub type Vars = Vec<(String, Option<String>)>;
 
 /// The folder below the app's home that holds the accounts' folders of `agent`; `None` for an
 /// agent without accounts.
-fn accounts_folder(agent: &str) -> Option<&'static str> {
+pub(crate) fn accounts_folder(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some("claude-profiles"),
         "codex" => Some("codex-accounts"),
