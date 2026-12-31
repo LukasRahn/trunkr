@@ -326,8 +326,11 @@ pub struct Promise {
     pub waits: Pending,
     /// When (ms) there is room again: on its own account, or on the first of the others.
     pub at: u64,
-    /// What waits in its chat goes out then, and nothing else is said.
+    /// What waits in its chat goes out then.
     pub queue: bool,
+    /// It hears a word where nothing waits there: the user said that it goes on, not only that this
+    /// goes out. An older file does not say: then it is whichever of the two `queue` is not.
+    pub word: bool,
 }
 
 /// What the app remembers of the limits its panes met.
@@ -458,7 +461,8 @@ impl Memory {
             let at = entry["at"].as_u64()?.min(now + MOST);
             let holds = at + STALE > now;
             let queue = entry["queue"] == true;
-            holds.then_some(Promise { waits: Pending::parse(entry)?, at, queue })
+            let word = !queue || entry["word"] == true;
+            holds.then_some(Promise { waits: Pending::parse(entry)?, at, queue, word })
         };
         let promises = file["promises"].as_array().into_iter().flatten();
         promises.filter_map(promise).for_each(|promise| memory.promise(promise));
@@ -481,11 +485,14 @@ impl Memory {
         });
         let marks: Map<String, Value> = marks.collect();
         let pending: Vec<Value> = self.pending.iter().map(Pending::json).collect();
-        let promises = self.promises.iter().map(|Promise { waits, at, queue }| {
+        let promises = self.promises.iter().map(|Promise { waits, at, queue, word }| {
             let mut entry = waits.json();
             entry["at"] = json!(at);
             if *queue {
                 entry["queue"] = json!(true);
+                if *word {
+                    entry["word"] = json!(true);
+                }
             }
             entry
         });
@@ -849,7 +856,7 @@ mod tests {
             let thread = Thread::new(Agent::Claude, id).unwrap();
             let (from, event) = (SYSTEM.to_owned(), format!("claude:{id}"));
             let waits = Pending { thread, from, event, provider: None };
-            Promise { waits, at, queue: id == "s-2" }
+            Promise { waits, at, queue: id != "s-1", word: id != "s-2" }
         };
         let (one, two) = (promise("s-1", NOW + HOUR), promise("s-2", NOW + 2 * HOUR));
         let mut memory = Memory::default();
@@ -863,7 +870,26 @@ mod tests {
         assert_eq!(Memory::read(&file, NOW + 20 * HOUR).promises(), memory.promises());
         assert_eq!(Memory::read(&file, NOW + 25 * HOUR + 1).promises(), std::slice::from_ref(&two));
         assert!(memory.unpromise(&two.waits.thread) && !memory.unpromise(&two.waits.thread));
-        assert_eq!(memory.promises(), [one]);
+        assert_eq!(memory.promises(), std::slice::from_ref(&one));
+        // What waits goes out, and the word is for where nothing does.
+        let both = promise("s-3", NOW + HOUR);
+        memory.promise(both.clone());
+        memory.write(&file).unwrap();
+        assert_eq!(Memory::read(&file, NOW).promises(), [one, both]);
+        // The last version wrote one of the two alone.
+        let old = |sid: &str, queue: bool| {
+            let mut entry =
+                json!({"agent": "claude", "sid": sid, "from": "a", "event": "e", "at": NOW});
+            if queue {
+                entry["queue"] = json!(true);
+            }
+            entry
+        };
+        let entries = [old("s-1", false), old("s-2", true)];
+        fs::write(&file, json!({"v": 1, "promises": entries}).to_string()).unwrap();
+        let read = Memory::read(&file, NOW);
+        let kinds: Vec<_> = read.promises().iter().map(|it| (it.queue, it.word)).collect();
+        assert_eq!(kinds, [(false, true), (true, false)]);
 
         let bad = json!({"v": 1, "promises": [
             {"agent": "claude", "sid": "x; rm", "from": "a", "event": "e", "at": NOW},

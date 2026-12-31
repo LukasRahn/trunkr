@@ -266,7 +266,7 @@ fn a_promise_is_kept_after_a_restart(cx: &mut TestAppContext) {
     let promise = |from: &str, sid: &str, at: u64, cx: &mut Cx| {
         let thread = Thread::new(Agent::Claude, sid).unwrap();
         let waits = Pending { thread, from: from.into(), event: "claude:x".into(), provider: None };
-        cx.update(|_, cx| agents::promise(Promise { waits, at, queue: false }, cx));
+        cx.update(|_, cx| agents::promise(Promise { waits, at, queue: false, word: true }, cx));
     };
     let start = |cx: &mut Cx| {
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.resume_switches(window, cx)));
@@ -374,6 +374,51 @@ fn what_waits_in_a_chat_goes_out_after_a_restart_too(cx: &mut TestAppContext) {
     assert_eq!(promised(second), 0);
 }
 
+/// Pane 1's chat is in its conversation.
+fn is_in_its_own(ws: &mut Workspace) {
+    ws.panes.get_mut(&1).unwrap().agent.remembered = Thread::new(Agent::Claude, SID);
+}
+
+/// The chat `chat` stands at its limit until in 2 h, and nothing waits in it.
+fn stands(view: &Entity<Workspace>, chat: &Entity<ChatView>, cx: &mut Cx) {
+    let until = epoch_now_ms() + 2 * 60 * MINUTE;
+    change(view, cx, |ws, _, cx| {
+        is_in_its_own(ws);
+        chat.update(cx, |chat, cx| {
+            chat.stands(cx);
+            chat.meets_limit(until / 1000, cx);
+        });
+    });
+    cx.run_until_parked();
+    change(view, cx, |ws, _, cx| {
+        ws.panes.get_mut(&1).unwrap().limit.wait_at(Some(Some(until)));
+        assert!(!ws.promise_always(1, cx));
+    });
+    assert_eq!(promised(cx), 0, "nothing waits there");
+}
+
+fn queues(chat: &Entity<ChatView>, text: &str, cx: &mut Cx) {
+    cx.update(|_, cx| assert!(chat.update(cx, |chat, cx| chat.tell(text, cx))));
+    cx.run_until_parked();
+}
+
+/// The app started again: `chat` is up, and what was promised is known.
+fn is_back(view: &Entity<Workspace>, chat: &Entity<ChatView>, cx: &mut Cx) {
+    change(view, cx, |ws, window, cx| {
+        is_in_its_own(ws);
+        ws.resume_switches(window, cx);
+        chat.update(cx, |chat, cx| {
+            chat.stands(cx);
+            chat.is_heard();
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn waits_in(chat: &Entity<ChatView>, cx: &mut Cx) -> bool {
+    cx.update(|_, cx| chat.read(cx).has_queue())
+}
+
 /// WHEN a text is queued in a chat that stands at its limit already, and the app starts again before
 /// the reset, THEN it still goes out after that, as the line under the chat says.
 #[gpui::test]
@@ -381,29 +426,12 @@ fn what_is_queued_at_the_limit_goes_out_after_a_restart(cx: &mut TestAppContext)
     let (_root, data, folder) = shop();
     let key = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
     cx.update(|cx| cx.set_global(crate::pulse::PulseSettings(json!({"enabled": true}))));
-    let until = epoch_now_ms() + 2 * 60 * MINUTE;
-    let its = |ws: &mut Workspace| {
-        ws.panes.get_mut(&1).unwrap().agent.remembered = Thread::new(Agent::Claude, SID);
-    };
     let (view, chat, first) = started(data.path(), &folder, &key, cx);
-    change(&view, first, |ws, _, cx| {
-        its(ws);
-        chat.update(cx, |chat, cx| {
-            chat.stands(cx);
-            chat.meets_limit(until / 1000, cx);
-        });
-    });
-    first.run_until_parked();
-    change(&view, first, |ws, _, cx| {
-        ws.panes.get_mut(&1).unwrap().limit.wait_at(Some(Some(until)));
-        assert!(!ws.promise_always(1, cx));
-    });
+    stands(&view, &chat, first);
     let line = says(&view, 1, first);
     assert!(matches!(line, Some(Line::Waits { offer: Some(_), queue: false, .. })), "{line:?}");
-    assert_eq!(promised(first), 0, "nothing waits there");
 
-    first.update(|_, cx| assert!(chat.update(cx, |chat, cx| chat.tell("the cart", cx))));
-    first.run_until_parked();
+    queues(&chat, "the cart", first);
     let line = says(&view, 1, first);
     let Some(Line::Waits { text, queue: true, .. }) = line else { panic!("{line:?}") };
     assert!(text.starts_with("Limit reached. What waits goes out at"), "{text}");
@@ -411,23 +439,99 @@ fn what_is_queued_at_the_limit_goes_out_after_a_restart(cx: &mut TestAppContext)
     change(&view, first, |ws, _, cx| ws.unwritten_chats(cx).expect("nothing to write").save());
 
     let (view, chat, second) = started(data.path(), &folder, &key, cx);
-    change(&view, second, |ws, window, cx| {
-        its(ws);
-        ws.resume_switches(window, cx);
-        chat.update(cx, |chat, cx| {
-            chat.stands(cx);
-            chat.is_heard();
-        });
-    });
-    second.run_until_parked();
+    is_back(&view, &chat, second);
     let line = says(&view, 1, second);
     let Some(Line::Promised { text }) = line else { panic!("{line:?}") };
     assert!(text.starts_with("What waits goes out at ") && text.ends_with("in 2 h"), "{text}");
-    let waits = |cx: &mut Cx| cx.update(|_, cx| chat.read(cx).has_queue());
-    assert!(waits(second));
+    assert!(waits_in(&chat, second));
     pass(HOUR * 2 + Duration::from_secs(30), second);
-    assert!(!waits(second), "it did not go out");
+    assert!(!waits_in(&chat, second), "it did not go out");
     assert!(second.update(|_, cx| chat.read(cx).tail(9).contains("the cart")));
+}
+
+/// WHEN the user said that the chat goes on, and queues a text after that, THEN the text goes out at the
+/// reset also after a restart, and not the word. Cancel takes back that it goes on, not the text.
+#[gpui::test]
+fn what_is_queued_after_the_word_goes_out_in_its_place(cx: &mut TestAppContext) {
+    queues_after_the_word("itself", cx);
+}
+
+/// The same where agents rest after a restart: it hears the word, as the user said that, and the text is
+/// theirs to send.
+#[gpui::test]
+fn where_agents_rest_the_word_goes_out_alone(cx: &mut TestAppContext) {
+    queues_after_the_word("never", cx);
+}
+
+fn queues_after_the_word(go_on: &str, cx: &mut TestAppContext) {
+    let (_root, data, folder) = shop();
+    let key = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
+    cx.update(|cx| cx.set_global(crate::pulse::PulseSettings(json!({"enabled": true}))));
+    let kinds = |cx: &mut Cx| {
+        let of = |it: &Promise| (it.queue, it.word);
+        cx.update(|_, cx| agents::promises(cx).iter().map(of).collect::<Vec<_>>())
+    };
+    let is_promised = |view: &Entity<Workspace>, what: &str, cx: &mut Cx| {
+        let line = says(view, 1, cx);
+        let Some(Line::Promised { text }) = line else { panic!("{line:?}") };
+        assert!(text.starts_with(what) && text.ends_with("in 2 h"), "{text}");
+    };
+    let promises = |view: &Entity<Workspace>, cx: &mut Cx| {
+        change(view, cx, |ws, _, cx| assert!(ws.promise_to_go_on(1, cx)));
+    };
+    let (view, chat, first) = started(data.path(), &folder, &key, cx);
+    stands(&view, &chat, first);
+    promises(&view, first);
+    is_promised(&view, "Continues at ", first);
+    queues(&chat, "the cart", first);
+    is_promised(&view, "What waits goes out at ", first);
+    assert_eq!(kinds(first), [(true, true)]);
+
+    click_on("continue-cancel-1", first);
+    let line = says(&view, 1, first);
+    assert!(matches!(line, Some(Line::Waits { offer: None, queue: true, .. })), "{line:?}");
+    assert_eq!(kinds(first), [(true, false)], "the line says that it goes out");
+    promises(&view, first);
+    assert_eq!(kinds(first), [(true, true)]);
+    change(&view, first, |ws, _, cx| ws.unwritten_chats(cx).expect("nothing to write").save());
+
+    let (view, chat, second) = started(data.path(), &folder, &key, cx);
+    second.update(|_, cx| set_setting(cx, trunkr_pulse::come_back::GO_ON_KEY, json!(go_on)));
+    is_back(&view, &chat, second);
+    let itself = go_on == "itself";
+    is_promised(&view, if itself { "What waits " } else { "Continues at " }, second);
+    pass(HOUR * 2 + Duration::from_secs(30), second);
+    let tail = second.update(|_, cx| chat.read(cx).tail(9));
+    let hears = [tail.contains("the cart"), tail.contains(WORDS), waits_in(&chat, second)];
+    assert_eq!(hears, if itself { [true, false, false] } else { [false, true, true] }, "{tail}");
+}
+
+/// WHEN the user cancels the switch to another account THEN what they queued while it counted goes out
+/// at the reset, also after a restart: the line says so.
+#[gpui::test]
+fn a_cancelled_switch_leaves_what_waits_its_time(cx: &mut TestAppContext) {
+    let (_root, data, folder) = shop();
+    let key = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
+    cx.update(|cx| cx.set_global(crate::pulse::PulseSettings(json!({"enabled": true}))));
+    let (view, chat, cx) = started(data.path(), &folder, &key, cx);
+    stands(&view, &chat, cx);
+    let hit = Hit {
+        agent: Agent::Claude,
+        sid: SID.into(),
+        event: "claude:row".into(),
+        meter: None,
+        provider: None,
+        until: None,
+    };
+    let stop = Stop { hit, from: "claude:system".into(), promised: false };
+    change(&view, cx, |ws, _, cx| ws.count_down(1, stop, None, cx));
+    queues(&chat, "the cart", cx);
+    assert_eq!(promised(cx), 0, "it goes along");
+    change(&view, cx, |ws, window, cx| ws.cancel_switch(1, window, cx));
+    let line = says(&view, 1, cx);
+    let Some(Line::Waits { text, queue: true, .. }) = line else { panic!("{line:?}") };
+    assert!(text.starts_with("Limit reached. What waits goes out at"), "{text}");
+    assert_eq!(promised(cx), 1, "only the line knows of it");
 }
 
 /// WHEN "Always" is ticked THEN the next one goes on without a click, and says so in place of asking.
