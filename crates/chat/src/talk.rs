@@ -193,6 +193,11 @@ impl Talk {
         held.or((flows < self.queue.len()).then_some(Hold::Kept))
     }
 
+    /// Whether messages wait that go out by themselves once the plan's limit is over.
+    pub fn goes_on(&self) -> bool {
+        self.flowing() > 0 && matches!(self.held, None | Some(Hold::Failed))
+    }
+
     /// Reads one line and lets the queue go on where a turn ended with it.
     pub fn receive(&mut self, line: &str, now: u64) {
         self.now = now;
@@ -581,6 +586,7 @@ mod tests {
         let out = vec![(9_000, says("read")), (9_000, says("unread"))];
         talk.restore(vec![says("later")], out);
         assert_eq!((waits(&talk), talk.held()), (vec!["later"], Some(Hold::Kept)));
+        assert!(!talk.goes_on(), "a limit that is over does not let it go");
         // Where the folder is asked about first nobody knows what was read.
         talk.stand_in(Box::new(Starting::default()));
         assert_eq!(talk.unread().count(), 2);
@@ -643,7 +649,7 @@ mod tests {
         talk.submit(says("b"), false, 0);
         talk.engine.chat_mut().limit = Some(Limit { until: Some(100) });
         talk.receive("failed", 1);
-        assert!(!talk.free());
+        assert!(!talk.free() && talk.goes_on());
         assert!(!talk.tick(99));
         assert_eq!((talk.engine.take_out(), waits(&talk)), (vec!["a".to_owned()], vec!["b"]));
         assert!(talk.tick(100));

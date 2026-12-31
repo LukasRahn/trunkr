@@ -546,7 +546,8 @@ impl ChatView {
         if let Some(limit) = chat.limit.as_ref().filter(|_| !self.face.limit.get()) {
             let left = limit.until.and_then(|at| at.checked_sub(epoch_now_ms()));
             let waits = !self.talk.queue().is_empty();
-            let what = if waits { "Goes on in" } else { "Resets in" };
+            // What is from before waits for the user even then.
+            let what = if self.talk.goes_on() { "Goes on in" } else { "Resets in" };
             let about = left.map(|ms| format!("{what} {}", time_words(ms)));
             return Some(
                 line("The plan's limit is reached".into(), about, warning)
@@ -558,7 +559,7 @@ impl ChatView {
         let (icon, words) = match held {
             Hold::Failed => (icons::ALERT, "It broke off. What waits is not sent yet"),
             Hold::Stopped => (icons::PAUSE, "Stopped. What waits is not sent yet"),
-            Hold::Kept => (icons::PAUSE, "From before the restart, not sent yet"),
+            Hold::Kept => (icons::PAUSE, "From before, not sent yet"),
         };
         Some(
             line_with(icon, words.into(), None, t.text_dim)
