@@ -933,29 +933,36 @@ impl Workspace {
 
     /// Who is at work now, or was when the last run ended and has yet to go on.
     fn at_work(&self, cx: &App) -> Vec<Entry> {
-        let entry = |(&id, pane): (&PaneId, &super::Pane)| {
-            let kept = pane.view.read(cx).on_holder() && !self.chats.contains_key(&id);
-            let now = self.at(id, cx);
-            let says = |c: &&Comes| c.step != Step::Goes || now.is_none();
-            if let Some(comes) = self.comes_back.who.get(&id).filter(says) {
-                let (at, waits) = match comes.step {
-                    Step::Stops => return None,
-                    Step::Waits(Why::Limit) => (At::Limit, Some(Why::Limit)),
-                    Step::Waits(why) => (comes.back.entry.at, Some(why)),
-                    Step::Asked => (At::Asks, Some(Why::Asked)),
-                    _ => (comes.back.entry.at, None),
-                };
-                return Some(Entry { at, waits, kept, ..comes.back.entry.clone() });
-            }
-            let thread = pane.agent.remembered.clone().filter(|_| pane.launch.ssh.is_none())?;
-            let (at, agents, commands) = now?;
-            let since = pane.pulse.leaves(None)?.since;
-            let pane = leaf_id(id);
-            Some(Entry { pane, thread, at, since, agents, commands, kept, waits: None })
-        };
-        let mut all: Vec<Entry> = self.panes.iter().filter_map(entry).collect();
+        let mut all: Vec<Entry> =
+            self.panes.keys().filter_map(|&id| self.work_of(id, cx)).collect();
         all.sort_by(|a, b| a.pane.cmp(&b.pane));
         all
+    }
+
+    /// Pane `id` among [`Self::at_work`].
+    pub(super) fn work_of(&self, id: PaneId, cx: &App) -> Option<Entry> {
+        let pane = self.panes.get(&id)?;
+        let kept = pane.view.read(cx).on_holder() && !self.chats.contains_key(&id);
+        let now = self.at(id, cx);
+        let says = |c: &&Comes| c.step != Step::Goes || now.is_none();
+        if let Some(comes) = self.comes_back.who.get(&id).filter(says) {
+            let (at, waits) = match comes.step {
+                Step::Stops => return None,
+                Step::Waits(Why::Limit) => (At::Limit, Some(Why::Limit)),
+                Step::Waits(why) => (comes.back.entry.at, Some(why)),
+                Step::Asked => (At::Asks, Some(Why::Asked)),
+                _ => (comes.back.entry.at, None),
+            };
+            return Some(Entry { at, waits, kept, ..comes.back.entry.clone() });
+        }
+        if let Some(work) = self.rested_from(id) {
+            return Some(work.clone());
+        }
+        let thread = pane.agent.remembered.clone().filter(|_| pane.launch.ssh.is_none())?;
+        let (at, agents, commands) = now?;
+        let since = pane.pulse.leaves(None)?.since;
+        let pane = leaf_id(id);
+        Some(Entry { pane, thread, at, since, agents, commands, kept, waits: None })
     }
 
     /// How many of the agents that end with the app go on by themselves after the next start; `ends`:

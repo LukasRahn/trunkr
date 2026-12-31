@@ -612,6 +612,28 @@ fn a_chat_the_user_stopped_is_not_at_work(cx: &mut TestAppContext) {
     assert_eq!(turn(stopped), None);
 }
 
+/// WHEN the app ends while the programs of its panes rest for their folder's new name THEN it is
+/// known who was at work, and they go on after the next start.
+#[gpui::test]
+fn an_agent_at_rest_for_its_folders_name_was_at_work(cx: &mut TestAppContext) {
+    let (view, cx, world) = window(2, cx);
+    says_it(&view, 1, world.info(Status::Working, Key::Thinking, 1), cx);
+    says_it(&view, 2, world.info(Status::Done, Key::Done, 2), cx);
+    let at_work = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).at_work(cx));
+    let before = at_work(cx);
+    assert_eq!(
+        before.iter().map(|e| (&*e.pane, e.at)).collect::<Vec<_>>(),
+        [("pane-1", At::Works)]
+    );
+    change(&view, cx, |ws, window, cx| {
+        let mut ending = crate::workspace::failover::rest::Ending::now();
+        for pane in [1, 2] {
+            assert!(ws.rest_pane(pane, &mut ending, window, cx).is_some());
+        }
+    });
+    assert_eq!(at_work(cx), before);
+}
+
 /// WHEN a pane that waits for its turn, or for the user, closes THEN nothing starts for it and
 /// nobody asks about it.
 #[gpui::test]
