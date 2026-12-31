@@ -16,7 +16,7 @@ use trunkr_core::terminal_paths::parse_terminal_path;
 use trunkr_core::workspace_files::terminal_path_resolver;
 
 use super::Workspace;
-use crate::chat_pane::stills::FOLDER as PAGES;
+use crate::page_store::FOLDER as PAGES;
 use crate::pane::{FileWay, PageWay, WebWay};
 use crate::show_in_folder::{self, as_the_system_writes};
 

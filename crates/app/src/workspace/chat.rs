@@ -128,12 +128,13 @@ impl Go {
             )),
             Protocol::Acp => Box::new(Acp::new(&folder, resumed)),
         };
+        let talk = start.resume.clone();
         let launch = trunkr_process::Launch { program, args: start.args };
         if !self.turn.is_mine() {
             return Up::Late;
         }
         match trunkr_process::spawn(&launch, &cwd, &env) {
-            Ok(running) => Up::Runs(Started { engine, running }),
+            Ok(running) => Up::Runs(Started { engine, running, talk }),
             Err(e) => {
                 log::error!("chat: {} did not start: {e}", def.id);
                 Up::Not("It could not be started".into())

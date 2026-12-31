@@ -636,7 +636,7 @@ mod tests {
         // macOS has a link on the way to it, and Windows' `\\?\` is the spelling of a device.
         let real = data.path().canonicalize().unwrap();
         let real = std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
-        let folder = real.join(crate::chat_pane::stills::FOLDER);
+        let folder = real.join(crate::page_store::FOLDER);
         std::fs::create_dir_all(&folder).unwrap();
         let [one, two] = ["one.html", "two.html"].map(|name| folder.join(name));
         for page in [&one, &two] {

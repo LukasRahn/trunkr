@@ -21,6 +21,7 @@ mod glance;
 mod keys;
 mod library;
 mod look;
+mod made;
 mod marks;
 pub(crate) mod menus;
 mod offers;
@@ -125,6 +126,8 @@ pub(crate) enum ChatEvent {
 pub(crate) struct Started {
     pub engine: Box<dyn Engine>,
     pub running: Running,
+    /// The conversation it goes on with.
+    pub talk: Option<String>,
 }
 
 /// Where a chat's agent works.
@@ -237,6 +240,7 @@ pub(crate) struct ChatView {
     signing_in: Option<sign_in::SigningIn>,
     shelf: pictures::Shelf,
     stills: stills::Stills,
+    made: made::Made,
     /// How many pictures came since the start.
     came: u64,
     rail: rail::Rail,
@@ -373,6 +377,7 @@ impl ChatView {
             signing_in: None,
             shelf: pictures::Shelf::default(),
             stills: stills::Stills::default(),
+            made: made::Made::default(),
             came: 0,
             rail: rail::Rail::default(),
             card: None,
@@ -546,6 +551,7 @@ impl ChatView {
         self.running = Some(started.running);
         self.shelf.clear();
         self.stills.clear(cx);
+        self.made = made::Made::new(started.talk);
         self.meets(started.engine);
         self.read_said();
         self.pump = Some(cx.spawn(async move |this, cx| {
@@ -614,6 +620,7 @@ impl ChatView {
         self.away.changed(epoch_now_ms());
         let folder = crate::config::data_dir(cx);
         self.pins.follow(self.talk.chat().session.as_deref(), folder.as_deref());
+        self.note_pages(cx);
         self.lay_out();
         self.follow_turns(cx);
         let info = trunkr_chat::status::pulse(self.chat(), self.kind);

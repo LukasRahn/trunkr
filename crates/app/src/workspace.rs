@@ -51,6 +51,7 @@ pub(crate) mod onboarding;
 mod own_windows;
 mod page_pick;
 mod page_tools;
+mod page_ways;
 mod pane_agent;
 mod parts;
 mod plans;

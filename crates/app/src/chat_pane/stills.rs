@@ -28,13 +28,10 @@ use super::menus::About;
 use super::rich::Paper;
 use super::{ChatEvent, ChatView};
 use crate::browser_pane::shot;
-use crate::icons;
+use crate::page_rows;
+use crate::page_store::{FOLDER, write_page};
 use crate::pane::{ChatAsks, PageWay};
 
-/// The pages' folder, below the data folder.
-pub(crate) const FOLDER: &str = "chat-pages";
-/// A file no chat has shown for so long goes; the conversation it is from writes it again.
-const OLD: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How long the chat keeps its width before a page is drawn anew for it.
 const STEADY: Duration = Duration::from_millis(400);
 /// A file that shows is looked at again so long after the last time.
@@ -209,6 +206,12 @@ impl Stills {
         free(gone, cx);
     }
 
+    /// The look the pages have now as a style sheet.
+    pub fn css(&mut self, t: &ChromeTheme) -> Arc<str> {
+        self.dress(t);
+        self.css.clone()
+    }
+
     /// The look the pages have now, by its number.
     fn dress(&mut self, t: &ChromeTheme) -> usize {
         let now = (*t, [trunkr_ui::ui_font(), trunkr_ui::mono_font()]);
@@ -269,34 +272,6 @@ fn drawn(png: &[u8]) -> Option<Arc<RenderImage>> {
     // As gpui wants them.
     picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
-}
-
-/// The file of a page of an answer in `folder`, written if it is not there or has another look.
-/// Writes the disk.
-fn written(folder: &Path, css: &str, title: &str, html: &str) -> std::io::Result<PathBuf> {
-    let document = page::document(title, css, html);
-    // The same words are the same file; it is as new as its last use.
-    let file = folder.join(page::file_name(title, html));
-    let is_so = std::fs::read(&file).is_ok_and(|was| was == document.as_bytes());
-    let used = || std::fs::File::options().write(true).open(&file)?.set_modified(SystemTime::now());
-    if !is_so || used().is_err() {
-        std::fs::create_dir_all(folder)?;
-        trunkr_config::atomic::write_atomic(&file, document.as_bytes())?;
-    }
-    Ok(file)
-}
-
-/// Takes away what no chat has shown for long. Reads and writes the disk.
-fn sweep(folder: &Path) {
-    let Ok(all) = std::fs::read_dir(folder) else { return };
-    for file in all.flatten() {
-        let old = file.metadata().and_then(|m| m.modified()).ok();
-        let old = old.and_then(|at| at.elapsed().ok()).is_some_and(|ago| ago > OLD);
-        // The user may have put something there.
-        if old && file.file_name().to_str().is_some_and(page::is_file_name) {
-            let _ = std::fs::remove_file(file.path());
-        }
-    }
 }
 
 /// A page's file and what that is now, or what shows as there is none.
@@ -553,13 +528,8 @@ impl ChatView {
                 cx.emit(ChatEvent::Asks(ChatAsks::Page(file.clone(), way)));
             })
         };
-        let beside = Flags::this_build().browser_pane;
-        let beside = beside.then(|| goes("Open beside", icons::SPLIT, PageWay::Beside));
-        let others = [
-            goes("Open in browser", icons::OUTSIDE, PageWay::Browser),
-            goes("Show in folder", icons::FOLDER, PageWay::Folder),
-        ];
-        beside.into_iter().chain(others).collect()
+        let rows = page_rows::of(&file, cx).into_iter();
+        rows.map(|row| goes(row.label, row.icon, row.way)).collect()
     }
 }
 
@@ -594,13 +564,11 @@ async fn make(
     let (name, own) = (title.to_owned(), data.clone());
     let found = cx
         .background_spawn(async move {
-            static SWEEP: std::sync::Once = std::sync::Once::new();
             match html {
                 Source::File(target) => named(&target, &folder),
                 Source::Html(html) => {
                     let own = own.ok_or(Shown::Held)?;
-                    SWEEP.call_once(|| sweep(&own));
-                    let file = written(&own, &css, &name, &html);
+                    let file = write_page(&own, &css, &name, &html);
                     let file = file.inspect_err(|e| log::warn!("a chat's page: {e}"));
                     Ok((file.map_err(|_| Shown::Held)?, None))
                 }
@@ -1545,24 +1513,5 @@ mod tests {
         for words in ["Overview", "and delete the rest", "X: x.html"] {
             assert!(all.iter().any(|line| line.contains(words)), "{words}: {all:?}");
         }
-    }
-
-    #[test]
-    fn a_page_is_written_once_and_old_ones_go() {
-        let (_dir, data) = temp();
-        let folder = data.join("pages");
-        let first = written(&folder, "a{}\n", "One", "<p>1").unwrap();
-        assert_eq!(written(&folder, "b{}\n", "One", "<p>1").unwrap(), first);
-        let text = std::fs::read_to_string(&first).unwrap();
-        assert!(text.contains("b{}") && !text.contains("a{}"), "another theme's look");
-        let old = written(&folder, "b{}\n", "One", "<p>2").unwrap();
-        let ago = SystemTime::now() - OLD - Duration::from_secs(60);
-        let users = folder.join("report.html");
-        std::fs::write(&users, "the user's").unwrap();
-        for file in [&old, &users] {
-            std::fs::File::options().write(true).open(file).unwrap().set_modified(ago).unwrap();
-        }
-        sweep(&folder);
-        assert!(first.is_file() && !old.exists() && users.is_file());
     }
 }
