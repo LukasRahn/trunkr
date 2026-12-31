@@ -2,6 +2,8 @@
 //! its say in all of that, as it writes into its own console: nothing it says is more than one of
 //! these states and, for the agent that wrote it, one short line of an error.
 
+use trunkr_core::own_page::without_mentions;
+
 use crate::model::line;
 
 /// What a page's picture has besides the page.
@@ -84,8 +86,9 @@ impl Wrong {
 
     /// What the agent is told of the page called `title`: one line for the message field.
     pub fn told(&self, title: &str) -> String {
-        let title = line(title).replace('"', "'");
-        let what = self.detail().map(|what| format!(": {what}")).unwrap_or_default();
+        let title = without_mentions(&line(title)).replace('"', "'");
+        let what = self.detail().map(|what| format!(": {}", without_mentions(what)));
+        let what = what.unwrap_or_default();
         match self {
             Self::BrokeOff => format!("The page \"{title}\" broke off before its end"),
             Self::Load(_) => {
