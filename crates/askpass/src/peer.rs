@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use trunkr_core::askpass::descends;
-use trunkr_pulse::quiet::{Programs, Seen};
+use trunkr_pulse::quiet::Programs;
+#[cfg(any(windows, target_os = "linux", test))]
+use trunkr_pulse::quiet::Seen;
 
 /// Process `pid` as a token's root: its id and start. `None` when it cannot be read (it is gone).
 pub fn root(pid: u32) -> Option<(u32, u64)> {
@@ -121,8 +123,9 @@ pub fn command_of(pid: u32, ago: std::time::Duration) -> Option<Programs> {
     }
 }
 
-/// The console of a process.
+/// The console of a process. Linux says of none.
 #[cfg(any(windows, target_os = "linux", test))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Console {
     /// Its host's process id.
