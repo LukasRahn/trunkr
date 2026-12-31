@@ -18,6 +18,10 @@ use trunkr_core::diff_lines::DiffKind;
 pub const LARGE: u32 = 4_000;
 /// The same for all files behind so many lines.
 const ALL: u32 = 80_000;
+/// A line that is longer counts as the lines it would fill.
+const LINE: usize = 400;
+/// On a server each new file is asked for by itself: so many of them.
+const FAR_CALLS: usize = 60;
 
 /// So much one call of git is asked for: lines, files, and the length of their names, which Windows
 /// takes no more than 32,767 of.
@@ -50,6 +54,35 @@ pub struct WholeFiles {
     pub files: Vec<WholeFile>,
     /// There are more.
     pub more: bool,
+}
+
+/// What may still be read of many files in one go.
+struct Room {
+    lines: u32,
+    /// Files that are asked for by themselves.
+    calls: usize,
+}
+
+impl Room {
+    /// Whether the file `changed` has room, which it takes up then.
+    fn let_in(&mut self, changed: u32) -> bool {
+        let fits = self.lines > 0 && changed <= LARGE.min(self.lines);
+        self.lines -= if fits { changed } else { 0 };
+        fits
+    }
+
+    /// Nobody counts the lines of every file before, nor how long they are.
+    fn weigh(&mut self, changed: u32, read: &Result<Read, String>) {
+        let Ok(read) = read else { return };
+        let lines = read.diff.rows.iter().filter(|row| is_changed(row.kind));
+        let lines: usize = lines.map(|row| 1 + row.text.len() / LINE).sum();
+        let more = u32::try_from(lines).unwrap_or(u32::MAX).saturating_sub(changed);
+        self.lines = self.lines.saturating_sub(more);
+    }
+}
+
+fn is_changed(kind: DiffKind) -> bool {
+    matches!(kind, DiffKind::Add | DiffKind::Del)
 }
 
 /// A diff, and what it is known by.
@@ -195,8 +228,8 @@ impl Git {
         Ok(WholeFiles { files, more })
     }
 
-    /// The diffs of `files`, each in its place. `None`: it is large, or there are too many lines
-    /// before it, and it is read once somebody asks for it ([`Self::read_one`]).
+    /// The diffs of `files`, each in its place. `None`: it is large, or there is too much before it,
+    /// and it is read once somebody asks for it ([`Self::read_one`]).
     pub fn read_all(
         &self,
         at: &RepoAt,
@@ -204,17 +237,21 @@ impl Git {
         watch: &Watch,
     ) -> Vec<Option<Result<Read, String>>> {
         let mut read: Vec<Option<Result<Read, String>>> = files.iter().map(|_| None).collect();
-        let mut lines = 0_u32;
+        let calls = if at.disk == Disk::Here { usize::MAX } else { FAR_CALLS };
+        let mut room = Room { lines: ALL, calls };
         let mut call: Vec<usize> = Vec::new();
         for (n, file) in files.iter().enumerate() {
             let changed = file.changed();
-            if changed > LARGE || lines.saturating_add(changed) > ALL {
+            // Those git does not compare by itself are read one by one.
+            let alone = file.side == Side::New || file.entry.index == 'U';
+            if alone && room.calls == 0 || watch.cancelled() || !room.let_in(changed) {
                 continue;
             }
-            lines += changed;
-            // Those git does not compare by itself are read one by one.
-            if file.side == Side::New || file.entry.index == 'U' {
-                read[n] = Some(self.read_one(at, file, watch));
+            if alone {
+                let one = self.read_one(at, file, watch);
+                room.weigh(changed, &one);
+                room.calls -= 1;
+                read[n] = Some(one);
                 continue;
             }
             let fits = |with: &[usize]| {
@@ -229,10 +266,11 @@ impl Git {
             call.push(n);
             if !fits(&call) {
                 call.pop();
-                self.read_call(at, files, &std::mem::replace(&mut call, vec![n]), &mut read, watch);
+                let full = std::mem::replace(&mut call, vec![n]);
+                self.read_call(at, files, &full, &mut read, &mut room, watch);
             }
         }
-        self.read_call(at, files, &call, &mut read, watch);
+        self.read_call(at, files, &call, &mut read, &mut room, watch);
         read
     }
 
@@ -244,6 +282,7 @@ impl Git {
         files: &[WholeFile],
         call: &[usize],
         read: &mut [Option<Result<Read, String>>],
+        room: &mut Room,
         watch: &Watch,
     ) {
         let Some(first) = call.first() else { return };
@@ -258,9 +297,17 @@ impl Git {
             let parts = parts_of(&out.stdout, &own)?;
             Some(parts.into_iter().map(read_of).collect::<Vec<_>>())
         });
-        match parts {
-            Some(parts) => call.iter().zip(parts).for_each(|(n, part)| read[*n] = Some(Ok(part))),
-            None => call.iter().for_each(|n| read[*n] = Some(self.read_one(at, &files[*n], watch))),
+        let mut parts = parts.map(Vec::into_iter);
+        for &n in call {
+            let one = match &mut parts {
+                Some(parts) => parts.next().map(Ok),
+                None if room.lines == 0 || watch.cancelled() => None,
+                None => Some(self.read_one(at, &files[n], watch)),
+            };
+            if let Some(one) = &one {
+                room.weigh(files[n].changed(), one);
+            }
+            read[n] = one;
         }
     }
 
@@ -345,8 +392,7 @@ fn seal(diff: &FileDiff, id: Option<&str>) -> u64 {
         take(diff.note.unwrap_or_default());
         take(id.unwrap_or_default());
     }
-    let changed = |kind| matches!(kind, DiffKind::Add | DiffKind::Del);
-    diff.rows.iter().filter(|row| changed(row.kind)).for_each(|row| take(&row.text));
+    diff.rows.iter().filter(|row| is_changed(row.kind)).for_each(|row| take(&row.text));
     seal
 }
 
@@ -390,6 +436,30 @@ mod tests {
         assert_eq!(parts_of(&twice, &[&link]), Some(vec![&*twice]));
         assert_eq!(parts_of("", &[]), Some(vec![]));
         assert_eq!(parts_of("", &[&one]), None);
+    }
+
+    /// WHEN nobody counted the lines of many files, or they are long, THEN what is read ends all the
+    /// same.
+    #[test]
+    fn what_is_read_at_once_has_an_end() {
+        let of = |lines: usize, long: usize| {
+            let text =
+                format!("@@ -0,0 +1 @@\n{}", format!("+{}\n", "x".repeat(long)).repeat(lines));
+            let diff = FileDiff { rows: diff_lines(&text), ..FileDiff::default() };
+            Ok(Read { diff, seal: 0 })
+        };
+        let mut room = Room { lines: 100, calls: 9 };
+        assert!(room.let_in(60) && !room.let_in(50) && room.let_in(40) && !room.let_in(0));
+        let mut room = Room { lines: 100, calls: 9 };
+        // Counted: what it weighs is known.
+        assert!(room.let_in(60));
+        room.weigh(60, &of(60, 10));
+        assert_eq!(room.lines, 40);
+        assert!(room.let_in(0));
+        room.weigh(0, &of(30, 10));
+        assert_eq!(room.lines, 10);
+        room.weigh(0, &of(1, 1_000_000));
+        assert_eq!(room.lines, 0);
     }
 
     /// WHEN lines came in above a change, THEN it is still the one that was looked at; WHEN one of its
