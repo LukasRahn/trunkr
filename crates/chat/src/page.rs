@@ -156,6 +156,9 @@ pub(crate) fn closes(line: &str, fence: &str) -> bool {
         && line.chars().all(|c| fence.starts_with(c))
 }
 
+/// What a page without a title is called.
+pub const UNTITLED: &str = "Page";
+
 /// What a page is called: what the agent wrote behind the fence, else its own title.
 pub fn name_of(title: &str, html: &str) -> String {
     let own = || {
@@ -166,12 +169,13 @@ pub fn name_of(title: &str, html: &str) -> String {
     };
     let name = Some(title.trim().to_owned()).filter(|t| !t.is_empty()).or_else(own);
     let name = name.map(|name| crate::model::line(&name)).filter(|name| !name.is_empty());
-    name.unwrap_or_else(|| "Page".to_owned())
+    name.unwrap_or_else(|| UNTITLED.to_owned())
 }
 
 /// The whole document of a page called `name`, whose body the agent wrote as `html`, with the style
 /// sheet `look`. A document of its own it may have written: a browser goes on from here as if it
-/// were one.
+/// were one. The style sheet is the last of ours before the agent's words, which [`parts_of`] goes by:
+/// whatever else the app puts there stands before it.
 pub fn document(name: &str, look: &str, html: &str) -> String {
     let name = name.replace('&', "&amp;").replace('<', "&lt;");
     format!(
@@ -181,6 +185,56 @@ pub fn document(name: &str, look: &str, html: &str) -> String {
          <meta name=\"viewport\" content=\"width=device-width\">\n\
          <title>{name}</title>\n<style>\n{look}</style>\n{html}\n"
     )
+}
+
+/// The name and the body of the page `document` was made of ([`document`]), to give it another look.
+/// `None`: it is none of the app's.
+pub fn parts_of(document: &str) -> Option<(String, &str)> {
+    let head = document.strip_prefix("<!doctype html>\n<meta charset=\"utf-8\">\n")?;
+    let (head, html) = head.split_once("</style>\n")?;
+    let (_, name) = head.split_once("<title>")?;
+    let (name, _) = name.split_once("</title>")?;
+    let name = name.replace("&lt;", "<").replace("&amp;", "&");
+    Some((name, html.strip_suffix('\n').unwrap_or(html)))
+}
+
+/// The words a page shows, for a search: at most so many bytes, one gap between two.
+pub fn words(html: &str) -> String {
+    const MOST: usize = 20_000;
+    // As long as `html`, byte for byte.
+    let low = html.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut at = 0;
+    while out.len() < MOST {
+        let Some(tag) = low[at..].find('<').map(|i| at + i) else {
+            out.push_str(&html[at..]);
+            break;
+        };
+        out.push_str(&html[at..tag]);
+        out.push(' ');
+        let end = |of: &str| low[tag..].find(of).map(|i| tag + i + of.len());
+        let unseen = ["script", "style", "title"];
+        let unseen = unseen.into_iter().find(|name| low[tag + 1..].starts_with(name));
+        let next = match unseen {
+            _ if low[tag..].starts_with("<!--") => end("-->"),
+            Some(name) => end(&format!("</{name}")).and_then(|i| Some(i + low[i..].find('>')? + 1)),
+            // `a < b` is no tag.
+            None if !low[tag + 1..]
+                .starts_with(|c: char| c.is_ascii_alphabetic() || "/!".contains(c)) =>
+            {
+                out.push('<');
+                Some(tag + 1)
+            }
+            None => end(">"),
+        };
+        let Some(next) = next else { break };
+        at = next;
+    }
+    let out = [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&amp;", "&")]
+        .into_iter()
+        .fold(out, |out, (code, it)| out.replace(code, it));
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::model::prefix(&out, MOST).to_owned()
 }
 
 /// The file the page `html` called `name` goes into: another one gets another name, the same one the
@@ -202,9 +256,17 @@ pub fn file_name(name: &str, html: &str) -> String {
 
 /// Whether a file is called as [`file_name`] calls one, so it is the app's.
 pub fn is_file_name(name: &str) -> bool {
-    let sum = name.strip_suffix(".html").and_then(|name| name.rsplit_once('-'));
-    let is_sum = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
-    sum.is_some_and(|(slug, sum)| !slug.is_empty() && sum.len() == 16 && sum.bytes().all(is_sum))
+    sum_in(name).is_some()
+}
+
+/// What in a file's name tells of its page, and nothing of what it says; `None`: the name is none of
+/// [`file_name`]'s.
+pub fn sum_in(name: &str) -> Option<&str> {
+    let (slug, sum) = name.strip_suffix(".html")?.rsplit_once('-')?;
+    let of_slug = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'z' | b'-');
+    let of_sum = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+    let is = !slug.is_empty() && slug.bytes().all(of_slug);
+    (is && sum.len() == 16 && sum.bytes().all(of_sum)).then_some(sum)
 }
 
 /// The colours of a chart's series on a dark ground and on a light one: neighbours stay apart for
@@ -361,6 +423,30 @@ mod tests {
         assert_ne!(file, file_name("Umsatz / März 2026", "b"));
         assert!(file_name("../..", "a").starts_with("page-"));
         assert!(is_file_name(&file) && !is_file_name("report.html"));
+    }
+
+    /// WHEN a page gets another look THEN its words and its title are the ones the agent wrote,
+    /// whatever stands in them.
+    #[test]
+    fn a_page_is_read_out_of_its_document() {
+        let html = "<style>\nb{}</style>\n<p>1 &lt; 2</p>\n";
+        let page = document("A & <b> &lt;", "a{}\n", html);
+        assert_eq!(parts_of(&page), Some(("A & <b> &lt;".to_owned(), html)));
+        assert_eq!(parts_of("<html><style>\n</style>\nx"), None);
+        for no in
+            ["../a-0123456789abcdef.html", "a/b-0123456789abcdef.html", "-0123456789abcdef.html"]
+        {
+            assert!(!is_file_name(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_pages_words_are_what_it_shows() {
+        let html = "<!-- no --><h1>Sales</h1><style>a > b{}</style><script>if (a < b) {}</script>\
+            <p>1 < 2&nbsp;&amp; <b>more</b><br>here</p><STYLE>x</STYLE><script>open";
+        assert_eq!(words(html), "Sales 1 < 2 & more here");
+        assert!(words(&"\u{e4} ".repeat(20_000)).len() <= 20_000);
+        assert_eq!(words("a <"), "a <");
     }
 
     #[test]
