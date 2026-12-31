@@ -11,7 +11,9 @@
 //   check   starts its tests in the background, and its turn is over
 //   serve   the same with a server, which never ends by itself
 //   else    answers, and its turn is over
-// Told of a restart it goes on: for a moment, or on and on while <home>/long is there.
+// Told of a restart it goes on: for a moment, or on and on while <home>/long is there. While
+// <home>/breaks is there every turn breaks off, for the reason that stands in it: offline, signed-out
+// or limit.
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
@@ -31,9 +33,9 @@ const note = (what) => fs.appendFileSync(path.join(home, 'heard.jsonl'),
 note({ starts: after('--resume') ? 'again' : 'new' })
 
 let last = null
-const row = (type, message, uuid = randomUUID()) => {
+const row = (type, message, uuid = randomUUID(), more = {}) => {
   fs.appendFileSync(file, JSON.stringify({ type, uuid, parentUuid: last, isSidechain: false, sessionId: session,
-    timestamp: new Date().toISOString(), cwd: process.cwd(), message }) + '\n')
+    timestamp: new Date().toISOString(), cwd: process.cwd(), ...more, message }) + '\n')
   last = uuid
 }
 const model = 'claude-opus-5-6'
@@ -71,6 +73,26 @@ async function asks(name, input) {
   answered(tool, 'The user answered')
 }
 
+/** Its turn breaks off with what the service, or nobody, said. */
+function breaks(why) {
+  const [error, words, status] = {
+    offline: ['unknown', 'API Error: Unable to connect to API (ConnectionRefused)'],
+    'signed-out': ['authentication_failed', 'Please run /login \u00b7 API Error: 401 Invalid authentication credentials', 401],
+    limit: ['rate_limit', "You've hit your session limit \u00b7 resets 11pm", 429],
+  }[why]
+  const message = { id: id('msg'), type: 'message', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: words }], stop_reason: 'stop_sequence' }
+  const more = { error, isApiErrorMessage: true, ...(status && { apiErrorStatus: status }) }
+  row('assistant', message, undefined, more)
+  if (!chat) {
+    console.log(`\n${words}`)
+    pulse('done', { failed: true, ...(why === 'limit' ? { limit: true } : { broke: why }) })
+    return process.stdout.write('\n> ')
+  }
+  if (why === 'limit') out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 7200 } })
+  out({ type: 'assistant', message, parent_tool_use_id: null, ...more })
+  out({ type: 'result', subtype: 'success', is_error: true, result: words })
+}
+
 async function hears(text, uuid) {
   note({ text })
   row('user', { role: 'user', content: text }, uuid)
@@ -78,6 +100,9 @@ async function hears(text, uuid) {
     out({ type: 'command_lifecycle', command_uuid: uuid, state: 'started' })
     out({ type: 'system', subtype: 'init', model, permissionMode: after('--permission-mode') ?? 'default', cwd: process.cwd() })
   } else pulse('thinking')
+  let broken = ''
+  try { broken = fs.readFileSync(path.join(home, 'breaks'), 'utf8').trim() } catch { /* all is well */ }
+  if (broken) { await nap(800); return breaks(broken) }
   const restarted = text.startsWith('[Trunkr restarted]')
   const long = restarted ? fs.existsSync(path.join(home, 'long')) : /\bwork\b/.test(text)
   if (!restarted && /\bask\b/.test(text)) {
@@ -108,8 +133,9 @@ async function hears(text, uuid) {
 
 let busy = Promise.resolve()
 const next = (text, uuid) => { busy = busy.then(() => hears(text, uuid)).catch((e) => note({ crash: String(e.stack) })) }
-const lines = readline.createInterface({ input: process.stdin })
 if (chat) {
+  const lines = readline.createInterface({ input: process.stdin })
+  lines.on('close', () => process.exit(0))
   lines.on('line', (line) => {
     const m = JSON.parse(line)
     if (m.type === 'control_response') return waits.get(m.response.request_id)?.(m.response.response)
@@ -133,6 +159,20 @@ if (chat) {
   // The words on its start line: whatever is no switch and no switch's value.
   const own = args.filter((a, i) => !a.startsWith('-') && !['--resume', '--session-id', '--permission-mode', '--model', '--settings', '--append-system-prompt'].includes(args[i - 1]))
   if (own.length) next(own.join(' '))
-  lines.on('line', (text) => { if (text.trim()) next(text.trim()) })
+  // Key by key, as the real one: an Esc stops its turn.
+  let field = ''
+  process.stdin.setRawMode?.(true)
+  process.stdin.on('data', (data) => {
+    if (data.toString() === '\x1b') return stop()
+    for (const c of data.toString()) {
+      if (c === '\x03') process.exit(0)
+      else if (c === '\r' || c === '\n') {
+        process.stdout.write('\r\n')
+        if (field.trim()) next(field.trim())
+        field = ''
+      } else if (c === '\x7f' || c === '\b') field = field.slice(0, -1)
+      else if (c >= ' ') { field += c; process.stdout.write(c) }
+    }
+  })
+  process.stdin.on('end', () => process.exit(0))
 }
-lines.on('close', () => process.exit(0))

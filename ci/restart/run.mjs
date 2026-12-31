@@ -57,6 +57,14 @@ class World {
     }))
   }
 
+  /** Settings of the user's. */
+  set(settings) {
+    const file = path.join(this.data, 'trunkr.config.json')
+    const config = JSON.parse(read(file))
+    Object.assign(config.settings, settings)
+    fs.writeFileSync(file, JSON.stringify(config))
+  }
+
   /** The app with the scenario `script`; `more`: arguments. */
   start(script, more = []) {
     const out = path.join(this.out, `run-${++this.runs}`)
@@ -151,6 +159,10 @@ const rest = 'pause 200s\n'
 /** To the chat's tab, which has the project's name. */
 const cart = 'click 350,60\npause 1s\n'
 
+/** To the terminal's. */
+const mails = 'click "Mails"\npause 1s\n'
+const home = 'keys ctrl-shift-h\npause 1s\n'
+
 /** Both agents work, and the app has written that down. */
 async function atWork(world, agent = 'claude') {
   world.start(both(agent))
@@ -158,6 +170,24 @@ async function atWork(world, agent = 'claude') {
   await until('the note', () => Object.values(world.at()).join() === 'works,works')
   // The session has their conversations a moment later; the note alone has to do as well.
   await nap(1000)
+}
+
+/** The first turn of each breaks off for the reason `why`, which it says as `line`. Once that is over
+ *  the user lets both go on, with the keys. */
+async function breaksOff(world, why, line) {
+  await atWork(world)
+  await world.cut()
+  const file = path.join(world.home, 'breaks')
+  fs.writeFileSync(file, why)
+  world.start(`wait "${line}" 60s\npause 5s\npicture terminal\n${cart}pause 1s\npicture chat\n${home}pause 1s\npicture home\npause 3s\n`
+    + `keys ctrl-k\npause 1s\ntype "waiting agents"\npause 1s\npicture keys\nkeys enter\npause 15s\npicture back\n`)
+  await until('the pictures', () => /^ok .*picture home/m.test(read(path.join(world.last, 'script.txt'))))
+  is([world.told('chat').length, world.told('terminal').length], [1, 1], 'told')
+  is(world.note().agents.map((a) => a.waits), [why, why], 'who waits')
+  fs.rmSync(file)
+  await world.done()
+  is([world.told('chat').length, world.told('terminal').length], [2, 2], 'told by the user')
+  is(world.note().agents, [], 'who waits still')
 }
 
 const cases = {
@@ -204,6 +234,82 @@ const cases = {
     await nap(5000)
     const said = world.said('chat').map((text) => (text.startsWith('[Trunkr restarted]') ? 'restarted' : text))
     is(said, ['work on the cart', 'restarted', 'then the mails', 'and the tests'], 'the chat heard')
+  },
+
+  /** Stop on the line of each: both rest in their conversations, and nobody is told at the next start. */
+  async stop(world) {
+    fs.writeFileSync(path.join(world.home, 'long'), '')
+    await atWork(world)
+    await world.cut()
+    world.start(`wait "Restarted, going on" 60s\npause 4s\nhover "Restarted, going on"\npause 1500ms\npicture terminal\nclick "Stop"\npause 2s\npicture terminal-stopped\n`
+      + `${cart}wait "I looked" 30s\npause 1s\nhover "Restarted, going on"\npause 1500ms\npicture chat\nclick "Stop"\npause 2s\npicture chat-stopped\n${home}picture home\npause 1s\n`)
+    await world.done()
+    is([world.told('chat').length, world.told('terminal').length], [1, 1], 'told')
+    is(world.note().agents, [], 'at work')
+    await world.cut()
+    world.start(rest)
+    await nap(15_000)
+    is([world.told('chat').length, world.told('terminal').length], [1, 1], 'told again')
+  },
+
+  /** The user wants to be asked: each says so under its pane, "Go on" there has it go on, and the
+   *  cross leaves it at rest. */
+  async ask(world) {
+    world.set({ goOnAfterRestart: 'ask' })
+    await atWork(world)
+    await world.cut()
+    world.start(`wait "2 agents wait" 60s\npause 8s\nhover "Waits for your go"\npause 1500ms\npicture terminal\n${cart}picture chat\n${home}pause 1s\npicture home\n${home}`
+      + `${mails}click "Go on"\npause 5s\npicture goes-on\n${cart}pause 200s\n`)
+    await until('the terminal to go on', () => world.told('terminal').length, 90_000)
+    await nap(12_000)
+    is(world.told('chat'), [], 'told without the user')
+    is(world.note().agents.map((a) => a.waits), ['setting'], 'who waits')
+  },
+
+  /** The user wants nobody to go on: each rests in its conversation, and nothing is said of it. In
+   *  Settings they change their mind. */
+  async never(world) {
+    world.set({ goOnAfterRestart: 'never' })
+    await atWork(world)
+    await world.cut()
+    world.start(`wait "A made-up agent" 60s\npause 8s\npicture terminal\n${cart}pause 1s\npicture chat\n`
+      + 'keys ctrl-k\npause 1s\ntype "go on after"\npause 1s\npicture found\nkeys enter\npause 2s\npicture setting\nclick "By itself"\npause 2s\npicture itself\n')
+    await world.done()
+    is([world.told('chat'), world.told('terminal')], [[], []], 'told')
+    is(JSON.parse(read(path.join(world.data, 'trunkr.config.json'))).settings.goOnAfterRestart, 'itself', 'the setting')
+    is(world.heard().filter((h) => h.starts === 'again').length, 2, 'its conversation')
+  },
+
+  /** Their folder is gone: both say so, and go on once it is back and the user says go. */
+  async folder(world) {
+    await atWork(world)
+    await world.cut()
+    const [shop, away] = [path.join(world.home, 'code', 'shop'), path.join(world.home, 'code', 'away')]
+    fs.renameSync(shop, away)
+    world.start(`pause 12s\npicture terminal\n${cart}picture chat\n${home}pause 1s\npicture home\nwait "Its folder is not there" 1s\npicture ready\npause 4s\nclick "Go on with all"\npause 15s\npicture back\n`)
+    await until('the pictures', () => /^ok .*picture ready/m.test(read(path.join(world.last, 'script.txt'))))
+    is([world.told('chat'), world.told('terminal')], [[], []], 'told')
+    is(world.note().agents.map((a) => a.waits), ['folder', 'folder'], 'who waits')
+    fs.renameSync(away, shop)
+    await world.done()
+    is([world.told('chat').length, world.told('terminal').length], [1, 1], 'told by the user')
+  },
+
+  /** Nobody can be reached: each says so, and goes on where the user says so later. */
+  async offline(world) { await breaksOff(world, 'offline', 'No connection') },
+
+  /** Signed out: the chat has its Sign in, the terminal says it, and nobody is told twice at once. */
+  async 'signed-out'(world) { await breaksOff(world, 'signed-out', 'Signed out') },
+
+  /** Its plan is used up: until when is said once, and it waits. */
+  async limit(world) {
+    await atWork(world)
+    await world.cut()
+    fs.writeFileSync(path.join(world.home, 'breaks'), 'limit')
+    world.start(`pause 15s\npicture terminal\n${cart}pause 1s\npicture chat\n${home}pause 1s\npicture home\n`)
+    await world.done()
+    is([world.told('chat').length, world.told('terminal').length], [1, 1], 'told')
+    is(world.note().agents.map((a) => a.waits), ['limit', 'limit'], 'who waits')
   },
 
   /** Both wait for the user: they come back waiting, with the question, and hear nothing. */
