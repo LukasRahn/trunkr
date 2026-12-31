@@ -129,13 +129,18 @@ fn cut_round(area: Area, (x, y, r): (f32, f32, f32), out: &mut Vec<(Area, f32)>)
     if top < over {
         out.push(([left, top, right, over], 1.0));
     }
+    // No band leaves the edge by more than STAIR, at neither of its ends.
+    let low = 2.0 * STAIR;
+    let high = |at: f32| (low * r / (at - y).abs().max(1.0)).clamp(low, HIGHEST);
     let mut at = over;
     while at < foot.min(under) {
-        // From the band's middle on a step of its height leaves the edge by no more than STAIR.
-        let off = (at - y).abs().max(1.0);
-        let next = at + (2.0 * STAIR * r / off).clamp(2.0 * STAIR, HIGHEST);
-        // One that comes near the end takes the rest.
-        let next = if under - next < STAIR { under } else { next };
+        let next = at + high(at).min(high(at + high(at)));
+        // The last two share what is left.
+        let next = match under - at {
+            rest if rest <= low => under,
+            rest if rest < next - at + low => at + rest / 2.0,
+            _ => next,
+        };
         let (from, to) = (at.max(top), next.min(foot));
         if to > from {
             let middle = (at + next) / 2.0 - y;
@@ -288,7 +293,8 @@ mod tests {
                     let on = pieces.iter().filter(inside).count();
                     assert!(on <= 1, "twice at {px}, {py}");
                     let far = front.far(px, py) + SEAM;
-                    assert!(far.abs() < 2.5 || (on == 1) == (far > 0.0), "{px}, {py}: {far}");
+                    let there = far.abs() < STAIR + 0.01 || (on == 1) == (far > 0.0);
+                    assert!(there, "{px}, {py}: {far}");
                     open += on as f32 * 100.0;
                 }
             }
@@ -326,7 +332,9 @@ mod tests {
             let mut pieces = Vec::new();
             front.cut(line, &mut pieces);
             assert_eq!(pieces.len(), 2, "{pieces:?}");
-            let open = 1000.0 - 2.0 * (200.0 - SEAM);
+            // The line's middle lies 19.5 beside the circle's.
+            let half = ((200.0 - SEAM).powi(2) - 19.5_f32.powi(2)).sqrt();
+            let open = 1000.0 - 2.0 * half;
             assert!((size(&pieces) - open).abs() < 2.0 * STAIR, "{pieces:?}");
         }
         let mut pieces = Vec::new();
