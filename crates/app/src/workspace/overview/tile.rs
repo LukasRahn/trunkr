@@ -243,7 +243,7 @@ impl Tile {
                 .into_any_element(),
             Body::Chat(chat) => {
                 // The letters grow a little with the tile.
-                let size = (8.5 + (wide - 190.0) * 0.0125).clamp(8.5, 12.5);
+                let size = (8.5 + (wide - 190.0) * 0.0125).clamp(8.5, 13.5);
                 ground(t.bg).child(chat.draw_within(room, size, cx)).into_any_element()
             }
             Body::Page { picture: Some(picture), .. } => {
