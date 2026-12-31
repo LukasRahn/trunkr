@@ -35,7 +35,7 @@ gone "Open in browser" 5s
 keys escape
 
 click "Open beside"
-# What the pane's address bar begins with.
-wait "File" 10s
+# What the chat says of it from then on.
+wait "Beside" 10s
 pause 4s
 picture beside

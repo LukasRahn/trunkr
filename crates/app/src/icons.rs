@@ -713,6 +713,17 @@ pub const TURN: &[u8] = line_icon!(
     r#"<path d="M19.5 10a8 8 0 0 0-14.3-2.5L4 9M4 4.5V9h4.5"/>"#,
     r#"<path d="M4.5 14a8 8 0 0 0 14.3 2.5L20 15M20 19.5V15h-4.5"/>"#
 );
+/// Two halves with a line between them that goes left and right.
+pub const COMPARE: &[u8] = line_icon!(
+    r#"<path d="M12 3.5v17"/>"#,
+    r#"<path d="M8 8.500 4.500 12 8 15.500"/>"#,
+    r#"<path d="M16 8.500 19.500 12 16 15.500"/>"#
+);
+/// An arrow round to where it was.
+pub const UNDO: &[u8] = line_icon!(
+    r#"<path d="M9 5 4.500 9.500 9 14"/>"#,
+    r#"<path d="M5 9.500h9a5 5 0 0 1 0 10h-3"/>"#
+);
 /// An arrow back into its frame.
 pub const BRING_BACK: &[u8] = line_icon!(
     r#"<path d="M20 4l-9 9M11 6.5V13h6.5"/>"#,

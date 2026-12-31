@@ -173,8 +173,8 @@ impl Workspace {
             self.launcher.tool_answered(pane);
             let _ = reply.try_send(Outcome::ok(what));
         };
+        // The panes that had the newest version go on to this one by themselves.
         if self.page_shows(&page, cx) {
-            self.pages_follow(&page, cx);
             let which = if number > 1 { format!("version {number} ") } else { String::new() };
             return says(format!("The user has the page open: {which}is there now."));
         }
@@ -193,27 +193,6 @@ impl Workspace {
     fn page_shows(&self, page: &Page, cx: &App) -> bool {
         let views = self.browser_views().map(|view| page_at(view.read(cx).url(), cx));
         views.flatten().any(|file| page.number_of(&file).is_some())
-    }
-
-    /// The panes that had the newest version of `page` until now go on to the one there is. One in
-    /// which the user went back to an older one stays there.
-    fn pages_follow(&self, page: &Page, cx: &mut Context<Self>) {
-        let store = store(cx).read(cx);
-        let url = store.path_of(&page.newest().file).and_then(|path| html_file(&path, &[]).ok());
-        let Some(url) = url.as_ref().map(HtmlFile::url) else { return };
-        let last = page.versions().len().checked_sub(1);
-        let had = |id: PaneId| {
-            let view = self.browser_view_of(id)?;
-            let file = page_at(view.read(cx).url(), cx)?;
-            (page.number_of(&file) == last).then_some((id, view))
-        };
-        let panes = (0..self.tabs.count()).flat_map(|tab| self.panes_in_tab(tab));
-        let views: Vec<_> = panes.filter_map(had).collect();
-        for (id, view) in views {
-            let _ = self.window_of(id).update(cx, |_, window, cx| {
-                view.update(cx, |view, cx| view.come_to(&url, window, cx));
-            });
-        }
     }
 
     /// The user did not want page `id` beside the terminal, or it opens now.

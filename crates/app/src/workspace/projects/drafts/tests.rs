@@ -130,6 +130,7 @@ fn one_with_files_is_gone_on_with(cx: &mut TestAppContext) {
     change(&view, cx, |ws, _, _| assert!(ws.projects.kept.drafts.is_empty()));
     assert!(notes.is_file());
     let undo = change(&view, cx, |ws, _, _| ws.last_message().expect("nothing to undo it with"));
+    crate::workspace::messages::tests::a_moment(cx);
     click(format!("button:message-action-{undo}").leak(), cx);
     until(&view, cx, "Undo did not list it", |ws| !ws.resting_drafts().is_empty());
 }

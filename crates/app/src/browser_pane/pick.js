@@ -1,7 +1,8 @@
 // Picks an element of the page, in a world of its own: it shares the page's elements, not its
 // variables, so the page can neither read nor call it. The app hears nothing but the value it ends
 // with, always a text:
-//   "pick"  the picked element as JSON; "null" for none; "false" where the page takes the layer away
+//   "pick"  the picked element as JSON; "null" for none; "false" where the page takes the layer away;
+//           {"pin": n} for a click on the pin of a note of the user's (`notes.js`)
 //   "box"   where the element picked last lies now, "null" without one
 //   "mark"  keeps a frame round the element picked last, until the next pick or "end"
 //   "end"   ends a pick under way
@@ -247,7 +248,13 @@
     return styles;
   };
 
-  const read = (el) => {
+  // Where in it the click was, from 0 to 1.
+  const spotOn = (el, place) => {
+    const [x, y, w, h] = boxOf(el);
+    const part = (at, from, all) => (all > 0 ? Math.min(Math.max((at - from) / all, 0), 1) : 0.5);
+    return place ? [part(place[0], x, w), part(place[1], y, h)] : [0.5, 0.5];
+  };
+  const read = (el, place) => {
     const [html, htmlCut] = htmlOf(el);
     const frames = [];
     for (let frame = frameOf(el); frame; frame = frameOf(frame)) frames.unshift(selectorOf(frame));
@@ -264,6 +271,7 @@
       htmlCut,
       styles: stylesOf(el),
       rect: boxOf(el),
+      spot: spotOn(el, place),
       view: [innerWidth, innerHeight],
     };
   };
@@ -309,7 +317,8 @@
       let root = document;
       let found = null;
       for (let depth = 0; depth < 30; depth += 1) {
-        const inside = (el) => el !== host && (root === document || el.getRootNode() === root);
+        const own = [host, globalThis.trunkrNotes?.host];
+        const inside = (el) => !own.includes(el) && (root === document || el.getRootNode() === root);
         const next = root.elementsFromPoint(x, y).find(inside);
         if (!next || next === found) break;
         found = next;
@@ -370,13 +379,13 @@
       aim();
     };
 
-    const take = () => {
+    const take = (place) => {
       if (!at?.isConnected) return;
       let answer = "false";
       try {
         const picked = at;
         close();
-        answer = JSON.stringify(read(picked));
+        answer = JSON.stringify(read(picked, place));
         kept.el = picked;
       } catch {
         // An element that cannot be read is none.
@@ -398,8 +407,10 @@
       if (e.clientX !== undefined) pointer = [e.clientX, e.clientY];
       if (e.type === "pointermove") aim();
       if (e.type === "click" && e.button === 0) {
+        const pin = globalThis.trunkrNotes?.pinAt?.(e.clientX, e.clientY) ?? null;
+        if (pin !== null) return finish(JSON.stringify({ pin }));
         if (!at) aim();
-        take();
+        take(pointer);
       }
     };
     const onKey = (e) => {

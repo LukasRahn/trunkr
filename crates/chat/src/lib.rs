@@ -19,6 +19,7 @@ pub mod joined;
 pub mod model;
 pub mod offer;
 pub mod page;
+pub mod page_notes;
 pub mod pages;
 pub mod picks;
 pub mod picture;

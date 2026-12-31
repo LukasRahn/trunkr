@@ -88,6 +88,7 @@ fn only_the_address(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
 fn press_button(which: &str, view: &Entity<Workspace>, cx: &mut VisualTestContext) {
     // A click right after another one is not for what came up under it.
     std::thread::sleep(trunkr_ui::GUARD);
+    crate::workspace::messages::tests::a_moment(cx);
     let id = cx.update(|_, cx| view.read(cx).last_message()).expect("a message");
     click(format!("button:message-{which}-{id}").leak(), cx);
 }

@@ -382,8 +382,8 @@ impl Pages {
             // What nobody knew the writer of is found.
             let count = self.all.len();
             self.all.retain(|other| {
-                let nobodys = other.agent.is_empty() && other.id != id;
-                let is = nobodys && page.has(&other.newest().file);
+                let unknown = other.agent.is_empty() && other.id != id;
+                let is = unknown && page.has(&other.newest().file);
                 if is {
                     page.kept |= other.kept;
                     page.named = page.named.take().or_else(|| other.named.clone());

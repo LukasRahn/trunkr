@@ -1,0 +1,496 @@
+//! A pane with a page an agent wrote, and the conversation that is from: which pane has that, what of
+//! the page's goes there by the user's click, and the way back where the page has the whole tab. It goes
+//! there and nowhere else, as text that waits for the user's Enter.
+
+use gpui::{Context, Window};
+use trunkr_chat::pages::Page;
+use trunkr_core::layout::{self, PaneId, rects};
+use trunkr_core::sftp::visible_name;
+
+use super::Workspace;
+use super::send::Put;
+use crate::browser_pane::{Home, Words};
+use crate::page_store::{known, store};
+
+/// A page has the whole tab where the half beside its chat would be narrower.
+const NARROW: f32 = 420.0;
+/// What the user hears where its words have nowhere to go.
+const CLOSED: &str = "Its chat is closed";
+
+impl Workspace {
+    /// Before the panes are drawn: each page of an agent's among them hears where it is from.
+    pub(super) fn tell_page_homes(
+        &mut self,
+        drawn: &[PaneId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let maximized = &self.maximized;
+        self.browsers.whole.retain(|id, _| maximized.contains(id));
+        for &id in drawn {
+            let Some(view) = self.browser_view_of(id) else { continue };
+            let Some(file) = view.read(cx).own_page().map(|(file, _)| file.to_owned()) else {
+                continue;
+            };
+            let talk = self.talk_beside(id, &file, cx);
+            view.update(cx, |view, cx| view.is_from(talk, window, cx));
+            let page = view.read(cx).own_page().and_then(|(_, page)| page).cloned();
+            let pane = page.as_ref().and_then(|page| self.home_of_page(page, cx));
+            let home = match (pane, &page) {
+                (Some(pane), _) => {
+                    let name = visible_name(&self.pane_label(pane, cx)).into();
+                    Home::There { name, mark: self.pane_mark(pane, cx) }
+                }
+                (None, Some(page)) if page.conversation.is_some() => {
+                    Home::Closed { opens: self.has_page_answer(page, cx) }
+                }
+                _ => Home::Unknown,
+            };
+            let text = pane.and_then(|pane| self.panes.get(&pane));
+            let text = text.map_or(self.font_size, |pane| pane.view.read(cx).font_size());
+            let whole = self.browsers.whole.contains_key(&id);
+            view.update(cx, |view, _| view.set_home(home, text, whole));
+        }
+    }
+
+    /// The conversation in the tab of pane `id` whose page `file` is: the same words may stand in two.
+    fn talk_beside(&self, id: PaneId, file: &str, cx: &gpui::App) -> Option<String> {
+        let pages = known(cx)?.pages();
+        let tab = self.tab_index_of_pane(id)?;
+        self.panes_in_tab(tab).into_iter().find_map(|id| {
+            let talk = self.chats.get(&id)?.read(cx).talk_id()?;
+            let page = pages.with_file(file, Some(talk))?;
+            (page.conversation.as_deref() == Some(talk)).then(|| talk.to_owned())
+        })
+    }
+
+    /// The page in pane `new` was opened from pane `from`: where half the tab is not enough for it, it
+    /// has all of it, and the keys.
+    pub(super) fn whole_if_narrow(
+        &mut self,
+        new: PaneId,
+        from: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let area = self.side.panes_at.get();
+        let Some(tab) = self.tabs.tab_of(new).and_then(|tab| self.tabs.tab(tab)) else { return };
+        let area =
+            layout::Rect { x: 0.0, y: 0.0, w: area.size.width.into(), h: area.size.height.into() };
+        let its = rects(&tab.tree, area).into_iter().find(|(id, _)| *id == new);
+        if area.w > 0.0 && its.is_some_and(|(_, its)| its.w < NARROW) {
+            self.maximized.insert(new);
+            self.browsers.whole.insert(new, from);
+            self.activate(new, window, cx);
+        }
+    }
+
+    /// From a page with the whole tab back to where it was opened. `keep`: something of the user's is
+    /// on it, so it stays behind the chat.
+    pub(super) fn back_to_chat(
+        &mut self,
+        id: PaneId,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.browsers.whole.remove(&id) else { return };
+        self.maximized.remove(&id);
+        if self.tab_index_of_pane(chat) != self.tab_index_of_pane(id) {
+            return cx.notify();
+        }
+        match keep {
+            true => _ = self.maximized.insert(chat),
+            false => self.close_pane(id, window, cx),
+        }
+        self.activate(chat, window, cx);
+    }
+
+    /// The user clicked on the page in pane `id` for its conversation's sake: `words` go there, and
+    /// wait. Whether they are there.
+    pub(super) fn words_from_page(
+        &mut self,
+        id: PaneId,
+        page: &Page,
+        words: &Words,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(home) = self.home_of_page(page, cx) else {
+            trunkr_ui::flash_refused(window, cx, CLOSED);
+            return false;
+        };
+        let there = match self.chat_in(home, cx) {
+            Some(chat) => {
+                chat.update(cx, |chat, cx| match words {
+                    Words::Answer { text, .. } => chat.answer_from_page(&page.id, text, cx),
+                    Words::GoOn(text) => chat.words_from_page(text, cx),
+                    Words::Notes(notes) => chat.notes_from_page(notes.clone(), cx),
+                });
+                true
+            }
+            None => {
+                let draft = self.panes.get(&home).is_some_and(|p| p.view.read(cx).has_draft());
+                let put = if draft { Put::Below } else { Put::Insert };
+                match self.deliver(home, &words.text(), put, window, cx) {
+                    Ok(_) => true,
+                    Err(why) => {
+                        trunkr_ui::flash_refused(window, cx, why);
+                        false
+                    }
+                }
+            }
+        };
+        if !there {
+            return false;
+        }
+        // With what is said the page is done with: the user goes on where it stands.
+        let done = !matches!(words, Words::Answer { .. });
+        if done && self.browsers.whole.get(&id) == Some(&home) {
+            if let Some(view) = self.browser_view_of(id) {
+                view.update(cx, |view, cx| view.back_to_chat(cx));
+            }
+            return true;
+        }
+        let shows = self.window_of(home) == window.window_handle()
+            && self.tab_index_of_pane(home) == self.tab_index_of_pane(id)
+            && !self.browsers.whole.contains_key(&id);
+        match shows {
+            // The user reads it there and sends it, or goes on on the page.
+            true if words.by_mouse() => self.activate(home, window, cx),
+            true => {}
+            false => trunkr_ui::flash(window, cx, "In the message field of its chat"),
+        }
+        true
+    }
+
+    /// To the answer the page in pane `id` stands in.
+    pub(super) fn answer_of_page(
+        &mut self,
+        id: PaneId,
+        page: &str,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.back_to_chat(id, keep, window, cx);
+        self.go_to_answer(page, window, cx);
+    }
+
+    /// The page with this id, as the list has it now.
+    pub(super) fn page_with_id(&self, id: &str, cx: &mut Context<Self>) -> Option<Page> {
+        store(cx).read(cx).pages().page(id).cloned()
+    }
+}
+
+#[cfg(all(test, page))]
+mod tests {
+    use gpui::{AppContext as _, Entity, TestAppContext, px, size};
+    use trunkr_chat::pages::{Writer, Written};
+    use trunkr_core::page_files::url_of;
+
+    use super::super::all_pages::tests::{page, window};
+    use super::super::failover::tests::{Cx, SID, Two, until};
+    use super::super::pulse::tests::draw;
+    use super::*;
+    use crate::browser_pane::BrowserPane;
+    use crate::chat_pane::ChatView;
+    use crate::page_store::FOLDER;
+
+    struct Beside<'a> {
+        view: Entity<Workspace>,
+        cx: &'a mut Cx,
+        chat: Entity<ChatView>,
+        _two: Two,
+        _data: tempfile::TempDir,
+    }
+
+    /// The window of the pages' list, wide enough for two halves, where pane 1 is a chat with the
+    /// conversation the page "Checkout" is from, in two versions.
+    fn beside(cx: &mut TestAppContext) -> Beside<'_> {
+        cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
+        let (view, cx, two, data) = window(cx);
+        cx.simulate_resize(size(px(1600.0), px(900.0)));
+        let claude = trunkr_core::agents::find("claude").unwrap();
+        let chat = cx.update(|_, cx| {
+            let work = two.work.clone();
+            let chat = cx.new(|cx| {
+                let mut chat = ChatView::new(claude, work, None, 13.0, cx);
+                chat.is_talk(SID);
+                chat
+            });
+            let pane = view.read(cx).panes[&1].view.clone();
+            pane.update(cx, |pane, cx| pane.show_chat(chat.clone(), cx));
+            chat
+        });
+        cx.run_until_parked();
+        let mut beside = Beside { view, cx, chat, _two: two, _data: data };
+        beside.with(|ws, window, cx| {
+            let other = ws.panes_in_tab(0).into_iter().find(|id| *id != 1);
+            other.into_iter().for_each(|id| ws.close_pane(id, window, cx));
+            ws.activate(1, window, cx);
+        });
+        beside.draws();
+        beside
+    }
+
+    impl Beside<'_> {
+        fn with<T>(
+            &mut self,
+            f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> T,
+        ) -> T {
+            let view = self.view.clone();
+            let it = self.cx.update(|window, cx| view.update(cx, |ws, cx| f(ws, window, cx)));
+            self.cx.run_until_parked();
+            it
+        }
+
+        fn draws(&mut self) {
+            for _ in 0..3 {
+                self.cx.run_until_parked();
+                draw(self.cx);
+            }
+        }
+
+        /// The address of version `number` of the page.
+        fn url(&mut self, number: usize) -> String {
+            let page = page("Checkout", self.cx).unwrap();
+            let file = page.versions()[number - 1].file.clone();
+            url_of(&self._data.path().join(FOLDER).join(file)).unwrap()
+        }
+
+        /// The page opens beside the chat as a click on its picture opens it.
+        fn opens(&mut self) -> (PaneId, Entity<BrowserPane>) {
+            let page = page("Checkout", self.cx).unwrap();
+            let file = self._data.path().join(FOLDER).join(&page.newest().file);
+            self.with(|ws, window, cx| ws.page_beside(1, &file, window, cx));
+            self.draws();
+            let new = self.with(|ws, _, _| {
+                ws.panes_in_tab(0).into_iter().find(|id| ws.browser_view_of(*id).is_some())
+            });
+            let new = new.expect("no pane beside");
+            let view = self.with(|ws, _, _| ws.browser_view_of(new).unwrap());
+            (new, view)
+        }
+
+        fn writes(&mut self, html: &str, at: u64) {
+            let (agent, talk) = ("claude".into(), Some(SID.into()));
+            let folder = self._two.work.to_string_lossy().into_owned();
+            let writer = Writer { agent, conversation: talk, folder };
+            let page = Written {
+                block: 0,
+                title: "Checkout".into(),
+                nth: 0,
+                html: html.into(),
+                at: Some(at * 1000),
+            };
+            self.cx.update(|_, cx| {
+                store(cx).read(cx).note(writer, vec![page], "a{}\n".into());
+            });
+            until(self.cx, "the version", |cx| {
+                page_at(cx).is_some_and(|page| page.newest().at == at * 1000)
+            });
+            self.draws();
+        }
+
+        fn shown(&mut self, pane: &Entity<BrowserPane>) -> Shown {
+            self.cx
+                .update(|_, cx| (pane.read(cx).bar_url().to_owned(), pane.read(cx).version_shown()))
+        }
+
+        /// The user does on the page what the script tells.
+        fn hears(&mut self, pane: &Entity<BrowserPane>, json: &str) {
+            self.cx
+                .update(|window, cx| pane.update(cx, |pane, cx| pane.page_hears(json, window, cx)));
+            self.draws();
+        }
+
+        fn field(&mut self) -> String {
+            let chat = self.chat.clone();
+            self.cx.update(|_, cx| chat.read(cx).unsent(cx).draft.text)
+        }
+
+        /// Nothing went to the agent, and nothing waits to.
+        fn nothing_is_sent(&mut self) {
+            let chat = self.chat.clone();
+            self.cx.update(|_, cx| assert!(!chat.read(cx).has_queue(), "something waits"));
+        }
+
+        fn said(&mut self) -> Option<String> {
+            self.cx.update(|window, cx| {
+                let host = trunkr_ui::OverlayHost::for_window(window, cx)?;
+                host.read(cx).last_flash().map(|said| said.to_string())
+            })
+        }
+    }
+
+    /// The address, the version and of how many, and whether a newer one waits.
+    type Shown = (String, Option<((usize, usize), bool)>);
+
+    fn page_at(cx: &mut Cx) -> Option<Page> {
+        page("Checkout", cx)
+    }
+
+    /// WHEN a page is opened beside its chat THEN the keyboard stays there, and the pane has the
+    /// page's name and goes on to each new version; not once the user went back to an older one, or
+    /// wrote something on it: then it says that one is there.
+    #[gpui::test]
+    fn a_page_beside_follows_its_chat(cx: &mut TestAppContext) {
+        let mut t = beside(cx);
+        let (_, pane) = t.opens();
+        let second = t.url(2);
+        assert_eq!(t.shown(&pane), (second, Some(((2, 2), false))));
+        assert_eq!(t.with(|ws, _, _| ws.active), 1, "the keyboard stays");
+        assert_eq!(t.cx.update(|_, cx| pane.read(cx).title()).as_deref(), Some("Checkout"));
+        t.writes("<h1>Pay</h1> louder", 6);
+        let third = t.url(3);
+        assert_eq!(t.shown(&pane), (third, Some(((3, 3), false))));
+
+        let back = |t: &mut Beside, by| {
+            let pane = pane.clone();
+            t.cx.update(|_, cx| pane.read(cx).page_was_asked());
+            t.cx.update(|window, cx| pane.update(cx, |p, cx| p.steps_version(by, window, cx)));
+            t.draws();
+            // Each is loaded, not only named.
+            let asked = t.cx.update(|_, cx| pane.read(cx).page_was_asked());
+            let shown = t.shown(&pane).0;
+            let loads = |(act, file): &(&str, serde_json::Value)| {
+                *act == "load" && file.as_str().is_some_and(|file| shown.ends_with(file))
+            };
+            assert!(asked.iter().any(loads), "{shown} is not loaded: {asked:?}");
+        };
+        back(&mut t, -1);
+        t.writes("<h1>Pay</h1> louder still", 7);
+        assert_eq!(t.shown(&pane).1, Some(((2, 4), true)), "it stays where the user went");
+        back(&mut t, 1);
+        back(&mut t, 1);
+        assert_eq!(t.shown(&pane).1, Some(((4, 4), false)));
+        t.cx.update(|_, cx| pane.read(cx).page_answers("now", r#"{"place":[0,9],"wrote":true}"#));
+        t.writes("<h1>Pay</h1> as it was", 8);
+        assert_eq!(t.shown(&pane).1, Some(((4, 5), true)), "what they wrote is on it");
+    }
+
+    /// WHEN half the tab is too narrow for a page THEN it has the whole tab, and Esc leads back to the
+    /// chat; with something of the user's on it, it stays behind that.
+    #[gpui::test]
+    fn a_page_without_room_has_the_whole_tab(cx: &mut TestAppContext) {
+        let mut t = beside(cx);
+        t.cx.simulate_resize(size(px(900.0), px(700.0)));
+        t.draws();
+        let (id, pane) = t.opens();
+        assert!(t.with(|ws, _, _| ws.maximized.contains(&id) && ws.active == id));
+        t.hears(&pane, r#"{"escape":true}"#);
+        assert_eq!(
+            t.with(|ws, _, _| (ws.active, ws.panes_in_tab(0), ws.maximized.len())),
+            (1, vec![1], 0)
+        );
+
+        let (id, pane) = t.opens();
+        t.cx.update(|_, cx| pane.read(cx).page_answers("now", r#"{"place":[0,0],"wrote":true}"#));
+        t.hears(&pane, r#"{"escape":true}"#);
+        let there = t.with(|ws, _, _| (ws.active, ws.panes_in_tab(0), ws.maximized.contains(&1)));
+        assert_eq!(there, (1, vec![1, id], true));
+        t.with(|ws, window, cx| ws.close_pane(id, window, cx));
+        t.cx.simulate_resize(size(px(1600.0), px(900.0)));
+        t.draws();
+        let (id, pane) = t.opens();
+        t.hears(&pane, r#"{"escape":true}"#);
+        assert!(t.with(|ws, _, _| ws.panes_in_tab(0) == [1, id]), "beside there is no way back");
+    }
+
+    /// WHEN the user clicks on an answer of a page THEN it stands in the message of the page's chat, in
+    /// the place of the one before, and is not sent; with that chat closed nobody gets it.
+    #[gpui::test]
+    fn an_answer_goes_to_the_pages_own_chat(cx: &mut TestAppContext) {
+        let mut t = beside(cx);
+        let (id, pane) = t.opens();
+        let say = |what: &str, mouse: bool| {
+            format!(r#"{{"say":"{what}","fields":[["size","M"]],"button":3,"mouse":{mouse}}}"#)
+        };
+        t.with(|ws, window, cx| ws.activate(id, window, cx));
+        t.hears(&pane, &say("Take A", false));
+        assert_eq!(t.field(), "Checkout: Take A (size: M)");
+        assert_eq!(t.with(|ws, _, _| ws.active), id, "a held Enter would send it");
+        let asked = t.cx.update(|_, cx| pane.read(cx).page_was_asked());
+        assert!(asked.contains(&("took", 3.into())), "{asked:?}");
+        t.hears(&pane, &say("Take B", true));
+        assert_eq!(
+            (t.field().as_str(), t.with(|ws, _, _| ws.active)),
+            ("Checkout: Take B (size: M)", 1)
+        );
+        t.cx.simulate_input("!");
+        t.hears(&pane, &say("Take C", true));
+        let both = "Checkout: Take B (size: M)!\nCheckout: Take C (size: M)";
+        assert_eq!(t.field(), both, "what the user changed is theirs");
+        t.nothing_is_sent();
+
+        // Another conversation is in the chat's pane since.
+        let chat = t.chat.clone();
+        t.cx.update(|_, cx| chat.update(cx, |chat, _| chat.is_talk("another")));
+        t.draws();
+        t.hears(&pane, &say("Take D", true));
+        assert_eq!((t.field().as_str(), t.said().as_deref()), (both, Some(CLOSED)));
+    }
+
+    /// WHEN the user sets notes on a page THEN each gets a field at its place, they wait on the page,
+    /// and "Add to message" puts them over the field as one card, unsent.
+    #[gpui::test]
+    fn notes_go_into_the_message_as_one_card(cx: &mut TestAppContext) {
+        let mut t = beside(cx);
+        let (_, pane) = t.opens();
+        let picks = |name: &str| {
+            serde_json::json!({"tag": "button", "name": name, "text": name, "selector": "#a",
+                "path": ["div.card"], "rect": [10, 10, 90, 30], "view": [700, 600],
+                "spot": [0.5, 0.5]})
+            .to_string()
+        };
+        let point = |t: &mut Beside, name: &str, words: &str| {
+            t.cx.update(|window, cx| {
+                pane.update(cx, |pane, cx| {
+                    let pins = r#"[{"id":1,"sign":"x","here":true,"at":[55,25]},
+                        {"id":2,"sign":"y","here":true,"at":[155,325]}]"#;
+                    pane.page_answers("pins", pins);
+                    pane.page_answers("pick", &picks(name));
+                    if pane.points() {
+                        pane.toggle_point_for_test(window, cx);
+                    }
+                    pane.toggle_point_for_test(window, cx);
+                });
+            });
+            t.draws();
+            let card = t.cx.debug_bounds("own-note-card").expect("no field at the spot");
+            assert!(card.size.width > px(200.0));
+            t.cx.simulate_input(words);
+            t.cx.simulate_keystrokes("enter");
+            t.draws();
+        };
+        point(&mut t, "Pay now", "Make it louder");
+        point(&mut t, "Go back", "Smaller");
+        point(&mut t, "Nothing said", "");
+        // A newer version waits for the notes to go.
+        t.writes("<h1>Pay</h1> louder", 6);
+        assert_eq!(t.shown(&pane).1, Some(((2, 3), true)));
+        t.nothing_is_sent();
+        let add = t.cx.debug_bounds("own-notes-add").expect("no way into the message");
+        t.cx.simulate_click(add.center(), gpui::Modifiers::none());
+        t.draws();
+        let chat = t.chat.clone();
+        let draft = t.cx.update(|_, cx| chat.read(cx).unsent(cx).draft);
+        let notes = "Notes on the page \"Checkout\", version 2:\n\
+            1. button \"Pay now\" in div.card: Make it louder\n\
+            2. button \"Go back\" in div.card: Smaller";
+        assert_eq!((draft.text.as_str(), draft.pasted), ("", vec![notes.to_owned()]));
+        t.nothing_is_sent();
+        assert!(t.cx.debug_bounds("own-notes").is_none(), "they are still on the page");
+        // There they can be read and changed.
+        let card = t.cx.debug_bounds("chat-notes").expect("no card over the field");
+        t.cx.simulate_click(card.center(), gpui::Modifiers::none());
+        t.draws();
+        t.cx.simulate_keystrokes("end");
+        t.cx.simulate_input(", please");
+        t.cx.simulate_keystrokes("escape");
+        t.draws();
+        let draft = t.cx.update(|_, cx| chat.read(cx).unsent(cx).draft);
+        assert!(draft.pasted[0].contains("Make it louder, please\n2. "), "{:?}", draft.pasted);
+    }
+}

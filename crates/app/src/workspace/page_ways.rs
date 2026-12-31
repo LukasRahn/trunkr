@@ -27,7 +27,13 @@ impl Workspace {
             chat.agent().id == page.agent && chat.talk_id() == Some(talk)
         });
         let chat = chat.map(|(id, _)| *id).filter(|id| self.chat_in(*id, cx).is_some());
-        chat.or_else(|| self.pane_in_talk(&Thread::recorded(&page.agent, talk)?))
+        // Not a pane whose chat went on to another conversation.
+        let on = |pane: &PaneId| {
+            let chat = self.chat_in(*pane, cx);
+            chat.is_none_or(|chat| chat.read(cx).talk_id().is_none_or(|its| its == talk))
+        };
+        let recorded = || self.pane_in_talk(&Thread::recorded(&page.agent, talk)?).filter(on);
+        chat.or_else(recorded)
     }
 
     /// The file of a page is not where it was, or cannot be opened: `own` is one the app wrote.

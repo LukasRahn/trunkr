@@ -121,6 +121,8 @@ pub struct Page {
     muted: Cell<bool>,
     /// It played when WebKit was asked last.
     played: Rc<Cell<bool>>,
+    /// Its pages have no WebRTC ([`Page::navigate_own`]).
+    no_peers: Cell<bool>,
     /// The pane has a pop-up as long as this is there.
     _open: Option<Rc<()>>,
 }
@@ -315,6 +317,7 @@ impl Page {
             placed: Cell::new(None),
             muted: Cell::new(false),
             played: Rc::default(),
+            no_peers: Cell::default(),
             _open: open,
         })
     }
@@ -346,6 +349,27 @@ impl Page {
         let bytes = NSData::with_bytes(url.as_bytes());
         let address = NSURL::URLWithDataRepresentation_relativeToURL(&bytes, None);
         unsafe { self.view.loadRequest(&NSURLRequest::requestWithURL(&address)) };
+    }
+
+    /// The same for a page an agent wrote. It gets no WebRTC, which none of its rules holds, and no page
+    /// in here does from then on: its next version comes without a click.
+    pub fn navigate_own(&self, url: &str, zone: Zone) {
+        const NO_PEERS: &str =
+            "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;";
+        if !self.no_peers.replace(true)
+            && let Some(mtm) = MainThreadMarker::new()
+        {
+            unsafe {
+                let without = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                    WKUserScript::alloc(mtm),
+                    &NSString::from_str(NO_PEERS),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    false,
+                );
+                self.view.configuration().userContentController().addUserScript(&without);
+            }
+        }
+        self.navigate(url, zone);
     }
 
     pub fn back(&self) {

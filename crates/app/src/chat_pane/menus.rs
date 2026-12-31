@@ -727,7 +727,8 @@ impl ChatView {
             // It is still seen on its way back into the field.
             match card {
                 Card::Picker(picker) => self.chip.leaves = Some(picker.closes()),
-                Card::Pasted(sheet) => self.sheet_closed(&sheet, cx),
+                Card::Pasted(sheet) => self.sheet_closed(sheet.id, cx),
+                Card::Notes(sheet) => self.sheet_closed(sheet.id, cx),
                 Card::Way(_) | Card::Context => {}
             }
             window.focus(&self.composer.focus_handle(cx), cx);
@@ -745,8 +746,10 @@ impl ChatView {
         if matches!(self.card, Some(Card::Picker(_))) {
             return self.picker_key(e, window, cx);
         }
-        // The letters of a pasted text go on to it.
-        if matches!(self.card, Some(Card::Pasted(_))) && e.keystroke.key != "escape" {
+        // The letters of a pasted text and of a note go on to it.
+        if matches!(self.card, Some(Card::Pasted(_) | Card::Notes(_)))
+            && e.keystroke.key != "escape"
+        {
             return;
         }
         cx.stop_propagation();
@@ -754,7 +757,7 @@ impl ChatView {
             _ if e.keystroke.key == "escape" => self.close_card(window, cx),
             Some(Card::Way(_)) => self.way_key(e, window, cx),
             Some(Card::Context) => self.context_key(e, window, cx),
-            Some(Card::Picker(_) | Card::Pasted(_)) | None => {}
+            Some(Card::Picker(_) | Card::Pasted(_) | Card::Notes(_)) | None => {}
         }
     }
 }

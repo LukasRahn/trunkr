@@ -32,9 +32,9 @@ actions!(
 pub const CONTEXT: &str = "BrowserPane";
 
 /// The bar's measures: a button, the gap between two, the room at its sides, the address's least.
-const BUTTON: f32 = 28.0;
-const GAP: f32 = 2.0;
-const PAD: f32 = 6.0;
+pub(super) const BUTTON: f32 = 28.0;
+pub(super) const GAP: f32 = 2.0;
+pub(super) const PAD: f32 = 6.0;
 const ADDRESS_LEAST: f32 = 90.0;
 /// Under this the address has no room for what stands beside it, but for a warning.
 const ADDRESS_ROOMY: f32 = 170.0;
@@ -105,7 +105,7 @@ fn action_of(key: PageKey) -> Box<dyn gpui::Action> {
 }
 
 /// The chord a menu or a tooltip shows for `key`, if it has one.
-fn chord_of(key: PageKey, cx: &App) -> Option<&'static str> {
+pub(super) fn chord_of(key: PageKey, cx: &App) -> Option<&'static str> {
     let pane = cx.try_global::<PageKeys>()?.pane;
     key.chords(MAC, pane).first().copied()
 }
@@ -192,7 +192,9 @@ impl BrowserPane {
         let row = container_query(move |room, window, cx| {
             this.update(cx, |this, cx| this.bar_row(room.width.into(), &theme, window, cx))
         });
-        let loading = self.ready() && self.front_shown().loading;
+        // A page of an agent's is there at once.
+        let own = self.own.is_some() && self.popup.is_none();
+        let loading = self.ready() && self.front_shown().loading && !own;
         div()
             .relative()
             .flex_none()
@@ -229,6 +231,9 @@ impl BrowserPane {
         let inner = (width - 2.0 * PAD).max(0.0);
         if self.popup.is_some() {
             return self.popup_row(inner, t, cx);
+        }
+        if self.own.is_some() {
+            return self.own_row(inner, t, cx);
         }
         let fit = bar_fit(inner, BUTTON, GAP, ADDRESS_LEAST, picks());
         let acts = [
@@ -453,15 +458,17 @@ impl BrowserPane {
     }
 
     /// Lit while the page waits for the click.
-    fn pick_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn pick_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let act = self.pick_act();
-        let colour = if self.pick.waits() { t.accent } else { t.text_dim };
-        let tip = with_key(act.label, PageKey::Pick, cx);
+        let points = self.own.as_ref().is_some_and(|own| own.notes.points());
+        let colour = if self.pick.waits() || points { t.accent } else { t.text_dim };
+        let label = if self.takes_notes() { "Point at what should change" } else { act.label };
+        let tip = with_key(label, PageKey::Pick, cx);
         let press = cx.listener(|this, _: &Pressed, window, cx| this.toggle_pick(window, cx));
         bar_button(act.id, act.glyph, tip, act.enabled, colour, t, press)
     }
 
-    fn preview_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn preview_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let device = self.state.device.unwrap_or(Device::Fit);
         let (tip, colour) = match device {
             Device::Fit => ("Preview size".into(), t.text_dim),
@@ -474,7 +481,7 @@ impl BrowserPane {
         menu_button("bp-device", icons::DEVICES, tip, true, colour, t, open)
     }
 
-    fn preview_items(&self, cx: &Context<Self>) -> Vec<MenuItem> {
+    pub(super) fn preview_items(&self, cx: &Context<Self>) -> Vec<MenuItem> {
         let current = self.state.device.unwrap_or(Device::Fit);
         let rotated = self.state.rotated;
         let set = |device: Device, rotated: bool| {
@@ -568,7 +575,7 @@ impl BrowserPane {
     }
 
     /// How the page is seen and heard.
-    fn view_items(&self, act: MakeRow, cx: &App) -> Vec<MenuItem> {
+    pub(super) fn view_items(&self, act: MakeRow, cx: &App) -> Vec<MenuItem> {
         let zoom = self.zoom(cx);
         let mut items = vec![
             act("Find on page", Some(PageKey::Find), |p, window, cx| p.open_find(window, cx))
@@ -678,7 +685,7 @@ impl BrowserPane {
 
     /// The keys to the address, all of it selected; a page that has them gives them back.
     pub(super) fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.made.without_page() && self.popup.is_none() {
+        if !self.made.without_page() && self.popup.is_none() && self.own.is_none() {
             self.release_keys();
             window.focus(&self.field.focus_handle(cx), cx);
         }
@@ -711,12 +718,12 @@ impl BrowserPane {
                 this.toggle_pick(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
-                if this.can_go_back() && this.popup.is_none() {
+                if this.can_go_back() && this.popup.is_none() && this.own.is_none() {
                     this.go_back(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| {
-                if this.shown.can_forward && this.popup.is_none() {
+                if this.shown.can_forward && this.popup.is_none() && this.own.is_none() {
                     this.go_forward(cx);
                 }
             }))
@@ -798,7 +805,7 @@ pub(super) fn bar_button(
 }
 
 /// [`bar_button`] for one that opens a menu, which hangs off it.
-fn menu_button(
+pub(super) fn menu_button(
     id: &'static str,
     glyph: &'static [u8],
     tip: SharedString,
