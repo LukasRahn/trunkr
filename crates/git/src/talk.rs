@@ -285,13 +285,25 @@ pub fn told(number: u64, branch: &str, said: &[&Said]) -> String {
     let mut room = QUOTED_BYTES;
     for (at, one) in said.iter().enumerate() {
         let part = part(one);
-        let Some(left) = room.checked_sub(part.len()) else {
-            let more = said.len() - at;
-            let _ = write!(out, "\n\nThere are {more} more on its page.");
-            break;
+        if let Some(left) = room.checked_sub(part.len()) {
+            room = left;
+            out.push_str(&part);
+            continue;
+        }
+        let mut more = said.len() - at;
+        // One that is too long by itself is told as far as it goes, line by line: each is quoted.
+        let end = part.as_bytes()[..room].iter().rposition(|byte| *byte == b'\n');
+        if let Some(end) = end.filter(|_| at == 0) {
+            out.push_str(&part[..end]);
+            out.push_str("\n(the rest is on its page)");
+            more -= 1;
+        }
+        let _ = match more {
+            0 => Ok(()),
+            1 => write!(out, "\n\nThere is 1 more on the page of the pull request."),
+            _ => write!(out, "\n\nThere are {more} more on the page of the pull request."),
         };
-        room = left;
-        out.push_str(&part);
+        break;
     }
     out
 }
@@ -461,7 +473,17 @@ mod tests {
         one.first.text = "word\n".repeat(200);
         assert!(told(7, "x", &[&one]).ends_with("> word\n(120 more lines)"));
         one.first.text = ["y".repeat(600).as_str(); 60].join("\n");
+        // One that is too long is told as far as it goes, and never as its author's own words.
+        let long = told(7, "x", &[&one]);
+        assert!(long.ends_with("y\u{2026}\n(the rest is on its page)"));
+        assert!((20_000..25_000).contains(&long.len()), "{}", long.len());
+        let quoted = long.split_once("wrote:\n").unwrap().1.lines();
+        assert_eq!(quoted.filter(|line| !line.starts_with("> ")).count(), 1);
         let many = told(7, "x", &[&one, &one, &one]);
-        assert!(many.ends_with("\n\nThere are 3 more on its page.") && many.len() < 1000);
+        assert!(many.ends_with("\n\nThere are 2 more on the page of the pull request."));
+        let short = talk.said[4].clone();
+        let last = told(7, "x", &[&short, &one]);
+        assert!(last.contains("> Nice"));
+        assert!(last.ends_with("\n\nThere is 1 more on the page of the pull request."));
     }
 }
