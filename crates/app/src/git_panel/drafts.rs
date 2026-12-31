@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use gpui::{App, Context, Entity};
+use trunkr_core::folder_move::Moves;
 use trunkr_git::drafts::{Commit, Drafts, Pull};
 use trunkr_git::notes::{Note, same_checkout};
 
@@ -61,6 +62,16 @@ pub(crate) struct Written {
     notes: Vec<Note>,
     messages: Vec<(String, Draft)>,
     pulls: Vec<Pull>,
+}
+
+impl Written {
+    /// The folders of `moves` got other names since it was taken.
+    pub(crate) fn move_folders(&mut self, moves: &Moves) {
+        let notes = self.notes.iter_mut().map(|note| &mut note.root);
+        let messages = self.messages.iter_mut().map(|(root, _)| root);
+        let pulls = self.pulls.iter_mut().map(|pull| &mut pull.root);
+        notes.chain(messages).chain(pulls).for_each(|root| *root = moves.now(root));
+    }
 }
 
 /// The checkout `root` is gone, and what was written in it is not for the next one in its folder.

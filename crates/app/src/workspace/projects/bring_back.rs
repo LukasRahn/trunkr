@@ -1,7 +1,8 @@
 //! Undo of a worktree that went: its branch and its folder come again from the commit they were at, and
 //! then the tabs that closed with it, each agent with its conversation, and what the user wrote there
 //! for a commit or an agent. What git did not have (a file that was not committed, one it ignores) is
-//! gone; what the project's setup copies and runs, it copies and runs again.
+//! gone; what the project's setup copies and runs, it copies and runs again. A project whose folder got
+//! another name since gets it back there, with all of that.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,11 +16,11 @@ use trunkr_core::projects::{Place, TabFacts, Topic, folder_of, has_folder, place
 use trunkr_core::session::Tab;
 use trunkr_core::tree;
 use trunkr_git::finish::Was;
-use trunkr_git::service::NewWorktree;
+use trunkr_git::service::{Disk, NewWorktree};
 
 use super::pending::{Begin, Words};
 use super::remove::Target;
-use super::{WINDOWS, on_disk};
+use super::{Projects, WINDOWS, on_disk};
 use crate::git_panel::{Written, give_written, take_written};
 use crate::workspace::{Kept, Message, ReopenTab, Workspace};
 
@@ -53,6 +54,24 @@ pub(super) struct Gone {
     was: Was,
     tabs: ClosedTabs,
     written: Written,
+    /// How often folders had gone elsewhere when it says where it was ([`Projects::since`]).
+    went: usize,
+}
+
+impl Gone {
+    /// It goes back to where its folders are by now.
+    fn follow(&mut self, projects: &Projects) {
+        // One on a server has paths that may read as some of this disk.
+        let here = on_disk(&self.place.folder).0 == Disk::Here;
+        for moves in projects.since(self.went).iter().filter(|_| here) {
+            self.root = moves.now(&self.root);
+            self.place = moves.place(&self.place);
+            let tabs = self.tabs.before.iter_mut().chain(&mut self.tabs.now);
+            tabs.for_each(|(closed, _)| closed.move_folders(moves));
+            self.written.move_folders(moves);
+        }
+        self.went = projects.went.len();
+    }
 }
 
 impl Workspace {
@@ -135,6 +154,7 @@ impl Workspace {
             was,
             tabs,
             written: take_written(self.git_panel.as_ref(), folder, cx),
+            went: self.projects.went.len(),
         }
     }
 
@@ -157,8 +177,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let held = gone.borrow();
-        let Some(it) = held.as_ref() else { return };
+        let mut held = gone.borrow_mut();
+        let Some(it) = held.as_mut() else { return };
+        it.follow(&self.projects);
         let (root, folder, was) = (it.root.clone(), on_disk(&it.place.folder).1, it.was.clone());
         let (again, next) = (gone.clone(), turn.clone());
         let begin = Begin {

@@ -256,20 +256,17 @@ impl Workspace {
         let busy = self.busy_in(spot.0, cx);
         let (disk, root) = on_disk(&folder);
         let own_one = it.clone();
-        let work = {
-            let root = root.clone();
-            move |git: &Git| {
-                let was = match git.what_was(&root, &root) {
-                    Ok(was) if was.branch.as_ref() != Some(&own_one.branch) => {
-                        return (Base::None, Err(ANOTHER.to_owned()));
-                    }
-                    Ok(was) => was,
-                    Err(why) => return (Base::None, Err(why)),
-                };
-                let base = git.renew(&root, &own_one.merged, &root, &busy, &Watch::default());
-                let gone = git.go_to_base(&root, &was, &own_one.merged);
-                (base, gone.map(|gone| (gone, was)))
-            }
+        let work = move |git: &Git| {
+            let was = match git.what_was(&root, &root) {
+                Ok(was) if was.branch.as_ref() != Some(&own_one.branch) => {
+                    return (Base::None, Err(ANOTHER.to_owned()));
+                }
+                Ok(was) => was,
+                Err(why) => return (Base::None, Err(why)),
+            };
+            let base = git.renew(&root, &own_one.merged, &root, &busy, &Watch::default());
+            let gone = git.go_to_base(&root, &was, &own_one.merged);
+            (base, gone.map(|gone| (gone, was)))
         };
         self.in_background_on(&disk.clone(), window, cx, work, move |ws, (base, done), _, cx| {
             ws.unmark_removing(&folder, cx);
@@ -296,13 +293,15 @@ impl Workspace {
                 Base::Stays(why) if !gone => said.why(format!("{name} was not updated: {why}")),
                 _ => said,
             };
+            let went = ws.projects.went.len();
             let undo = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                // It may have got another name since.
+                let [own, folder] = [&own, &folder].map(|it| ws.projects.called_now(it, went));
                 let works = ws.spot_in(&folder).is_some_and(|spot| ws.works_at(spot, cx));
                 if works || ws.is_removing(&folder) {
                     return ws.say(Message::failed("Not undone", WORKS_THERE), cx);
                 }
-                let (own, folder, root, was) =
-                    (own.clone(), folder.clone(), root.clone(), was.clone());
+                let (root, was) = (on_disk(&folder).1, was.clone());
                 let back = move |git: &Git| git.bring_back(&root, &root, &was, &Watch::default());
                 ws.in_background_on(&disk, window, cx, back, move |ws, done, _, cx| {
                     ws.checkout_moved(&own, &folder, cx);

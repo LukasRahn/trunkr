@@ -102,7 +102,8 @@ struct Goes {
     name: String,
 }
 
-type Went = Rc<RefCell<Vec<(Goes, Moved)>>>;
+/// Those that did, for the Undo, and how often folders had gone elsewhere then ([`Projects::since`]).
+type Went = Rc<RefCell<Vec<(Goes, Moved, usize)>>>;
 
 /// Some worktrees of a project while they go along, one after the other.
 pub(super) struct Following {
@@ -127,11 +128,9 @@ impl Following {
     pub(super) fn move_folders(&mut self, moves: &Moves) {
         self.project = moves.now(&self.project);
         self.root = moves.now(&self.root);
-        let went = &mut *self.went.borrow_mut();
         let clash = self.clash.iter_mut().map(|(goes, _)| goes);
         let stays = self.stays.iter_mut().map(|(goes, _)| goes);
-        let went = went.iter_mut().map(|(goes, _)| goes);
-        for goes in self.left.iter_mut().chain(clash).chain(stays).chain(went) {
+        for goes in self.left.iter_mut().chain(clash).chain(stays) {
             goes.folder = moves.now(&goes.folder);
         }
     }
@@ -557,6 +556,7 @@ impl Workspace {
     ) {
         self.unmark_removing(&goes.folder, cx);
         let on = |it: &&mut Following| Rc::ptr_eq(&it.went, went);
+        let renames = self.projects.went.len();
         let Some(it) = self.projects.following.iter_mut().find(on) else { return };
         it.runs = false;
         let (project, late, main) = (it.project.clone(), it.said, visible_name(&it.trunk.name));
@@ -567,7 +567,7 @@ impl Workspace {
         match took {
             Ok(Took::Done(moved)) => {
                 done = true;
-                it.went.borrow_mut().extend(moved.map(|moved| (goes, moved)));
+                it.went.borrow_mut().extend(moved.map(|moved| (goes, moved, renames)));
             }
             Ok(Took::Clash(files)) => it.clash.push((goes, files)),
             Err(why) => it.stays.push((goes, why)),
@@ -597,7 +597,7 @@ impl Workspace {
     fn say_followed(&mut self, it: &mut Following, cx: &mut Context<Self>) {
         let main = visible_name(&it.trunk.name);
         let names = |all: &[Goes]| all.iter().map(|goes| goes.name.clone()).collect::<Vec<_>>();
-        let went: Vec<Goes> = it.went.borrow().iter().map(|(goes, _)| goes.clone()).collect();
+        let went: Vec<Goes> = it.went.borrow().iter().map(|(goes, ..)| goes.clone()).collect();
         let clash: Vec<(String, Vec<String>)> =
             it.clash.iter().map(|(goes, files)| (goes.name.clone(), files.clone())).collect();
         let stays: Vec<(String, String)> =
@@ -695,7 +695,8 @@ impl Workspace {
             it.left.clear();
         }
         let mut stays = Vec::new();
-        for (goes, moved) in went.take().into_iter().rev() {
+        for (mut goes, moved, renames) in went.take().into_iter().rev() {
+            goes.folder = self.projects.called_now(&goes.folder, renames);
             let Some(spot) = self.spot_in(&goes.folder) else {
                 stays.push(format!("{}: Its folder is not there any more", goes.name));
                 continue;

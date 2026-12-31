@@ -52,6 +52,17 @@ impl Projects {
         self.watch.move_folders(moves);
         self.pictures.move_folders(moves);
         self.names.move_folders(moves);
+        self.went.push(moves.clone());
+    }
+
+    /// Where folders went after there had been `went` such moves.
+    pub(super) fn since(&self, went: usize) -> &[Moves] {
+        self.went.get(went..).unwrap_or_default()
+    }
+
+    /// What `folder` is called now, as it was called after `went` moves.
+    pub(super) fn called_now(&self, folder: &str, went: usize) -> String {
+        self.since(went).iter().fold(folder.to_owned(), |folder, moves| moves.now(&folder))
     }
 }
 

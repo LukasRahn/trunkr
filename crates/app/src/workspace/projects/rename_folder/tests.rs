@@ -336,6 +336,55 @@ fn what_the_user_wrote_goes_along(cx: &mut TestAppContext) {
     assert!(!Path::new(&shop.at("shop")).exists());
 }
 
+/// WHEN a worktree was removed and its project's folder got another name since THEN Undo brings it back
+/// beside the folder as it is called now, with its tab and what was written there, where its agent's
+/// conversation went too; over nothing that lies in that place by now, and once it is free with
+/// another try.
+#[gpui::test]
+fn a_removed_worktree_comes_back_to_a_folder_renamed_since(cx: &mut TestAppContext) {
+    let (view, cx, shop) = open(cx);
+    let fix = shop.at("shop.worktrees/fix");
+    change(&view, cx, |ws, window, cx| ws.ask_remove_worktree("shop", &fix, window, cx));
+    asks(&view, cx);
+    cx.simulate_keystrokes("tab enter");
+    until(&view, cx, |ws| !ws.messages().is_empty());
+    assert_eq!(said(&view, cx), ["Removed fix: The branch is deleted"]);
+    assert!(!Path::new(&shop.at("shop.worktrees")).exists(), "it was the last one in there");
+    shop.started();
+
+    rename(&view, shop.wish("store"), cx);
+    agree(&view, cx);
+    until(&view, cx, |ws| ws.messages().len() == 2 && ws.is_live(1) && !ws.moving(1));
+    assert!(shop.log("store.worktrees/fix").is_file(), "its conversation stayed behind");
+    let there = shop.at("store.worktrees/fix");
+    fs::create_dir_all(&there).unwrap();
+    fs::write(Path::new(&there).join("mine.txt"), "mine").unwrap();
+    // The one about the new name lies over it.
+    change(&view, cx, |ws, _, cx| ws.take_message(ws.last_message().unwrap(), cx));
+    press_message(&view, cx);
+    let taken = "fix: Not brought back. Something else is in its folder by now";
+    until(&view, cx, |ws| !ws.messages().is_empty());
+    assert_eq!(said(&view, cx), [taken]);
+    assert_eq!(fs::read(Path::new(&there).join("mine.txt")).unwrap(), b"mine");
+
+    fs::remove_dir_all(&there).unwrap();
+    press_message(&view, cx);
+    until(&view, cx, |ws| ws.projects.built[0].checkouts.len() == 2 && ws.tabs.count() == 2);
+    until(&view, cx, |ws| ws.is_live(ws.active));
+    is_linked(&shop, "store");
+    let all = vec![shop.at("store"), there.clone()];
+    assert_eq!(project(&view, cx), ("store".to_owned(), shop.at("store"), all));
+    let started = shop.started();
+    let own = started.iter().filter(|(folder, _)| *folder == Path::new(&there));
+    assert_eq!(own.count(), 1, "its tab came back elsewhere: {started:?}");
+    assert!(!Path::new(&shop.at("shop")).exists());
+    assert!(!Path::new(&shop.at("shop.worktrees")).exists());
+    cx.update(|_, cx| {
+        let git = view.read(cx).git_panel.clone().unwrap();
+        assert!(git.read(cx).has_draft(&there) && !git.read(cx).has_draft(&fix));
+    });
+}
+
 /// Cancel, Escape and a name that nothing can have leave everything alone.
 #[gpui::test]
 fn what_is_not_agreed_to_changes_nothing(cx: &mut TestAppContext) {

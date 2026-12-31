@@ -1222,7 +1222,7 @@ fn clear_folder_of(main: &Path, gone: &Path) {
 
 /// Whether nothing is at `path`. A share is not looked at (a look there is a login), and what cannot
 /// be looked at is there.
-fn is_missing(path: &str) -> bool {
+pub(crate) fn is_missing(path: &str) -> bool {
     use io::ErrorKind::{NotADirectory, NotFound};
     let none = |e: io::Error| matches!(e.kind(), NotFound | NotADirectory);
     !is_network_path(path) && fs::symlink_metadata(path).is_err_and(none)

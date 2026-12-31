@@ -254,7 +254,11 @@ impl Look {
         if last_name(&folder) == name {
             return Err("It is called that already".into());
         }
-        let moves = Moves::rename(&folder, &name, worktrees_folder(path).is_dir(), WINDOWS);
+        // A repository without a worktree has no such folder, and an Undo of the last one's removal makes
+        // it again: under the new name, where that is not another's.
+        let (its, new) = (worktrees_folder(path), worktrees_folder(&path.with_file_name(&name)));
+        let beside = its.is_dir() || at.is_some() && fs::symlink_metadata(new).is_err();
+        let moves = Moves::rename(&folder, &name, beside, WINDOWS);
         let taken = |(old, new): &(String, String)| is_in_the_way(Path::new(old), Path::new(new));
         if let Some((_, new)) = moves.folders().find(taken) {
             return Err(format!("{} is there already", visible_name(last_name(&new))));
