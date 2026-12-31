@@ -38,22 +38,22 @@ fn into(path: &str) -> Line {
 /// The card for `plan`: its title, all that is made, and its button.
 pub(super) fn project_text(plan: &NewProject) -> (String, Vec<Line>, &'static str) {
     let folder = Line::folder(Path::new(&plan.folder));
+    let part = plan.part_of.as_ref().map(|whole| {
+        let shown = format!("Part of the repository {}", shown_folder(whole));
+        Line { whole: Some(whole.clone()), ..Line::from(shown) }
+    });
+    let there = std::iter::once(folder).chain(part);
     let (title, rest, yes) = match &plan.of {
         Of::Session(_) => {
-            ("Make it a project?", vec![folder, "This tab goes on as it is".into()], "Make project")
+            let rest = there.chain(["This tab goes on as it is".into()]).collect();
+            ("Make it a project?", rest, "Make project")
         }
         Of::New => {
             let shown = format!("New folder {}", shown_folder(&plan.folder));
             let new = Line { whole: Some(plan.folder.clone()), ..Line::from(shown) };
             ("Create a project?", vec![new], "Create")
         }
-        Of::Folder => {
-            let part = plan.part_of.as_ref().map(|whole| {
-                let shown = format!("Part of the repository {}", shown_folder(whole));
-                Line { whole: Some(whole.clone()), ..Line::from(shown) }
-            });
-            ("Add a project?", std::iter::once(folder).chain(part).collect(), "Add")
-        }
+        Of::Folder => ("Add a project?", there.collect(), "Add"),
         Of::Clone(address) => {
             let from = Line::row("From", &visible_name(address));
             ("Clone a project?", vec![from, into(&plan.folder)], "Clone")
@@ -181,9 +181,11 @@ impl Workspace {
 
     /// The user said no to a project of pane `pane`'s tab: the tab's row does not offer it either.
     pub(super) fn offer_no_more(&mut self, pane: PaneId, cx: &mut Context<Self>) {
-        let draft = self.tab_index_of_pane(pane).and_then(|index| self.draft_of_tab(index));
-        if let Some(folder) = draft.map(|draft| draft.folder.clone()) {
-            self.decline_project(&folder, cx);
+        let Some(index) = self.tab_index_of_pane(pane) else { return };
+        match self.draft_of_tab(index).map(|draft| draft.folder.clone()) {
+            Some(folder) => self.decline_project(&folder, cx),
+            // Of a folder of the user's own nothing is kept: it holds while the tab is open.
+            None => self.refused_tabs.extend(self.tabs.tab_key(index)),
         }
     }
 
@@ -199,8 +201,12 @@ impl Workspace {
 
     /// Whether the user said no to making tab `index` a project, by its row or on a card.
     pub(super) fn project_declined(&self, index: usize) -> bool {
+        let refused = |tab| self.refused_tabs.contains(&tab);
         self.spot_of_tab(index).is_none()
-            && self.draft_of_tab(index).is_some_and(|draft| draft.declined)
+            && match self.draft_of_tab(index) {
+                Some(draft) => draft.declined,
+                None => self.tabs.tab_key(index).is_some_and(refused),
+            }
     }
 
     /// Whether an agent's card asks to make tab `tab` a project: nothing else offers that meanwhile.

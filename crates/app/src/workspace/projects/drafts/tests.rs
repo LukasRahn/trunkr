@@ -205,7 +205,12 @@ fn it_offers_itself_once(cx: &mut TestAppContext) {
     };
     assert!(!look(cx), "an empty one is no project");
     std::fs::write(Path::new(&folder).join("package.json"), "{}").unwrap();
+    // A second tab in it is no second offer.
+    change(&view, cx, |ws, window, cx| ws.new_tab(&crate::workspace::NewTab, window, cx));
+    let second = change(&view, cx, |ws, _, _| ws.active);
     assert!(look(cx));
+    let twice = cx.debug_bounds(format!("offer-{second}").leak());
+    assert!(second != pane && twice.is_none(), "it is offered twice");
     // Its button is there while the mouse is on it.
     let at = cx.debug_bounds(offer).unwrap().center();
     cx.simulate_mouse_move(at, None, Modifiers::none());

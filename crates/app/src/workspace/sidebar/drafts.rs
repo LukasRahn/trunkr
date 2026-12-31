@@ -15,6 +15,7 @@ use crate::workspace::{AddProject, AddServerProject, CloneRepository};
 /// The drafts listed at first; the others are behind "3 more".
 const LISTED: usize = 3;
 const OFFER_H: f32 = 26.0;
+const NO_MORE: &str = "Don\u{2019}t offer again";
 
 impl Workspace {
     /// "Just start": an agent or a terminal in a new folder of its own.
@@ -128,7 +129,7 @@ impl Workspace {
                 cx.stop_propagation();
                 this.decline_offer(first, cx);
             }));
-        let close = rail.hint("offer-close-tip", "Not now", close);
+        let close = rail.hint("offer-close-tip", NO_MORE, close);
         let inset = Inset::PANE.past_icon();
         let label = |_| {
             let icon = icon(icons::FOLDER_NEW, 14.0).flex_none().text_color(hsla(t.accent));
@@ -171,7 +172,7 @@ impl Workspace {
             ws.decline_offer(first, cx)
         });
         let mut items: Vec<_> = self.make_project_item(first, cx).into_iter().collect();
-        items.push(item("Not now", no, cx).icon(icons::CLOSE));
+        items.push(item(NO_MORE, no, cx).icon(icons::CLOSE));
         items
     }
 

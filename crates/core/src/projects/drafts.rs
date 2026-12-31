@@ -156,17 +156,19 @@ impl Drafts {
     }
 }
 
-/// The folder a new draft goes into: beside the project added last, else where projects usually
-/// are, else a folder for them of its own. Never the home folder itself, nor a project, nor a
-/// repository of any kind: the draft would be a part of it. It reads the disk, so off the UI thread.
-pub fn drafts_folder(
+/// The folders a new draft can go into, the best first, for the next where nothing can be made in
+/// one: beside the project added last, where projects usually are, a folder for them of its own.
+/// Never the home folder itself nor one it is in, nor what a program keeps its own things in, nor a
+/// project, nor a repository of any kind: the draft would be a part of it. It reads the disk, so off
+/// the UI thread.
+pub fn drafts_folders(
     config: &Config,
     projects: &[Project],
     home: &str,
     windows: bool,
-) -> Option<PathBuf> {
+) -> Vec<PathBuf> {
     if home.is_empty() {
-        return None;
+        return Vec::new();
     }
     let first = || Path::new(home).join(FIRST_FOLDER).to_string_lossy().into_owned();
     let of_project = |folder: &str| {
@@ -176,7 +178,8 @@ pub fn drafts_folder(
     // There macOS asks the user whether the app may be in it.
     let asks = |folder: &str| cfg!(target_os = "macos") && Path::new(folder).ends_with("Documents");
     let fits = |folder: &String| {
-        !same_path(folder, home, windows)
+        !inside(home, folder, windows)
+            && !of_a_program(folder, home)
             && !asks(folder)
             && !is_network_path(folder)
             && !of_project(folder)
@@ -184,8 +187,21 @@ pub fn drafts_folder(
     };
     let beside = parent_of_newest(config, projects, home, windows)
         .filter(|folder| Path::new(folder).is_dir());
-    let usual = beside.into_iter().chain([usual_folder(home), first()]);
-    usual.into_iter().find(fits).map(PathBuf::from)
+    let mut all: Vec<PathBuf> = Vec::new();
+    for folder in beside.into_iter().chain([usual_folder(home), first()]).filter(fits) {
+        let folder = PathBuf::from(folder);
+        if !all.contains(&folder) {
+            all.push(folder);
+        }
+    }
+    all
+}
+
+/// Whether `folder` is where programs keep what is theirs in the `home` folder: `~/.config`, `AppData`.
+fn of_a_program(folder: &str, home: &str) -> bool {
+    let theirs = if cfg!(target_os = "macos") { "Library" } else { "AppData" };
+    let Ok(below) = Path::new(folder).strip_prefix(home) else { return false };
+    below.iter().any(|name| name == theirs || name.to_string_lossy().starts_with('.'))
 }
 
 /// Whether `folder` or one above it is a repository. The home folder may be one (for what is
@@ -410,7 +426,7 @@ mod tests {
         };
         made("");
         let place = |config: &Config, projects: &[Project]| {
-            drafts_folder(config, projects, &at(&home), WINDOWS).unwrap()
+            drafts_folders(config, projects, &at(&home), WINDOWS).remove(0)
         };
         let none = Config::new();
         assert_eq!(place(&none, &[]), home.join("code"), "not the home folder itself");
@@ -429,10 +445,19 @@ mod tests {
         if !mac {
             assert_eq!(place(&none, &[project(&documents)]), home.join("code"));
         }
+        // Nor among what programs keep, nor in a folder the home folder is in.
+        let theirs = made(".config/editor");
+        assert_eq!(place(&config(&theirs), &[project(&theirs)]), documents);
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        assert_eq!(place(&config(&other), &[project(&other)]), documents);
+        // Where nothing can be made in the first, there is another.
+        let all = drafts_folders(&config(&work), &[project(&work)], &at(&home), WINDOWS);
+        assert_eq!(all[..2], [home.join("work"), documents.clone()]);
         // A home folder that is a repository holds no draft as a part of it.
         std::fs::create_dir(home.join(".git")).unwrap();
         assert_eq!(place(&none, &[]), documents);
-        assert_eq!(drafts_folder(&none, &[], "", WINDOWS), None);
+        assert!(drafts_folders(&none, &[], "", WINDOWS).is_empty());
     }
 
     #[test]

@@ -11,7 +11,7 @@ use gpui::{Context, Window};
 use trunkr_core::agent_tools::{Outcome, ProjectAsk};
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::{PaneId, TabKey};
-use trunkr_core::projects::{self, Place, drafts_folder, folder_name, free_folder};
+use trunkr_core::projects::{self, Place, drafts_folders, folder_name, free_folder};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::workspaces;
 use trunkr_git::clone::clone_percent;
@@ -164,8 +164,8 @@ impl Workspace {
                 Ok(folder) => return Look::There(look_into(git, &folder, &home)),
                 Err(called) => called,
             };
-            let parent = drafts_folder(&config, &built, &home, WINDOWS);
-            Look::New(parent.map(|parent| {
+            let parents = drafts_folders(&config, &built, &home, WINDOWS);
+            Look::New(parents.first().map(|parent| {
                 let taken = |name: &str| {
                     let folder = parent.join(name);
                     let made = |busy: &String| same_path(busy, &folder.to_string_lossy(), WINDOWS);

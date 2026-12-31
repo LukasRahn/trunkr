@@ -164,6 +164,12 @@ fn an_agents_folder_never_comes_in_trusted(cx: &mut TestAppContext) {
     fs::create_dir(Path::new(api).join("docs")).unwrap();
     let (view, cx) = on(shop, elsewhere, cx);
     let docs = Path::new(api).join("docs");
+    // Of its own tab, too, the card says that the folder is only a part.
+    let own = create(&view, json!({"from": "session", "folder": docs}), cx);
+    let (_, lines, _) = card_of(&view, 1, cx).expect("no card came up");
+    assert!(lines[2].starts_with("Part of the repository"), "{lines:?}");
+    click_of(1, "No", cx);
+    assert!(own.try_recv().unwrap().text.contains("not offer it again"));
     let part = create(&view, json!({"from": "folder", "folder": docs}), cx);
     let (_, lines, _) = card_of(&view, 1, cx).expect("no card came up");
     assert!(lines[2].starts_with("Part of the repository"), "{lines:?}");

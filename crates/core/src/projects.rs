@@ -38,7 +38,7 @@ pub use called::{
     folder_name, leads_new, named_by_folder, names, project_name, rename_project, rename_tab,
 };
 pub use drafts::{
-    Draft, Drafts, Left, begins_here, clear_draft, drafts_folder, is_something, make_draft,
+    Draft, Drafts, Left, begins_here, clear_draft, drafts_folders, is_something, make_draft,
     suggested_name,
 };
 pub use server::{KEPT as KEPT_WORKTREES, commit_there, last_listings, move_to_server, to_keep};

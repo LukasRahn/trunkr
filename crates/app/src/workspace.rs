@@ -545,6 +545,8 @@ pub struct Workspace {
     /// The panes whose user said No to an agent's new name (#553): not asked again until the
     /// pane closes or starts again.
     keeps_name: HashSet<PaneId>,
+    /// The tabs of no project whose user said no to an agent that offered to make one of it.
+    refused_tabs: HashSet<TabKey>,
     /// A Once clicked too late for its call (#555): the profile id, its connection then and the
     /// command, which the pane's next call of it runs, until it expires. Gone with the pane's
     /// session.
@@ -968,6 +970,7 @@ impl Workspace {
             typed_at: HashMap::new(),
             ssh_allowed: HashMap::new(),
             keeps_name: HashSet::new(),
+            refused_tabs: HashSet::new(),
             ssh_once: HashMap::new(),
             ssh_running: Default::default(),
             blink: None,

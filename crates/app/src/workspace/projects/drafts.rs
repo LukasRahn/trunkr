@@ -14,7 +14,7 @@ use serde::Deserialize;
 use trunkr_core::agents::{AgentDef, find};
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
-use trunkr_core::projects::{Draft, Left, clear_draft, drafts_folder, is_something, make_draft};
+use trunkr_core::projects::{Draft, Left, clear_draft, drafts_folders, is_something, make_draft};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::Agent;
@@ -96,14 +96,14 @@ impl Workspace {
         let were = self.projects.drafting.were.clone();
         let day = Local::now().format("%Y-%m-%d").to_string();
         let making = cx.background_spawn(async move {
-            let parent = drafts_folder(&config, &built, &home, WINDOWS)?;
-            match make_draft(&parent, &day, &were) {
+            let parents = drafts_folders(&config, &built, &home, WINDOWS);
+            parents.iter().find_map(|parent| match make_draft(parent, &day, &were) {
                 Ok(folder) => Some(folder.to_string_lossy().into_owned()),
                 Err(e) => {
                     log::warn!("no draft in {}: {e}", parent.display());
                     None
                 }
-            }
+            })
         });
         let action = action.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -479,14 +479,19 @@ impl Workspace {
         .detach();
     }
 
-    /// Whether the draft of tab `index` offers to become a project.
+    /// Whether the draft of tab `index` offers to become a project: under the first of its tabs, while
+    /// no agent's card asks the same.
     pub(in crate::workspace) fn offers_project(&self, index: usize) -> bool {
         let ripe = &self.projects.drafting.ripe;
-        !ripe.is_empty()
-            && !self.tabs.tab_key(index).is_some_and(|tab| self.asks_to_make(tab))
-            && self
-                .draft_of_tab(index)
-                .is_some_and(|draft| !draft.declined && ripe.contains(&draft.folder))
+        let draft = Some(index).filter(|_| !ripe.is_empty()).and_then(|at| self.draft_of_tab(at));
+        let Some(draft) = draft.filter(|d| !d.declined && ripe.contains(&d.folder)) else {
+            return false;
+        };
+        let mut its = (0..self.tabs.count()).filter(|&at| self.draft_of_tab(at) == Some(draft));
+        its.next() == Some(index)
+            && !its
+                .chain([index])
+                .any(|at| self.tabs.tab_key(at).is_some_and(|tab| self.asks_to_make(tab)))
     }
 
     /// The user closed that offer: it does not come again.
