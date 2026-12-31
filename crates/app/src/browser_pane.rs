@@ -925,7 +925,13 @@ impl BrowserPane {
             let Some(read) = self.page_state() else { return };
             self.shown.can_back = read.can_back;
             self.shown.can_forward = read.can_forward;
-            let own = read.own_url().filter(|_| self.settled);
+            // A page an agent wrote can name itself as it likes: it is the file that was loaded,
+            // and so is where what the user clicks on it goes.
+            let named = match self.own {
+                Some(_) => Some(read.committed.as_str()),
+                None => read.own_url(),
+            };
+            let own = named.filter(|_| self.settled);
             let Some(url) = own.and_then(|url| self.address_of(url)) else { return };
             self.shown.title = read.title;
             if let Some((page, at)) = &self.recorded

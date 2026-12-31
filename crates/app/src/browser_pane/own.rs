@@ -627,6 +627,23 @@ impl BrowserPane {
         self.own_said(heard, window, cx);
     }
 
+    /// The page is there, and calls itself `name`.
+    #[cfg(page)]
+    pub(crate) fn page_names_itself(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = self.own_path(cx).expect("a page of an agent's");
+        let (committed, _) = self.serve(&file).expect("its server");
+        let url = self.files.as_ref().expect("its server").url_of(name);
+        let title = String::new();
+        self.fake = Some(PageState { url, committed, title, can_back: false, can_forward: false });
+        self.settled = true;
+        self.read_page(window, cx);
+    }
+
     /// Which version it shows and of how many, and whether it says that a newer one is there.
     pub(crate) fn version_shown(&self) -> Option<((usize, usize), bool)> {
         self.own.as_ref().and_then(|own| Some((own.version()?, own.news)))

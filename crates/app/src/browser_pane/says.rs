@@ -53,7 +53,7 @@ impl BrowserPane {
     pub(super) fn hear_own(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(own) = &mut self.own else { return };
         own.hears += 1;
-        let hears = own.hears;
+        let (hears, file) = (own.hears, own.file.clone());
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let next = this.update(cx, |this, _| {
@@ -63,8 +63,12 @@ impl BrowserPane {
                 let Ok(Some(next)) = next else { return };
                 let Some(said) = next.await else { return };
                 let goes_on = this.update_in(cx, |this, window, cx| {
-                    let still = this.own.as_ref().is_some_and(|own| own.hears == hears);
-                    if still && let Some(heard) = heard(&said) {
+                    let own = this.own.as_ref().filter(|own| own.hears == hears);
+                    let still = own.is_some();
+                    // On its way to another page it is that one already, and this is no word of it.
+                    if own.is_some_and(|own| own.file == file)
+                        && let Some(heard) = heard(&said)
+                    {
                         this.own_said(heard, window, cx);
                     }
                     still && said != "null"

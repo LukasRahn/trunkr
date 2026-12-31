@@ -480,6 +480,26 @@ mod tests {
         assert_eq!((t.field().as_str(), t.said().as_deref()), (both, Some(CLOSED)));
     }
 
+    /// WHEN a page calls itself another one, or the user follows a link within it, THEN the pane still
+    /// has the page that was loaded, and what is clicked on it goes to that one's chat.
+    #[gpui::test]
+    fn a_page_is_the_one_that_was_loaded(cx: &mut TestAppContext) {
+        let mut t = beside(cx);
+        let (_, pane) = t.opens();
+        let was = t.shown(&pane);
+        let file = was.0.rsplit('/').next().unwrap().to_owned();
+        let other = page("Guide", t.cx).unwrap().newest().file.clone();
+        for name in [other, format!("{file}#end"), format!("{file}?tab=2"), "x.html".into()] {
+            t.cx.update(|window, cx| {
+                pane.update(cx, |pane, cx| pane.page_names_itself(&name, window, cx));
+            });
+            t.draws();
+            assert_eq!(t.shown(&pane), was, "{name}");
+        }
+        t.hears(&pane, r#"{"say":"Take A","fields":[],"button":1,"mouse":true}"#);
+        assert_eq!(t.field(), "Checkout: Take A");
+    }
+
     /// WHEN the chat of a page is closed and the user opens it from there THEN it goes on on the left of
     /// the page, as before; in a tab of its own where the two have no room.
     #[gpui::test]
