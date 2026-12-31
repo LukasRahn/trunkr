@@ -295,6 +295,23 @@ fn a_promise_is_kept_after_a_restart(cx: &mut TestAppContext) {
     assert_eq!(hears(&view, 3, cx), "\r");
 }
 
+/// WHEN the app comes back a few minutes before the reset THEN the agent goes on at the reset, as its
+/// line said before.
+#[gpui::test]
+fn a_reset_that_is_near_is_kept_to_the_minute_after_a_restart(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    screen(&view, CLAUDE, cx);
+    let at = epoch_now_ms() / SECOND * SECOND + 3 * MINUTE;
+    meet(&view, &two.log(&view, None, cx), "row-1", at, cx);
+    click_on("continue-at-1", cx);
+    let before = says(&view, 1, cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.resume_switches(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(says(&view, 1, cx), before);
+    pass(Duration::from_millis(3 * MINUTE), cx);
+    assert_eq!(hears(&view, 30, cx), "\r");
+}
+
 /// WHEN a chat waits at its limit with messages that go out then, and the app starts again before,
 /// THEN they still do, and Cancel is there; taken back, or where agents rest after a restart, nothing
 /// goes out.

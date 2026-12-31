@@ -35,8 +35,9 @@ const VERSION: u64 = 1;
 const FILE_MOST: u64 = 1024 * 1024;
 
 const MINUTE: u64 = 60_000;
-/// A mark lasts this long at least: a time that has passed was misread, or a clock is wrong.
-const LEAST: u64 = 10 * MINUTE;
+/// How long an account counts as full whose reset has passed already: that was misread, or a clock is
+/// wrong.
+const MISREAD: u64 = 10 * MINUTE;
 /// How long an account counts as full when nobody says until when.
 const UNKNOWN: u64 = 60 * MINUTE;
 /// No limit resets later than a week from now.
@@ -80,8 +81,10 @@ impl Marks {
 
     /// Account `key` met `hit` at `now`.
     fn hit(&mut self, key: &str, hit: &Hit, now: u64) {
+        // A reset that is near counts to the minute: whoever waits for it goes on then.
         let until = match hit.until {
-            Some(until) => until.clamp(now + LEAST, now + MOST),
+            Some(until) if until > now => until.min(now + MOST),
+            Some(_) => now + MISREAD,
             None => now + UNKNOWN,
         };
         let (meter, guess) = (hit.meter.clone(), hit.until.is_none_or(|until| until <= now));
@@ -525,6 +528,7 @@ mod tests {
         };
         let after = |until: Option<u64>| (mark(until).until - NOW, mark(until).guess);
         assert_eq!(after(Some(NOW + 3 * HOUR)), (3 * HOUR, false));
+        assert_eq!(after(Some(NOW + 3 * MINUTE)), (3 * MINUTE, false), "a reset that is near");
         assert_eq!(after(Some(NOW - HOUR)), (10 * MINUTE, true), "a time that has passed");
         assert_eq!(after(Some(NOW + 400 * 24 * HOUR)), (8 * 24 * HOUR, false));
         assert_eq!(after(None), (HOUR, true));
