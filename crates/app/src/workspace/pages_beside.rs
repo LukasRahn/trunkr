@@ -7,8 +7,15 @@ use trunkr_core::layout::PaneId;
 use super::Workspace;
 
 impl Workspace {
-    /// Before the panes are drawn: each chat among them hears what the browser panes show.
+    /// Before the panes are drawn: each chat among them hears what the browser panes show, and every
+    /// one whether it is among them.
     pub(super) fn tell_pages_beside(&self, drawn: &[PaneId], cx: &mut Context<Self>) {
+        for (id, chat) in &self.chats {
+            let away = !drawn.contains(id) && !self.detached.panes.contains_key(id);
+            if chat.read(cx).is_away() != away {
+                chat.update(cx, |chat, cx| chat.set_away(away, cx));
+            }
+        }
         let chats: Vec<_> = drawn.iter().filter_map(|id| self.chats.get(id)).collect();
         if chats.is_empty() {
             return;
