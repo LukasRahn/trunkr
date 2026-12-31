@@ -602,6 +602,11 @@ impl Page {
         self.view.load_uri(url);
     }
 
+    /// The same for a page an agent wrote. No page has WebRTC here, so it needs nothing more.
+    pub fn navigate_own(&self, url: &str, zone: Zone) {
+        self.navigate(url, zone);
+    }
+
     pub fn back(&self) {
         self.view.go_back();
     }

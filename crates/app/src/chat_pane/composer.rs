@@ -79,6 +79,7 @@ impl ChatView {
         }
         let images = self.shots.drain(..).map(|shot| shot.image).collect();
         let pasted = self.pasted.drain(..).map(|pasted| pasted.text).collect();
+        self.from_pages.are_sent();
         let message = Message { text, images, pasted };
         self.recalled = None;
         self.brought.clear();
@@ -751,6 +752,7 @@ impl ChatView {
                             .absolute()
                             .inset_0(),
                     )
+                    .children(self.render_glow(t, cx))
                     .children(self.render_esc(t, cx)),
             )
             .child(self.render_ground(t, cx))

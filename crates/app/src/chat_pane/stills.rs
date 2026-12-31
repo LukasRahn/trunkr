@@ -21,7 +21,7 @@ use trunkr_core::page_files::{Way, url_of, way_to};
 
 use super::stage::{Beat, MORPH, SOFT, Spring};
 use super::{ChatEvent, ChatView};
-use crate::browser_pane::shot;
+use crate::browser_pane::{decoded, shot};
 use crate::page_rows;
 use crate::page_store::{FOLDER, write_page};
 use crate::pane::ChatAsks;
@@ -475,15 +475,6 @@ fn free(images: Vec<Arc<RenderImage>>, cx: &mut App) {
     if !images.is_empty() {
         cx.defer(move |cx| images.into_iter().for_each(|image| cx.drop_image(image, None)));
     }
-}
-
-/// `png` as gpui draws it.
-fn drawn(png: &[u8]) -> Option<Arc<RenderImage>> {
-    let picture = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
-    let mut picture = picture.into_rgba8();
-    // As gpui wants them.
-    picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
 }
 
 /// A page's file and what that is now, or what shows as there is none.
@@ -986,7 +977,7 @@ async fn make(
         Ok(shot) if shot.around.empty => Err(shot.around.wrong.or(Some(Wrong::Empty))),
         Ok(shot) => {
             let (high, around) = (shot.high, shot.around);
-            let image = cx.background_spawn(async move { drawn(&shot.png) }).await;
+            let image = cx.background_spawn(async move { decoded(&shot.png) }).await;
             let picture = |image| Picture { image, wide: want.wide, high, around, stamp };
             image.map(picture).ok_or(Some(Wrong::NoPicture))
         }

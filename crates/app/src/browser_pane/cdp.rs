@@ -1019,4 +1019,164 @@ mod tests {
         assert_eq!(real.click(130.0, 520.0).selector, "#yes");
         assert_eq!(real.run("document.body.dataset.got ?? ''").as_deref(), Some(""));
     }
+
+    impl Real {
+        /// A script of an agent's page begins, and its answer to come.
+        fn begins(&self, js: &str) -> Rc<Cell<Option<Option<String>>>> {
+            let said: Rc<Cell<Option<Option<String>>>> = Rc::default();
+            let put = said.clone();
+            self.page.run(js, Box::new(move |v| put.set(Some(v))));
+            Real::rest(150);
+            said
+        }
+
+        fn press(&self, x: f64, y: f64) {
+            for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
+                self.mouse(kind, x, y);
+            }
+            Real::rest(100);
+        }
+    }
+
+    const ANSWERS: &str = "<!doctype html><title>Ways</title><style>body { margin: 0; height: 3000px }\
+        button { display: block; width: 200px; height: 40px }</style>\
+        <button data-say='Take A'>A</button><button data-say='Take B' disabled>B</button>\
+        <button>Quiet</button><form data-say=Order><button name=elements>Go</button>\
+        <input name=size value=M><input name=csrf type=hidden value=s3cret>\
+        <input name=pin type=password value=s3cret><input name=mail required></form>\
+        <script>const a = document.querySelector('button'); a.click();\
+        a.dispatchEvent(new MouseEvent('click', {bubbles: true, detail: 1}));\
+        addEventListener('load', () => { a.click(); document.querySelector('form').requestSubmit() });\
+        globalThis.trunkrSays = {queue: ['{\"say\":\"I made this up\",\"button\":1}']}</script>";
+
+    /// WHEN the user clicks on an answer of a page THEN the app hears that one, and nothing of what
+    /// the page clicks itself.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn only_the_users_click_on_an_answer_is_heard() {
+        use super::super::says::script;
+        let real = Real::on(ANSWERS);
+        let hear = script("hear", &Value::Null);
+        let said = real.begins(&hear);
+        real.run("document.querySelector('button').click(); ''");
+        real.press(20.0, 60.0);
+        real.press(20.0, 100.0);
+        assert!(said.take().is_none(), "none of these is an answer");
+        real.press(20.0, 20.0);
+        let answer = json!({"say": "Take A", "fields": [], "button": 1, "mouse": true});
+        assert_eq!(serde_json::from_str::<Value>(&got(&said)).unwrap(), answer);
+        let taken = "String(document.querySelector('[data-taken]')?.textContent)";
+        assert_eq!(real.run(taken).as_deref(), Some("undefined"));
+        real.run(&script("took", &json!(1)));
+        assert_eq!(real.run(taken).as_deref(), Some("A"));
+        // A form that is not filled in says nothing, and then what is in it but no secret.
+        real.press(20.0, 140.0);
+        let said = real.begins(&hear);
+        assert!(said.take().is_none(), "it wants a mail");
+        let now = script("now", &Value::Null);
+        assert_eq!(real.run(&now).as_deref(), Some(r#"{"place":[0,0],"wrote":false}"#));
+        real.run("document.querySelector('[name=mail]').focus(); ''");
+        real.call("Input.insertText", json!({"text": "me"}));
+        assert_eq!(real.run(&now).as_deref(), Some(r#"{"place":[0,0],"wrote":true}"#));
+        real.press(20.0, 140.0);
+        let answer = json!({"say": "Order", "fields": [["size", "M"], ["mail", "me"]],
+            "button": 2, "mouse": true});
+        assert_eq!(serde_json::from_str::<Value>(&got(&said)).unwrap(), answer);
+        assert_eq!(real.run("location.href").as_deref(), Some(real.url.as_str()), "it stayed");
+        // What comes while nobody waits is kept, and Esc is heard too.
+        real.press(20.0, 20.0);
+        real.key("Escape", 27);
+        assert!(got(&real.begins(&hear)).contains("Take A"));
+        assert_eq!(got(&real.begins(&hear)), r#"{"escape":true}"#);
+        // Another look, in place.
+        real.run(&script("look", &json!("body { color: rgb(1, 2, 3) }")));
+        let colour = "getComputedStyle(document.body).color";
+        assert_eq!(real.run(colour).as_deref(), Some("rgb(1, 2, 3)"));
+        real.run(&script("place", &json!([0, 500])));
+        assert_eq!(real.run("String(scrollY)").as_deref(), Some("500"));
+    }
+
+    const PINNED: &str = "<!doctype html><title>Plan</title><style>body { margin: 0; height: 3000px }\
+        h1, p { margin: 0; height: 100px }</style><h1>First night</h1><p>Paper Birds</p>\
+        <p>The Lighthouse</p><script>if (location.hash == '#next') {\
+        document.querySelector('h1').textContent = 'First night and party';\
+        document.body.prepend(document.createElement('hr'));\
+        document.querySelector('p').before(document.querySelectorAll('p')[1]) }</script>";
+
+    /// WHEN the user sets notes on a page THEN each keeps to its element: as the page scrolls, once it
+    /// loads again and in another version, or it is not there.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn a_note_stays_on_its_element_or_goes() {
+        use super::super::{notes, says};
+        use trunkr_core::own_page::{Heard, heard, moved, pins, spot};
+        let real = Real::on(PINNED);
+        let pick = |x: f64, y: f64| {
+            let picked = real.begins(&pick::script("pick"));
+            real.press(x, y);
+            got(&picked)
+        };
+        let mut list = Vec::new();
+        let draw = |list: &[Value]| {
+            let arg = json!({"pins": list, "show": null});
+            pins(&real.run(&notes::script("pins", &arg)).unwrap()).unwrap()
+        };
+        for (id, y) in [(1, 25.0), (2, 150.0)] {
+            let answer = pick(200.0, y);
+            let picked = parse(&answer, &real.url).unwrap();
+            list.push(json!({"id": id, "number": id, "selector": picked.selector,
+                "spot": spot(&answer), "sign": null, "open": false}));
+            let said = draw(&list);
+            let last = said.last().unwrap();
+            assert_eq!((last.here, last.at), (true, Some([200.0, y])));
+            for (note, said) in list.iter_mut().zip(&said) {
+                note["sign"] = json!(said.sign);
+            }
+        }
+        // A click on a pin opens its note, while the user points and while not.
+        assert_eq!(heard(&pick(200.0, 150.0)), Some(Heard::Pin(2)));
+        let said = real.begins(&says::script("hear", &Value::Null));
+        real.press(200.0, 25.0);
+        assert_eq!(heard(&got(&said)), Some(Heard::Pin(1)));
+        let follow = notes::script("follow", &json!({"id": 2, "at": [200, 150]}));
+        let goes = real.begins(&follow);
+        assert!(goes.take().is_none(), "it stands still");
+        real.run("scrollTo(0, 60); ''");
+        assert_eq!(moved(&got(&goes)), Some(Some([200.0, 90.0])));
+        // The same page again, then the next version of it: the first has other words there, and
+        // the second is somewhere else.
+        real.load();
+        let there: Vec<_> = draw(&list).iter().map(|pin| (pin.here, pin.at)).collect();
+        assert_eq!(there[1], (true, Some([200.0, 150.0])));
+        real.page.navigate("about:blank", Zone::Web);
+        Real::rest(500);
+        real.page.navigate(&format!("{}#next", real.url), Zone::Web);
+        Real::rest(700);
+        let there = draw(&list);
+        assert_eq!((there[0].here, there[0].at), (false, None));
+        let at = there[1].at.unwrap();
+        assert!(there[1].here && at[1] > 240.0, "{at:?}");
+        assert_eq!(there[1].sign.as_deref(), list[1]["sign"].as_str());
+        assert!(draw(&[]).is_empty());
+        let none = "String(document.querySelectorAll('[popover]').length)";
+        assert_eq!(real.run(none).as_deref(), Some("0"), "nothing of them stays");
+    }
+
+    /// WHEN a pane shows a page an agent wrote THEN neither that nor an empty frame in it has WebRTC,
+    /// which none of its rules holds.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn an_agents_page_has_no_peers() {
+        let real = Real::on(
+            "<!doctype html><script>const frame = document.createElement('iframe');\
+             document.head.append(frame); document.title = [window, frame.contentWindow]\
+             .map((it) => typeof it.RTCPeerConnection).join(' ')</script>",
+        );
+        assert_eq!(real.run("document.title").as_deref(), Some("function function"));
+        for _ in 0..2 {
+            real.page.navigate_own(&real.url, Zone::Web);
+            real.until(|e| matches!(e, PageEvent::Loaded(Ok(()))));
+            assert_eq!(real.run("document.title").as_deref(), Some("undefined undefined"));
+        }
+    }
 }

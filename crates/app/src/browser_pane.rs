@@ -27,6 +27,7 @@ mod asks;
 mod bar;
 #[cfg(windows)]
 mod cdp;
+mod compare;
 mod data;
 mod downloads;
 pub(crate) mod export;
@@ -34,6 +35,8 @@ pub(crate) mod export;
 mod guard;
 mod history;
 pub(crate) mod look;
+mod notes;
+mod own;
 #[cfg(windows)]
 mod page;
 #[cfg(target_os = "macos")]
@@ -42,10 +45,12 @@ mod page;
 #[cfg(all(target_os = "linux", page))]
 #[path = "browser_pane/page_linux.rs"]
 mod page;
+mod page_bar;
 #[cfg(page)]
 mod page_menu;
 mod pick;
 mod popup;
+mod says;
 #[cfg_attr(not(page), path = "browser_pane/no_shot.rs")]
 pub(crate) mod shot;
 mod start;
@@ -91,7 +96,9 @@ use crate::icons::{self, PaneMark, icon};
 
 pub use bar::bind_keys;
 pub use data::{Project, forget};
+pub(crate) use own::{Home, decoded, own_file};
 pub(crate) use pick::PickAgent;
+pub(crate) use says::Words;
 
 use asks::Asking;
 use popup::Popup;
@@ -199,6 +206,16 @@ pub enum BrowserEvent {
     Pick { to: PaneId, text: String, picture: Option<Vec<u8>> },
     /// The user wants everything gone that the pages in this store left there.
     Clear(Store),
+    /// The user clicked on the page of an agent's with this id, and `words` go to its conversation.
+    /// [`BrowserPane::words_are_there`] hears that they did.
+    Words { page: String, words: Words },
+    /// The user wants to see the answer the page with this id is from. `keep`: something of theirs is
+    /// on the page.
+    ToAnswer { page: String, keep: bool },
+    /// The user is done with the page that has the whole tab.
+    BackToChat { keep: bool },
+    /// The user chose what to do with the page in this file.
+    Way(std::path::PathBuf, crate::pane::PageWay),
 }
 
 /// Whether the pane has its page.
@@ -303,6 +320,8 @@ pub struct BrowserPane {
     found: Option<Found>,
     /// The element the user picks.
     pick: pick::Picker,
+    /// The page of an agent's it shows.
+    own: Option<Box<own::Own>>,
     /// What an agent may see of it.
     seen: look::Seen,
     /// What the page asks.
@@ -361,7 +380,10 @@ impl EventEmitter<BrowserEvent> for BrowserPane {}
 
 /// What a page at `url` is called while it says no title of its own.
 pub fn place_of(url: &str) -> SharedString {
-    if url.is_empty() { "Browser".into() } else { popup::name_of(url).into() }
+    if url.is_empty() {
+        return "Browser".into();
+    }
+    own::called(url).unwrap_or_else(|| popup::name_of(url)).into()
 }
 
 impl BrowserPane {
@@ -496,6 +518,7 @@ impl BrowserPane {
             find,
             found: None,
             pick,
+            own: None,
             seen: look::Seen::default(),
             asking: Asking::new(cx),
             card_scroll: ScrollHandle::new(),
@@ -539,6 +562,7 @@ impl BrowserPane {
         }));
         #[cfg(page)]
         this.listen_to_loads(window, cx);
+        this.note_own(window, cx);
         this
     }
 
@@ -749,6 +773,7 @@ impl BrowserPane {
                 self.page_there(window, cx);
                 self.remember(cx);
                 self.find_again(cx);
+                self.own_is_there(window, cx);
             }
             PageEvent::Loaded(Err(LoadError::Other(0))) => self.find_out(window, cx),
             PageEvent::Loaded(Err(why)) => self.failed(Why::Load(why), window, cx),
@@ -856,6 +881,7 @@ impl BrowserPane {
         self.settled = false;
         self.keys_to_page.set(false);
         self.put_address(window, cx);
+        self.next_is_drawn(cx);
         cx.notify();
     }
 
@@ -990,6 +1016,7 @@ impl BrowserPane {
 
     /// Puts the pane's address into the field, unless the user is typing there.
     fn put_address(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.note_own(window, cx);
         let focused = self.field.focus_handle(cx).is_focused(window);
         if focused && (self.rows.is_some() || !self.untouched(cx)) {
             return;
@@ -1186,6 +1213,9 @@ impl BrowserPane {
     /// (#691), this pane's or a new one; one that is gone says so instead.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(url) = self.asked.as_ref().map(|asked| asked.url.clone()) else { return };
+        if self.dress_first(window, cx) {
+            return;
+        }
         let served = match file_input(&url) {
             None => {
                 self.files = None;
@@ -1196,7 +1226,10 @@ impl BrowserPane {
         match served {
             Ok((_page, _zone)) => {
                 #[cfg(page)]
-                self.with_page(|p| p.navigate(&_page, _zone));
+                self.with_page(|p| match self.own {
+                    Some(_) => p.navigate_own(&_page, _zone),
+                    None => p.navigate(&_page, _zone),
+                });
             }
             Err(refusal) => {
                 if let Some(asked) = &mut self.asked {
@@ -1381,7 +1414,11 @@ impl BrowserPane {
             self.find.focus_handle(cx),
             self.pick.note().focus_handle(cx),
         ];
-        self.focus.contains_focused(window, cx) && !others.iter().any(|f| f.is_focused(window))
+        let own = self.own.as_ref();
+        let note = own.and_then(|own| own.notes.field()).map(|field| field.focus_handle(cx));
+        let compare = own.and_then(|own| own.compare.as_ref()).map(|c| c.focus().clone());
+        let mut others = others.into_iter().chain(note).chain(compare);
+        self.focus.contains_focused(window, cx) && !others.any(|f| f.is_focused(window))
     }
 
     /// Its card glides: how far each of its edges still has to go; `None`: it is where it belongs.
@@ -1540,7 +1577,7 @@ impl BrowserPane {
     pub fn focus_target(&self, cx: &App) -> Option<FocusHandle> {
         if self.made.without_page() {
             None
-        } else if self.page_has_keys() || self.shows_a_page() {
+        } else if self.page_has_keys() || self.shows_a_page() || self.own.is_some() {
             Some(self.focus.clone())
         } else {
             Some(self.field.focus_handle(cx))
@@ -1677,6 +1714,9 @@ impl BrowserPane {
 
     /// The page's title, if it has one.
     pub fn title(&self) -> Option<SharedString> {
+        if let Some(own) = &self.own {
+            return Some(own.name().into());
+        }
         match self.shown.title.trim() {
             "" => None,
             // A file's page without a title (#691): WebView2 names it by its server's address.
@@ -1703,7 +1743,7 @@ impl BrowserPane {
     ) -> Div {
         let card = self.render_card(window, cx);
         // On top of the page: it gets none of the mouse meant for that.
-        let under = self.covered || card.is_some() || self.rows.is_some();
+        let under = self.covered || card.is_some() || self.rows.is_some() || self.compares();
         // While the page that loads asks for a log-in, the engine has a blank one in the old one's
         // place.
         let comes = self.popup.as_ref().map_or(&self.under_way, |popup| &popup.under_way);
@@ -1719,9 +1759,15 @@ impl BrowserPane {
         let (page, behind) = (self.front_page().cloned(), self.page_behind().cloned());
         #[cfg(page)]
         let (keys, focus) = (self.keys_to_page.clone(), self.focus.clone());
-        let user_zoom = self.zoom(cx);
+        let user_zoom = self.zoom(cx) * self.own_scale();
         let over = self.over.clone();
         let rows = self.render_rows(width, t, cx);
+        self.draw_versions(window, cx);
+        // Of an agent's page: the version before while it fades, two of them compared, and a note.
+        let own =
+            [self.render_before(cx), self.render_compare(t, cx), self.render_note_card(t, cx)];
+        let note_at = self.note_card_at();
+        let seat = self.own.as_ref().map(|own| own.seat.clone());
         let error = self.render_error(t, cx);
         let waits = match self.made {
             Made::Pending if self.slow_start => Some("Starting the browser\u{2026}"),
@@ -1796,6 +1842,15 @@ impl BrowserPane {
                 let (b, zoom) = preview_viewport(w, h, device, rotated);
                 let page = page_bounds(stage, b);
                 page_at.set(page);
+                if let Some(seat) = &seat {
+                    seat.set(own::Seat {
+                        page: page.origin - bounds.origin,
+                        wide: page.size.width,
+                        high: page.size.height,
+                        room: bounds.size,
+                        zoom: zoom * user_zoom,
+                    });
+                }
                 let over = over.into_iter().filter(|card| card.intersects(&page));
                 let over: Vec<_> = over.map(|card| under_card(card, page)).collect();
                 let show = show && (LIES_UNDER || over.is_empty());
@@ -1806,9 +1861,10 @@ impl BrowserPane {
                 if let Some(hole) = hole {
                     holes.borrow_mut().push(hole);
                 }
-                (page_box, page, hole, zoom, over)
+                let note = note_at.map(|at| under_card(at + bounds.origin, page_box));
+                (page_box, page, hole, zoom, over, note)
             },
-            move |bounds, (page_box, shown, hole, zoom, over), window, cx| {
+            move |bounds, (page_box, shown, hole, zoom, over, note), window, cx| {
                 let holes: Vec<Rect> = hole.iter().map(|h| rect_of(*h)).collect();
                 let whole = rect_of(bounds);
                 for part in around(whole, &holes) {
@@ -1838,7 +1894,8 @@ impl BrowserPane {
                 #[cfg(page)]
                 if let Some(page) = &page {
                     let scale = window.scale_factor();
-                    let over: Vec<_> = over.iter().map(|card| physical(*card, scale)).collect();
+                    let over = over.iter().chain(&note);
+                    let over: Vec<_> = over.map(|card| physical(*card, scale)).collect();
                     let at = shown.map(|page| (physical(page, scale), zoom * user_zoom));
                     page.place(at, under, &over);
                     // The user went on from the field to another part of the app: not to the page.
@@ -1853,7 +1910,7 @@ impl BrowserPane {
                         page.take_keys();
                     }
                 }
-                let _ = (zoom, user_zoom, under, shown, cx);
+                let _ = (zoom, user_zoom, under, shown, note, cx);
             },
         )
         .absolute()
@@ -1866,6 +1923,7 @@ impl BrowserPane {
             .min_h(px(0.0))
             .overflow_hidden()
             .child(stage)
+            .children(own.into_iter().flatten())
             .children(note)
             .children(paused)
             .children(error)
@@ -1896,6 +1954,7 @@ impl Focusable for BrowserPane {
 impl Render for BrowserPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
+        self.wear(cx);
         let this = cx.entity();
         // The strips under the bar go by how much room they leave the page.
         let below = container_query(move |room, window, cx| {
@@ -1909,7 +1968,11 @@ impl Render for BrowserPane {
                 if e.keystroke.key != "escape" {
                     return;
                 }
+                let whole = this.own.as_ref().is_some_and(|own| own.whole);
                 if this.escape_pick(window, cx).is_break() {
+                    cx.stop_propagation();
+                } else if whole && !this.is_at_a_button(window, cx) {
+                    this.back_to_chat(cx);
                     cx.stop_propagation();
                 } else if this.shows_a_page() && this.is_at_a_button(window, cx) {
                     // From a button Tab led to, back into the page.

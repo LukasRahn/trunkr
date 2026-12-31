@@ -16,6 +16,7 @@ use trunkr_core::terminal_paths::parse_terminal_path;
 use trunkr_core::workspace_files::terminal_path_resolver;
 
 use super::Workspace;
+use crate::browser_pane::own_file;
 use crate::page_store::FOLDER as PAGES;
 use crate::pane::{FileWay, PageWay, WebWay};
 use crate::show_in_folder::{self, as_the_system_writes};
@@ -157,7 +158,7 @@ impl Workspace {
 
     /// The page in `file` beside pane `id`: in the browser pane of its tab that has it or another
     /// page of an answer, else in a new one. The keyboard stays where it is.
-    fn page_beside(
+    pub(super) fn page_beside(
         &mut self,
         id: PaneId,
         file: &Path,
@@ -168,25 +169,36 @@ impl Workspace {
         // As the disk has it, which is what a pane says of its page.
         let page = html_file(file, &[]).ok();
         let Some(url) = page.as_ref().map(HtmlFile::url).or_else(|| url_of(file)) else { return };
-        let ours = page.as_ref().zip(crate::config::data_dir(cx)).and_then(|(page, dir)| {
-            let own = html_file(&dir.join(PAGES).join(&page.name), &[]).ok()?;
-            (own == *page).then(|| url_of(&page.folder).map(|url| format!("{url}/")))?
+        let own = own_file(&url, cx).is_some();
+        let views = self.panes_in_tab(tab).into_iter().filter_map(|pane| {
+            let view = self.browser_view_of(pane)?;
+            let at = view.read(cx).url().to_owned();
+            let its = view.read(cx).own_page().is_some();
+            Some((pane, view, at == url, own && its))
         });
-        let views = self.panes_in_tab(tab).into_iter().filter_map(|p| self.browser_view_of(p));
         let views: Vec<_> = views.collect();
-        let there = |is: &dyn Fn(&str) -> bool| views.iter().find(|v| is(v.read(cx).url()));
-        let ours = |at: &str| ours.as_deref().is_some_and(|ours| at.starts_with(ours));
-        if let Some(view) = there(&|at| at == url).or_else(|| there(&ours)).cloned() {
-            self.unmaximize_tab_of(id);
-            return view.update(cx, |view, cx| view.come_to(&url, window, cx));
-        }
+        // The one that has it, before one with another page of an answer.
+        let there = views.iter().find(|(.., is, _)| *is).or(views.iter().find(|(.., its)| *its));
         self.unmaximize_tab_of(id);
+        if let Some((pane, view, is, _)) = there.cloned() {
+            // One that shows it stays as the user left it.
+            if !is || view.read(cx).has_failed() {
+                view.update(cx, |view, cx| view.come_to(&url, window, cx));
+            }
+            if own {
+                self.whole_if_narrow(pane, id, window, cx);
+            }
+            return cx.notify();
+        }
         let new = self.tabs.next_pane_id();
         if !self.tabs.split_beside(id, Dir::Row, new, &PaneLaunch::default()) {
             return trunkr_ui::flash_refused(window, cx, super::NO_ROOM);
         }
         self.tabs.set_browser(new, serde_json::json!({"url": stored_url(&url)}));
         self.browsers.first_url.insert(new, url);
+        if own {
+            self.whole_if_narrow(new, id, window, cx);
+        }
         cx.notify();
     }
 

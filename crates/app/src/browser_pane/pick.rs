@@ -126,6 +126,9 @@ impl BrowserPane {
 
     /// The bar's button and its key: begins a pick, or ends the one under way.
     pub(super) fn toggle_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.takes_notes() {
+            return self.toggle_point(window, cx);
+        }
         if self.pick.waits() {
             self.close_pick(window, cx);
         } else if self.can_pick() {
@@ -354,6 +357,9 @@ impl BrowserPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ControlFlow<()> {
+        if self.escape_note(window, cx) {
+            return ControlFlow::Break(());
+        }
         if !self.pick.waits() {
             return ControlFlow::Continue(());
         }

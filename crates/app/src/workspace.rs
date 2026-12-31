@@ -50,6 +50,7 @@ mod messages;
 mod names;
 pub(crate) mod onboarding;
 mod own_windows;
+mod page_home;
 mod page_pick;
 mod page_tools;
 mod page_ways;

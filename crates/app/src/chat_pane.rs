@@ -29,6 +29,7 @@ mod offers;
 mod own;
 mod page_foot;
 mod page_keys;
+mod page_notes;
 mod pasted;
 mod picker;
 mod picks;
@@ -212,6 +213,7 @@ pub(crate) struct ChatView {
     composer: Entity<TextArea>,
     shots: Vec<composer::Shot>,
     pasted: Vec<pasted::Pasted>,
+    from_pages: page_notes::FromPages,
     /// How many pictures and texts went along so far.
     along: u64,
     /// The messages sent from here, for Up in the empty field; how far back it is.
@@ -296,6 +298,8 @@ enum Card {
     Context,
     /// A long text that was pasted.
     Pasted(pasted::Sheet),
+    /// The notes on a page.
+    Notes(Box<page_notes::NotesSheet>),
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -358,6 +362,7 @@ impl ChatView {
             composer,
             shots: Vec::new(),
             pasted: Vec::new(),
+            from_pages: Default::default(),
             along: 0,
             said: Vec::new(),
             recalled: None,
@@ -928,7 +933,7 @@ impl ChatView {
 
     fn copy(&mut self, _: &text::Copy, _: &mut Window, cx: &mut Context<Self>) {
         let own = !self.composer.read(cx).input().read(cx).selection().is_empty()
-            || matches!(self.card, Some(Card::Pasted(_)))
+            || matches!(self.card, Some(Card::Pasted(_) | Card::Notes(_)))
             || self.reviews(cx);
         if let Some(text) = self.picked().filter(|_| !own) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1208,6 +1213,7 @@ impl Render for ChatView {
             Some(Card::Way(way)) => Some(self.render_way(way, &t, cx)),
             Some(Card::Context) => Some(self.render_context(&t, cx)),
             Some(Card::Pasted(sheet)) => Some(self.render_sheet(sheet, &t, cx)),
+            Some(Card::Notes(sheet)) => Some(self.render_notes_sheet(sheet, &t, cx)),
             Some(Card::Picker(_)) | None => picker,
         };
         let (area, this) = (self.body.clone(), cx.entity());

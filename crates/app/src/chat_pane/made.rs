@@ -43,6 +43,12 @@ impl ChatView {
         self.chat().session.as_deref().or(self.made.talk.as_deref())
     }
 
+    /// It has the conversation `id`, in a test.
+    #[cfg(test)]
+    pub(crate) fn is_talk(&mut self, id: &str) {
+        self.made.talk = Some(id.to_owned());
+    }
+
     /// Has the pages listed that were written since the last look. Those of a subagent are not the
     /// answer's.
     pub(super) fn note_pages(&mut self, cx: &mut Context<Self>) {

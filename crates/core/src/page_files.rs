@@ -80,6 +80,11 @@ pub fn html_file(path: &Path, wide: &[PathBuf]) -> Result<HtmlFile, Refusal> {
     Ok(HtmlFile { folder: plain(folder), name: name.to_owned() })
 }
 
+/// `folder` as the disk has it, which is how [`html_file`] names one; `None`: it is not there.
+pub fn real_folder(folder: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(folder).ok().map(|real| plain(&real))
+}
+
 /// A resolved path on a drive of this computer: never a share.
 #[cfg(windows)]
 fn on_this_computer(real: &Path) -> bool {

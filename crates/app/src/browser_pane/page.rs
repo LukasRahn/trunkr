@@ -92,6 +92,10 @@ pub struct Page {
     guard: Rc<Guard>,
     load: Rc<Load>,
     store: Store,
+    /// Counts what it was sent to.
+    asks: Rc<Cell<u64>>,
+    /// Its pages have no WebRTC ([`Page::navigate_own`]).
+    no_peers: Cell<bool>,
     /// Where it was put last, in the window's pixels, and its zoom; `None` while hidden.
     placed: Cell<Option<(RECT, f64)>>,
     /// Something of the app lies over all of it, or over these parts.
@@ -317,6 +321,8 @@ impl Page {
             placed: Cell::new(None),
             under: Cell::new(false),
             over: RefCell::default(),
+            asks: Rc::default(),
+            no_peers: Cell::default(),
             open: Cell::new(open),
             waits: Rc::default(),
             console: Rc::default(),
@@ -360,9 +366,39 @@ impl Page {
     /// Loads `url`, which the user typed or picked and the caller has judged
     /// ([`trunkr_core::browser_pane`]); the guard judges every navigation again.
     pub fn navigate(&self, url: &str, zone: Zone) {
+        self.asks.set(self.asks.get() + 1);
         self.guard.ask(url, zone);
         let url = HSTRING::from(url);
         self.with(|l| unsafe { l.webview.Navigate(&url) });
+    }
+
+    /// The same for a page an agent wrote. It gets no WebRTC, which none of its rules holds, and no page
+    /// in here does from then on: its next version comes without a click.
+    pub fn navigate_own(&self, url: &str, zone: Zone) {
+        if self.no_peers.replace(true) {
+            return self.navigate(url, zone);
+        }
+        self.guard.ask(url, zone);
+        self.asks.set(self.asks.get() + 1);
+        let (asks, mine) = (self.asks.clone(), self.asks.get());
+        let (guard, url) = (self.guard.clone(), HSTRING::from(url));
+        self.with(|l| {
+            let view = l.webview.clone();
+            let set = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |result, _| {
+                    // It may have been sent somewhere else meanwhile.
+                    let goes = result.and_then(|()| match asks.get() == mine {
+                        true => unsafe { view.Navigate(&url) },
+                        false => Ok(()),
+                    });
+                    if let Err(e) = goes {
+                        guard.send(PageEvent::Failed(e.message()));
+                    }
+                    Ok(())
+                },
+            ));
+            unsafe { l.webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(NO_PEERS), &set) }
+        });
     }
 
     pub fn back(&self) {

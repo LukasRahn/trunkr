@@ -50,6 +50,8 @@ pub(super) struct Browsers {
     pub(super) by_agent: BTreeMap<PaneId, (PaneId, bool)>,
     /// The browser panes a link of a terminal or a chat opened ([`super::link_ways`]).
     pub(super) links: HashMap<PaneId, super::link_ways::FromLink>,
+    /// The pages with the whole tab, for want of room beside the pane each was opened from.
+    pub(super) whole: HashMap<PaneId, PaneId>,
     /// The stores the user has emptied, until they are: no page is made in one meanwhile.
     clearing: Vec<Store>,
 }
@@ -134,6 +136,7 @@ impl Workspace {
         for &id in &new {
             self.make_browser(id, window, cx);
         }
+        self.tell_page_homes(drawn, window, cx);
         let covered = self.browsers_covered(cx);
         let cards = self.cards_over(cx);
         let follow = crate::config::setting(cx, crate::browser_pane::FOLLOW_AGENT, true);
@@ -357,6 +360,17 @@ impl Workspace {
                     }
                 }
                 BrowserEvent::Clear(store) => this.clear_browsing(store, id, window, cx),
+                BrowserEvent::Words { page, words } => {
+                    let Some(page) = this.page_with_id(page, cx) else { return };
+                    if this.words_from_page(id, &page, words, window, cx) {
+                        view.update(cx, |pane, cx| pane.words_are_there(words, cx));
+                    }
+                }
+                BrowserEvent::ToAnswer { page, keep } => {
+                    this.answer_of_page(id, page, *keep, window, cx);
+                }
+                BrowserEvent::BackToChat { keep } => this.back_to_chat(id, *keep, window, cx),
+                BrowserEvent::Way(file, way) => this.open_page_way(id, file, *way, window, cx),
             });
         // The rows, the chips and the window's title say what the page is called.
         let mut named = None;
