@@ -286,7 +286,7 @@ impl ChatView {
 
 #[cfg(all(test, page))]
 mod tests {
-    use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
+    use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext};
     use trunkr_core::flags::Flags;
 
     use super::super::stills::tests::{chat, settle, temp, turns};
@@ -351,6 +351,18 @@ mod tests {
         assert_eq!(at(&view, cx), None);
         cx.simulate_keystrokes("enter");
         assert!(asked.borrow().is_empty(), "Enter sends again");
+
+        // A click on a page's button leaves the keys at the message field.
+        if beside {
+            goes("ctrl-shift-up", cx);
+            let button = cx.debug_bounds("button:page-beside-1").expect("no way to it");
+            cx.simulate_click(button.center(), Modifiers::none());
+            assert_eq!(asked.borrow_mut().drain(..).count(), 1);
+            let field = |window: &mut Window, cx: &mut gpui::App| {
+                view.read(cx).composer.focus_handle(cx).is_focused(window)
+            };
+            assert!(cx.update(field));
+        }
     }
 
     /// WHEN words are looked for that stand in a page only THEN the search finds them and goes to

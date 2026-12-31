@@ -5,8 +5,8 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
+    AnyElement, App, Focusable, InteractiveElement, IntoElement, MouseButton, ObjectFit,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
     linear_color_stop, linear_gradient, px,
 };
 use trunkr_chat::page::wrong::{Around, Way as Does};
@@ -128,14 +128,18 @@ fn under(foot: gpui::Div, p: &Paper<'_>) -> gpui::Div {
     foot.border_t_1().border_color(hsla(p.t.border))
 }
 
-/// Does `act` in the chat.
+/// Does `act` in the chat, and leaves the keys at the message field: they are at none of the buttons
+/// a page has, or Enter would press that again.
 fn does(
     p: &Paper<'_>,
     act: impl Fn(&mut ChatView, &mut Window, &mut gpui::Context<ChatView>) + 'static,
 ) -> impl Fn(&mut Window, &mut App) + 'static {
     let view = p.view.clone();
     move |window, cx| {
-        let _ = view.update(cx, |v, cx| act(v, window, cx));
+        let _ = view.update(cx, |v, cx| {
+            act(v, window, cx);
+            window.focus(&v.focus_handle(cx), cx);
+        });
     }
 }
 
@@ -256,8 +260,9 @@ fn words(
             None => said.into_any_element(),
         });
         let (key, told, way) = (there.key.clone(), wrong.told(title), wrong.way());
-        let act = does(p, move |v, window, cx| match way {
-            Does::Tell => v.tell_of_page(&told, window, cx),
+        let act = does(p, move |v, _, cx| match way {
+            // It waits in the message field for the user to send it.
+            Does::Tell => v.insert(&told, cx),
             Does::Again => v.page_again(&key, cx),
         });
         let button = Button::new(("page-wrong-way", n), way.words()).variant(ButtonVariant::Text);
@@ -305,12 +310,18 @@ fn ways(n: usize, there: &There, room: f32, p: &Paper<'_>) -> Vec<AnyElement> {
         });
     }
     let key = there.key.clone();
-    let menu = does(p, move |v, window, cx| {
-        let rows = v.page_menu(&key, cx);
-        v.about = Some(About::Page(key.clone()));
-        open_dropdown(window, cx, MenuFamily::Floating, window.mouse_position(), rows);
-        cx.notify();
-    });
+    // First the keys go to the field, where the menu leaves them again.
+    let focus = does(p, |_, _, _| {});
+    let view = p.view.clone();
+    let menu = move |window: &mut Window, cx: &mut App| {
+        focus(window, cx);
+        let _ = view.update(cx, |v, cx| {
+            let rows = v.page_menu(&key, cx);
+            v.about = Some(About::Page(key.clone()));
+            open_dropdown(window, cx, MenuFamily::Floating, window.mouse_position(), rows);
+            cx.notify();
+        });
+    };
     let more = IconButton::svg(("page-more", n), IconKind::Nav, icons::MORE);
     let more = more.on_press(move |_, window, cx| menu(window, cx));
     let more = div().relative().flex_none().child(more).child(menu_anchor(Align::Right));

@@ -690,6 +690,10 @@ mod tests {
         assert!((shot.high - 432.0).abs() < 40.0, "{}", shot.high);
         assert_eq!(pixel(&shot, 250, 390), [0, 255, 0], "all of what it draws is there");
 
+        let shot = picture_of(&format!("<div style='height:100vh'>Hello</div>{rows}"));
+        assert!(shot.around.below, "what is as high as its window leaves no room for the rest");
+        assert!(!picture_of("<body style='min-height:100vh;margin:0'>Hello").around.below);
+
         let cells = |tag: &str| format!("<{tag}>A word or two</{tag}>").repeat(12);
         let (head, row) = (cells("th"), cells("td"));
         let shot = picture_of(&format!("<table><tr>{head}</tr><tr>{row}</tr></table>"));

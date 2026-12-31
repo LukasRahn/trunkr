@@ -45,10 +45,13 @@ const CONSOLE: Duration = Duration::from_secs(1);
 
 /// The page is made ready and measured by a script in a world of the app's own.
 const READY: &str = include_str!("shot.js");
-/// Two frames after it got its height, where it draws any.
+/// Two frames after it got its height, where it draws any. What is as high as its window has grown with
+/// that, and then the page goes on: more height would only make it higher again.
 const DRAWN: &str = "new Promise(done => {
-    requestAnimationFrame(() => requestAnimationFrame(() => done('')));
-    setTimeout(() => done(''), 400);
+    const page = document.documentElement;
+    const say = () => done(page.scrollHeight - page.clientHeight > 4 ? 'more' : '');
+    requestAnimationFrame(() => requestAnimationFrame(say));
+    setTimeout(say, 400);
 })";
 
 /// The picture of a page.
@@ -188,7 +191,7 @@ pub(super) async fn steps(
     let high = whole.clamp(24.0, HIGHEST);
     around.below = whole > HIGHEST;
     place(high);
-    ask(page, DRAWN).await?;
+    around.below |= ask(page, DRAWN).await? == "more";
     let (done, png) = pick::answer();
     page.picture(None, LONGEST, done);
     Some(Shot { png: png.await??, high: (high * zoom).ceil(), around })

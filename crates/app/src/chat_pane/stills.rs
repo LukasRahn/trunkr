@@ -678,12 +678,6 @@ impl ChatView {
         }
     }
 
-    /// Writes what is wrong with a page into the message field, for the user to send.
-    pub(super) fn tell_of_page(&mut self, told: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.insert(told, cx);
-        window.focus(&gpui::Focusable::focus_handle(self, cx), cx);
-    }
-
     /// One page; what of it is not there yet, or not as it should be now, is on its way.
     fn still(
         &mut self,
