@@ -21,7 +21,9 @@ use crate::servers::{self, Link, Servers};
 use crate::sftp::Host;
 use crate::workspace::accounts::room_label;
 use crate::workspace::pane_agent::NewAgent;
-use crate::workspace::projects::{Picture, agents_there, on_disk};
+use crate::workspace::projects::{
+    CLEAN_UP, Picture, UPDATE_ALL, WORKTREE_SETUP, agents_there, on_disk,
+};
 use crate::workspace::{ConnectServer, EditWorkspace, ReopenTab};
 
 /// The most agents and the most saved tabs a menu lists itself; more go into a submenu, so the menu
@@ -424,7 +426,12 @@ impl Workspace {
         let off = |row: MenuItem| if missing { row.disabled() } else { row };
         let mut items =
             vec![self.agent_menu(&place, missing, cx), off(self.terminal_item(Some(&place), cx))];
-        items.extend(self.new_worktree_item(at, cx));
+        let worktrees = self.new_worktree_item(at, cx);
+        let of_worktrees = worktrees.is_some() && there.is_none();
+        items.extend(worktrees);
+        if project.checkouts.len() == 1 {
+            items.extend(self.pull_items((at, 0), cx));
+        }
         if trouble == Some(Trouble::Untrusted) {
             let trust = item("Trust\u{2026}", on(Workspace::ask_project_trust), cx);
             items.push(trust.icon(icons::LOCK));
@@ -450,6 +457,16 @@ impl Workspace {
         let mut of_agents = Vec::new();
         if there.is_none() {
             items.push(item(find, on(Workspace::pick_project_folder), cx).icon(icons::FOLDER));
+        }
+        if of_worktrees {
+            let label = format!("{WORKTREE_SETUP}\u{2026}");
+            items.push(item(label, on(Workspace::ask_setup), cx).icon(icons::WRENCH));
+        }
+        if there.is_none() && project.checkouts.len() > 1 && self.is_repo_in_reach(project) {
+            let update = item(UPDATE_ALL, on(Workspace::update_worktrees), cx).icon(icons::FETCH);
+            items.push(update.tip("Merges what is new in the main branch into each"));
+            let label = format!("{CLEAN_UP}\u{2026}");
+            items.push(item(label, on(Workspace::clean_up_worktrees), cx).icon(icons::BROOM));
         }
         of_agents.extend(self.about_row(&id, cx));
         of_agents.extend(self.library_row(&id, cx));
@@ -502,9 +519,13 @@ impl Workspace {
         let away = trouble.is_some_and(Trouble::has_no_folder);
         let off = |row: MenuItem| if away { row.disabled() } else { row };
         let rename = folder.to_owned();
-        let mut items = vec![
-            self.agent_menu(&place, away, cx),
-            off(self.terminal_item(Some(&place), cx)),
+        let mut items =
+            vec![self.agent_menu(&place, away, cx), off(self.terminal_item(Some(&place), cx))];
+        items.extend(self.pull_items(spot, cx));
+        items.extend(self.update_item(spot, cx));
+        items.extend(self.clash_item(spot, cx));
+        items.extend(self.setup_items(spot, cx));
+        items.extend([
             MenuItem::Separator,
             item(
                 "Rename\u{2026}",
@@ -512,7 +533,7 @@ impl Workspace {
                 cx,
             )
             .icon(icons::PENCIL),
-        ];
+        ]);
         items.extend(folder_items(folder, away, cx));
         if let Some(branch) = branch_name(checkout) {
             let label = if checkout.branch.is_some() { "Copy branch" } else { "Copy commit" };
@@ -530,7 +551,8 @@ impl Workspace {
                 _ if spot.1 == 0 => Some("This is the project's own folder".to_owned()),
                 // git keeps the others' files in it.
                 _ if checkout.main => Some("The repository itself is in this folder".to_owned()),
-                None if self.is_removing(folder) => Some("It is being removed".to_owned()),
+                None if self.is_removing(folder) => Some("Something is done in it now".to_owned()),
+                None if self.is_setting_up(folder) => Some("Its setup is running".to_owned()),
                 locked => locked,
             };
             items.push(MenuItem::Separator);
@@ -538,6 +560,74 @@ impl Workspace {
                 Some(why) => row.disabled().tip(why),
                 None => row,
             });
+        }
+        items
+    }
+
+    /// The pull request of the checkout at `spot`, as its mark leads there, and what is left to do
+    /// here once it is merged.
+    fn pull_items(&self, spot: (usize, usize), cx: &Context<Self>) -> Vec<MenuItem> {
+        let Some(pull) = self.work_at(spot).pull else { return Vec::new() };
+        let label = format!("Pull request #{}", pull.number);
+        let act: Act = Box::new(move |ws, window, cx| ws.show_pull(spot, window, cx));
+        let mut items = vec![item(label, act, cx).icon(icons::GIT_PULL)];
+        let checkout = &self.projects.built[spot.0].checkouts[spot.1];
+        if let Some(branch) = checkout.branch.clone().filter(|_| pull.merged().is_some()) {
+            let folder = checkout.folder.clone();
+            let tip = self.finish_tip(&Disk::Here, &folder, &pull.base).unwrap_or_default();
+            let (label, pull) = (format!("Finish #{}", pull.number), pull.clone());
+            let act: Act =
+                Box::new(move |ws, window, cx| ws.finish_pull(&folder, &branch, &pull, window, cx));
+            items.push(item(label, act, cx).icon(icons::GIT_MERGED).tip(tip));
+        }
+        items
+    }
+
+    /// "Update from main" on the checkout at `spot`, where its branch is another one.
+    fn update_item(&self, spot: (usize, usize), cx: &Context<Self>) -> Option<MenuItem> {
+        let main = self.updates_from(spot)?;
+        let folder = self.projects.built[spot.0].checkouts[spot.1].folder.clone();
+        let busy = self.is_removing(&folder);
+        let act: Act = Box::new(move |ws, window, cx| ws.update_checkout(&folder, window, cx));
+        let tip = format!("Merges what is new in {main} into this branch");
+        let item = item(format!("Update from {main}"), act, cx).icon(icons::FETCH).tip(tip);
+        Some(if busy { item.disabled() } else { item })
+    }
+
+    /// What the mark of a checkout that changes the same lines as another leads to.
+    fn clash_item(&self, spot: (usize, usize), cx: &Context<Self>) -> Option<MenuItem> {
+        let words = self.clash_words(spot);
+        let act: Act = Box::new(move |ws, window, cx| ws.show_clash(spot, window, cx));
+        let clash = item("Show clash\u{2026}", act, cx).icon(icons::CLASH).tip(words.join("\n"));
+        (!words.is_empty()).then_some(clash)
+    }
+
+    /// What there is to do about the setup of the worktree at `spot`.
+    fn setup_items(&self, spot: (usize, usize), cx: &Context<Self>) -> Vec<MenuItem> {
+        let project = &self.projects.built[spot.0];
+        let checkout = &project.checkouts[spot.1];
+        let folder = &checkout.folder;
+        let on = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| -> Act {
+            let folder = folder.clone();
+            Box::new(move |ws, window, cx| f(ws, &folder, window, cx))
+        };
+        let mut items = Vec::new();
+        if self.is_setting_up(folder) {
+            if let Some(who) = self.starts_after_setup(folder) {
+                let label = format!("Start {who} now");
+                items.push(item(label, on(Workspace::skip_setup), cx).icon(icons::PLAY));
+            }
+            let cancel = on(|ws, folder, _, cx| ws.cancel_setup(folder, cx));
+            items.push(item("Cancel setup", cancel, cx).icon(icons::CLOSE));
+        } else if spot.1 > 0 && !checkout.main && self.has_setup(spot.0) {
+            items.push(item("Run setup", on(Workspace::run_setup), cx).icon(icons::WRENCH));
+        }
+        if self.has_setup_output(folder) {
+            let show = on(Workspace::show_setup_output);
+            items.push(item("Setup output", show, cx).icon(icons::NAV_TERMINAL));
+        }
+        if !items.is_empty() {
+            items.insert(0, MenuItem::Separator);
         }
         items
     }

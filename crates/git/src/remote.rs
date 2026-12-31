@@ -14,7 +14,7 @@ use crate::service::{Git, RepoAt, failure, not_run};
 use trunkr_core::sftp::visible_name;
 
 /// The branch itself, what it follows and where git would push it, each with how far apart they are.
-const FORMAT: &str = "--format=%(refname)%00%(upstream)%00%(upstream:remotename)%00\
+pub(crate) const FORMAT: &str = "--format=%(refname)%00%(upstream)%00%(upstream:remotename)%00\
                       %(upstream:track,nobracket)%00%(push)%00%(push:remotename)%00\
                       %(push:track,nobracket)%00";
 const FIELDS: usize = 7;
@@ -119,7 +119,7 @@ impl There {
 }
 
 /// What the branch everybody's work goes to is called where nothing says so.
-const DEFAULTS: [&str; 2] = ["main", "master"];
+pub(crate) const DEFAULTS: [&str; 2] = ["main", "master"];
 
 /// Where a checkout stands to its remotes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -218,14 +218,14 @@ fn usual(remotes: &[String]) -> Option<&str> {
 
 /// What git's own settings say about one branch.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Own {
-    upstream: Option<There>,
-    push: Option<There>,
+pub(crate) struct Own {
+    pub(crate) upstream: Option<There>,
+    pub(crate) push: Option<There>,
     push_remote: Option<String>,
 }
 
 /// One record of [`FORMAT`]. `None`: there is no such branch.
-fn own(stdout: &str, full: &str) -> Option<Own> {
+pub(crate) fn own(stdout: &str, full: &str) -> Option<Own> {
     let fields: Vec<&str> = stdout.split('\0').collect();
     let (records, _) = fields.as_chunks::<FIELDS>();
     let record = records.iter().find(|r| r[0].trim_start_matches('\n') == full)?;
@@ -265,7 +265,7 @@ fn apart(track: &str) -> Option<Apart> {
 
 /// Where the branch goes when git's settings name no ref for it: to its own name, never to the one
 /// it was made from.
-fn own_name(branch: &str, own: &Own, remotes: &[String]) -> Option<There> {
+pub(crate) fn own_name(branch: &str, own: &Own, remotes: &[String]) -> Option<There> {
     let remote = match own.push_remote.as_deref() {
         // Not a remote but an address: nothing here says what is known of it.
         Some(address) if address.contains(':') || address.starts_with(['/', '.']) => return None,

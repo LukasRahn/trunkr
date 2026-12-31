@@ -12,6 +12,7 @@ use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{BRANCH_MOVED, NO_IDENTITY};
 use trunkr_git::operation::Kind;
+use trunkr_git::pulls::RowPull;
 use trunkr_git::remote::{Apart, Standing, Step, There, is_no_answer};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
@@ -20,11 +21,11 @@ use trunkr_git::steps::{
 };
 use trunkr_ui::{
     Button, IconButton, IconKind, MenuFamily, MenuItem, Pressed, PromptOptions, Size, Tip,
-    cut_text, flash_by, hsla, menu_anchor, motion, open_dropdown, open_dropdown_off, pressable,
-    prompt, rest_pointer, rpx,
+    cut_text, flash_by, flash_refused, hsla, menu_anchor, motion, open_dropdown, open_dropdown_off,
+    pressable, prompt, rest_pointer, rpx,
 };
 
-use super::remote::{both_sides, why_not_force};
+use super::remote::{PULL_FIRST, both_sides, why_not_force};
 use super::{Asked, CANCELLED, GitPanel, Job, NOT_READ, Open, Part, SAID_FOR, Shows, keeps_keys};
 use crate::icons::{self, icon};
 use crate::workspace::branch_check;
@@ -43,6 +44,9 @@ const OFFER_FOR: Duration = Duration::from_secs(12);
 /// Its own commits and theirs come together.
 const PULL: Asked = Asked { title: "Pull now?", what: "It changes files.", yes: "Pull" };
 
+/// The base comes into the branch of a pull request.
+const UPDATE: Asked = Asked { title: "Update now?", what: "It changes files.", yes: "Update" };
+
 const NO_MESSAGE: &str = "Write a message first";
 const NEW_BRANCH: &str = "On a new branch, whose name you give it";
 
@@ -52,12 +56,15 @@ pub(super) struct Press {
     pub(super) plan: Plan,
     /// It leads to a new pull request.
     pull_request: bool,
+    /// It takes in what is new in this branch, which the pull request goes into.
+    updates: Option<String>,
 }
 
 impl Press {
     /// What it is called, after the step it begins with.
     pub(super) fn name(&self) -> &'static str {
         match self.plan.first() {
+            _ if self.updates.is_some() => "Update",
             Stage::Branch | Stage::Commit => "Commit",
             Stage::Pull => "Pull",
             Stage::Push | Stage::Publish => "Push",
@@ -158,7 +165,10 @@ impl GitPanel {
             amend: self.is_amending(),
             after: self.ways.get(&open.at.repository()).copied().unwrap_or_default(),
             standing: &open.standing,
-            pull: self.pulls.read(cx).known(),
+            pull: match (self.pulls.read(cx).known(), &self.merged) {
+                (Pull::Unknown, Some(merged)) => Pull::Merged(merged.number),
+                (known, _) => known,
+            },
             begun: !open.changes.status.oid.is_empty(),
         }
     }
@@ -169,9 +179,44 @@ impl GitPanel {
         match next(&self.scene(open, cx)) {
             Next::Do { order, .. } => self.begin(order, Join::AsSet, None, window, cx),
             Next::Overwrite => self.ask_force(window, cx),
-            Next::Pull(..) => self.show_pull(window, cx),
+            Next::Pull(number, _) => match self.finishes(number, cx) {
+                Some((pull, _)) => self.finish_pull(pull, window, cx),
+                None => self.show_pull(window, cx),
+            },
             Next::Say(why) => self.refuse(why, window, cx),
         }
+    }
+
+    /// The pull request of what is checked out, where its project knows that it was merged.
+    pub(super) fn merged_here(&self, cx: &App) -> Option<RowPull> {
+        let (open, workspace) = (self.open()?, self.workspace.upgrade()?);
+        let branch = open.standing.branch.as_deref()?;
+        workspace.read(cx).merged_in(&open.at.disk, &open.at.root, branch)
+    }
+
+    /// The merged pull request `number`, which can be finished here, and what that does.
+    fn finishes(&self, number: u64, cx: &App) -> Option<(RowPull, SharedString)> {
+        let pull = self.merged.clone().filter(|pull| pull.number == number)?;
+        let at = self.checkout()?;
+        let workspace = self.workspace.upgrade()?;
+        let tip = workspace.read(cx).finish_tip(&at.disk, &at.root, &pull.base)?;
+        Some((pull, tip))
+    }
+
+    /// "Finish": what is left to do here for the merged pull request of what is checked out.
+    pub(super) fn finish_pull(
+        &mut self,
+        pull: RowPull,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open() else { return };
+        let (at, Some(branch)) = (open.at.clone(), open.standing.branch.clone()) else { return };
+        let workspace = self.workspace.clone();
+        // It asks this view what is not saved.
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |ws, cx| ws.finish_at(&at, &branch, &pull, window, cx));
+        });
     }
 
     /// Why nothing was done, at the button.
@@ -233,7 +278,7 @@ impl GitPanel {
             return open_dropdown_off(window, cx, MenuFamily::Floating, at, items);
         }
         let plan = Plan { join, ..Plan::new(order, &standing, commit) };
-        let press = Press { plan, pull_request: order.pull_request };
+        let press = Press { plan, pull_request: order.pull_request, updates: None };
         if order.branch {
             return self.ask_branch_for(at, press, window, cx);
         }
@@ -247,6 +292,36 @@ impl GitPanel {
             });
         }
         self.run_plan(at, press, window, cx);
+    }
+
+    /// "Update from main" on the pull request of the branch checked out: takes in what is new in the
+    /// branch it goes into, and pushes that.
+    pub(super) fn update_from(&mut self, from: There, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.checkout().cloned() else { return };
+        if !self.may_start(&at, window, cx) {
+            return;
+        }
+        let Some(open) = self.open() else { return };
+        let standing = &open.standing;
+        let behind =
+            standing.target.as_ref().and_then(|to| to.apart).is_some_and(|it| it.behind > 0);
+        if let Some(why) = open.in_the_way().or(behind.then_some(PULL_FIRST)) {
+            return flash_refused(window, cx, why);
+        }
+        let plan = Plan {
+            branch: standing.branch.clone(),
+            pull: Some(from.clone()),
+            join: Join::Merge,
+            push: standing.target.clone().map(|to| (to, standing.set_upstream)),
+            ..Plan::default()
+        };
+        let updates = Some(visible_name(&from.name));
+        let press = Press { plan, pull_request: false, updates };
+        self.past_agent(&at.clone(), UPDATE, window, cx, move |this, window, cx| {
+            if this.may_start(&at, window, cx) {
+                this.run_plan(at, press, window, cx)
+            }
+        });
     }
 
     /// Asks for the branch that `press` is done on, instead of the one everybody's work goes to.
@@ -340,7 +415,8 @@ impl GitPanel {
         let what = press.name();
         let (done, trouble) = (report.done(), report.trouble());
         let Some(Stopped { why, ahead, at: stage, conflicts }) = report.stopped else {
-            if let Some(done) = done {
+            let updated = press.updates.map(|base| format!("Up to date with {base}"));
+            if let Some(done) = updated.or(done) {
                 self.worked(what, done, here, window, cx);
             }
             if press.pull_request && here && self.in_panel {
@@ -365,6 +441,10 @@ impl GitPanel {
             Stage::Branch | Stage::Commit => Until::Closed,
         };
         self.failed_until(until, what, trouble.unwrap_or(why), here, window, cx);
+        if conflicts && here && press.updates.is_some() {
+            // The bar over them says what there is to do.
+            self.show_part(Part::Changes, cx);
+        }
         // What the push met was not known here: it is taken in first, and then it goes out.
         let Some((to, set_upstream)) = press.plan.push.filter(|_| ahead) else { return };
         let plan = Plan {
@@ -373,7 +453,7 @@ impl GitPanel {
             push: Some((to, set_upstream)),
             ..Plan::default()
         };
-        let again = Press { plan, pull_request: press.pull_request };
+        let again = Press { plan, pull_request: press.pull_request, updates: None };
         let go = Offer::new("Pull and push again", move |this, window, cx| {
             let (at, again) = (at.clone(), again.clone());
             if !this.still_at(&at, window, cx) {
@@ -597,6 +677,23 @@ impl GitPanel {
                 let face = face.flex_1().min_w(px(0.0));
                 let end = self.clear_of_word(self.render_ways(accent, cx));
                 joined(accent, face, Some(end.flex_none()))
+            }
+            (None, Next::Pull(number, _)) if self.finishes(number, cx).is_some() => {
+                let tip = self.finishes(number, cx).map(|(_, tip)| tip.to_string());
+                let workspace = self.workspace.upgrade();
+                let goes = workspace
+                    .is_some_and(|ws| ws.read(cx).is_finishing(&open.at.disk, &open.at.root));
+                if goes {
+                    let ring = motion::spinner("git-next-runs", 14.0, hsla(accent.text), cx);
+                    let face = face(accent, None).child(ring).child("Finishing\u{2026}");
+                    joined(accent, face, None)
+                } else {
+                    let label = Some((icons::CHECK, format!("Finish #{number}")));
+                    let face = pressable("git-next", face(accent, label), 8.0, press);
+                    let face = self.clear_of_word(Tip::new("git-next-tip", with_key(tip), face));
+                    let end = self.clear_of_word(self.render_ways(accent, cx));
+                    joined(accent, face.flex_1().min_w(px(0.0)), Some(end.flex_none()))
+                }
             }
             (None, Next::Pull(number, word)) => {
                 let label = format!("{word} #{number}");

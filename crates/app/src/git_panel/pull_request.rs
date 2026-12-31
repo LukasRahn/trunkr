@@ -23,15 +23,16 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::PaneId;
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
-use trunkr_git::checks::{Check, Job, Log, State, TOLD, Tally, duration, failures};
+use trunkr_git::checks::{Check, Job, Log, State, Tally, duration};
 use trunkr_git::drafts::Pull;
 use trunkr_git::github::{
-    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Shown, Stage, Taken, Trouble, Way,
-    installed,
+    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, STILL_CHECKING, Shown, Stage,
+    Taken, Trouble, Way, installed,
 };
 use trunkr_git::graph::Oid;
 use trunkr_git::notes::same_checkout;
-use trunkr_git::remote::Standing;
+use trunkr_git::pulls::RowPull;
+use trunkr_git::remote::{Standing, There};
 use trunkr_git::run::{Watch, gh_program};
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_git::steps;
@@ -96,7 +97,7 @@ fn gh_service(cx: &mut App) -> Arc<Gh> {
 }
 
 /// The gh of the disk a checkout is on.
-pub(super) fn gh_on(disk: &Disk, cx: &mut App) -> Arc<Gh> {
+pub(crate) fn gh_on(disk: &Disk, cx: &mut App) -> Arc<Gh> {
     match disk {
         Disk::Here => gh_service(cx),
         Disk::Server(profile) => crate::servers::gh(profile, cx),
@@ -180,8 +181,20 @@ pub(super) enum PullOut {
         why: String,
         here: bool,
     },
+    /// A pull request was merged from here.
+    Merged {
+        of: Key,
+        said: String,
+        here: bool,
+    },
+    /// "Finish": what is left to do here for one that was merged.
+    Finish(Key, RowPull),
+    /// "Update from main": takes in what is new there.
+    Update(There),
     /// The keyboard goes back to the panes.
     Leave,
+    /// What GitHub has for a branch now, for the row of its checkout.
+    Read(Key, RowPull),
 }
 
 /// What runs for a branch.
@@ -212,6 +225,8 @@ struct Kept {
     trouble: Option<Trouble>,
     form: Option<Form>,
     does: Option<Does>,
+    /// Something was committed or pushed since: what was found does not hold for that.
+    moved: bool,
 }
 
 impl Kept {
@@ -231,6 +246,7 @@ impl Kept {
 
     /// Takes an answer, and says what it means for the next question.
     fn take(&mut self, found: Result<Found, Trouble>) -> Moves {
+        self.moved = false;
         let found = match found {
             Ok(found) => found,
             Err(trouble) => {
@@ -371,6 +387,13 @@ impl PullRequests {
         self.kept.retain(|(key, _), _| !same_checkout(key, root));
     }
 
+    /// `pull` is written on, unless there is another one by now.
+    pub(super) fn go_on(&mut self, pull: Pull) {
+        let Pull { root, branch, new } = pull;
+        let kept = self.kept.entry((root, branch)).or_default();
+        kept.form.get_or_insert(Form { new, own: true });
+    }
+
     pub(super) fn focus(&self) -> FocusHandle {
         self.focus.clone()
     }
@@ -437,7 +460,13 @@ impl PullRequests {
                 self.show_form(cx);
             } else {
                 // Somebody committed or pushed.
+                let is_at =
+                    |here: &Option<Here>| here.as_ref().map(|it| (it.head.clone(), it.to_push()));
+                let moved = is_at(&self.here) != is_at(&here);
                 self.here = here;
+                if let Some(kept) = key.and_then(|key| self.kept.get_mut(&key)) {
+                    kept.moved |= moved;
+                }
                 self.pace.hint();
             }
             cx.notify();
@@ -523,11 +552,19 @@ impl PullRequests {
     /// An answer about the branch on screen.
     fn take(&mut self, key: Key, found: Result<Found, Trouble>, cx: &mut Context<Self>) {
         self.by_hand = false;
-        let moves = self.kept.entry(key).or_default().take(found);
+        let moves = self.kept.entry(key.clone()).or_default().take(found);
         self.pace.answered(mono_ms(), moves);
+        self.tell_row(key, cx);
         self.show_form(cx);
         cx.notify();
         self.poke(cx);
+    }
+
+    fn tell_row(&self, key: Key, cx: &mut Context<Self>) {
+        let shown = self.kept.get(&key).and_then(Kept::shown);
+        if let Some(pull) = shown.map(|shown| RowPull::from(&shown.pull)) {
+            cx.emit(PullOut::Read(key, pull));
+        }
     }
 
     /// The form of the branch on screen in the fields.
@@ -698,8 +735,9 @@ impl PullRequests {
             move |this, key, pull, here, cx| {
                 let said = format!("Created #{}", pull.number);
                 if let Some(kept) = this.kept.get_mut(key) {
-                    kept.take(Ok(Found::Pull(Box::new(Shown { pull, rules }))));
+                    kept.take(Ok(Found::Pull(Box::new(Shown { pull, rules, from: None }))));
                 }
+                this.tell_row(key.clone(), cx);
                 cx.emit(PullOut::Worked { what: "Pull request", said, here });
             },
         );
@@ -763,9 +801,13 @@ impl PullRequests {
             let kept = this.kept.get_mut(key).and_then(|kept| kept.found.as_mut());
             if let (Taken::Merged, Some(Found::Pull(shown))) = (&taken, kept) {
                 shown.pull.stage = Stage::Merged;
+                this.tell_row(key.clone(), cx);
             }
             let said = match taken {
-                Taken::Merged => format!("Merged #{number} into {base}"),
+                Taken::Merged => {
+                    let said = format!("Merged #{number} into {base}");
+                    return cx.emit(PullOut::Merged { of: key.clone(), said, here });
+                }
                 Taken::Queued => format!("Sent #{number} to the merge queue"),
                 Taken::Sent => format!("Sent #{number} to GitHub"),
             };
@@ -802,22 +844,7 @@ impl PullRequests {
         let Some(pull) = self.now().and_then(Kept::shown).map(|shown| shown.pull.clone()) else {
             return;
         };
-        let work = move |gh: &Gh| {
-            let failed = pull.failed();
-            let mut logs = Vec::new();
-            for check in failed.iter().take(TOLD) {
-                logs.push(match check.job {
-                    Some(job) => match gh.log(&pull.repository, job, &Watch::default()) {
-                        Ok(log) => Some(log),
-                        // Its name says something too.
-                        Err(Trouble::Failed(_) | Trouble::NoAccess(_)) => None,
-                        Err(why) => return Err(why),
-                    },
-                    None => None,
-                });
-            }
-            Ok(failures(pull.number, &pull.branch, &failed, &logs))
-        };
+        let work = move |gh: &Gh| gh.told(&pull, &Watch::default());
         self.start(target, Does::Logs, "Send failures", cx, work, move |_, _, text, _, cx| {
             cx.emit(PullOut::Tell(pane, text))
         });
@@ -915,6 +942,11 @@ impl GitPanel {
         self.pulls.update(cx, |pulls, cx| pulls.follow(here, shown, cx));
     }
 
+    /// Whether the pull request of the checkout it is at is on screen.
+    pub(crate) fn shows_pull(&self) -> bool {
+        self.part == Part::PullRequest && self.in_panel && self.front
+    }
+
     pub(super) fn hear_pull(&mut self, out: &PullOut, window: &mut Window, cx: &mut Context<Self>) {
         match out {
             PullOut::Push => self.push(window, cx),
@@ -939,6 +971,29 @@ impl GitPanel {
             PullOut::Failed { what, why, here } => {
                 self.failed(what, why.clone(), *here, window, cx);
                 cx.notify();
+            }
+            PullOut::Merged { of: (root, branch), said, here } => {
+                // Where its row tells of it, one word is enough.
+                let told = self.workspace.update(cx, |ws, _| ws.tells_of_pull(root, branch));
+                if *here && self.in_panel || !told.unwrap_or(false) {
+                    self.worked("Pull request", said.clone(), *here, window, cx);
+                }
+            }
+            PullOut::Update(from) => self.update_from(from.clone(), window, cx),
+            PullOut::Finish((root, branch), pull) => {
+                let is_here = |open: &&super::Open| {
+                    open.at.key() == *root && open.standing.branch.as_ref() == Some(branch)
+                };
+                if self.open().filter(is_here).is_some() {
+                    self.finish_pull(pull.clone(), window, cx);
+                }
+            }
+            PullOut::Read((root, branch), pull) => {
+                let of = (root.clone(), branch.clone());
+                let shown = self.shows_pull() && self.pulls.read(cx).key() == Some(of);
+                let _ = self.workspace.update(cx, |ws, cx| {
+                    ws.pull_was_read(root, branch, pull.clone(), shown, cx);
+                });
             }
             PullOut::Leave => {
                 let workspace = self.workspace.clone();

@@ -23,7 +23,7 @@ use crate::workspace::{Message, git_on, say};
 /// A detached HEAD, or a branch nothing was committed on yet.
 const NO_BRANCH: &str = "No branch with commits here";
 const NO_REMOTE: &str = "This repository has no remote";
-const PULL_FIRST: &str = "The remote has new commits. Pull first";
+pub(super) const PULL_FIRST: &str = "The remote has new commits. Pull first";
 
 /// When a repository's remote was asked last, and is asked next.
 #[derive(Default)]

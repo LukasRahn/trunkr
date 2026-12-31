@@ -1,7 +1,11 @@
 //! "Remove worktree…": a look at what would be lost, the question that says so, and the removal, which
 //! looks once more after the programs in the folder ended. Nothing goes that the question did not
-//! name: git's `--force` only after it, and a branch only once it is merged. Also "Clean up…", for a
-//! worktree whose folder is gone and that git still lists.
+//! name: git's `--force` only after it, and a branch only once it is merged. What git has of it comes
+//! back with Undo ([`super::bring_back`]). Also "Clean up…", for a worktree whose folder is gone and
+//! that git still lists.
+//!
+//! A removal can be a part of something else ([`Errand`]): a merged pull request that is finished
+//! ([`super::finish`]), or one of many worktrees that go ([`super::clean_up`]).
 
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,22 +15,22 @@ use trunkr_askpass::peer;
 use trunkr_core::chrome::tokens;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
-use trunkr_core::projects::{
-    Place, TabFacts, checkout_name, folder_of, has_folder, listing_key, place_of,
-};
-use trunkr_core::session::Tab;
+use trunkr_core::projects::{Place, checkout_name, listing_key};
 use trunkr_core::sftp::visible_name;
-use trunkr_core::tree;
+use trunkr_git::finish::Was;
 use trunkr_git::removal::{Lost, RemovalCheck};
 use trunkr_git::service::{Git, RemoveFailed, Removed};
 use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, Tip, chrome, cut_text, flash_refused, hsla, open_dialog,
 };
 
+use super::bring_back::Gone;
+use super::finish::Finishing;
 use super::manage::REMOVED;
 use super::new_worktree::NO_GIT;
 use super::there::NOT_CONNECTED;
 use super::{WINDOWS, on_disk, shown_folder};
+use crate::git_panel::take_written;
 use crate::servers;
 use crate::workspace::{Message, Workspace};
 
@@ -38,6 +42,11 @@ const ENDS_WITHIN: Duration = Duration::from_secs(5);
 const NAMED: usize = 3;
 const NAMED_ON_HOVER: usize = 20;
 const WIDTH: f32 = 500.0;
+const UNLISTED: &str = "It is no longer listed";
+/// Of a folder git could not delete whole.
+pub(super) const LEFT: &str = "Some files are still in its folder";
+pub(super) const NOT_THE_LOST: &str =
+    "Undo brings back the folder and the branch, not what was lost";
 
 /// A worktree on its way out.
 pub(in crate::workspace) struct Removing {
@@ -48,29 +57,53 @@ pub(in crate::workspace) struct Removing {
     ends: bool,
 }
 
+/// What a removal is a part of.
+#[derive(Clone)]
+pub(super) enum Errand {
+    /// "Remove worktree…"
+    Remove,
+    /// "Finish" on a merged pull request.
+    Finish(Finishing),
+    /// One of those that "Clean up worktrees…" removes.
+    CleanUp,
+}
+
 /// The worktree a removal is about.
 #[derive(Clone)]
-struct Target {
-    root: String,
-    place: Place,
-    name: String,
+pub(super) struct Target {
+    pub(super) root: String,
+    pub(super) place: Place,
+    pub(super) name: String,
+    pub(super) errand: Errand,
 }
 
 /// What a question said, to be true once more when the worktree goes.
 #[derive(Clone)]
-struct Shown {
-    check: RemovalCheck,
+pub(super) struct Shown {
+    pub(super) check: RemovalCheck,
     /// The panes that end with it.
-    panes: Vec<PaneId>,
+    pub(super) panes: Vec<PaneId>,
     /// The open document that is not saved.
-    unsaved: Option<String>,
+    pub(super) unsaved: Option<String>,
 }
 
 enum End {
     /// There is more to lose than the question said.
     More(RemovalCheck),
-    Removed(Removed),
+    /// And what it was at, as long as git could say so.
+    Removed(Box<(Removed, Option<Was>)>),
     Failed(RemoveFailed),
+}
+
+/// Why a worktree is still there.
+pub(super) enum Stays {
+    /// There is more to lose than the user agreed to.
+    More(RemovalCheck),
+    /// A program works in its folder. Later it may go.
+    InUse(String),
+    /// A pane of a tab that belongs elsewhere works in its folder.
+    UsedBy(PaneId),
+    Failed(String),
 }
 
 /// Waits until none of `programs` (a process and its start) runs any more.
@@ -104,8 +137,9 @@ fn remove(
         Err(end) => return end,
     };
     let force = check.force || !check.changed.is_empty();
+    let was = (!check.gone).then(|| git.what_was(root, folder).ok()).flatten();
     match git.remove_worktree(root, &panes, folder, force) {
-        Ok(removed) => End::Removed(removed),
+        Ok(removed) => End::Removed(Box::new((removed, was))),
         // A file changed after the look.
         Err(failed) if failed.needs_force => look().map_or_else(|end| end, |_| End::Failed(failed)),
         Err(failed) => End::Failed(failed),
@@ -119,8 +153,8 @@ fn what_ends(agents: usize, terminals: usize) -> Option<String> {
     runs.said().map(|what| format!("{what} in it {end}."))
 }
 
-/// What the question says over the list of what is lost.
-fn says(folder: &str, check: &RemovalCheck, runs: (usize, usize), saved: usize) -> Vec<String> {
+/// What the question says over the list of what is lost. `ends`: what of the panes in it.
+fn says(folder: &str, check: &RemovalCheck, ends: Option<String>, saved: usize) -> Vec<String> {
     let mut lines = vec![match check.gone {
         true => "Its folder is gone already. git forgets it.".to_owned(),
         false => format!("Folder {folder} is deleted."),
@@ -130,7 +164,7 @@ fn says(folder: &str, check: &RemovalCheck, runs: (usize, usize), saved: usize) 
             if *merged { "The branch is merged and is deleted too." } else { "The branch stays." };
         line.to_owned()
     }));
-    lines.extend(what_ends(runs.0, runs.1));
+    lines.extend(ends);
     lines.extend(match saved {
         0 => None,
         1 => Some("Its saved tab stays.".to_owned()),
@@ -140,7 +174,7 @@ fn says(folder: &str, check: &RemovalCheck, runs: (usize, usize), saved: usize) 
 }
 
 /// Everything that is lost: what git's folder has, and the document that is open and not saved.
-fn all_lost(check: &RemovalCheck, unsaved: Option<&str>) -> Vec<Lost> {
+pub(super) fn all_lost(check: &RemovalCheck, unsaved: Option<&str>) -> Vec<Lost> {
     let open = unsaved.map(|path| {
         let name = visible_name(path.rsplit('/').next().unwrap_or(path));
         Lost { what: format!("{name} is not saved."), names: Vec::new() }
@@ -149,7 +183,7 @@ fn all_lost(check: &RemovalCheck, unsaved: Option<&str>) -> Vec<Lost> {
 }
 
 /// `a.rs, b.rs, c.rs, 2 more`
-fn some_names(names: &[String], most: usize, between: &str) -> String {
+pub(super) fn some_names(names: &[String], most: usize, between: &str) -> String {
     let mut shown: Vec<String> = names.iter().take(most).cloned().collect();
     if names.len() > most {
         shown.push(format!("{} more", names.len() - most));
@@ -158,10 +192,11 @@ fn some_names(names: &[String], most: usize, between: &str) -> String {
 }
 
 /// The text of the question.
-struct Question {
-    folder: String,
-    lines: Vec<String>,
-    lost: Vec<Lost>,
+pub(super) struct Question {
+    /// The first line whole: the folder it is about.
+    pub(super) tip: String,
+    pub(super) lines: Vec<String>,
+    pub(super) lost: Vec<Lost>,
 }
 
 impl Render for Question {
@@ -170,7 +205,7 @@ impl Render for Question {
         let lines = self.lines.iter().enumerate().map(|(at, line)| {
             let text = cut_text(("remove-line", at), line.clone());
             match at {
-                0 => Tip::new("remove-folder", shown_folder(&self.folder), text).into_any_element(),
+                0 => Tip::new("remove-folder", self.tip.clone(), text).into_any_element(),
                 _ => text.into_any_element(),
             }
         });
@@ -237,7 +272,7 @@ impl Workspace {
         self.removing(folder)?.says
     }
 
-    fn mark_removing(
+    pub(super) fn mark_removing(
         &mut self,
         folder: &str,
         says: Option<&'static str>,
@@ -248,7 +283,7 @@ impl Workspace {
         self.projects.removing.push(Removing { folder: folder.to_owned(), says, ends });
     }
 
-    fn unmark_removing(&mut self, folder: &str, cx: &mut Context<Self>) {
+    pub(super) fn unmark_removing(&mut self, folder: &str, cx: &mut Context<Self>) {
         self.projects.removing.retain(|r| !same_path(&r.folder, folder, WINDOWS));
         cx.notify();
     }
@@ -261,59 +296,81 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(target) = self.target_in(id, folder, Errand::Remove, window, cx)
+            && !self.is_used_from_outside(&target, cx)
+        {
+            self.check_removal(target, window, cx);
+        }
+    }
+
+    /// The worktree in `folder` of project `id`, for `errand`. Where nothing can be done with it now
+    /// that is said at the pointer.
+    pub(super) fn target_in(
+        &self,
+        id: &str,
+        folder: &str,
+        errand: Errand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Target> {
+        let refuse = |window: &mut Window, cx: &mut Context<Self>, why: &str| {
+            flash_refused(window, cx, why);
+            None
+        };
         let project = self.project_of_entry(id);
         let on = |p: &&trunkr_core::projects::Project| {
             p.checkouts.iter().skip(1).position(|c| same_path(&c.folder, folder, WINDOWS))
         };
         let there = project.and_then(|p| Some((p, &p.checkouts[on(&p)? + 1])));
         let Some((project, checkout)) = there else {
-            let why = if project.is_none() { REMOVED } else { "It is no longer listed" };
-            return flash_refused(window, cx, why);
+            return refuse(window, cx, if project.is_none() { REMOVED } else { UNLISTED });
         };
-        let Some(root) = self.trusted_root(id) else {
-            return flash_refused(window, cx, NO_GIT);
-        };
+        let Some(root) = self.trusted_root(id) else { return refuse(window, cx, NO_GIT) };
         if !self.is_reachable(&project.folder) {
-            return flash_refused(window, cx, NOT_CONNECTED);
+            return refuse(window, cx, NOT_CONNECTED);
+        }
+        if self.is_setting_up(folder) {
+            return refuse(window, cx, "Its setup is running");
         }
         let name = checkout_name(checkout, false).unwrap_or_else(|| shown_folder(folder));
-        let target = Target {
-            root,
-            place: Place::here(&project.folder, &checkout.folder),
-            name: visible_name(&name),
-        };
-        if self.is_removing(folder) || self.is_used_from_outside(&target, cx) {
-            return;
-        }
-        self.check_removal(target, window, cx);
+        let place = Place::here(&project.folder, &checkout.folder);
+        let target = Target { root, place, name: visible_name(&name), errand };
+        (!self.is_removing(folder)).then_some(target)
     }
 
-    /// Says so where a pane of a tab that belongs elsewhere works in the folder: it would not end with
+    /// A pane of a tab that belongs elsewhere and works in the folder of `place`: it would not end with
     /// the worktree, and nobody closes it unasked.
-    fn is_used_from_outside(&mut self, target: &Target, cx: &mut Context<Self>) -> bool {
-        let folder = &target.place.folder;
-        let own = |pane: PaneId| {
-            self.place_of_pane(pane).is_some_and(|at| at.same(&target.place, WINDOWS))
-        };
-        let mut used = self.panes_in(folder);
-        used.retain(|&(pane, _)| !own(pane));
-        let Some(pane) = used.into_iter().map(|(pane, _)| pane).min() else { return false };
+    pub(super) fn used_from_outside(&self, place: &Place) -> Option<PaneId> {
+        let own = |pane: PaneId| self.place_of_pane(pane).is_some_and(|at| at.same(place, WINDOWS));
+        let used = self.panes_in(&place.folder).into_iter().map(|(pane, _)| pane);
+        used.filter(|&pane| !own(pane)).min()
+    }
+
+    /// Says so where [`Self::used_from_outside`] has one.
+    pub(super) fn is_used_from_outside(&mut self, target: &Target, cx: &mut Context<Self>) -> bool {
+        let used = self.used_from_outside(&target.place);
+        if let Some(pane) = used {
+            self.say_used(&target.name, pane, cx);
+        }
+        used.is_some()
+    }
+
+    fn say_used(&mut self, name: &str, pane: PaneId, cx: &mut Context<Self>) {
         let line = format!(
             "\u{201c}{}\u{201d} still works in this folder",
             visible_name(&self.pane_label(pane, cx))
         );
-        let said = Message::failed(target.name.clone(), line);
+        let said = Message::failed(name, line);
         let show = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             ws.select_tab_of(pane, window, cx);
             ws.activate_in_main(pane, window, cx);
         };
         self.say(said.action("Show it", show), cx);
-        true
     }
 
     /// The panes that run in `folder` or below it, and where. On a server a pane is where it was
     /// opened.
-    fn panes_in(&self, folder: &str) -> Vec<(PaneId, String)> {
+    pub(super) fn panes_in(&self, folder: &str) -> Vec<(PaneId, String)> {
         let live = self.panes.iter().filter(|&(&pane, _)| self.is_live(pane));
         let at = live.filter_map(|(&pane, p)| match p.launch.ssh {
             Some(_) => Some((pane, p.launch.server_place()?.text())),
@@ -352,18 +409,42 @@ impl Workspace {
         });
     }
 
-    fn not_removed(&mut self, target: &Target, why: &str, cx: &mut Context<Self>) {
-        self.say(Message::failed(target.name.clone(), format!("Not removed. {why}")), cx);
+    pub(super) fn not_removed(&mut self, target: &Target, why: &str, cx: &mut Context<Self>) {
+        let not = match target.errand {
+            Errand::Finish(_) => "Not finished",
+            _ => "Not removed",
+        };
+        self.say(Message::failed(target.name.clone(), format!("{not}. {why}")), cx);
+    }
+
+    /// The worktree is still there, and `why`.
+    fn it_stays(
+        &mut self,
+        target: Target,
+        shown: Shown,
+        why: Stays,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match why {
+            why if matches!(target.errand, Errand::CleanUp) => {
+                self.clean_up_stays(&target, why, window, cx)
+            }
+            Stays::More(check) => self.ask_removal(target, check, window, cx),
+            Stays::InUse(why) => self.say_again(why, target, shown, cx),
+            Stays::UsedBy(pane) => self.say_used(&target.name, pane, cx),
+            Stays::Failed(why) => self.not_removed(&target, &why, cx),
+        }
     }
 
     /// The tabs that belong to `place`.
-    fn tabs_of(&self, place: &Place) -> Vec<usize> {
+    pub(super) fn tabs_of(&self, place: &Place) -> Vec<usize> {
         let here = |&i: &usize| self.place_of_tab(i).is_some_and(|at| at.same(place, WINDOWS));
         (0..self.tabs.count()).filter(here).collect()
     }
 
     /// What the window knows of the worktree now, beside what git said of it.
-    fn shown_now(&self, target: &Target, check: RemovalCheck, cx: &App) -> Shown {
+    pub(super) fn shown_now(&self, target: &Target, check: RemovalCheck, cx: &App) -> Shown {
         let tabs = self.tabs_of(&target.place);
         let panes = tabs.into_iter().flat_map(|index| self.panes_in_tab(index)).collect();
         let files = self.files.as_ref();
@@ -371,7 +452,7 @@ impl Workspace {
         Shown { check, panes, unsaved }
     }
 
-    fn ask_removal(
+    pub(super) fn ask_removal(
         &mut self,
         target: Target,
         check: RemovalCheck,
@@ -379,24 +460,39 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some((project, checkout)) = self.spot_of_place(&target.place) else {
-            return flash_refused(window, cx, "It is no longer listed");
+            return flash_refused(window, cx, UNLISTED);
         };
         let shown = self.shown_now(&target, check, cx);
-        let agents = self.agents_in(&target.place, cx).len();
-        let runs = shown.panes.iter().filter(|&&pane| self.is_live(pane) && !self.no_shell(pane));
-        let terminals = runs.count().saturating_sub(agents);
+        let ends = match target.errand {
+            // What rests there comes back with Undo.
+            Errand::Finish(_) => self.ends_in(&shown.panes, cx).said(),
+            _ => {
+                let agents = self.agents_in(&target.place, cx).len();
+                let runs =
+                    shown.panes.iter().filter(|&&pane| self.is_live(pane) && !self.no_shell(pane));
+                what_ends(agents, runs.count().saturating_sub(agents))
+            }
+        };
         let saved = &self.projects.built[project].checkouts[checkout].saved;
         let folder = shown_folder(&target.place.folder);
-        let lines = says(&folder, &shown.check, (agents, terminals), saved.len());
+        let lines = says(&folder, &shown.check, ends, saved.len());
         let lost = all_lost(&shown.check, shown.unsaved.as_deref());
-        let (what, yes, kind) = match (shown.check.gone, lost.is_empty()) {
-            (true, _) => ("Clean up", "Clean up", ChoiceKind::Primary),
-            (_, true) => ("Remove worktree", "Remove", ChoiceKind::Danger),
-            (_, false) => ("Remove worktree", "Remove and lose them", ChoiceKind::Danger),
+        let name = format!("\u{201c}{}\u{201d}", target.name);
+        let (title, yes, kind) = match (&target.errand, shown.check.gone, lost.is_empty()) {
+            (Errand::Finish(it), _, true) => {
+                (format!("Finish #{}?", it.number), "Finish", ChoiceKind::Primary)
+            }
+            (Errand::Finish(it), _, false) => {
+                (format!("Finish #{}?", it.number), "Finish and lose them", ChoiceKind::Danger)
+            }
+            (_, true, _) => (format!("Clean up {name}?"), "Clean up", ChoiceKind::Primary),
+            (_, _, true) => (format!("Remove worktree {name}?"), "Remove", ChoiceKind::Danger),
+            (_, _, false) => {
+                (format!("Remove worktree {name}?"), "Remove and lose them", ChoiceKind::Danger)
+            }
         };
         let yes = Choice::new(yes, kind, true);
-        let question = Question { folder: target.place.folder.clone(), lines, lost };
-        let title = format!("{what} \u{201c}{}\u{201d}?", target.name);
+        let question = Question { tip: folder, lines, lost };
         let no = Choice::new("Cancel", ChoiceKind::Normal, false);
         let mut opts = DialogOptions::new(title, vec![no, yes]);
         opts.content = Some(cx.new(|_| question).into());
@@ -411,7 +507,7 @@ impl Workspace {
 
     /// The user agreed to lose what `shown` says: the tabs close, their programs end, and once nothing
     /// new is found the worktree goes.
-    fn remove_worktree(
+    pub(super) fn remove_worktree(
         &mut self,
         target: Target,
         shown: Shown,
@@ -419,16 +515,32 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let folder = target.place.folder.clone();
-        if self.is_removing(&folder) || self.is_used_from_outside(&target, cx) {
-            return;
-        }
         // The question may have been up for long.
-        if !self.is_reachable(&folder) {
-            return flash_refused(window, cx, NOT_CONNECTED);
-        }
-        if let Some(check) = self.found_more(&target, &shown, cx) {
-            return self.ask_removal(target, check, window, cx);
-        }
+        let stays = if self.is_removing(&folder) {
+            if !matches!(target.errand, Errand::CleanUp) {
+                return;
+            }
+            Stays::Failed("It is being removed".into())
+        } else if let Some(pane) = self.used_from_outside(&target.place) {
+            Stays::UsedBy(pane)
+        } else if !self.is_reachable(&folder) {
+            Stays::Failed(NOT_CONNECTED.into())
+        } else if let Some(check) = self.found_more(&target, &shown, cx) {
+            Stays::More(check)
+        } else {
+            return self.let_go(target, shown, window, cx);
+        };
+        self.it_stays(target, shown, stays, window, cx);
+    }
+
+    fn let_go(
+        &mut self,
+        target: Target,
+        shown: Shown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = target.place.folder.clone();
         self.mark_removing(&folder, Some("Removing\u{2026}"), true, cx);
         // On a server they end with their terminals there, not with the ssh of their panes. Their
         // tabs know those, so they stay until each has ended: git would remove the folder under an
@@ -454,7 +566,7 @@ impl Workspace {
                 if all {
                     if let Some(check) = ws.found_more(&target, &shown, cx) {
                         ws.unmark_removing(&folder, cx);
-                        return ws.ask_removal(target, check, window, cx);
+                        return ws.it_stays(target, shown, Stays::More(check), window, cx);
                     }
                     return ws.close_and_remove(target, shown, window, cx);
                 }
@@ -462,8 +574,8 @@ impl Workspace {
                     servers::take_back(profile, session, cx);
                 }
                 ws.unmark_removing(&folder, cx);
-                let why = "A terminal in it did not end";
-                ws.say_again(why.into(), target, shown, cx);
+                let why = Stays::InUse("A terminal in it did not end".into());
+                ws.it_stays(target, shown, why, window, cx);
             });
         })
         .detach();
@@ -500,7 +612,7 @@ impl Workspace {
         let programs =
             shown.panes.iter().filter_map(|pane| self.panes.get(pane)?.view.read(cx).pid());
         let programs: Vec<(u32, u64)> = programs.filter_map(peer::root).collect();
-        self.close_place(&target.place, window, cx);
+        let closed = self.close_place(&target.place, window, cx);
         let root = target.root.clone();
         let (disk, folder) = on_disk(&target.place.folder);
         let panes = self.panes_in(&target.place.folder).into_iter();
@@ -513,54 +625,37 @@ impl Workspace {
         };
         self.in_background_on(&disk, window, cx, work, move |ws, end, window, cx| {
             ws.unmark_removing(&target.place.folder, cx);
-            match end {
-                End::More(check) => ws.ask_removal(target, check, window, cx),
-                End::Removed(removed) => ws.worktree_removed(&target, removed, cx),
-                End::Failed(failed) if failed.in_use => {
-                    ws.say_again(failed.error, target, shown, cx)
+            let stays = match end {
+                End::Removed(gone) => {
+                    let (removed, was) = *gone;
+                    let gone = was.map(|was| ws.gone(&target, was, closed, cx));
+                    return ws.worktree_removed(target, shown, removed, gone, window, cx);
                 }
-                End::Failed(failed) => ws.not_removed(&target, &failed.error, cx),
-            }
+                End::More(check) => Stays::More(check),
+                End::Failed(failed) if failed.in_use => Stays::InUse(failed.error),
+                End::Failed(failed) => Stays::Failed(failed.error),
+            };
+            // Alt+T brings them back: their folder is still there.
+            ws.keep_again(closed);
+            ws.it_stays(target, shown, stays, window, cx);
         });
-    }
-
-    /// Closes the tabs of `place` for good: none of them comes back with Alt+T, into a folder that is
-    /// no more. Who was there is in the project's own folder then.
-    fn close_place(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) {
-        let was_there = self.chosen_place().is_some_and(|at| at.same(place, WINDOWS));
-        let page = self.page.is_some();
-        for index in self.tabs_of(place).into_iter().rev() {
-            self.close_tab_at(index, window, cx);
-        }
-        let (built, home) = (&self.projects.built, &self.projects.home);
-        let spot = self.spot_of_place(place);
-        let there = |tab: &Tab| {
-            let leaf = tree::all_leaves(&tab.tree).into_iter().find(|leaf| has_folder(leaf));
-            let folder = leaf.and_then(folder_of);
-            let folder = folder.as_deref();
-            let (entry, own) = (tab.workspace_id.as_deref(), tab.place.as_ref());
-            spot.is_some()
-                && place_of(&TabFacts { entry, place: own, folder }, built, home, WINDOWS) == spot
-        };
-        if self.tabs.forget_closed(there) {
-            self.drop_undo();
-        }
-        self.closed_kept.retain(|&key, _| self.tabs.is_closed(key));
-        if was_there && !page {
-            self.go_to_place(Place::here(&place.project, &place.project), window, cx);
-        }
     }
 
     /// The worktree in `folder` is gone, and with it the notes and the commit that were written for it.
     pub(super) fn forget_written(&self, folder: &str, cx: &mut Context<Self>) {
-        crate::git_panel::forget_notes(folder, cx);
-        if let Some(git) = &self.git_panel {
-            git.update(cx, |git, cx| git.forget_drafts(folder, cx));
-        }
+        take_written(self.git_panel.as_ref(), folder, cx);
     }
 
-    /// The worktree is gone: its row too, before git lists again.
-    fn worktree_removed(&mut self, target: &Target, removed: Removed, cx: &mut Context<Self>) {
+    /// The worktree is gone: its row too, before git lists again. `gone`: what brings it back.
+    fn worktree_removed(
+        &mut self,
+        target: Target,
+        shown: Shown,
+        removed: Removed,
+        gone: Option<Gone>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Place { project, folder, .. } = &target.place;
         if let Some(listing) = self.projects.listings.get_mut(&listing_key(project, WINDOWS)) {
             listing.rows.retain(|row| !same_path(&row.folder, folder, WINDOWS));
@@ -573,13 +668,29 @@ impl Workspace {
         // Its saved tabs stay, in a folder that is no more.
         self.refresh_missing(cx);
         cx.notify();
+        match &target.errand {
+            Errand::Remove => {}
+            Errand::Finish(it) => return self.say_finished(it, &removed, gone, cx),
+            Errand::CleanUp => return self.cleaned_up(&target, &removed, gone, window, cx),
+        }
         let title = format!("Removed {}", target.name);
-        if removed.left {
-            self.say(Message::failed(title, "Some files are still in its folder"), cx);
+        let said = if removed.left {
+            Message::failed(title, LEFT)
         } else if removed.branch.is_some() {
-            self.say(Message::news(title, "The branch is deleted"), cx);
-        } else if removed.branch_error.is_some() {
-            self.say(Message::news(title, "The branch stays"), cx);
+            Message::news(title, "The branch is deleted")
+        } else if removed.branch_error.is_some() || shown.check.branch.is_some() {
+            Message::news(title, "The branch stays")
+        } else {
+            Message::news(title, "Its folder is deleted")
+        };
+        let loses = !all_lost(&shown.check, shown.unsaved.as_deref()).is_empty();
+        match gone.filter(|_| !removed.left) {
+            Some(gone) => {
+                let said = if loses { said.why(NOT_THE_LOST) } else { said };
+                self.say(Self::with_undo(said, vec![gone]), cx)
+            }
+            None if shown.check.gone && removed.branch.is_none() => {}
+            None => self.say(said, cx),
         }
     }
 }
@@ -612,7 +723,7 @@ mod tests {
         assert_eq!(some_names(&names, 3, ", "), "a, b, c, 2 more");
 
         let clean = RemovalCheck::default();
-        assert_eq!(says("x", &clean, (0, 0), 0), ["Folder x is deleted."]);
+        assert_eq!(says("x", &clean, None, 0), ["Folder x is deleted."]);
         let merged = RemovalCheck { branch: Some(("fix".into(), true)), ..clean.clone() };
         let want = [
             "Folder x is deleted.",
@@ -620,7 +731,7 @@ mod tests {
             "1 terminal in it ends.",
             "Its saved tab stays.",
         ];
-        assert_eq!(says("x", &merged, (0, 1), 1), want);
+        assert_eq!(says("x", &merged, what_ends(0, 1), 1), want);
         assert!(all_lost(&merged, None).is_empty());
         let open = all_lost(&merged, Some("src/a.rs"));
         assert_eq!(

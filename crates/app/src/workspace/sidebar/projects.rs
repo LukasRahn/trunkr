@@ -14,12 +14,35 @@ use trunkr_core::sidebar::NAME_MIN;
 use trunkr_ui::{Button, ButtonVariant, open_dropdown};
 
 use super::chips::{BEFORE, Chips, text_width};
+use super::work::{MARK_W, texts, words};
 use super::*;
-use crate::workspace::projects::{Pending, There, on_disk};
+use crate::workspace::projects::{Pending, SETUP_FAILED, There, on_disk};
 use crate::workspace::{AddProject, onboarding};
 
 /// What a row says while another step on the same server holds up its own; its tooltip says which.
 const WAITS: &str = "Waiting\u{2026}";
+
+/// What a long name keeps where the row also says one thing of the work there, and where it says
+/// both: some 10 and 15 letters.
+const NAME_KEEPS: [f32; 2] = [72.0, 104.0];
+/// How much of a name's room is for what is being done with the row right now.
+const NOW_SAID: f32 = 0.5;
+
+/// A word at the end of a row that can be clicked.
+#[derive(Clone, Copy)]
+enum Word {
+    Trouble(Trouble),
+    SetupFailed,
+}
+
+impl Word {
+    fn text(self) -> &'static str {
+        match self {
+            Word::Trouble(trouble) => trouble.text(),
+            Word::SetupFailed => SETUP_FAILED,
+        }
+    }
+}
 
 fn can_be_clicked(trouble: Trouble) -> bool {
     trouble.text().ends_with('\u{2026}')
@@ -460,13 +483,25 @@ impl Workspace {
         let text =
             there.map(|there| there.says(live)).or(branch.map(|branch| visible_name(&branch)));
         let text = text.filter(|_| trouble.is_none()).map(SharedString::from);
-        let end = End { trouble, text, server: there.is_some(), cut: Cut::default() };
+        let work = if alone { self.work_at((at, 0)) } else { Default::default() };
+        let more = if trouble.is_none() { texts(&work) } else { Vec::new() };
+        let cut_end = Cut::default();
+        let end = End {
+            trouble,
+            text,
+            more,
+            server: there.is_some(),
+            now: false,
+            failed: false,
+            cut: cut_end,
+        };
         let cut = Cut::default();
         let mut tip = vec![Said::cut(title.clone(), &cut)];
         tip.extend(self.place_says(&project.folder, trouble, (at, 0)));
         if alone {
             let shown = end.text.as_ref().map(|text| (text, Some(&end.cut)));
             tip.extend(checkout_says(own, shown));
+            tip.extend(words(&work).into_iter().map(Said::always));
         }
         if let Some(text) = end.text.as_ref().filter(|_| end.server) {
             tip.push(Said::cut(text.clone(), &end.cut));
@@ -514,16 +549,29 @@ impl Workspace {
         let mut tip = vec![Said::cut(title.clone(), &cut)];
         tip.extend(self.place_says(&checkout.folder, trouble, spot));
         tip.extend(checkout_says(checkout, Some((&title, None))));
+        let work = self.work_at(spot);
+        tip.extend(words(&work).into_iter().map(Said::always));
         let menu = RowMenu::Checkout(project.id.clone(), checkout.folder.clone());
         let goes = self.removal_says(&checkout.folder);
+        let goes = goes.or_else(|| self.updated_says(&checkout.folder));
+        tip.extend(self.follows_later(&checkout.folder).map(Said::always));
+        tip.extend(self.clash_words(spot).into_iter().map(Said::always));
         let waits = goes.and_then(|_| self.waits_in(&checkout.folder, cx));
         let goes = if waits.is_some() { Some(WAITS) } else { goes };
         tip.extend(waits.map(Said::always));
-        let (trouble, text) = match goes {
-            Some(says) => (None, Some(says.into())),
-            None => (trouble, self.distance(spot)),
+        let sets_up = self.setup_says(&checkout.folder).filter(|_| goes.is_none());
+        let failed = self.setup_failed(&checkout.folder).filter(|_| goes.is_none());
+        let setup_says = sets_up.iter().flat_map(|(_, more)| more.clone()).chain(failed.clone());
+        tip.extend(setup_says.map(Said::always));
+        let (trouble, text, more) = match (goes, sets_up) {
+            (Some(says), _) => (None, Some(says.into()), Vec::new()),
+            (None, Some((says, _))) => (None, Some(says.into()), Vec::new()),
+            _ if trouble.is_some() => (trouble, None, Vec::new()),
+            _ => (None, None, texts(&work)),
         };
-        let end = End { trouble, text, server: false, cut: Cut::default() };
+        let failed = failed.is_some() && trouble.is_none();
+        let now = text.is_some();
+        let end = End { trouble, text, more, server: false, now, failed, cut: Cut::default() };
         let live = project.server().is_some_and(|at| self.is_live_on(&at.profile));
         let old = !live && self.projects.is_old(project);
         let faint = self.trouble(spot) == Some(Trouble::Gone) || old;
@@ -571,11 +619,19 @@ impl Workspace {
         let fill = filled.then(|| tab_fill(true, t, cx)).flatten();
         let ground = fill.map_or(t.bg, |fill| fill.over(t.bg));
         let act = end.trouble.filter(|trouble| can_be_clicked(*trouble));
-        let word = act.map(|act| self.trouble_word(spot, act, &key, t, cx));
+        let act = act.map(Word::Trouble).or(end.failed.then_some(Word::SetupFailed));
+        let word = act.map(|act| self.word(spot, act, &key, t, cx));
+        let alone = self.projects.built[spot.0].checkouts.len() == 1;
+        // While something is done there, only that is of interest.
+        let shows_work = (line.place == Place::Worktree || alone) && !end.now;
+        let pull = shows_work.then(|| self.pull_mark(spot, &key, rail, cx)).flatten();
+        let clash = shows_work.then(|| self.clash_mark(spot, &key, rail, cx)).flatten();
         let taken = act.map_or(0.0, |act| {
             let word = text_width(act.text(), tokens::UI_FONT_SM, FontWeight::NORMAL, cx);
             word + 2.0 * AROUND_WORD
         });
+        let marks = usize::from(pull.is_some()) + usize::from(clash.is_some());
+        let taken = taken + MARK_W * marks as f32;
         // What is behind the icon, less what the name keeps of it.
         let room = rail.room(inset) - wide - GAP - AROUND_WORD - taken;
         let keeps = label.width.min(NAME_MIN);
@@ -597,14 +653,18 @@ impl Workspace {
         let buttons = self.place_buttons(spot, &menu, &key, room - width, act.is_some(), rail, cx);
         let left = room - width;
         let most = (left - label.width).min(left * MOST_SAID);
-        let says = self.end_says(&end, act.is_some(), most, t, cx);
-        let left = div().flex().items_center().gap(px(GAP)).size_full().child(slot).child(body(
-            label.draw,
-            true,
-            says,
-            Some(buttons),
-            None,
-        ));
+        let most = if end.now { most.max(left * NOW_SAID) } else { most };
+        let says = self.end_says(&end, act.is_some(), [most, left], t, cx);
+        let (says, takes) = says.map_or((None, None), |(says, width)| (Some(says), width));
+        // Any longer, the name would push it out of the row.
+        let ends = takes.map(|takes| px((left - takes - tokens::SPACE_MD).max(0.0)));
+        let draw = label.draw;
+        let title = move |rests: bool| match ends.filter(|_| rests) {
+            Some(ends) => draw(rests).max_w(ends),
+            None => draw(rests),
+        };
+        let left = div().flex().items_center().gap(px(GAP)).size_full().child(slot);
+        let left = left.child(body(title, true, says, Some(buttons), None));
         let selector = SharedString::from(match line.place {
             Place::Project => format!("project-{key}"),
             Place::Worktree => format!("checkout-{key}"),
@@ -658,6 +718,8 @@ impl Workspace {
             )
             .child(left.flex_1().min_w(px(0.0)).h_full())
             .children(word)
+            .children(clash)
+            .children(pull)
             .children(chips)
     }
 
@@ -754,21 +816,41 @@ impl Workspace {
         div().flex().gap(px(2.0)).children(plus).child(more)
     }
 
-    /// What a place's row says at its end in `room` px beside its name: what is up with it, its
-    /// branch, how far that is from its upstream, or its server, whose icon says it where the name of
-    /// that has no room. What is longer than its room is cut, or left to the tooltip.
+    /// What a place's row says at its end in `room` px beside its name: what is up with it, how the
+    /// work there stands (for which a long name leaves some of the `whole` room), its branch, or its
+    /// server, whose icon says it where the name of that has no room. What is longer than its room is
+    /// cut, or left to the tooltip. With how wide it is where the name is to end for it.
     fn end_says(
         &self,
         end: &End,
         has_word: bool,
-        room: f32,
+        [room, whole]: [f32; 2],
         t: &ChromeTheme,
         cx: &App,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, Option<f32>)> {
         let trouble = end.trouble.filter(|_| !has_word).map(|trouble| trouble.text().into());
-        let text: SharedString = trouble.or_else(|| end.text.clone())?;
+        let text: Option<SharedString> = trouble.or_else(|| end.text.clone());
         let small = tokens::UI_FONT_SM;
-        let width = text_width(&text, small, FontWeight::NORMAL, cx);
+        let wide = |text: &SharedString| text_width(text, small, FontWeight::NORMAL, cx);
+        // Of the work there as much as there is room for, the most telling first.
+        let gap = tokens::SPACE_SM;
+        let mut width = text.as_ref().map_or(0.0, wide);
+        let mut work: Vec<AnyElement> = Vec::new();
+        for (at, more) in end.more.iter().enumerate() {
+            let with = width + if width > 0.0 { gap } else { 0.0 } + wide(more);
+            if with + tokens::SPACE_MD > room.max(whole - NAME_KEEPS[at.min(1)]) {
+                break;
+            }
+            width = with;
+            work.push(div().flex_none().child(more.clone()).into_any_element());
+        }
+        if !work.is_empty() {
+            let says = div().flex().items_center().gap(px(gap)).children(work).children(text);
+            let says = says.text_size(px(small)).text_color(hsla(t.text_faint)).whitespace_nowrap();
+            return Some((says.into_any_element(), Some(width)));
+        }
+        let text = text?;
+        let width = wide(&text);
         let says = end.cut.text(text).text_size(px(small)).text_color(hsla(t.text_faint));
         // Any wider, it would go to a line of its own, which nobody sees. The buttons of a row
         // under the pointer stand in its place, so it is noted here that the tooltip says it.
@@ -778,23 +860,25 @@ impl Workspace {
         let shows = room >= width.min(LEAST_WORD);
         let says = shows.then(|| says.max_w(px(room)));
         if !end.server {
-            return says.map(IntoElement::into_any_element);
+            let takes = end.now.then_some(width.min(room));
+            return says.map(|says| (says.into_any_element(), takes));
         }
         let glyph = icon(icons::SERVER, SERVER_ICON).flex_none().text_color(hsla(t.text_faint));
         let row = div().flex().items_center().min_w(px(0.0)).gap(px(BEFORE)).child(glyph);
-        Some(row.children(says).into_any_element())
+        Some((row.children(says).into_any_element(), None))
     }
 
     /// The word at the end of a row that says what is up there and does something about it.
-    fn trouble_word(
+    fn word(
         &self,
         spot: (usize, usize),
-        act: Trouble,
+        act: Word,
         key: &str,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Div {
         let project = self.projects.built[spot.0].id.clone();
+        let folder = self.projects.built[spot.0].checkouts[spot.1].folder.clone();
         let id = SharedString::from(format!("trouble-{key}"));
         let word = div()
             .id(id.clone())
@@ -808,26 +892,18 @@ impl Workspace {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 match act {
-                    Trouble::Untrusted => this.ask_project_trust(&project, window, cx),
-                    Trouble::NoServer => this.pick_project_server(&project, window, cx),
-                    _ => this.pick_project_folder(&project, window, cx),
+                    Word::SetupFailed => this.show_setup_output(&folder, window, cx),
+                    Word::Trouble(Trouble::Untrusted) => {
+                        this.ask_project_trust(&project, window, cx)
+                    }
+                    Word::Trouble(Trouble::NoServer) => {
+                        this.pick_project_server(&project, window, cx)
+                    }
+                    Word::Trouble(_) => this.pick_project_folder(&project, window, cx),
                 }
             }))
             .child(act.text());
         div().flex_none().h_full().flex().items_center().child(word)
-    }
-
-    /// How far checkout `spot` is ahead of its upstream and behind it, while a pane is open there:
-    /// the panes' poll knows it, and nothing is asked for it here.
-    fn distance(&self, spot: (usize, usize)) -> Option<SharedString> {
-        let key = |folder: &str| trunkr_core::home::path_key(folder, cfg!(windows));
-        let folder = key(&self.projects.built[spot.0].checkouts[spot.1].folder);
-        let here = |p: &&crate::workspace::Pane| p.git.root().is_some_and(|r| key(r) == folder);
-        let (ahead, behind) = self.panes.values().find(here)?.git.ahead_behind();
-        let part = |arrow: char, n: i64| (n > 0).then(|| format!("{arrow}{n}"));
-        let parts: Vec<String> =
-            [part('\u{2191}', ahead), part('\u{2193}', behind)].into_iter().flatten().collect();
-        (!parts.is_empty()).then(|| parts.join(" ").into())
     }
 
     /// Where a checkout is, and what is up with it there.
@@ -951,7 +1027,13 @@ struct Label {
 struct End {
     trouble: Option<Trouble>,
     text: Option<SharedString>,
+    /// Said before it where there is room for all of it: how the work there stands.
+    more: Vec<SharedString>,
     server: bool,
+    /// `text` is what is being done with the row right now.
+    now: bool,
+    /// Its setup failed, and nobody looked at why.
+    failed: bool,
     cut: Cut,
 }
 
@@ -974,7 +1056,7 @@ pub(super) enum RowMenu {
 }
 
 /// Why git keeps a worktree someone locked.
-pub(super) fn locked(why: &str) -> String {
+pub(in crate::workspace) fn locked(why: &str) -> String {
     match visible_name(why.trim()) {
         why if why.is_empty() => "Locked".to_owned(),
         why => format!("Locked: {why}"),

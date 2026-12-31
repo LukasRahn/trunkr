@@ -35,24 +35,42 @@ use crate::config::AppConfig;
 use crate::launch::NOT_HERE;
 
 mod add;
+mod bring_back;
 mod change_server;
+mod clash;
+mod clean_up;
 mod clone;
 mod commands;
 mod empty;
+mod finish;
+mod follow;
 mod manage;
 mod new_worktree;
 mod pending;
 mod picture;
+mod pull_news;
 mod remove;
+mod setup;
+mod setup_form;
+mod setup_output;
 mod there;
 mod topics;
 mod watch;
+mod work;
 
 pub(crate) use add::{bindings, subfolders};
+pub(super) use clean_up::CLEAN_UP;
+pub(crate) use clean_up::CleanUpWorktrees;
 pub(crate) use commands::{ShowProject, ShowWorktree};
+pub(super) use follow::UPDATE_ALL;
+pub(crate) use follow::UpdateWorktrees;
+pub(super) use new_worktree::{Plan, PlannedFor};
 pub(super) use pending::Pending;
 pub(crate) use picture::{Picture, tile};
+pub(super) use setup::{FAILED as SETUP_FAILED, WORKTREE_SETUP};
+pub(crate) use setup_form::SetUpWorktrees;
 pub(super) use there::{There, agents_there, from_disk, on_disk};
+pub(super) use work::Work;
 
 const WINDOWS: bool = cfg!(windows);
 
@@ -81,6 +99,18 @@ pub(super) struct Projects {
     last_pending: u64,
     /// The worktrees that are being removed, or looked at for that.
     removing: Vec<remove::Removing>,
+    /// What was ticked to be cleaned up, while it goes.
+    cleaning: Option<clean_up::Cleaning>,
+    /// The card open for that, and the folder of its project.
+    clean_up_card: Option<(String, gpui::WeakEntity<clean_up::CleanUpCard>)>,
+    /// The worktrees that go along with what is new in the main branch, by project, and those whose
+    /// row says that they just did.
+    following: Vec<follow::Following>,
+    updated: Vec<String>,
+    /// The message about new commits there, by project.
+    told_of_trunk: HashMap<String, u64>,
+    /// The clashes somebody looked at.
+    clash_seen: HashSet<String>,
     /// The worktrees whose branch is to be called as their topic, by folder ([`topics`]).
     naming: HashMap<String, Naming>,
     /// The servers of the projects, by the id of their SSH profile.
@@ -92,6 +122,9 @@ pub(super) struct Projects {
     /// The config has the worktrees of projects on servers from the last run.
     keeps_worktrees: bool,
     pictures: picture::Pictures,
+    works: work::Works,
+    /// What runs, or ran last, as the setup of a worktree.
+    setups: Vec<setup::Run>,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.

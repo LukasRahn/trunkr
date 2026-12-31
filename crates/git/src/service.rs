@@ -49,6 +49,7 @@ use crate::branches::Branch;
 use crate::clone::remove_made;
 use crate::diff::{GIT_DIRS_ARGS, is_linked_git_dir, is_object_id};
 use crate::folder_links::Aside;
+use crate::merged::Taken;
 use crate::preflight;
 use crate::refresh::Stamp;
 use crate::run::{
@@ -299,16 +300,18 @@ pub struct Git {
     pub(crate) whole_folders: Mutex<HashSet<String>>,
     /// What a lost connection kept from being taken back on the server.
     unfinished: Mutex<Vec<Unfinished>>,
+    /// Which branches are merged though their commits are not in the base ([`crate::merged`]).
+    pub(crate) taken: Mutex<Taken>,
 }
 
 /// What [`Git::add_worktree`] leaves when it does not finish.
-struct Unfinished {
-    root: String,
-    path: String,
+pub(crate) struct Unfinished {
+    pub(crate) root: String,
+    pub(crate) path: String,
     /// The branch it is on.
-    name: String,
+    pub(crate) name: String,
     /// git's arguments that delete the branch. Empty for one that was there before.
-    undo: Vec<String>,
+    pub(crate) undo: Vec<String>,
 }
 
 /// A status, when it ran, and what the files it depends on looked like before; `None`: nobody knew
@@ -373,6 +376,7 @@ impl Git {
             said: Mutex::default(),
             whole_folders: Mutex::default(),
             unfinished: Mutex::default(),
+            taken: Mutex::default(),
         }
     }
 
@@ -811,42 +815,54 @@ impl Git {
             }
             _ => vec!["worktree", "add", "--", &path, name],
         };
+        let full = format!("refs/heads/{name}");
+        let undo = match (new, id.as_deref()) {
+            (NewBranch::From { .. }, Some(id)) => vec!["update-ref", "-d", &full, id],
+            (NewBranch::Remote { .. }, _) => vec!["branch", "-d", "--", name],
+            _ => Vec::new(),
+        };
+        let left = Unfinished {
+            root: root.to_owned(),
+            path: path.clone(),
+            name: name.to_owned(),
+            undo: undo.into_iter().map(str::to_owned).collect(),
+        };
+        note = self.make_worktree(&args, left, watch)?.or(note);
+        Ok(NewWorktree { path, branch: name.to_owned(), note })
+    }
+
+    /// Runs the `git worktree add` in `args`, and gives what it makes the repository's trust. Not
+    /// finished, or cancelled through `watch`: `left` is taken back. Answers what there is to say of a
+    /// worktree that is there all the same.
+    pub(crate) fn make_worktree(
+        &self,
+        args: &[&str],
+        left: Unfinished,
+        watch: &Watch,
+    ) -> Result<Option<String>, String> {
+        let Unfinished { root, path, .. } = &left;
         // The repository's hooks run, and a large one takes its time.
-        let call = Call { watch: Some(watch), ..Call::new(&args, root, &HOOKS) };
-        let failed = match self.write(&call) {
-            Ok(out) if out.code == 0 => None,
+        let call = Call { watch: Some(watch), ..Call::new(args, root, &HOOKS) };
+        let (why, last) = match self.write(&call) {
+            Ok(out) if out.code == 0 => (String::new(), None),
             // Git leaves nothing behind where one of the two was there already.
             Ok(out) if out.stderr.contains("already exists") => {
                 return Err(failure(&out.stderr, NOT_ADDED));
             }
-            Ok(out) => Some((failure(&out.stderr, NOT_ADDED), last_line(&out.stderr))),
-            Err(failed) => Some((not_run(failed), None)),
+            Ok(out) => (failure(&out.stderr, NOT_ADDED), last_line(&out.stderr)),
+            Err(failed) => (not_run(failed), None),
         };
-        if let Some((why, last)) = failed {
-            // git makes the worktree first, then runs a hook, and fails as that one does.
-            let (Some(last), true) = (last, self.is_made(root, &path)) else {
-                let full = format!("refs/heads/{name}");
-                let undo = match (new, id.as_deref()) {
-                    (NewBranch::From { .. }, Some(id)) => vec!["update-ref", "-d", &full, id],
-                    (NewBranch::Remote { .. }, _) => vec!["branch", "-d", "--", name],
-                    _ => Vec::new(),
-                };
-                let left = Unfinished {
-                    root: root.to_owned(),
-                    path: path.clone(),
-                    name: name.to_owned(),
-                    undo: undo.into_iter().map(str::to_owned).collect(),
-                };
-                if !self.take_back(&left, false) {
-                    lock(&self.unfinished).push(left);
-                }
-                return Err(why);
-            };
-            note = Some(format!("A hook of the repository failed: {last}"));
+        // git makes the worktree first, then runs a hook, and fails as that one does.
+        let made = why.is_empty() || last.is_some() && self.is_made(root, path);
+        if !made {
+            if !self.take_back(&left, false) {
+                lock(&self.unfinished).push(left);
+            }
+            return Err(why);
         }
         self.list_worktrees(root, &[])?;
-        self.adopt_linked(root, &path);
-        Ok(NewWorktree { path, branch: name.to_owned(), note })
+        self.adopt_linked(root, path);
+        Ok(last.map(|last| format!("A hook of the repository failed: {last}")))
     }
 
     /// Fetches one branch of a remote, and writes nothing but what is known of it ([`Git::reach`]).
@@ -933,6 +949,16 @@ impl Git {
         }
         let args: Vec<&str> = undo.iter().map(String::as_str).collect();
         self.run(&Call::new(&args, root, &WRITE)) != Err(Failed::Lost)
+    }
+
+    /// Whether something is at `path`, or git still keeps a worktree of `root`'s repository there: then
+    /// nothing may be made in it, as [`Self::take_back`] would take away what was there before.
+    pub(crate) fn is_taken(&self, root: &str, path: &str, watch: &Watch) -> Result<bool, String> {
+        let there = match self.is_here() {
+            true => fs::symlink_metadata(path).is_ok(),
+            false => self.is_there(path, Some(watch)).map_err(not_run)?,
+        };
+        Ok(there || self.worktree_entries(root)?.iter().any(|e| same_path(&e.path, path)))
     }
 
     /// The links to other folders out of the worktree at `path`, which git is about to remove: it would
@@ -1055,7 +1081,8 @@ impl Git {
     ) -> Result<Removed, RemoveFailed> {
         let refused = |error: String| RemoveFailed { error, needs_force: false, in_use: false };
         self.gate(root).map_err(refused)?;
-        let (rows, main) = self.worktree_rows(root, panes).map_err(refused)?;
+        let (mut rows, main) = self.worktree_rows(root, panes).map_err(refused)?;
+        let beyond = self.know_merged(&mut rows, path);
         let plan = plan_removal(&rows, path, force).map_err(|e| refused(e.into()))?;
         let here = self.is_here();
         if here && !is_missing(&plan.path) && !gets_free(Path::new(&plan.path)) {
@@ -1099,10 +1126,13 @@ impl Git {
         let mut removed = Removed { path: plan.path, branch: None, branch_error: None, left };
         if let Some(branch) = plan.branch {
             let args = ["branch", "-d", "--", &branch];
-            removed.branch_error = match self.run(&Call::new(&args, &main, &WRITE)) {
-                Ok(out) if out.code == 0 => None,
-                Ok(out) => Some(failure(&out.stderr, "git branch -d failed")),
-                Err(failed) => Some(not_run(failed)),
+            removed.branch_error = match beyond {
+                Some(tip) => self.delete_at(&main, &branch, &tip).err(),
+                None => match self.run(&Call::new(&args, &main, &WRITE)) {
+                    Ok(out) if out.code == 0 => None,
+                    Ok(out) => Some(failure(&out.stderr, "git branch -d failed")),
+                    Err(failed) => Some(not_run(failed)),
+                },
             };
             removed.branch = removed.branch_error.is_none().then_some(branch);
         }
@@ -1200,7 +1230,7 @@ fn forget_gone(store: &Mutex<TrustStore>, roots: &[String]) {
 /// cannot be listed (an unplugged drive, an unmounted share) tells nothing, and nor does a failed
 /// look at the folder itself: Windows keys are lower case, and a folder with case-sensitive names
 /// (WSL's) spells `MyRepo` its own way.
-fn is_gone(root: &str) -> bool {
+pub(crate) fn is_gone(root: &str) -> bool {
     let path = Path::new(root);
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return false };
     let Ok(mut entries) = fs::read_dir(parent) else { return false };
@@ -1294,7 +1324,7 @@ impl Git {
 /// takes a moment. On Windows git deletes file by file and stops at the first a program holds, with
 /// half of the worktree gone and its own record of it too. A folder renamed to the name it has stays
 /// as it is, and Windows refuses that while something in it is open. Elsewhere a file in use can go.
-fn gets_free(folder: &Path) -> bool {
+pub(crate) fn gets_free(folder: &Path) -> bool {
     let until = Instant::now() + ENDS_WITHIN;
     while cfg!(windows) && fs::rename(folder, folder).is_err() {
         if Instant::now() >= until {
@@ -1437,8 +1467,8 @@ mod tests {
                 ok(&all.iter().map(line).collect::<String>())
             }
             ["for-each-ref", ..] => ok("develop\nmani/done\n"),
-            // No ssh of the user's own.
-            ["config", ..] => fail(1, ""),
+            // No ssh of the user's own; and nothing of a branch is in another.
+            ["config" | "merge-base", ..] => fail(1, ""),
             _ => ok(""),
         }
     }
@@ -2241,7 +2271,9 @@ mod tests {
         let (git, calls) = make(&["/repo"], worktrees);
         let kept = git.remove_worktree("/repo", &[], "/repo.worktrees/open", true).unwrap();
         assert_eq!(kept.branch, None);
-        assert_eq!(lines(&calls)[2..], ["worktree remove --force -- /repo.worktrees/open"]);
+        let calls = lines(&calls);
+        let removed = "worktree remove --force -- /repo.worktrees/open";
+        assert_eq!(calls.last().map(String::as_str), Some(removed));
     }
 
     #[test]

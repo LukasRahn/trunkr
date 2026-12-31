@@ -292,9 +292,19 @@ impl Notes {
         self.0.retain(|note| note.id != id);
     }
 
-    /// Drops the notes of the checkout `root`.
-    pub fn clear(&mut self, root: &str) {
-        self.0.retain(|note| !note.is_of(root));
+    /// Takes the notes of the checkout `root` out of the list.
+    pub fn take(&mut self, root: &str) -> Vec<Note> {
+        self.0.extract_if(.., |note| note.is_of(root)).collect()
+    }
+
+    /// Puts back what [`Self::take`] gave, as far as there is room.
+    pub fn give(&mut self, notes: Vec<Note>) {
+        for note in notes {
+            if self.0.len() < MAX_NOTES && self.get(note.id).is_none() {
+                self.0.push(note);
+            }
+        }
+        self.0.sort_by_key(|note| note.id);
     }
 
     /// Drops what was sent long ago.
@@ -495,8 +505,13 @@ mod tests {
         notes.expire(2_000 + KEPT);
         assert_eq!((notes.get(first).is_some(), notes.get(second)), (true, None));
         assert_eq!(notes.of("/code/other").count(), 0);
-        notes.clear("/code/api/");
-        assert_eq!(notes, Notes::default());
+        let all = notes.clone();
+        let taken = notes.take("/code/api/");
+        assert_eq!((notes.clone(), taken.len()), (Notes::default(), 1));
+        notes.give(taken.clone());
+        // Twice is no more than once.
+        notes.give(taken);
+        assert_eq!(notes, all);
     }
 
     #[test]

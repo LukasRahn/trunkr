@@ -96,7 +96,7 @@ enum Offer {
 
 /// The address `text` is, where it cannot be a folder's: `owner/name` is one of those too.
 fn address_in(text: &str) -> Option<CloneAddress> {
-    let sure = text.contains("://") || text.contains('@');
+    let sure = text.contains("://") || text.contains('@') || text.starts_with("github.com/");
     sure.then(|| clone_address(text).ok())?
 }
 

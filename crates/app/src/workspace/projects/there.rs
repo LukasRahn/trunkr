@@ -1094,7 +1094,7 @@ mod tests {
         link(Link::Off, None, cx);
         cx.simulate_keystrokes("tab enter");
         cx.run_until_parked();
-        assert!(has(&shown(cx), NOT_CONNECTED), "{:?}", shown(cx));
+        assert!(has(&shown(cx), "Not removed. Not connected"), "{:?}", shown(cx));
         cx.update(|_, cx| assert!(view.read(cx).panes.contains_key(&2)));
         assert_eq!(removals(&asked), 0);
     }

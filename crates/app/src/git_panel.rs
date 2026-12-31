@@ -47,6 +47,7 @@ use trunkr_git::changes::{Changes, Counts};
 use trunkr_git::diff::Hunks;
 use trunkr_git::graph::Oid;
 use trunkr_git::operation::{Kind, Operation};
+use trunkr_git::pulls::RowPull;
 use trunkr_git::refresh::{Refresher, Stamp, TICK, Why};
 use trunkr_git::remote::{Apart, SSH_SIGN_IN, Standing};
 use trunkr_git::run::Watch;
@@ -68,13 +69,14 @@ use changes::{Group, Later, Row};
 use diff::{DiffDoc, DiffOut, Place, Subject};
 pub(crate) use diff::{Line as DrawnLine, drawn as drawn_lines};
 use drafts::DraftFile;
+pub(crate) use drafts::{Written, give_written, take_written};
 use history::{Here, History, HistoryOut, Picked};
 use next::{Until, Word};
 use notes::Strip;
 pub(crate) use notes::{
-    Unsaved, all as all_notes, change as change_notes, follow as follow_notes, forget_notes,
-    save_notes,
+    Unsaved, all as all_notes, change as change_notes, follow as follow_notes, save_notes,
 };
+pub(crate) use pull_request::gh_on;
 use pull_request::log::{LogDoc, LogOut};
 #[cfg(test)]
 pub(crate) use pull_request::use_gh;
@@ -280,6 +282,8 @@ pub enum Wanted {
     /// The history, with the keyboard in it.
     History,
     PullRequest,
+    /// What is not committed, and the conflicts.
+    Changes,
 }
 
 /// A checkout with a job, and what was pressed meanwhile.
@@ -300,6 +304,8 @@ pub struct GitPanel {
     part: Part,
     history: Entity<History>,
     pulls: Entity<PullRequests>,
+    /// The merged pull request of what is checked out, as its row in the project list has it.
+    merged: Option<RowPull>,
     /// What changed in one file, over the panes.
     doc: Entity<DiffDoc>,
     /// The log of a check, in the same place: one of the two is open.
@@ -479,6 +485,7 @@ impl GitPanel {
             part: Part::default(),
             history,
             pulls,
+            merged: None,
             doc,
             log,
             shows_log: false,
@@ -647,8 +654,12 @@ impl GitPanel {
         cx.notify();
     }
 
-    /// Does what Ctrl+K asked for, by what a look right now says.
-    pub fn want(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
+    /// Does what Ctrl+K asked for in `at`, by what a look right now says.
+    pub fn want(&mut self, wanted: Wanted, at: GitWhere, cx: &mut Context<Self>) {
+        // The user may have come there a moment ago.
+        if self.at != at {
+            self.go_to(at, cx);
+        }
         self.wanted = Some((wanted, false));
         self.look_again(cx);
         cx.notify();
@@ -665,6 +676,7 @@ impl GitPanel {
                 window.focus(&self.history.read(cx).focus(), cx);
             }
             Wanted::PullRequest => self.show_pull(window, cx),
+            Wanted::Changes => self.show_part(Part::Changes, cx),
         }
     }
 
@@ -1185,7 +1197,10 @@ impl GitPanel {
             self.look_again(cx);
         }
         // The sidebar shows the branch and what is to push.
-        let _ = self.workspace.update(cx, |ws, cx| ws.refresh_git(cx));
+        let _ = self.workspace.update(cx, |ws, cx| {
+            ws.work_moved(Some(&at.root));
+            ws.refresh_git(cx);
+        });
         cx.notify();
     }
 
@@ -1562,6 +1577,7 @@ impl Render for GitPanel {
         let t = *chrome(cx);
         // Where it is drawn it says so itself.
         self.button_at.set(Bounds::default());
+        self.merged = self.merged_here(cx);
         // The history has its list's keys itself, and the pull request has no list.
         let focus = self.keys.focus.clone().tab_stop(self.part == Part::Changes);
         let context = if self.part == Part::Changes { CHANGES } else { "" };

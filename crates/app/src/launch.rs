@@ -38,8 +38,8 @@ use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_core::projects::Place;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::shell::{
-    CachedWhich, PaneLaunch, Pulse, ShellEnv, ShellKind, ShellSpec, missing_shell, pane_env,
-    resolve_shell, resolve_spawn_cwd, resolve_start_command, shell_is_here, shell_label,
+    CachedWhich, Once, PaneLaunch, Pulse, ShellEnv, ShellKind, ShellSpec, missing_shell, once,
+    pane_env, resolve_shell, resolve_spawn_cwd, resolve_start_command, shell_is_here, shell_label,
     shells_offered, spawn_shell_kind, start_command_lines,
 };
 use trunkr_core::ssh::{
@@ -728,6 +728,25 @@ impl Launcher {
     /// What a shell of `kind` runs here.
     pub fn shell_spec(&self, kind: ShellKind) -> ShellSpec {
         self.with_shell_env(|env| resolve_shell(kind, env))
+    }
+
+    /// How the shell `kind` runs `command` once by itself, and what its environment has besides the
+    /// app's own: nothing of a pane's.
+    pub fn once(&self, kind: ShellKind, command: &str) -> (Once, Vars) {
+        let mut env = pane_env("", Pulse::default(), |_| None);
+        for (key, value) in &mut env {
+            match key.as_str() {
+                // It writes into no terminal.
+                "TERM" => *value = Some("dumb".into()),
+                "COLORTERM" | trunkr_core::names::PANE_VAR | trunkr_core::names::PANE_ID_VAR => {
+                    *value = None
+                }
+                _ => {}
+            }
+        }
+        env.extend(self.home_env.iter().cloned());
+        self.scrub(&mut env, &[]);
+        (once(&self.shell_spec(kind), command), env)
     }
 
     /// Whether the shell `kind` is on this machine.

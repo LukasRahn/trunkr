@@ -133,7 +133,7 @@ pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla, cx: &App) -> im
 
 const SPIN_MS: u64 = 600;
 /// Three quarters of a ring (`border-right-color: transparent`).
-pub(crate) const SPINNER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M6 1.5a4.5 4.5 0 1 0 4.5 4.5" fill="none" stroke="black" stroke-width="2"/></svg>"#;
+pub const SPINNER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M6 1.5a4.5 4.5 0 1 0 4.5 4.5" fill="none" stroke="black" stroke-width="2"/></svg>"#;
 
 /// Windows' Animation effects (Settings › Accessibility › Visual effects), which Chromium's
 /// `prefers-reduced-motion` follows.

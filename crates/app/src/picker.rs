@@ -40,7 +40,10 @@ use crate::icons::{self, PaneMark};
 use crate::workspace::first_steps::ShowFirstSteps;
 use crate::workspace::library;
 use crate::workspace::page_icon;
-use crate::workspace::projects::{Picture, ShowProject, ShowWorktree, shown_folder};
+use crate::workspace::projects::{
+    CleanUpWorktrees, Picture, SetUpWorktrees, ShowProject, ShowWorktree, UpdateWorktrees,
+    shown_folder,
+};
 use crate::workspace::tour::ShowTour;
 use crate::workspace::{
     AddProject, AddServer, AddServerProject, CloneRepository, ConnectServer, FindInPane, GitFetch,
@@ -605,6 +608,9 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "hide-project" => Box::new(HideProject),
         "rename-project" => Box::new(RenameProject),
         "remove-worktree" => Box::new(RemoveWorktree),
+        "worktree-setup" => Box::new(SetUpWorktrees),
+        "clean-up-worktrees" => Box::new(CleanUpWorktrees),
+        "update-worktrees" => Box::new(UpdateWorktrees),
         "restart" | "reconnect" => Box::new(StartAgain),
         "rename-tab" => Box::new(RenameTab),
         "rename-pane" => Box::new(RenamePane),
@@ -656,6 +662,9 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "flip-split" => icons::TURN,
         "browser-pane" => icons::GLOBE,
         "find" => icons::SEARCH,
+        "worktree-setup" => icons::WRENCH,
+        "clean-up-worktrees" => icons::BROOM,
+        "update-worktrees" => icons::FETCH,
         "sidebar" => icons::PANEL_LEFT,
         "side-panel" | "panel-keys" => icons::PANEL_RIGHT,
         "commit" => icons::CHECK,

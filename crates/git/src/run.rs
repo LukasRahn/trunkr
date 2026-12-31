@@ -327,7 +327,7 @@ fn drop_lock(lock: &Path) {
 
 /// git's messages are matched here and shown in an English app. A system without that locale falls
 /// back to its plain one, which is English too.
-const ENGLISH: [(&str, &str); 3] =
+pub(crate) const ENGLISH: [(&str, &str); 3] =
     [("LANGUAGE", "en"), ("LC_ALL", "en_US.UTF-8"), ("LANG", "en_US.UTF-8")];
 
 /// What gh gets of its environment besides its own (its sign-in, a proxy). A git it starts finds no

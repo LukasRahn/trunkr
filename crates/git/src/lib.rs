@@ -2,36 +2,48 @@
 //! opened from running code through git ([`service`], [`trust`], [`preflight`]), and what is asked
 //! of a repository: its status, branches, worktrees and diffs, its changes and what is done with
 //! them (tick, commit, discard, stash), its history, what goes to and comes from its remotes, what is
-//! next there and doing it ([`steps`]), its pull request at GitHub ([`github`], [`checks`]), and the
-//! notes on its changes for an agent.
+//! next there and doing it ([`steps`]), its pull request at GitHub ([`github`], [`checks`], [`pulls`]) and
+//! what is left to do once that is merged ([`finish`]), and the notes on its changes for an agent.
+//! Of many worktrees also which are behind ([`follow`]) and which change the same lines ([`clash`]).
+//! Beside git: what a new worktree gets ([`setup`]), one command of the user's that runs there
+//! ([`task`]), and what can go of many ([`tidy`]).
 
 pub mod agent_folder;
 pub mod branches;
 pub mod brief;
 pub mod changes;
 pub mod checks;
+pub mod clash;
 pub mod clone;
 pub mod diff;
 pub mod discard;
 pub mod drafts;
+pub mod finish;
 mod folder_links;
+pub mod follow;
 pub mod github;
 pub mod graph;
 pub mod history;
 pub mod ignore;
+mod merged;
 pub mod news;
 pub mod notes;
 pub mod operation;
 pub mod preflight;
+pub mod pulls;
 pub mod refresh;
 pub mod remote;
 pub mod removal;
 pub mod run;
 pub mod service;
+pub mod setup;
 pub mod stash;
 pub mod status;
 pub mod steps;
+pub mod task;
 pub mod ticks;
+pub mod tidy;
 pub mod trust;
 pub mod unpushed;
+pub mod work;
 pub mod worktrees;

@@ -313,12 +313,22 @@ fn log_line(text: &str) -> Option<String> {
         return None;
     }
     let marked = marks.iter().find_map(|(mark, word)| Some((word, text.strip_prefix(mark)?)));
-    let text = marked.map_or(text.to_owned(), |(word, rest)| format!("{word}{rest}"));
+    Some(cut_line(&marked.map_or(text.to_owned(), |(word, rest)| format!("{word}{rest}"))))
+}
+
+/// A line a program wrote as if to a terminal, as it is read: without its colours and controls, and
+/// of a line of progress what stood there last.
+pub(crate) fn written_line(text: &str) -> String {
+    let text = without_escapes(text);
+    cut_line(text.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default())
+}
+
+fn cut_line(text: &str) -> String {
     let mut chars = text.chars();
     let start: String = chars.by_ref().take(LONGEST).collect();
     let more = if chars.next().is_some() { "\u{2026}" } else { "" };
     let start: String = start.replace('\t', "    ").chars().filter(|c| !c.is_control()).collect();
-    Some(format!("{}{more}", visible_name(start.trim_end())))
+    format!("{}{more}", visible_name(start.trim_end()))
 }
 
 /// `2026-12-25T10:01:06.1234567Z`.

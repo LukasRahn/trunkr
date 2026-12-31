@@ -15,7 +15,7 @@ use trunkr_core::git_names::{validate_branch_name, worktree_path, worktree_path_
 use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::{
-    Checkout, GitState, Kept, NEW_WORK, Place, Project, Topic, listing_key,
+    Checkout, GitState, Kept, NEW_WORK, Place, Project, Setup, Topic, listing_key,
 };
 use trunkr_core::sftp::visible_name;
 use trunkr_git::branches::{Branch, Branches};
@@ -26,14 +26,16 @@ use trunkr_pulse::Agent;
 use trunkr_pulse::send::agent_line;
 use trunkr_ui::text_input_actions::Enter;
 use trunkr_ui::{
-    AreaLook, Button, ButtonVariant, CardHandle, CardOptions, Problem, Select, SelectEvent,
-    SelectLead, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, cut_text,
-    flash_refused, hsla, open_card,
+    AreaLook, Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Problem, Select,
+    SelectEvent, SelectLead, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip,
+    chrome, cut_text, flash_refused, hsla, open_card,
 };
 
 use super::clone::Stand;
 use super::manage::REMOVED;
 use super::pending::{Begin, Words};
+use super::setup::Then;
+use super::setup_form::{SetupForm, SetupOut};
 use super::there::NOT_CONNECTED;
 use super::{WINDOWS, agents_there, from_disk, on_disk, shown_folder_on, with_ui};
 use crate::agents;
@@ -43,6 +45,10 @@ use crate::servers::{self, Link, Servers};
 use crate::workspace::accounts::room_label;
 use crate::workspace::git::service_on;
 use crate::workspace::{Message, Workspace};
+
+mod for_agent;
+
+pub(in crate::workspace) use for_agent::{Plan, PlannedFor};
 
 const WORDS: Words = Words {
     doing: "Creating",
@@ -65,6 +71,7 @@ pub(super) const NO_GIT: &str = "git has no answer for this project";
 /// The empty field of a branch the user has to name, and of one the agent gives its name.
 const BRANCH: &str = "Branch name";
 const BY_AGENT: &str = "Named by its agent";
+const SETUP: &str = "Copied and run in every new worktree of this project";
 /// The rows the message grows to.
 const MESSAGE_ROWS: usize = 4;
 
@@ -126,6 +133,21 @@ struct Form {
     /// The account its agent starts under, where that has several: an id, `""` for its own login.
     account: Option<String>,
     message: String,
+    /// Whether it gets what its project's worktrees get ([`Setup`]).
+    setup: bool,
+}
+
+/// What the dialog says of the project's [`Setup`].
+struct SetupPart {
+    /// What the user picked before; `None`: nobody asked them yet.
+    kept: Option<Setup>,
+    /// The form, to pick it: the first time, and after "Change…".
+    form: Option<Entity<SetupForm>>,
+    /// It shows whether it found something or not.
+    changing: bool,
+    /// This worktree gets it.
+    on: bool,
+    events: Option<Subscription>,
 }
 
 /// An agent with several accounts, and those a new pane of it can have, the default one first
@@ -217,6 +239,8 @@ struct NewDialog {
     /// Which of them, while the agent that starts has several.
     account: Option<Entity<Select>>,
     message: Entity<TextArea>,
+    /// `None` on a server, where a worktree gets what git has.
+    setup: Option<SetupPart>,
     /// Where the new folder goes.
     folder: String,
     /// The look at the disk for the name as it is typed now.
@@ -233,12 +257,14 @@ struct NewDialog {
 }
 
 impl NewDialog {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         workspace: WeakEntity<Workspace>,
         (project, disk, root): (String, Disk, String),
         accounts: Vec<Accounts>,
         form: Form,
         (why, again): (Option<&str>, Option<u64>),
+        (kept, agreed): (Option<Setup>, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -313,6 +339,7 @@ impl NewDialog {
             accounts,
             account: None,
             message,
+            setup: None,
             folder: String::new(),
             looks: Watch::default(),
             problem,
@@ -322,11 +349,73 @@ impl NewDialog {
             card: None,
             _events: events,
         };
+        if this.disk == Disk::Here {
+            let ask = kept.is_none() || !agreed;
+            let (changing, on) = (!agreed, form.setup);
+            this.setup = Some(SetupPart { kept, form: None, changing, on, events: None });
+            if ask {
+                this.ask_setup(window, cx);
+            }
+        }
         this.list_accounts(form.account.as_deref(), cx);
         this.show_placeholder(cx);
         this.look_for_folder(cx);
         this.ask_git(window, cx);
         this
+    }
+
+    /// The form for what the worktrees of this project get, on what was picked before.
+    fn ask_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (git, root) = (service_on(&self.disk, cx), self.root.clone());
+        let Some(part) = &mut self.setup else { return };
+        let kept = part.kept.clone();
+        let form = cx.new(|cx| SetupForm::new(git, root, kept, window, cx));
+        part.events =
+            Some(cx.subscribe_in(&form, window, |this, form, out, window, cx| match out {
+                SetupOut::Submit if !form.read(cx).is_composing(cx) => this.submit(window, cx),
+                _ => cx.notify(),
+            }));
+        part.form = Some(form);
+        cx.notify();
+    }
+
+    /// The form, while it shows.
+    fn setup_form(&self, cx: &Context<Self>) -> Option<&Entity<SetupForm>> {
+        let part = self.setup.as_ref()?;
+        part.form.as_ref().filter(|form| part.changing || form.read(cx).has_something())
+    }
+
+    /// What the new worktree gets: the form to pick it, or what was picked in a line.
+    fn render_setup(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(form) = self.setup_form(cx) {
+            return Some(form.clone().into_any_element());
+        }
+        let part = self.setup.as_ref()?;
+        let kept = part.kept.as_ref().filter(|kept| !kept.is_empty())?;
+        let tick = Checkbox::new("worktree-setup", part.on).dense().cut(visible_name(&kept.line()));
+        let tick = tick.on_toggle(cx.listener(|this, on: &bool, _, cx| {
+            if let Some(part) = &mut this.setup {
+                part.on = *on;
+                cx.notify();
+            }
+        }));
+        let change = Button::new("worktree-setup-change", "Change\u{2026}")
+            .variant(ButtonVariant::Text)
+            .on_press(cx.listener(|this, _, window, cx| {
+                if let Some(part) = &mut this.setup {
+                    (part.changing, part.on) = (true, true);
+                }
+                this.ask_setup(window, cx);
+                if let Some(form) = this.setup_form(cx) {
+                    window.focus(&form.focus_handle(cx), cx);
+                }
+            }));
+        let row = div().flex().flex_1().min_w(px(0.0)).h(px(tokens::CTL_H)).items_center();
+        let row = row.gap(px(tokens::SPACE_SM));
+        let tick = div().debug_selector(|| "worktree-setup".into()).child(tick);
+        let row = row.child(tick.flex_1().min_w(px(0.0)));
+        let row = row.child(div().flex_none().mr(px(-8.0)).child(change));
+        Some(field_row_with("Setup", SETUP, t).child(row).into_any_element())
     }
 
     /// The accounts of the agent that starts, if it has several.
@@ -538,12 +627,17 @@ impl NewDialog {
         let typed = if unnamed { String::new() } else { branch.clone() };
         let account = self.its_accounts(cx).zip(self.account.as_ref());
         let account = account.map(|((_, all), at)| all[at.read(cx).selected()].0.clone());
-        let form = Form { branch: typed, from, start: Some(start), account, message };
+        let picked = self.setup_form(cx).map(|form| form.read(cx).setup(cx));
+        let setup = self.setup.as_ref().is_none_or(|part| part.on);
+        let form = Form { branch: typed, from, start: Some(start), account, message, setup };
         self.close(window, cx);
         let (project, again) = (self.project.clone(), self.again);
         let _ = self.workspace.update(cx, |ws, cx| {
             if let Some(key) = again {
                 ws.drop_pending(key, cx);
+            }
+            if let Some((project, setup)) = ws.project_of_entry(&project).cloned().zip(picked) {
+                ws.keep_setup(&project, setup, cx);
             }
             ws.create_worktree(project, folder, (branch, make), form, window, cx);
         });
@@ -611,7 +705,18 @@ impl NewDialog {
 /// A field's row in a dialog, before the field: the word for it, level with the field also when that
 /// says something under itself.
 fn field_row(label: &'static str, t: &ChromeTheme) -> Div {
-    let label = div()
+    let label = field_label(t).child(label);
+    div().flex().items_start().gap(px(tokens::SPACE_SM)).child(label)
+}
+
+/// [`field_row`] with what the field is for, on hover over its word.
+pub(super) fn field_row_with(label: &'static str, tip: &'static str, t: &ChromeTheme) -> Div {
+    let label = field_label(t).child(Tip::new(label, tip, div().child(label)));
+    div().flex().items_start().gap(px(tokens::SPACE_SM)).child(label)
+}
+
+fn field_label(t: &ChromeTheme) -> Div {
+    div()
         .flex()
         .flex_none()
         .items_center()
@@ -619,8 +724,6 @@ fn field_row(label: &'static str, t: &ChromeTheme) -> Div {
         .w(px(LABEL))
         .text_size(px(tokens::UI_FONT_SM))
         .text_color(hsla(t.text_dim))
-        .child(label);
-    div().flex().items_start().gap(px(tokens::SPACE_SM)).child(label)
 }
 
 impl Render for NewDialog {
@@ -670,6 +773,7 @@ impl Render for NewDialog {
             }));
             field_row("Message", &t).child(area)
         });
+        let setup = (!open).then(|| self.render_setup(&t, cx)).flatten();
         let cancel = Button::new("worktree-cancel", "Cancel")
             .size(Size::Regular)
             .on_press(cx.listener(|this, _, window, cx| this.close(window, cx)));
@@ -693,6 +797,7 @@ impl Render for NewDialog {
             .children(start)
             .children(account)
             .children(message)
+            .children(setup)
             .child(
                 div()
                     .flex()
@@ -722,6 +827,31 @@ fn rooms((def, all): &Accounts, cx: &gpui::App) -> Vec<Option<SharedString>> {
     all.iter().map(room).collect()
 }
 
+/// What starts in a new worktree.
+struct Opens {
+    start: Start,
+    account: Option<String>,
+    /// Typed into the agent once it is ready.
+    line: Option<String>,
+    name: String,
+}
+
+/// The new worktree, with `files` of the main checkout; and what was wrong with those.
+pub(super) fn make_with(
+    git: &Git,
+    root: &str,
+    new: &NewBranch,
+    files: &[String],
+    watch: &Watch,
+) -> Result<(NewWorktree, Option<String>), String> {
+    let new = git.add_worktree(root, new, watch)?;
+    let problem = match git.copy_ignored(root, &new.path, files, watch) {
+        Ok(copied) => copied.problem(),
+        Err(why) => Some(format!("Not copied. {why}")),
+    };
+    Ok((new, problem))
+}
+
 impl Workspace {
     /// The dialog for a new worktree of project `id`.
     pub(in crate::workspace) fn new_worktree(
@@ -732,7 +862,7 @@ impl Workspace {
     ) {
         agents::look_if_old(cx);
         let (branch, message) = (String::new(), String::new());
-        let form = Form { branch, from: None, start: None, account: None, message };
+        let form = Form { branch, from: None, start: None, account: None, message, setup: true };
         self.ask_worktree(id, form, None, None, window, cx);
     }
 
@@ -768,8 +898,11 @@ impl Workspace {
         let several: Vec<_> =
             accounts.iter().filter_map(|(def, _)| Agent::from_name(def.id)).collect();
         let (at, this) = ((id.to_owned(), disk, root), cx.weak_entity());
+        let setup = self.projects.kept.setup_of(&project).cloned();
+        let agreed = setup.as_ref().is_none_or(|setup| config::confirmed(cx, &setup.run));
+        let (tried, setup) = ((why, again), (setup, agreed));
         let dialog =
-            cx.new(|cx| NewDialog::new(this, at, accounts, form, (why, again), window, cx));
+            cx.new(|cx| NewDialog::new(this, at, accounts, form, tried, setup, window, cx));
         for agent in several {
             let (dialog, window) = (dialog.downgrade(), window.window_handle());
             let then = move |_: &mut Self, _, _: &mut Window, cx: &mut Context<Self>| {
@@ -814,6 +947,9 @@ impl Workspace {
         }
         let again = form.clone();
         let unnamed = is_named_later(&form, &project.folder);
+        let setup = self.setup_of(&project).filter(|_| form.setup);
+        let files = setup.map(|setup| setup.files.clone()).unwrap_or_default();
+        let command = self.setup_command(&project, cx).filter(|_| form.setup);
         let begin = Begin {
             name: if unnamed { NEW_WORK.to_owned() } else { branch.clone() },
             folder,
@@ -833,10 +969,11 @@ impl Workspace {
                     Make::Local => NewBranch::Local { name: &branch },
                     Make::Remote(remote) => NewBranch::Remote { name: &branch, remote },
                 };
-                git.add_worktree(&root, &new, watch)
+                make_with(git, &root, &new, &files, watch)
             },
-            move |ws, new, window, cx| {
-                ws.worktree_made(&project.folder, new, &form, &stand, window, cx)
+            move |ws, (new, problem), window, cx| {
+                let made = (new, problem, command);
+                ws.worktree_made(&project.folder, made, &form, &stand, window, cx)
             },
             window,
             cx,
@@ -848,7 +985,7 @@ impl Workspace {
     fn worktree_made(
         &mut self,
         project: &str,
-        mut new: NewWorktree,
+        (mut new, problem, command): (NewWorktree, Option<String>, Option<String>),
         form: &Form,
         stand: &Stand,
         window: &mut Window,
@@ -856,39 +993,33 @@ impl Workspace {
     ) {
         let unnamed = is_named_later(form, project);
         let name = if unnamed { NEW_WORK.to_owned() } else { visible_name(&new.branch) };
-        if let Some(folder) = from_disk(&on_disk(project).0, &new.path) {
-            new.path = folder;
-        }
-        // One in the same folder may have gone while nobody looked, with a message still written.
-        self.forget_written(&new.path, cx);
-        if !self.projects.built.iter().any(|p| same_path(&p.folder, project, WINDOWS)) {
+        let Some(place) = self.enter_made(project, &mut new, unnamed, cx) else {
             return self.say(Message::news(name, format!("Created. {REMOVED}")), cx);
-        }
-        self.list_checkout(project, &new, cx);
-        // The user's own word for it is the branch; without one its agent names both.
-        let made = |kept: &mut Kept| {
-            let topic = kept.topic_mut(&new.path, WINDOWS);
-            *topic = Topic {
-                branch: unnamed.then(|| new.branch.clone()),
-                fixed: !unnamed,
-                ..Topic::default()
-            };
         };
-        self.keep(|kept, _| made(kept), cx);
-        let place = Place::here(project, &new.path);
         let stayed = self.stayed(stand);
         let start = form.start.unwrap_or(Start::Nothing);
-        let account = form.account.as_deref();
-        let pane = self.start_in((start, account), &place, stayed, window, cx);
+        let opens = Opens {
+            start,
+            account: form.account.clone(),
+            line: agent_line(&form.message).filter(|_| start.takes_message()),
+            name: name.clone(),
+        };
+        // An agent finds what it needs there once it starts; a terminal is the user's at once.
+        let waits = command.is_some() && matches!(start, Start::Agent(_));
+        let pane = (!waits).then(|| self.open_there(&opens, &place, stayed, window, cx)).flatten();
         if stayed && pane.is_none() {
             self.go_to_place(place.clone(), window, cx);
         }
-        let line = agent_line(&form.message).filter(|_| start.takes_message());
-        if let (Some(pane), Some(line)) = (pane, line) {
-            self.arm_brief(pane, name.clone(), line, None, cx);
+        if let Some(command) = command {
+            let at = place.clone();
+            let then = waits.then(|| Then {
+                who: start.label().into(),
+                go: Box::new(move |ws, window, cx| ws.open_where_seen(&opens, &at, window, cx)),
+            });
+            self.begin_setup(place.clone(), name.clone(), command, then, window, cx);
         }
         self.save_session(|_, _| {}, cx);
-        if let Some(note) = new.note {
+        for note in new.note.into_iter().chain(problem) {
             self.say(Message::failed(name.clone(), note), cx);
         }
         if !stayed {
@@ -901,21 +1032,114 @@ impl Workspace {
         }
     }
 
+    /// The new worktree `new` gets its row, called by its branch, or by what its agent works on while
+    /// it is `unnamed`. `None`: its project is no more.
+    fn enter_made(
+        &mut self,
+        project: &str,
+        new: &mut NewWorktree,
+        unnamed: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Place> {
+        if let Some(folder) = from_disk(&on_disk(project).0, &new.path) {
+            new.path = folder;
+        }
+        // One in the same folder may have gone while nobody looked, with a message still written.
+        self.forget_written(&new.path, cx);
+        if !self.projects.built.iter().any(|p| same_path(&p.folder, project, WINDOWS)) {
+            return None;
+        }
+        self.list_checkout(project, new, cx);
+        // The user's own word for it is the branch; without one its agent names both.
+        let made = |kept: &mut Kept| {
+            let topic = kept.topic_mut(&new.path, WINDOWS);
+            *topic = Topic {
+                branch: unnamed.then(|| new.branch.clone()),
+                fixed: !unnamed,
+                ..Topic::default()
+            };
+        };
+        self.keep(|kept, _| made(kept), cx);
+        Some(Place::here(project, &new.path))
+    }
+
+    /// What was asked for starts in the new worktree `place`, with the message for it.
+    fn open_there(
+        &mut self,
+        opens: &Opens,
+        place: &Place,
+        front: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PaneId> {
+        let start = (opens.start, opens.account.as_deref());
+        let pane = self.start_in(start, place, front, window, cx)?;
+        if let Some(line) = opens.line.clone() {
+            self.arm_brief(pane, opens.name.clone(), line, None, cx);
+        }
+        Some(pane)
+    }
+
+    /// [`Self::open_there`] after a while: in front where the user still looks at the empty worktree,
+    /// and the keyboard stays where they type.
+    fn open_where_seen(
+        &mut self,
+        opens: &Opens,
+        place: &Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.spot_of_place(place).is_none() || self.is_ending(&place.folder) {
+            return;
+        }
+        let looks = self.projects.chosen.as_ref().is_some_and(|at| at.same(place, WINDOWS))
+            && self.page.is_none();
+        let own = self.focus.is_focused(window) || self.empty_focus.contains_focused(window, cx);
+        let typing = window.focused(cx).filter(|_| !own);
+        self.open_there(opens, place, looks, window, cx);
+        if let Some(typing) = typing.filter(|_| looks) {
+            window.focus(&typing, cx);
+        }
+        self.save_session(|_, _| {}, cx);
+    }
+
     /// The new worktree has its row at once; git's own word on it comes with the next listing.
-    fn list_checkout(&mut self, project: &str, new: &NewWorktree, cx: &mut Context<Self>) {
+    pub(super) fn list_checkout(
+        &mut self,
+        project: &str,
+        new: &NewWorktree,
+        cx: &mut Context<Self>,
+    ) {
         let listing = self.projects.listings.get_mut(&listing_key(project, WINDOWS));
         if let Some(listing) = listing.filter(|listing| listing.state == GitState::Repo)
             && !listing.rows.iter().any(|row| same_path(&row.folder, &new.path, WINDOWS))
         {
             listing.rows.push(Checkout {
                 folder: new.path.clone(),
-                branch: Some(new.branch.clone()),
+                branch: Some(new.branch.clone()).filter(|branch| !branch.is_empty()),
                 ..Checkout::default()
             });
         }
         self.refresh_projects(cx);
         self.project_changed(project, cx);
         cx.notify();
+    }
+
+    /// The agent `def` in a tab of its own in `place`, with `text` as its first message.
+    pub(in crate::workspace) fn start_told(
+        &mut self,
+        def: &'static AgentDef,
+        place: &Place,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = (Start::Agent(def), None);
+        let Some(pane) = self.start_in(start, place, true, window, cx) else { return };
+        if let Some(line) = agent_line(text) {
+            self.arm_brief(pane, self.place_label(pane, cx), line, None, cx);
+        }
+        self.save_session(|_, _| {}, cx);
     }
 
     /// A tab with `start` (an agent under the picked `account`) in `place`, in front or behind what
@@ -945,7 +1169,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::workspace::projects) mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::json;
     use trunkr_core::shell::PaneLaunch;
@@ -959,7 +1183,7 @@ mod tests {
 
     /// A window on the project "Shop" in `shop`, whose last new worktree started `last`. Its tab is
     /// elsewhere.
-    fn on<'a>(
+    pub(in crate::workspace::projects) fn on<'a>(
         shop: &str,
         last: &str,
         cx: &'a mut TestAppContext,
@@ -974,30 +1198,37 @@ mod tests {
     }
 
     /// Opens the dialog of "Shop" and types `name` over the free one.
-    fn ask(view: &Entity<Workspace>, name: &str, cx: &mut VisualTestContext) {
+    pub(in crate::workspace::projects) fn ask(
+        view: &Entity<Workspace>,
+        name: &str,
+        cx: &mut VisualTestContext,
+    ) {
         change(view, cx, |ws, window, cx| ws.new_worktree("shop", window, cx));
         assert_eq!(title(view, cx).as_deref(), Some("New worktree \u{b7} Shop"));
         cx.simulate_input(name);
         cx.run_until_parked();
     }
 
-    fn enter(cx: &mut VisualTestContext) {
+    pub(in crate::workspace::projects) fn enter(cx: &mut VisualTestContext) {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
     }
 
     /// The folder of the chosen project and of the checkout in it.
-    fn chosen(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<[String; 2]> {
+    pub(in crate::workspace::projects) fn chosen(
+        view: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Option<[String; 2]> {
         let place = cx.update(|_, cx| view.read(cx).chosen_place());
         place.map(|place| [place.project, place.folder])
     }
 
-    fn all_made(ws: &Workspace) -> bool {
+    pub(in crate::workspace::projects) fn all_made(ws: &Workspace) -> bool {
         ws.projects.pending.is_empty()
     }
 
     /// Whether the window shows a line that has `text` in it.
-    fn has(text: &str, cx: &mut VisualTestContext) -> bool {
+    pub(in crate::workspace::projects) fn has(text: &str, cx: &mut VisualTestContext) -> bool {
         shown(cx).iter().any(|line| line.contains(text))
     }
 

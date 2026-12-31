@@ -265,6 +265,7 @@ impl Workspace {
                 lines.push(pending.begun.words.quit);
             }
         }
+        lines.extend(self.quit_says_setup());
         (!lines.is_empty()).then(|| lines.join(" "))
     }
 
@@ -273,6 +274,7 @@ impl Workspace {
     pub(in crate::workspace) fn quit_pending(&mut self, cx: &App) {
         let pending = &self.projects.pending;
         pending.iter().for_each(|pending| pending.watch.cancel());
+        self.end_setups();
         let engine = cx.try_global::<SftpEngine>().map(|engine| &engine.0);
         if let Some(engine) = engine {
             engine.cancel_all();
@@ -280,7 +282,8 @@ impl Workspace {
         let copies = || engine.is_some_and(Engine::is_running);
         let until = Instant::now() + QUIT_WAIT;
         let over = |p: &Pending| p.thread.as_ref().is_none_or(JoinHandle::is_finished);
-        while (copies() || !pending.iter().all(over)) && Instant::now() < until {
+        let works = || copies() || !pending.iter().all(over) || !self.setups_are_over();
+        while works() && Instant::now() < until {
             thread::sleep(Duration::from_millis(20));
         }
     }
