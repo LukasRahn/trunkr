@@ -271,8 +271,14 @@ impl Workspace {
 
     /// What changes in `chat` from now on is written soon after.
     pub(super) fn heeds_unsent(&mut self, chat: &Entity<ChatView>, cx: &mut Context<Self>) {
-        let heeds = |ws: &mut Self, _, event: &ChatEvent, cx: &mut Context<Self>| {
-            if !matches!(event, ChatEvent::Unsent) || ws.unsent.soon.is_some() {
+        let heeds = |ws: &mut Self, chat, event: &ChatEvent, cx: &mut Context<Self>| {
+            if !matches!(event, ChatEvent::Unsent) {
+                return;
+            }
+            if let Some(pane) = ws.pane_of_chat(&chat) {
+                ws.promise_queue(pane, cx);
+            }
+            if ws.unsent.soon.is_some() {
                 return;
             }
             ws.unsent.soon = Some(cx.spawn(async move |this, cx| {
@@ -287,6 +293,10 @@ impl Workspace {
             }));
         };
         cx.subscribe(chat, heeds).detach();
+    }
+
+    fn pane_of_chat(&self, chat: &Entity<ChatView>) -> Option<PaneId> {
+        self.chats.iter().find(|(_, its)| *its == chat).map(|(&pane, _)| pane)
     }
 
     /// The conversation of the chat in pane `pane`.

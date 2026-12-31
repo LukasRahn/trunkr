@@ -374,6 +374,62 @@ fn what_waits_in_a_chat_goes_out_after_a_restart_too(cx: &mut TestAppContext) {
     assert_eq!(promised(second), 0);
 }
 
+/// WHEN a text is queued in a chat that stands at its limit already, and the app starts again before
+/// the reset, THEN it still goes out after that, as the line under the chat says.
+#[gpui::test]
+fn what_is_queued_at_the_limit_goes_out_after_a_restart(cx: &mut TestAppContext) {
+    let (_root, data, folder) = shop();
+    let key = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
+    cx.update(|cx| cx.set_global(crate::pulse::PulseSettings(json!({"enabled": true}))));
+    let until = epoch_now_ms() + 2 * 60 * MINUTE;
+    let its = |ws: &mut Workspace| {
+        ws.panes.get_mut(&1).unwrap().agent.remembered = Thread::new(Agent::Claude, SID);
+    };
+    let (view, chat, first) = started(data.path(), &folder, &key, cx);
+    change(&view, first, |ws, _, cx| {
+        its(ws);
+        chat.update(cx, |chat, cx| {
+            chat.stands(cx);
+            chat.meets_limit(until / 1000, cx);
+        });
+    });
+    first.run_until_parked();
+    change(&view, first, |ws, _, cx| {
+        ws.panes.get_mut(&1).unwrap().limit.wait_at(Some(Some(until)));
+        assert!(!ws.promise_always(1, cx));
+    });
+    let line = says(&view, 1, first);
+    assert!(matches!(line, Some(Line::Waits { offer: Some(_), queue: false, .. })), "{line:?}");
+    assert_eq!(promised(first), 0, "nothing waits there");
+
+    first.update(|_, cx| assert!(chat.update(cx, |chat, cx| chat.tell("the cart", cx))));
+    first.run_until_parked();
+    let line = says(&view, 1, first);
+    let Some(Line::Waits { text, queue: true, .. }) = line else { panic!("{line:?}") };
+    assert!(text.starts_with("Limit reached. What waits goes out at"), "{text}");
+    assert_eq!(promised(first), 1, "only the line knows of it");
+    change(&view, first, |ws, _, cx| ws.unwritten_chats(cx).expect("nothing to write").save());
+
+    let (view, chat, second) = started(data.path(), &folder, &key, cx);
+    change(&view, second, |ws, window, cx| {
+        its(ws);
+        ws.resume_switches(window, cx);
+        chat.update(cx, |chat, cx| {
+            chat.stands(cx);
+            chat.is_heard();
+        });
+    });
+    second.run_until_parked();
+    let line = says(&view, 1, second);
+    let Some(Line::Promised { text }) = line else { panic!("{line:?}") };
+    assert!(text.starts_with("What waits goes out at ") && text.ends_with("in 2 h"), "{text}");
+    let waits = |cx: &mut Cx| cx.update(|_, cx| chat.read(cx).has_queue());
+    assert!(waits(second));
+    pass(HOUR * 2 + Duration::from_secs(30), second);
+    assert!(!waits(second), "it did not go out");
+    assert!(second.update(|_, cx| chat.read(cx).tail(9).contains("the cart")));
+}
+
 /// WHEN "Always" is ticked THEN the next one goes on without a click, and says so in place of asking.
 #[gpui::test]
 fn always_is_a_tick_on_the_line(cx: &mut TestAppContext) {

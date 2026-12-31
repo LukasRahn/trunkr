@@ -256,6 +256,17 @@ impl Workspace {
         ahead && Self::always(cx) && self.promise_to_go_on(pane, cx)
     }
 
+    /// What waits in the chat of pane `pane` changed. Where that goes out by itself once the limit is
+    /// over it is promised from then on, as what waited there when the limit was met.
+    pub(in crate::workspace) fn promise_queue(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let Some(p) = self.panes.get(&pane).filter(|p| p.limit.goes_on.is_none()) else { return };
+        let Some(own) = p.limit.met().flatten().filter(|&at| at > now_ms(cx)) else { return };
+        // One that is on its way to another account takes it along.
+        if !self.failover.contains_key(&pane) && self.goes_on_itself(pane, cx) {
+            self.promise(pane, own, true, cx);
+        }
+    }
+
     /// "Continues at 18:00", of a pane whose agent goes on without the user.
     pub(in crate::workspace) fn promise_line(&self, pane: PaneId, cx: &App) -> Option<String> {
         let limit = &self.panes.get(&pane)?.limit;
