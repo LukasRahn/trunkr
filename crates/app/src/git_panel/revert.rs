@@ -76,7 +76,8 @@ impl GitPanel {
                     }));
                     this.start(back.clone(), undo, window, cx)
                 };
-                this.say_done(said, Some(Offer::new("Undo", undo)), cx);
+                let undo = Offer { of: Some(moved.after), ..Offer::new("Undo", undo) };
+                this.say_done(said, Some(undo), cx);
             }
             Ok(Reverted::Stopped(None)) if here && this.in_panel => {
                 // The bar over the conflicts says what there is to do.

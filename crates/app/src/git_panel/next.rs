@@ -11,6 +11,7 @@ use trunkr_core::git_names::topic_branch;
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{BRANCH_MOVED, NO_IDENTITY};
+use trunkr_git::graph::Oid;
 use trunkr_git::operation::Kind;
 use trunkr_git::pulls::RowPull;
 use trunkr_git::remote::{Apart, Standing, Step, There, is_no_answer};
@@ -78,6 +79,8 @@ type Go = Rc<dyn Fn(&mut GitPanel, &mut Window, &mut Context<GitPanel>)>;
 pub(super) struct Offer {
     pub(super) label: &'static str,
     pub(super) go: Go,
+    /// The commit it takes back: its row offers no Undo of its own meanwhile.
+    pub(super) of: Option<Oid>,
 }
 
 impl Offer {
@@ -85,7 +88,7 @@ impl Offer {
         label: &'static str,
         go: impl Fn(&mut GitPanel, &mut Window, &mut Context<GitPanel>) + 'static,
     ) -> Offer {
-        Offer { label, go: Rc::new(go) }
+        Offer { label, go: Rc::new(go), of: None }
     }
 }
 
@@ -102,6 +105,11 @@ pub(super) struct Word {
 impl Word {
     pub(super) fn new(text: impl Into<SharedString>, bad: bool, until: Until) -> Word {
         Word { text: text.into(), bad, offer: None, until, _over: None }
+    }
+
+    /// The commit its button takes back.
+    pub(super) fn takes_back(&self) -> Option<Oid> {
+        self.offer.as_ref()?.of
     }
 }
 

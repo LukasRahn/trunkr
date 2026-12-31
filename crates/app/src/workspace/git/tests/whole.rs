@@ -206,7 +206,11 @@ fn a_commit_to_push_opens_and_is_reverted(cx: &mut TestAppContext) {
     assert_eq!(said(&view, cx).as_deref(), Some("Reverted Add b"));
     assert!(!PathBuf::from(shop).join("b.txt").exists());
     assert_eq!(to_push(&view, cx)[0], "Revert \"Add b\"");
+    // One Undo, which takes that commit back; its row has its own again afterwards.
+    assert!(cx.debug_bounds("git-undo-commit").is_none());
     click("git-offer", cx);
+    draw(cx);
+    assert!(cx.debug_bounds("git-undo-commit").is_some());
     assert_eq!((head(shop), said(&view, cx)), (before.clone(), Some("The commit is back".into())));
 
     // It cannot be taken back over what changed since: the conflict is the changes' own.

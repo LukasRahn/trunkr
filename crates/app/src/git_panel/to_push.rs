@@ -15,7 +15,7 @@ use trunkr_git::history::Commit;
 use trunkr_ui::{Pressed, Tip, cut_text, hsla, pressable, rpx};
 
 use super::changes::grouped;
-use super::next::word_button;
+use super::next::{Word, word_button};
 use super::{GitPanel, Open, Part, keeps_keys};
 use crate::list_keys::{asks_for_menu, off_row};
 use crate::workspace::onboarding::probe;
@@ -61,6 +61,10 @@ impl GitPanel {
             false => head.child("Last commit"),
         };
         let undo = unpushed.can_undo() && open.operation.is_none() && !self.is_amending();
+        // The line over them takes the newest one back already.
+        let offered = self.word.as_ref().and_then(Word::takes_back);
+        let undo =
+            undo && (offered.is_none() || offered != unpushed.commits.first().map(|it| it.id));
         let rows = unpushed.commits.iter().take(show).enumerate();
         let rows = rows.map(|(at, commit)| self.render_commit(at, commit, at == 0 && undo, t, cx));
         let rows: Vec<AnyElement> = rows.collect();
