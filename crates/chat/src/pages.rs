@@ -32,6 +32,8 @@ pub const VERSIONS: usize = 50;
 /// So many pages that are not kept, and so many bytes of them; those not seen for longest go.
 pub const MOST: usize = 1000;
 pub const BYTES: u64 = 256 << 20;
+/// A conversation nobody knew yet as it wrote a page is known this much later at most, in ms.
+const TALK_KNOWN: u64 = 60 * 60 * 1000;
 /// So many versions the user took away are remembered, so no conversation brings them back.
 const GONE: usize = 5000;
 const FORMAT: u64 = 1;
@@ -325,6 +327,15 @@ impl Pages {
         its.or_else(|| has.next())
     }
 
+    /// The page whose next version `told` is, where it was written a moment before anybody knew the
+    /// conversation of `writer`: an agent in a terminal can be that quick.
+    fn of_no_talk(&self, writer: &Writer, told: &Told, now: u64) -> Option<Page> {
+        writer.conversation.as_ref()?;
+        let nameless = Writer { conversation: None, ..writer.clone() };
+        let page = self.page(&id_of(&nameless, told))?;
+        (now.saturating_sub(page.newest().at) < TALK_KNOWN).then(|| page.clone())
+    }
+
     /// `writer` has written `told`, in this order: from one answer, or all of a conversation that is
     /// read again. `now` is for what has no time.
     pub fn note(&mut self, writer: &Writer, told: &[Told], now: u64) -> News {
@@ -349,7 +360,9 @@ impl Pages {
         for (id, told) in order {
             let last = *told.last().expect("each has one");
             let was = self.page(&id).cloned();
-            let mut page = was.clone().unwrap_or_else(|| Page {
+            let nameless = self.of_no_talk(writer, last, now).filter(|_| was.is_none());
+            let moved = nameless.as_ref().map(|page| page.id.clone());
+            let mut page = was.clone().or(nameless).unwrap_or_else(|| Page {
                 id: id.clone(),
                 agent: writer.agent.clone(),
                 conversation: writer.conversation.clone(),
@@ -359,6 +372,7 @@ impl Pages {
                 kept: false,
                 versions: Vec::new(),
             });
+            (page.id, page.conversation) = (id.clone(), writer.conversation.clone());
             let newest = page.versions.last().map(|v| v.file.clone());
             let mut versions: Vec<Version> = Vec::new();
             for one in &told {
@@ -381,6 +395,7 @@ impl Pages {
             page.folder = prefix(&writer.folder, MAX_FOLDER).to_owned();
             // What nobody knew the writer of is found.
             let count = self.all.len();
+            self.all.retain(|other| Some(&other.id) != moved.as_ref());
             self.all.retain(|other| {
                 let unknown = other.agent.is_empty() && other.id != id;
                 let is = unknown && page.has(&other.newest().file);

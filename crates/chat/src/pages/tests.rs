@@ -51,6 +51,38 @@ fn a_title_in_a_conversation_is_one_page() {
     assert!(pages.with_file("x.html", None).is_none());
 }
 
+/// WHEN the conversation of an agent in a terminal is known only after its first page THEN the page
+/// goes on in it as the same one, with what the user made of it; one from long before does not, nor
+/// one of another folder.
+#[test]
+fn a_page_goes_on_once_its_conversation_is_known() {
+    let mut pages = Pages::default();
+    let quick = Writer { conversation: None, ..claude("") };
+    let first = pages.note(&quick, &[told("Map", "1", 1000)], 1000).pages.remove(0);
+    pages.keep(&first, true);
+    let news = pages.note(&claude("a"), &[told("Map", "2", 2000)], 2000);
+    let [page] = pages.all()[..] else { panic!("{pages:?}") };
+    assert_eq!((page.versions().len(), page.kept), (2, true));
+    assert_eq!(
+        (page.conversation.as_deref(), &news.pages[..]),
+        (Some("a"), &[page.id.clone()][..])
+    );
+    assert_ne!(page.id, first);
+    // It is that conversation's now: another one has its own.
+    pages.note(&claude("b"), &[told("Map", "3", 3000)], 3000);
+    assert_eq!(pages.all().len(), 2);
+
+    let late = 1000 + TALK_KNOWN;
+    for (writer, now) in
+        [(claude("a"), late), (Writer { folder: "/other".into(), ..claude("a") }, 2000)]
+    {
+        let mut pages = Pages::default();
+        pages.note(&quick, &[told("Map", "1", 1000)], 1000);
+        pages.note(&writer, &[told("Map", "2", now)], now);
+        assert_eq!(pages.all().len(), 2, "{writer:?} at {now}");
+    }
+}
+
 #[test]
 fn a_number_behind_a_title_is_no_title() {
     for same in ["Season", "season (v3)", "Season v12", "SEASON version 2", "Season (Version 2)"] {
