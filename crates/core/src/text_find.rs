@@ -55,6 +55,8 @@ pub const MOST_IN_FILE: usize = 200;
 /// What of a line is kept, and how much of that may stand before what was found.
 const SHOWN: usize = 240;
 const BEFORE: usize = 14;
+/// So much of a line shows at least, where it has it: a short one keeps its beginning.
+const LEAST: usize = 32;
 
 /// A line that has it, as it is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,8 +77,11 @@ impl Line {
         // Blanks that were looked for are no margin.
         let from = blanks.min(first);
         let before = raw[from..first].chars().count();
-        let from = if before > BEFORE {
-            let cut = raw[..first].char_indices().rev().nth(BEFORE - 1).map_or(from, |(at, _)| at);
+        let last = |text: &str, count: usize| {
+            text.char_indices().rev().nth(count - 1).map_or(from, |(at, _)| at.max(from))
+        };
+        let cut = last(&raw[..first], BEFORE).min(last(raw.trim_end(), LEAST));
+        let from = if before > BEFORE && cut > from {
             // At a word's begin, where one is near.
             let word = raw[cut..first].find(char::is_whitespace).map(|at| cut + at + 1);
             let from = word.filter(|&word| word < first).unwrap_or(cut);
@@ -304,6 +309,11 @@ mod tests {
         let far = "\t\treturn answers.filter((one) => one.seat === hold(seats, now))";
         let line = Line::new(1, far, &needle("hold"));
         assert_eq!(line.text, "\u{2026}one.seat === hold(seats, now))");
+        // One that is short stays whole, and the end of a long one says more than that end.
+        let short = Line::new(1, "  export interface Seats { hold }", &needle("hold"));
+        assert_eq!(short.text, "export interface Seats { hold }");
+        let end = "import { seats, prices } from '../src/cart/hold'";
+        assert_eq!(Line::new(1, end, &needle("hold")).text, "\u{2026}} from '../src/cart/hold'");
         let column = format!("| seats |{}hold |", " ".repeat(40));
         assert_eq!(Line::new(1, &column, &needle("hold")).text, "\u{2026}hold |");
         let packed = format!("{}hold{}", "x".repeat(5000), "y".repeat(5000));
