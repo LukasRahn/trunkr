@@ -26,8 +26,9 @@ of the work and the testing happens on Windows.
   they are. For Claude Code, Codex, OpenCode, Gemini CLI and Qoder the sidebar and the pane show
   who works, who needs you and who is done. An agent can show as a chat instead, where you see what
   a turn changed and write to it on a line.
-- **Home and overview.** Home lists who needs you, who works and what got done, and you can answer
-  right there. One key shows every pane of every project at once, live.
+- **Home and overview.** Home lists who needs you, who works and what got done. A chat's question you
+  answer right there, a terminal's one click away. One key shows every pane of every project at once,
+  with agents and terminals live.
 - **Pages.** An agent can make a page, such as a chart, a table or a mockup. It opens beside its
   chat and keeps its versions, which you can lay over each other on Windows. Your notes on it and
   the buttons you press go into the message you write.

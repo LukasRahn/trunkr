@@ -35,7 +35,7 @@ const MAX_WEEKS: u32 = 53;
 pub(super) const WIDEST: f32 = MAX_WEEKS as f32 * (CELL_MAX + GAP) - GAP;
 /// How strong the text colour is on a day of each shade, 1 to 4.
 const SHADES: [f32; 4] = [0.3, 0.5, 0.75, 1.0];
-const STREAK_TIP: &str = "Days in a row an agent worked: now, and the most so far";
+const STREAK_TIP: &str = "Days in a row with Claude Code or Codex: now, and the most so far";
 /// How long Home opens go without a read after one.
 const READ_AGAIN_MS: u64 = 5 * 60_000;
 

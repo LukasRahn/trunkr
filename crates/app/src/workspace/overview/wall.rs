@@ -515,7 +515,7 @@ impl Wall {
         let found = self.panes().len();
         // Of none the middle of the wall says so.
         let says = (typed && found > 0).then(|| {
-            let how = if self.by_screen { " by content" } else { "" };
+            let how = if self.by_screen { ", on their screen" } else { "" };
             format!("{found} of {}{how}", self.all)
         });
         let says = says.map(|says| {

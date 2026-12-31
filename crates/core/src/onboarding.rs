@@ -98,16 +98,16 @@ pub const CHANGELOG: &[Release] = &[
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "Home says who needs you, and you can answer right there",
+                title: "Home says who needs you and what they ask",
                 body: Some(
-                    "Below it is your day: when each agent worked, and when it waited for you.",
+                    "Answer a chat right there. Below it is your day: when Claude Code and Codex worked, and when they waited for you.",
                 ),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
                 title: "Pages your agents make stand beside the chat and keep their versions",
                 body: Some(
-                    "Point at a part to leave a note, or press what the page offers. Pages… in Ctrl+K has them all.",
+                    "Point at a part to leave a note, or click what the page offers. The search finds them again under Pages…",
                 ),
             },
             ReleaseNote {
@@ -128,13 +128,15 @@ pub const CHANGELOG: &[Release] = &[
                 kind: NoteKind::Feature,
                 title: "A pull request's description and comments show in Git",
                 body: Some(
-                    "A press on a comment leads to its line. Send to agent puts it into the prompt.",
+                    "Click a comment's file name to see its line. Send to agent puts it into the prompt.",
                 ),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
                 title: "Files shows pictures, and Markdown as it reads",
-                body: Some("Deleting goes to the recycle bin, with Undo."),
+                body: Some(
+                    "What you delete on this computer goes to the recycle bin or Trash, with Undo.",
+                ),
             },
             ReleaseNote {
                 kind: NoteKind::Improvement,

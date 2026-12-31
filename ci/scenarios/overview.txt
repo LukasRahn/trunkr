@@ -28,7 +28,7 @@ keys escape
 gone "Nothing found" 5s
 type "123321"
 # One of them, however many there are.
-wait " by content" 5s
+wait ", on their screen" 5s
 picture found
 keys enter
 gone "Find a pane" 5s

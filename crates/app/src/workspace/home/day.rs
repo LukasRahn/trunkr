@@ -61,7 +61,7 @@ const NAME_GAP: f32 = 12.0;
 /// From here on the user was away, and so long after they came back that shows.
 const AWAY_MS: u64 = 10 * 60_000;
 const BACK_MS: u64 = 60 * 60_000;
-const CLOSE_TIP: &str = "Fold it up, with every project and folder again (Esc)";
+const CLOSE_TIP: &str = "Close the day and show every project again (Esc)";
 /// How wide the names stand in a page `width` wide.
 pub(super) fn name_width(width: f32) -> f32 {
     if width < NARROW { NAME_NARROW } else { NAME }
@@ -589,7 +589,7 @@ impl Home {
                 "The conversations of that day are gone",
                 Some("Claude Code deletes one 30 days after its last use"),
             ),
-            (true, false) => ("No agent worked that day", None),
+            (true, false) => ("Nothing from Claude Code or Codex that day", None),
         };
         let note = super::empty_note(says, t);
         let note = div().debug_selector(|| "home-past-empty".into()).child(note);
@@ -669,7 +669,7 @@ impl Home {
             let long = agent_time(sum.waited as f64);
             let waited = div().flex().items_center().gap(px(6.0)).child(dot).child(long);
             let waited = waited.debug_selector(move || band.name("-waited"));
-            Tip::new(("home-day-waited", band.id(0)), "So long agents waited for you", waited)
+            Tip::new(("home-day-waited", band.id(0)), "How long agents waited for you", waited)
                 .flex_none()
         });
         section_title(name, None, t).children(steps).children(close).child(div().flex_1()).child(
