@@ -19,6 +19,7 @@ use trunkr_ui::{mono_font, motion};
 
 use super::compare::Compare;
 use super::notes::Notes;
+use super::start::Remedy;
 use super::*;
 use crate::page_store::{self, FOLDER as PAGES, dress, store};
 use crate::page_tiles;
@@ -130,6 +131,19 @@ impl Own {
 
     pub fn is_older(&self) -> bool {
         self.version().is_some_and(|(at, of)| at < of)
+    }
+
+    /// What the pane says and offers where the version's file is not there any more: neither its path
+    /// nor another try helps.
+    pub fn gone(&self) -> (&'static str, String, Vec<(String, Remedy)>) {
+        match self.version() {
+            Some((at, of)) if at < of => {
+                let newest = (format!("Show version {of}"), Remedy::Newest);
+                ("This version is gone", String::new(), vec![newest])
+            }
+            Some((_, 2..)) => ("This version is gone", String::new(), Vec::new()),
+            _ => ("This page is gone", String::new(), Vec::new()),
+        }
     }
 
     pub fn name(&self) -> String {
