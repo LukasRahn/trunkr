@@ -29,6 +29,7 @@ mod bar;
 mod cdp;
 mod data;
 mod downloads;
+pub(crate) mod export;
 #[cfg(page)]
 mod guard;
 mod history;

@@ -12,7 +12,9 @@ use crate::config::AppConfig;
 /// A window with the projects "Shop", where both panes are, and "Docs", and four pages: two of
 /// Claude Code's in Shop, one of them in two versions, one of Codex's in Docs, one in a folder of no
 /// project's. Pane 1 has the conversation of the first two.
-fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two, tempfile::TempDir) {
+pub(in crate::workspace) fn window(
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, &mut Cx, Two, tempfile::TempDir) {
     // A link on the way to a page is none to follow: macOS has one there.
     let temp = std::env::temp_dir();
     let temp = if cfg!(windows) { temp } else { temp.canonicalize().unwrap() };
@@ -89,7 +91,7 @@ fn types(view: &Entity<Workspace>, text: &str, cx: &mut Cx) {
     press(view, "", cx);
 }
 
-fn page(name: &str, cx: &mut Cx) -> Option<Page> {
+pub(in crate::workspace) fn page(name: &str, cx: &mut Cx) -> Option<Page> {
     cx.update(|_, cx| {
         let pages = store(cx).read(cx).pages().all();
         pages.into_iter().find(|page| page.name() == name).cloned()
@@ -310,7 +312,7 @@ fn the_menu_of_a_page_keeps_it_or_not(cx: &mut TestAppContext) {
         let rows = cx.update(|_, cx| crate::page_rows::of(file, None, cx));
         rows.into_iter()
             .map(|row| (row.label, row.way))
-            .skip_while(|(l, _)| *l != "Show in folder")
+            .skip_while(|(l, _)| *l != "Copy as picture")
             .skip(1)
             .collect()
     };

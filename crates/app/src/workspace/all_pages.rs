@@ -39,7 +39,7 @@ use crate::pane::PageWay;
 
 pub(crate) const NAME: &str = "Pages\u{2026}";
 /// Somebody deleted its file.
-const NO_PAGE: &str = "The page is not there any more";
+pub(super) const NO_PAGE: &str = "The page is not there any more";
 /// Its answer went with the conversation, or with a part of it.
 const NO_ANSWER: &str = "Its answer is not there any more";
 /// How often is looked whether a conversation that was opened is read, and how many times at most.
@@ -266,7 +266,7 @@ impl Workspace {
                     }
                 });
             }
-            PageWay::Beside | PageWay::Browser | PageWay::Folder => {}
+            _ => {}
         }
     }
 
@@ -361,4 +361,4 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

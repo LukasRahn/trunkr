@@ -144,10 +144,11 @@ impl Workspace {
             let look = file.clone();
             let there = cx.background_spawn(async move { still_there(&look, own) }).await;
             let _ = this.update_in(cx, |ws, window, cx| match way {
-                _ if !there => ws.hint(id, "It is not there", true, cx),
+                _ if !there => ws.page_is_missed(id, own, window, cx),
                 PageWay::Folder => show_in_folder::show(&file, cx).detach(),
                 PageWay::Browser => show_in_folder::browse(&file, cx),
                 PageWay::Beside => ws.page_beside(id, &file, window, cx),
+                PageWay::Save(_) | PageWay::Copy => ws.take_page(id, file, own, way, window, cx),
                 PageWay::Keep(_) | PageWay::All => {}
             });
         })

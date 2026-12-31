@@ -31,6 +31,7 @@ mod list_keys;
 mod mac_menu;
 mod mcp_library;
 mod mcp_sign_in;
+mod page_files_out;
 mod page_rows;
 mod page_store;
 mod page_tiles;

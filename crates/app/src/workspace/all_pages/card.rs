@@ -625,16 +625,24 @@ impl PagesCard {
         let file = store(cx).read(cx).path_of(&page.newest().file);
         let talk = page.conversation.as_deref();
         let ways = file.iter().flat_map(|file| page_rows::of(file, talk, cx).into_iter());
-        let way = |row: page_rows::PageRow| {
-            let to = match row.way {
-                PageWay::Beside => Goes::Opens(page.id.clone()),
-                way => Goes::Way(file.clone()?, way),
+        let way = |row: &page_rows::PageRow| {
+            let (way, file) = (row.way, file.clone().unwrap_or_default());
+            let act: Act = match way {
+                PageWay::Beside => goes(Goes::Opens(page.id.clone())),
+                // The list stays: nothing opens.
+                PageWay::Save(_) | PageWay::Copy => Box::new(move |card, window, cx| {
+                    let take = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+                        ws.open_page_way(ws.active, &file, way, window, cx)
+                    };
+                    let _ = card.ws.update(cx, take);
+                }),
+                way => goes(Goes::Way(file, way)),
             };
-            Some(item(row.label.into(), row.icon, goes(to)))
+            item(row.label.into(), row.icon, act)
         };
         // Those of the list itself stand below, with its keys.
         let own = |row: &page_rows::PageRow| matches!(row.way, PageWay::Keep(_) | PageWay::All);
-        let mut items: Vec<MenuItem> = ways.filter(|row| !own(row)).filter_map(way).collect();
+        let mut items = page_rows::menu(ways.filter(|row| !own(row)).collect(), way);
         if self.ws.upgrade().is_some_and(|ws| ws.read(cx).has_page_answer(page, cx)) {
             let to = goes(Goes::ToAnswer(page.id.clone()));
             items.insert(items.len().min(1), item("Go to the answer".into(), icons::CHAT, to));

@@ -1128,8 +1128,44 @@ pub(super) mod tests {
                 _ => None,
             })
             .collect();
-        let all = ["Open beside", "Open in browser", "Show in folder"];
+        let list = crate::workspace::PAGES;
+        let all =
+            ["Open beside", "Open in browser", "Show in folder", "Copy as picture", "Keep", list];
         assert_eq!(labels, all[usize::from(!beside)..]);
+    }
+
+    /// WHEN the user switches pages off THEN one in an answer is the code it is written in, no
+    /// engine starts for it, and it is not listed; switched on again it shows as before.
+    #[gpui::test]
+    fn without_pages_an_answer_has_the_code(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let (view, _, cx) = chat("Hello", false, 300.0, data.as_path(), cx);
+        let switch = |on: bool, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                crate::config::set_setting(cx, crate::page_store::SWITCH, on.into());
+                cx.refresh_windows();
+            });
+            settle(cx);
+        };
+        let shows = |cx: &mut VisualTestContext| cx.debug_bounds("chat-page-picture").is_some();
+        switch(false, cx);
+        view.update(cx, |view, cx| {
+            view.talk = trunkr_chat::talk::Talk::new(said(PAGE, false));
+            view.changed(cx);
+        });
+        settle(cx);
+        assert!(!shows(cx) && cx.update(|_, cx| cx.global::<Fake>().asked.is_empty()));
+        let row = view.update(cx, |view, _| text_row(view));
+        let places = |view: &ChatView| view.stills.places.len();
+        assert_eq!(view.update(cx, |view, _| places(view)), 0);
+        let stills = cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.stills_of(&row, 700.0, window, cx).len())
+        });
+        assert_eq!(stills, 0);
+        switch(true, cx);
+        assert!(shows(cx));
+        switch(false, cx);
+        assert!(!shows(cx));
     }
 
     /// WHEN the chat gets another width or size THEN its picture is taken once more, for that, and
