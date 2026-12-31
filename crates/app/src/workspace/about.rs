@@ -138,7 +138,7 @@ impl Workspace {
             flash_result(window, cx, said);
         };
         let said = Message::news(name, "An agent changed the project note").at(Target::About(id));
-        self.say(said.action("Undo", undo), cx);
+        self.say(said.sign(crate::icons::NOTE).action("Undo", undo), cx);
     }
 }
 

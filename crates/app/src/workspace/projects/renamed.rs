@@ -265,7 +265,8 @@ impl Workspace {
                 ws.forget_names(&repository, cx);
                 ws.tell_git_panel(cx);
                 let back: Vec<Readdress> = addresses.iter().map(Readdress::undo).collect();
-                let said = Message::news(ws.repository_name(&moved.at), "Address changed");
+                let said = Message::news(ws.repository_name(&moved.at), "Address changed")
+                    .sign(crate::icons::LINK);
                 let undo = said.action("Undo", move |ws, window, cx| {
                     ws.unfollow_names(moved.clone(), back.clone(), window, cx)
                 });

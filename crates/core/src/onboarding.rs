@@ -87,7 +87,7 @@ pub struct Release {
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
     Release {
-        version: "0.74.1",
+        version: "0.74.2",
         notes: &[
             ReleaseNote {
                 kind: NoteKind::Feature,
@@ -149,6 +149,11 @@ pub const CHANGELOG: &[Release] = &[
                     "A right-click can paste too: Settings › Terminal. Alt (on a Mac Cmd) and 1 to 9 go \
                      to a tab.",
                 ),
+            },
+            ReleaseNote {
+                kind: NoteKind::Improvement,
+                title: "Messages have a new look, and several lie in one pile",
+                body: Some("What each is about shows at a glance. Point at the pile and it opens."),
             },
         ],
     },

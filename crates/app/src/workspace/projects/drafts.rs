@@ -302,11 +302,14 @@ impl Workspace {
         let Some(draft) = self.projects.kept.drafts.of(folder, WINDOWS).cloned() else { return };
         self.forget_draft(&draft.folder, cx);
         let name = visible_name(&draft.name());
-        let undo = Message::news(name, "Removed from the list").action("Undo", move |ws, _, cx| {
-            ws.projects.kept.drafts.put_back(&draft, WINDOWS);
-            ws.projects.keeps = true;
-            ws.tend_drafts(cx);
-        });
+        let undo = Message::news(name, "Removed from the list").sign(crate::icons::TRASH).action(
+            "Undo",
+            move |ws, _, cx| {
+                ws.projects.kept.drafts.put_back(&draft, WINDOWS);
+                ws.projects.keeps = true;
+                ws.tend_drafts(cx);
+            },
+        );
         self.say(undo, cx);
     }
 

@@ -1132,6 +1132,7 @@ pub(super) mod tests {
             change(&view, cx, |ws, window, cx| ws.remove_project(&entries, window, cx));
         };
         let undo = |cx: &mut VisualTestContext| {
+            crate::workspace::messages::tests::a_moment(cx);
             let id = cx.update(|_, cx| view.read(cx).last_message()).expect("no word of it");
             clone::tests::click(&format!("button:message-action-{id}"), cx);
         };
@@ -1189,6 +1190,7 @@ pub(super) mod tests {
             change(&view, cx, |ws, window, cx| ws.remove_project(&["docs".into()], window, cx));
             cx.cx.update(|cx| cx.global_mut::<SettingsSync>().state.foreign.clear());
             assert_eq!(held(cx), [false; 2], "it is gone");
+            crate::workspace::messages::tests::a_moment(cx);
             let id = cx.update(|_, cx| view.read(cx).last_message()).expect("no word of it");
             clone::tests::click(&format!("button:message-action-{id}"), cx);
             assert_eq!(held(cx), [true, false]);
