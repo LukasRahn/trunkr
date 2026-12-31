@@ -165,13 +165,13 @@ fn it_is_kept_with_the_session(cx: &mut TestAppContext) {
     set_status(&view, 2, Status::Done, cx);
     let later = Some(Put::Later(Some(7)));
     put(&view, 2, later, cx);
-    let left = cx.update(|_, cx| view.read(cx).panes[&2].pulse.leaves()).expect("nothing kept");
+    let left = cx.update(|_, cx| view.read(cx).panes[&2].pulse.leaves(None)).expect("nothing kept");
     assert_eq!((left.state, left.put), (AgentState::Done, later));
     let next = PanePulse::after(Some(left));
     assert_eq!(next.put, later);
     // Its agent only says that it is ready, and the app closes again.
     cx.update(|_, cx| view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().pulse = next));
     set_status(&view, 2, Status::Idle, cx);
-    let again = cx.update(|_, cx| view.read(cx).panes[&2].pulse.leaves()).expect("it went");
+    let again = cx.update(|_, cx| view.read(cx).panes[&2].pulse.leaves(None)).expect("it went");
     assert_eq!(again.put, later);
 }
