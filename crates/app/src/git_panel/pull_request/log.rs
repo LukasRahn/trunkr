@@ -353,7 +353,8 @@ impl Render for LogDoc {
             .on_action(cx.listener(|this, _: &ToEnd, _, cx| this.scroll_by(1e9, cx)))
             .child(head)
             .child(line)
-            .child(body.children(finder))
+            .children(finder.line)
+            .child(body.children(finder.over))
             .into_any_element()
     }
 }
@@ -370,7 +371,7 @@ impl Finds for LogDoc {
     fn look_for(&mut self, query: &str, cx: &mut Context<Self>) -> usize {
         let Some(read) = &self.read else { return 0 };
         self.hits.clear();
-        let ground = hsla(crate::theme::paper(cx).chrome.selection()).opacity(0.5);
+        let ground = finder::found_ground(&crate::theme::paper(cx).chrome);
         for (at, (_, text)) in read.steps.iter().enumerate() {
             let found = text.update(cx, |text, cx| {
                 let found = find_text::matches(text.content(cx), query);
@@ -431,6 +432,10 @@ impl Finds for LogDoc {
 
     fn own_focus(&self) -> FocusHandle {
         self.focus.clone()
+    }
+
+    fn wide(&self) -> Pixels {
+        self.head_at.get().size.width
     }
 }
 

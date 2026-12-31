@@ -236,7 +236,7 @@ impl Paper<'_> {
         let at: At = (self.row, part);
         let mut marks: Vec<(Range<usize>, gpui::Hsla)> = Vec::new();
         if let Some(find) = &self.find {
-            let tint = hsla(self.t.warning.with_alpha(0.35));
+            let tint = crate::finder::found_ground(self.t);
             // Only where lower case keeps the bytes in place.
             let lower = text.to_lowercase();
             if lower.len() == text.len() {
@@ -448,22 +448,30 @@ impl Paper<'_> {
 
     fn table(&self, align: &[Align], head: &[Rich], rows: &[Vec<Rich>]) -> Div {
         let t = self.t;
+        let count = head.len().max(1);
+        let texts = |i: usize| rows.iter().filter_map(move |r| r.get(i)).chain(head.get(i));
         // As wide as the longest text in it, within reason: a column of numbers stays narrow.
-        let wide = |i: usize| {
-            let cells = rows.iter().filter_map(|r| r.get(i)).chain(head.get(i));
-            cells.map(|c| c.text.chars().count()).max().unwrap_or(0).clamp(4, 40) as f32
+        let wide = |i: usize| texts(i).map(|c| c.text.chars().count()).max().unwrap_or(0);
+        let wide: Vec<f32> = (0..count).map(|i| wide(i).clamp(4, 40) as f32).collect();
+        // Where a few columns leave the room, a word that is not long stays whole.
+        let word = |i: usize| {
+            let words = texts(i).flat_map(|c| c.text.split_whitespace());
+            words.map(|word| word.chars().count()).max().unwrap_or(0).min(30 / count)
         };
+        let least =
+            |i: usize| if count > 5 { 0.0 } else { word(i) as f32 * self.size * 0.6 + 20.0 };
+        let least: Vec<f32> = (0..count).map(least).collect();
         let line = |cells: &[Rich], bold: bool, last: bool| {
             div()
                 .flex()
                 .when(!last, |d| d.border_b_1().border_color(hsla(t.border)))
                 .when(bold, |d| d.bg(hsla(t.bg_elev)))
-                .children(cells.iter().enumerate().map(|(i, cell)| {
+                .children(cells.iter().take(count).enumerate().map(|(i, cell)| {
                     let cell = div()
-                        .flex_grow(wide(i))
+                        .flex_grow(wide[i])
                         .flex_shrink(1.0)
-                        .flex_basis(px(wide(i) * 4.0))
-                        .min_w(px(0.0))
+                        .flex_basis(px(wide[i] * 4.0))
+                        .min_w(px(least[i]))
                         .px(px(10.0))
                         .py(px(5.0))
                         .child(self.rich(cell, bold, t.text));

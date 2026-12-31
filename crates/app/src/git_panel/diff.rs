@@ -1042,6 +1042,7 @@ impl DiffDoc {
             .flex()
             .flex_col()
             .children(stale)
+            .children(finder.line)
             .child(
                 div()
                     .relative()
@@ -1053,7 +1054,7 @@ impl DiffDoc {
                     .child(UniformScroll::new("diff-rows", &self.list, count, rows))
                     .child(self.mouse(cx))
                     .children(card)
-                    .children(finder),
+                    .children(finder.over),
             )
             .into_any_element()
     }
@@ -1156,7 +1157,7 @@ impl DiffDoc {
         });
         let marked = self.marked.and_then(|marked| marked.part(at, line.text.len()));
         let (part, over) = marked.map_or((None, false), |(part, over)| (Some(part), over));
-        let found = hsla(t.selection()).opacity(0.45);
+        let found = finder::found_ground(t);
         // Of two grounds in one place either may win.
         let is_marked = |hit: &Range<usize>| {
             part.as_ref().is_some_and(|part| hit.start < part.end && part.start < hit.end)

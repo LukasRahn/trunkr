@@ -83,6 +83,10 @@ impl Finds for DiffDoc {
     fn own_focus(&self) -> FocusHandle {
         self.focus.clone()
     }
+
+    fn wide(&self) -> Pixels {
+        self.width()
+    }
 }
 
 impl DiffDoc {

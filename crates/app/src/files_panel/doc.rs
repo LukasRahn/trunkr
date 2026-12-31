@@ -4,10 +4,12 @@
 //! names the version it replaces and is refused when the file changed since (#503); the conflict
 //! dialog then asks. Saves and reloads run off the UI thread.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
+    App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
     HighlightStyle, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
     SharedString, Subscription, Task, Window, actions, div, prelude::*, px, relative,
 };
@@ -38,11 +40,13 @@ use crate::chat_pane::rich::To;
 use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use crate::editor_dialogs::{CHANGED_SINCE, Conflict, GONE_SINCE, ask_over, gone, unmark};
 use crate::find_bar::{FindPress, Over, find_bar};
+use crate::finder::{Placed, placed};
 use crate::folder_move::is_under_way;
 use crate::icons;
 use crate::picture::is_svg;
 use crate::theme::ActiveTheme;
 use crate::workspace::nav_button;
+use crate::workspace::onboarding::probe;
 use crate::workspace::side_panel::DrawnAt;
 
 actions!(files, [Save, LeaveFile, InsertTab, Outdent, FindInFile, CloseFind, FindPrev, SwitchFace]);
@@ -162,6 +166,8 @@ pub struct FileDoc {
     /// The colours follow a theme switched while the file is open.
     _theme: Subscription,
     find: Option<FindBar>,
+    /// Where its head was drawn last.
+    room: Rc<Cell<Bounds<Pixels>>>,
     /// Where it lies over the panes.
     pub at: DrawnAt,
 }
@@ -199,6 +205,7 @@ impl FileDoc {
             _input: events,
             _theme: theme,
             find: None,
+            room: Rc::default(),
             at: DrawnAt::default(),
         }
     }
@@ -969,8 +976,8 @@ impl FileDoc {
         }
     }
 
-    fn find_bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
-        let bar = self.find.as_ref()?;
+    fn find_bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Placed {
+        let Some(bar) = &self.find else { return Placed::default() };
         let count = (bar.current, bar.count);
         let this = cx.weak_entity();
         let pressed = move |press, window: &mut Window, cx: &mut App| {
@@ -987,13 +994,7 @@ impl FileDoc {
         };
         let bar = find_bar(Over::Document, bar.field.clone(), &bar.query, count, true, t, pressed);
         let bar = bar.debug_selector(|| "file-find".into()).key_context(FIND_CONTEXT);
-        // The room it has: never past the file's left edge.
-        let room = div()
-            .absolute()
-            .top(px(tokens::SPACE_SM))
-            .left(px(tokens::SPACE_SM))
-            .right(px(tokens::SPACE_LG));
-        Some(room.flex().justify_end().child(bar))
+        placed(bar, self.room.get().size.width)
     }
 
     /// The document's head and what went wrong, with its keys; what shows goes under them.
@@ -1019,7 +1020,7 @@ impl FileDoc {
             .size_full()
             .flex()
             .flex_col()
-            .child(head)
+            .child(head.relative().child(probe(&self.room)))
             .children(self.problem.row("file-problem", t, clear))
     }
 
@@ -1155,12 +1156,14 @@ impl Render for FileDoc {
             // It is drawn just now.
             Face::Text(None) => Some(div().into_any_element()),
         };
+        let finder = self.find_bar(&t, cx);
+        let framed = self.framed(head, &t, cx).children(finder.line);
         if let Some(face) = face {
             let face = div().relative().flex_1().min_h(px(0.0)).child(face);
-            let face = face.children(self.find_bar(&t, cx));
-            return self.framed(head, &t, cx).child(face);
+            return framed.child(face.children(finder.over));
         }
         let body = div()
+            .debug_selector(|| "file-text".into())
             .relative()
             .flex_1()
             .min_h(px(0.0))
@@ -1175,9 +1178,8 @@ impl Render for FileDoc {
                     .text_color(hsla(t.text))
                     .child(self.input.clone()),
             )
-            .children(self.find_bar(&t, cx));
-        let framed = self.framed(head, &t, cx).child(body);
-        framed.children(mixed.map(|eol| mixed_eol_line(eol, &t)))
+            .children(finder.over);
+        framed.child(body).children(mixed.map(|eol| mixed_eol_line(eol, &t)))
     }
 }
 
@@ -1356,7 +1358,8 @@ two();
         assert_eq!(text(cx), was);
     }
 
-    /// In a narrow file the field gives way: what is typed in it stays in view.
+    /// In a narrow file the field gives way: what is typed in it stays in view, and so do the
+    /// file's first lines.
     #[gpui::test]
     fn the_find_bar_stays_inside_a_narrow_file(cx: &mut TestAppContext) {
         let (doc, cx, _dir) = doc_showing("one two", cx);
@@ -1366,6 +1369,8 @@ two();
             draw(cx);
             let bar = cx.debug_bounds("file-find").expect("the bar is not up");
             assert!(bar.left() >= px(0.0) && bar.right() <= px(width), "{width}: {bar:?}");
+            let text = cx.debug_bounds("file-text").unwrap();
+            assert_eq!(bar.bottom() <= text.top(), width < 560.0, "{width}: {bar:?} {text:?}");
             press(cx, "escape");
         }
     }

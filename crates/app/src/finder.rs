@@ -4,12 +4,12 @@
 //! leaves the match marked.
 
 use gpui::{
-    Action, App, Context, Div, Entity, FocusHandle, Focusable as _, KeyBinding, Subscription,
-    Window, actions, div, prelude::*, px,
+    Action, App, Context, Div, Entity, FocusHandle, Focusable as _, Hsla, KeyBinding, Pixels,
+    Stateful, Subscription, Window, actions, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::find_text;
-use trunkr_ui::{FieldLook, Size, TextField, TextFieldEvent, TextFieldOptions};
+use trunkr_ui::{FieldLook, Size, TextField, TextFieldEvent, TextFieldOptions, hsla};
 
 use crate::find_bar::{FindPress, Over, find_bar};
 
@@ -22,6 +22,11 @@ const CONTEXT: &str = "DocFind";
 pub(crate) fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
     vec![KeyBinding::new("escape", Close, c), KeyBinding::new("shift-enter", Previous, c)]
+}
+
+/// The ground under what was found. The one that is stepped to is marked as text is.
+pub(crate) fn found_ground(t: &ChromeTheme) -> Hsla {
+    hsla(t.warning.with_alpha(0.35))
 }
 
 /// The bar while it is open.
@@ -46,6 +51,34 @@ pub(crate) trait Finds: Sized + 'static {
     fn show_match(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>);
     /// Takes the keys again when the bar goes.
     fn own_focus(&self) -> FocusHandle;
+    /// How wide it was drawn last.
+    fn wide(&self) -> Pixels;
+}
+
+/// In a document narrower than this the bar would lie over its first lines.
+const NARROW: f32 = 560.0;
+
+/// Where the bar stands: in a line of its own above what is looked through, or over it.
+#[derive(Default)]
+pub(crate) struct Placed {
+    pub line: Option<Div>,
+    pub over: Option<Div>,
+}
+
+/// `bar` at the top right of a document that is `wide`.
+pub(crate) fn placed(bar: Stateful<Div>, wide: Pixels) -> Placed {
+    let end = div().flex().justify_end();
+    if wide > px(0.0) && wide < px(NARROW) {
+        let line = end.flex_none().w_full().px(px(tokens::SPACE_SM)).py(px(tokens::SPACE_XS));
+        return Placed { line: Some(line.child(bar.shadow(Vec::new()))), over: None };
+    }
+    // The room it has: never past the document's left edge.
+    let over = end
+        .absolute()
+        .top(px(tokens::SPACE_SM))
+        .left(px(tokens::SPACE_SM))
+        .right(px(tokens::SPACE_LG));
+    Placed { line: None, over: Some(over.child(bar)) }
 }
 
 /// Opens the bar, or goes back to it with its words selected.
@@ -134,13 +167,10 @@ pub(crate) fn hears<V: Finds>(doc: Div, cx: &mut Context<V>) -> Div {
     on::<V, Close>(doc, cx, close)
 }
 
-/// The bar at the top right, over what is looked through.
-pub(crate) fn render<V: Finds>(view: &mut V, t: &ChromeTheme, cx: &mut Context<V>) -> Option<Div> {
-    if !view.can_find() {
-        return None;
-    }
-    let this = cx.weak_entity();
-    let bar = view.finder().as_ref()?;
+/// The bar of `view`, while it is open.
+pub(crate) fn render<V: Finds>(view: &mut V, t: &ChromeTheme, cx: &mut Context<V>) -> Placed {
+    let (this, wide, finds) = (cx.weak_entity(), view.wide(), view.can_find());
+    let Some(bar) = view.finder().as_ref().filter(|_| finds) else { return Placed::default() };
     let press = move |press, window: &mut Window, cx: &mut App| {
         let _ = this.update(cx, |view, cx| {
             if press == FindPress::Close {
@@ -155,12 +185,5 @@ pub(crate) fn render<V: Finds>(view: &mut V, t: &ChromeTheme, cx: &mut Context<V
     };
     let count = (bar.current, bar.count);
     let bar = find_bar(Over::Document, bar.field.clone(), &bar.query, count, true, t, press);
-    let bar = bar.debug_selector(|| "doc-find".into()).key_context(CONTEXT);
-    // The room it has: never past the document's left edge.
-    let room = div()
-        .absolute()
-        .top(px(tokens::SPACE_SM))
-        .left(px(tokens::SPACE_SM))
-        .right(px(tokens::SPACE_LG));
-    Some(room.flex().justify_end().child(bar))
+    placed(bar.debug_selector(|| "doc-find".into()).key_context(CONTEXT), wide)
 }

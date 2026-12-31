@@ -8,6 +8,7 @@ use trunkr_core::find_text;
 use trunkr_ui::{FieldLook, IconButton, IconKind, TextField, TextFieldEvent, TextFieldOptions};
 
 use super::*;
+use crate::finder::found_ground;
 
 /// The narrowest the field gets beside the scope.
 const FIELD: f32 = 220.0;
@@ -322,7 +323,7 @@ fn last_line(read: &Read, t: &ChromeTheme) -> AnyElement {
 /// A commit's subject with the words that were looked for marked in it.
 pub(super) fn marked(subject: String, words: &[String], t: &ChromeTheme) -> gpui::StyledText {
     let ground = gpui::HighlightStyle {
-        background_color: Some(hsla(t.selection())),
+        background_color: Some(found_ground(t)),
         ..gpui::HighlightStyle::default()
     };
     let marks: Vec<_> = marks(words, &subject).into_iter().map(|range| (range, ground)).collect();

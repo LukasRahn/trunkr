@@ -1182,11 +1182,14 @@ impl History {
             .child(subject);
         // Why it is listed, where its subject does not say so.
         let texts = texts.children(elsewhere.zip(words).map(|(text, words)| {
-            end(String::new(), t)
-                .pl_0()
+            div()
+                .flex_none()
                 .max_w(px(width * 0.45))
                 .overflow_hidden()
+                .whitespace_nowrap()
                 .text_ellipsis()
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_faint))
                 .child(filter::marked(text, words, t))
         }));
         let this = cx.weak_entity();

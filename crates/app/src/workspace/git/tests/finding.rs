@@ -111,6 +111,29 @@ fn the_history_is_filtered(cx: &mut TestAppContext) {
     assert_eq!(picked(cx).as_deref(), Some("Fix the basket"));
 }
 
+/// WHEN nothing matches among the listed branches, THEN one press looks on all of them.
+#[gpui::test]
+fn a_commit_is_looked_for_on_every_branch(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [shop] = &folders(&dir, ["shop"]);
+    real_repository(shop, &[("a.txt", "a\n")], cx);
+    git(shop, &["checkout", "-qb", "far"]);
+    commit(shop, "a.txt", "2\n", "Far away");
+    git(shop, &["update-ref", "refs/remotes/origin/far", "HEAD"]);
+    git(shop, &["checkout", "-q", "main"]);
+    git(shop, &["branch", "-qD", "far"]);
+    let (view, cx) = tabs_in(&[shop], cx);
+    change(&view, cx, |ws, window, cx| ws.git_history(&GitHistory, window, cx));
+    let rows = |cx: &mut VisualTestContext| history(&view, cx).0;
+    look_for("away", cx);
+    assert_eq!(rows(cx), Vec::<String>::new());
+    click("button:git-history-everywhere", cx);
+    look_again(&view, cx);
+    let found = rows(cx);
+    assert!(found.len() == 1 && found[0].ends_with("Far away"), "{found:?}");
+    assert!(cx.debug_bounds("button:git-history-everywhere").is_none());
+}
+
 fn png(folder: &str, name: &str, width: u32, height: u32) {
     let pixels = image::RgbaImage::from_pixel(width, height, image::Rgba([200, 60, 60, 255]));
     pixels.save(PathBuf::from(folder).join(name)).unwrap();
