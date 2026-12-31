@@ -129,6 +129,48 @@ fn the_keyboard_and_the_pointer_go_in(cx: &mut TestAppContext) {
     assert_eq!(at(&view, cx), (false, 3));
 }
 
+/// WHEN the keys that go from pane to pane are pressed THEN they go from tile to tile.
+#[gpui::test]
+fn the_keys_of_the_panes_go_from_tile_to_tile(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    press(cx);
+    cx.dispatch_action(crate::workspace::FocusRight);
+    assert_eq!((at(&view, cx), chosen(&view, cx)), ((true, 1), Some(4)));
+}
+
+/// WHEN a pane is closed there, by its menu or the key, THEN the others stay in view, and closing
+/// can be undone.
+#[gpui::test]
+fn a_pane_is_closed_from_the_wall(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    press(cx);
+    let tile = cx.debug_bounds("overview-tile-4").unwrap().center();
+    cx.simulate_mouse_down(tile, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(tile, gpui::MouseButton::Right, gpui::Modifiers::none());
+    draw(cx);
+    assert_eq!(chosen(&view, cx), Some(4));
+    assert!(cx.update(|_, cx| view.read(cx).overlay.read(cx).menu_open()), "no menu");
+    keys("escape", cx);
+    assert!(at(&view, cx).0, "the menu's Escape led back");
+    cx.dispatch_action(crate::workspace::ClosePane);
+    draw(cx);
+    cx.executor().advance_clock(std::time::Duration::from_millis(600));
+    assert_eq!((at(&view, cx).0, tiles(&view, cx)), (true, vec![3, 2, 1]));
+    assert_eq!(cx.update(|_, cx| view.read(cx).messages())[0].0, "Pane closed");
+}
+
+/// WHEN a message comes while the wall shows THEN it is a line in the title bar and hides no tile.
+#[gpui::test]
+fn a_message_lies_on_no_tile(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    press(cx);
+    view.update(cx, |ws, cx| ws.say(super::super::Message::news("Synced", "Now"), cx));
+    draw(cx);
+    draw(cx);
+    let at = cx.update(|_, cx| view.read(cx).messages.at.get());
+    assert!(!at.is_empty() && at.bottom() <= px(TITLE_BAR_HEIGHT), "{at:?}");
+}
+
 /// WHEN the user came from a page THEN Esc leads back to it.
 #[gpui::test]
 fn it_leads_back_to_the_page(cx: &mut TestAppContext) {

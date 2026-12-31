@@ -11,8 +11,9 @@ use trunkr_core::layout::PaneId;
 
 use crate::workspace::Workspace;
 
-/// How wide a kept picture is at most.
+/// How wide a kept picture is at most, and how high for its width: a tile shows the top of a page.
 const WIDE: u32 = 960;
+const SHAPE: f32 = 0.6;
 /// How long after its load a page is taken: it paints itself first.
 const PAINTED: Duration = Duration::from_millis(900);
 /// A page that gives none by then gives none.
@@ -41,11 +42,14 @@ impl Pictures {
     }
 }
 
-/// `png` as gpui draws it, no wider than [`WIDE`].
+/// The top of `png` as gpui draws it, no wider than [`WIDE`].
 fn drawn(png: &[u8]) -> Option<Arc<RenderImage>> {
     let picture = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
     let mut picture = picture.into_rgba8();
     let (wide, high) = picture.dimensions();
+    let shown = ((wide as f32 * SHAPE) as u32).clamp(1, high.max(1));
+    picture = imageops::crop_imm(&picture, 0, 0, wide, shown).to_image();
+    let high = shown;
     if wide > WIDE {
         let high = (u64::from(high) * u64::from(WIDE) / u64::from(wide)).max(1) as u32;
         picture = imageops::resize(&picture, WIDE, high, FilterType::Triangle);

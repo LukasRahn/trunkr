@@ -2855,6 +2855,10 @@ impl Workspace {
 
     /// Ctrl+Shift+W. Not under Home or the wizard (#859), as [`Self::close_front_tab`].
     fn close_active(&mut self, _: &ClosePane, window: &mut Window, cx: &mut Context<Self>) {
+        // On the overview it is the one with the ring.
+        if let Some(pane) = self.overview_chosen(cx) {
+            return self.close_pane_of(pane, window, cx);
+        }
         if !self.panes_in_front() {
             return;
         }
@@ -2864,7 +2868,7 @@ impl Workspace {
     }
 
     fn move_focus(&mut self, toward: Toward, window: &mut Window, cx: &mut Context<Self>) {
-        if self.on_empty_place() {
+        if self.overview_arrow(toward, cx) || self.on_empty_place() {
             return;
         }
         let rects = layout::rects(self.tabs.active(), Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 });

@@ -331,6 +331,11 @@ impl SidePanel {
         self.over.then(|| self.over_at.get()).filter(|at| !at.is_empty())
     }
 
+    /// The same place, for as long as it lies there.
+    pub(super) fn lies_over(&self) -> Option<Rc<Cell<Bounds<Pixels>>>> {
+        self.over.then(|| self.over_at.clone())
+    }
+
     /// Finds its place in this frame's row, `row` wide with a sidebar of `sidebar`: beside `across`
     /// panes side by side. Where it loses its room (a smaller window, one more pane) it steps aside
     /// and comes back with it; one the user opens there, or that has the keyboard (`keys`) as that

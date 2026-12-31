@@ -13,12 +13,12 @@ use gpui::{
 };
 use trunkr_core::doc_tabs::DocKind;
 use trunkr_core::flight::{FLIGHT_MS, Turn};
-use trunkr_core::layout::PaneId;
+use trunkr_core::layout::{PaneId, Toward};
 use trunkr_core::overview::Words;
 use trunkr_ui::{chrome, hsla, motion};
 
 use super::Workspace;
-use crate::flight::{self, Places, Way};
+use crate::flight::{self, Card, Places, Way};
 use crate::window_chrome::TITLE_BAR_HEIGHT;
 
 mod pages;
@@ -54,6 +54,8 @@ pub(super) struct Overview {
     before: Look,
     /// The wall that shows, or did last: its tiles' places are asked for once it went.
     wall: Option<Entity<Wall>>,
+    /// The cards that lie over the window's body, as drawn last.
+    over: Vec<Card>,
     /// The body that came by a flight: it does not fade in on top.
     came: Option<(bool, usize)>,
     pictures: pages::Pictures,
@@ -91,6 +93,17 @@ impl Workspace {
     /// What of the wall takes the keyboard.
     pub(super) fn overview_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
         Some(self.wall()?.focus_handle(cx))
+    }
+
+    /// The keys that go from pane to pane go from tile to tile there. `false`: it does not show.
+    pub(super) fn overview_arrow(&mut self, toward: Toward, cx: &mut Context<Self>) -> bool {
+        let wall = self.wall();
+        wall.inspect(|wall| wall.update(cx, |wall, cx| wall.arrow(toward, cx))).is_some()
+    }
+
+    /// The pane the keyboard is on there, if it shows.
+    pub(super) fn overview_chosen(&self, cx: &App) -> Option<PaneId> {
+        self.wall()?.read(cx).chosen.filter(|pane| self.leaf(*pane).is_some())
     }
 
     /// The key, and the button: to the wall, and from it back to where the user was.
@@ -253,6 +266,8 @@ impl Workspace {
             Look::Other
         };
         let was = std::mem::replace(&mut self.overview.look, look.clone());
+        let cards = self.cards_lying(cx);
+        let over = std::mem::replace(&mut self.overview.over, cards);
         let turn = match (&was, &look) {
             (Look::Wall, Look::Wall) => None,
             (_, Look::Wall) => Some(Turn::Out),
@@ -270,16 +285,26 @@ impl Workspace {
             return self.overview.came.is_some();
         };
         let before = std::mem::replace(&mut self.overview.before, was.clone());
-        let begins = flies(cx) && self.take_off((turn, before == look), &was, &look, window, cx);
+        let begins = flies(cx) && self.take_off((turn, before == look), (&was, &look), &over, window, cx);
         self.overview.came = begins.then_some(body);
         begins
+    }
+
+    /// The cards that lie over the window's body and are nobody's but the window's: the messages, the
+    /// update's, the questions that have no room at their pane, the side panel where it lies over the
+    /// panes.
+    fn cards_lying(&self, cx: &App) -> Vec<Card> {
+        let messages = Some(self.messages.at.clone());
+        let update = self.update_notice_at(cx).and(Some(self.update_notice.at.clone()));
+        let asks = (self.asks_stacked() > 0).then(|| self.asks_at.clone());
+        messages.into_iter().chain(update).chain(asks).chain(self.side.lies_over()).collect()
     }
 
     fn take_off(
         &mut self,
         (turn, back): (Turn, bool),
-        was: &Look,
-        look: &Look,
+        (was, look): (&Look, &Look),
+        over: &[Card],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -317,7 +342,8 @@ impl Workspace {
             follows: Some(key_of(self.active)),
             back,
             holes,
-            over: self.cards_over(cx),
+            over: over.iter().map(|card| card.get()).collect(),
+            over_next: self.overview.over.clone(),
             ground: hsla(chrome(cx).ground),
             top: TITLE_BAR_HEIGHT,
             ms: motion::ms(cx, FLIGHT_MS),

@@ -73,7 +73,7 @@ pub(super) struct UpdateNotice {
     /// Where the pill was drawn last ([`pill_probe`]).
     pill: Rc<Cell<Bounds<Pixels>>>,
     /// Where the card was drawn last: it covers the browser pages it reaches.
-    at: Rc<Cell<Bounds<Pixels>>>,
+    pub(super) at: Rc<Cell<Bounds<Pixels>>>,
 }
 
 /// One of the title bar's items.

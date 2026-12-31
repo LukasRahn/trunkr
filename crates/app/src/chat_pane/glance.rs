@@ -53,7 +53,9 @@ impl ChatView {
     /// The last of what was said, as text to search in.
     pub(crate) fn last_words(&self) -> String {
         let text = |kind: &Kind| match kind {
-            Kind::User { text, .. } | Kind::Text { text, .. } => Some(prefix(text, SAID).to_owned()),
+            Kind::User { text, .. } | Kind::Text { text, .. } => {
+                Some(prefix(text, SAID).to_owned())
+            }
             _ => None,
         };
         let entries = self.chat().thread.entries().iter().rev();

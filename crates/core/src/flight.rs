@@ -322,18 +322,20 @@ pub struct Onto {
     from: Edges,
     to: Edges,
     pub by: f32,
+    edge: f32,
 }
 
-/// So near to an edge of the box a thing's own edge goes with it.
-const EDGE: f32 = 3.0;
+/// So near to an edge of the box (px) a thing's own edge goes with it.
+const EDGE: f32 = 3.5;
 /// A shadow reaches further.
 pub const SHADE: f32 = 48.0;
 
 impl Onto {
-    pub fn new(from: Edges, to: Edges) -> Onto {
+    /// `scale`: how many of the edges' pixels there are to one of the window's.
+    pub fn new(from: Edges, to: Edges, scale: f32) -> Onto {
         let (wide, now) = (from.0[2] - from.0[0], to.0[2] - to.0[0]);
         let by = if wide > 0.0 { (now / wide).max(0.0) } else { 0.0 };
-        Onto { from, to, by }
+        Onto { from, to, by, edge: EDGE * scale }
     }
 
     /// Something in the box.
@@ -354,12 +356,12 @@ impl Onto {
 
     /// The same for one of its lines and grounds.
     pub fn plain(&self, at: Edges) -> Edges {
-        self.framed(at, EDGE)
+        self.framed(at, self.edge)
     }
 
     /// Whether that goes along two of the box's edges or more: it is a part of its frame.
     pub fn is_frame(&self, at: Edges) -> bool {
-        at.to(self.from).iter().filter(|off| off.abs() <= EDGE).count() >= 2
+        at.to(self.from).iter().filter(|off| off.abs() <= self.edge).count() >= 2
     }
 }
 
@@ -493,7 +495,7 @@ mod tests {
     fn a_frame_goes_with_the_edges() {
         let from = Edges([100.0, 100.0, 900.0, 700.0]);
         let to = Edges([10.0, 10.0, 410.0, 230.0]);
-        let onto = Onto::new(from, to);
+        let onto = Onto::new(from, to, 1.0);
         assert_eq!(onto.by, 0.5);
         assert_eq!(onto.plain(from), to);
         // The head's line: as wide as the card, at half the height.

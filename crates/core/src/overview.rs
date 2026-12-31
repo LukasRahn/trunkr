@@ -2,25 +2,25 @@
 //! the arrows go to, and which are found by what is typed. All of it is in the wall's own measure,
 //! from its top left corner.
 
+use std::collections::VecDeque;
+
 use crate::layout::{Rect, Toward};
 
-/// Between two tiles, and between two groups in one line.
-pub const GAP: f32 = 14.0;
-pub const APART: f32 = 34.0;
-/// Between two lines of tiles, a heading over the second one or none.
-const BELOW: f32 = 26.0;
+/// Between two tiles.
+pub const GAP: f32 = 16.0;
+/// Between two lines of tiles, where the second one has headings.
+const BELOW: f32 = 20.0;
 /// A group's heading over its tiles.
-pub const HEAD: f32 = 30.0;
+pub const HEAD: f32 = 32.0;
 /// A tile's own head, and how high the rest is for its width.
 pub const TILE_HEAD: f32 = 30.0;
 const SHAPE: f32 = 0.60;
-/// How wide a tile is at least and at most, and on a wall that scrolls anyway.
-const LEAST: f32 = 188.0;
+/// How wide a tile is at least and at most, and beside those that need the user.
+const LEAST: f32 = 180.0;
 const MOST: f32 = 600.0;
+const MOST_BESIDE: f32 = 440.0;
+/// The same on a wall that scrolls anyway: at least that, and as wide as its line has room.
 const ROOMY: f32 = 236.0;
-/// The tiles of those that need the user, against the others, and at most.
-const LARGE: f32 = 1.5;
-const LARGE_MOST: f32 = 680.0;
 /// The next width that is tried.
 const STEP: f32 = 4.0;
 
@@ -28,7 +28,8 @@ const STEP: f32 = 4.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Group {
     pub tiles: usize,
-    /// Those that need the user: larger, and in lines of their own.
+    /// Those that need the user, the first group: larger, each on two columns and two lines, with
+    /// others beside them where there is room.
     pub large: bool,
 }
 
@@ -37,7 +38,7 @@ pub struct Group {
 pub struct Head {
     pub group: usize,
     pub at: Rect,
-    /// The group began in a line before.
+    /// The group began elsewhere.
     pub again: bool,
 }
 
@@ -62,11 +63,20 @@ pub fn lay_out(groups: &[Group], room: (f32, f32)) -> Wall {
     if all == 0 || room.0 < 1.0 || room.1 < 1.0 {
         return Wall::default();
     }
-    let most = MOST.min(room.0);
+    let large = groups.iter().filter(|group| group.large).map(|group| group.tiles).sum::<usize>();
+    let most = if large > 0 { MOST_BESIDE } else { MOST }.min(room.0);
     let steps = ((most - LEAST) / STEP).floor().max(0.0) as usize;
     let sizes = (0..=steps).map(|step| (most - step as f32 * STEP).floor());
-    let fits = sizes.map(|wide| flow(groups, room.0, wide)).find(|(wall, _)| wall.high <= room.1);
-    let (mut wall, used) = fits.unwrap_or_else(|| flow(groups, room.0, ROOMY.min(room.0)));
+    // A group is parted only where all of it is larger for that.
+    let tries = sizes.flat_map(|wide| [false, true].map(|parts| flow(groups, room.0, wide, parts)));
+    let fits = tries.into_iter().find(|(wall, _)| wall.high <= room.1);
+    let (mut wall, used) = fits.unwrap_or_else(|| {
+        let columns = columns_of(room.0, ROOMY);
+        // Two large ones beside each other leave no hole.
+        let odd = columns > 1 && columns % 2 == 1 && large > 1;
+        let columns = if odd { columns + 1 } else { columns } as f32;
+        flow(groups, room.0, ((room.0 + GAP) / columns - GAP).floor(), true)
+    });
     // A little over the middle: that is where the eye takes the middle to be.
     let right = ((room.0 - used) / 2.0).max(0.0).floor();
     let down = ((room.1 - wall.high) * 0.44).max(0.0).floor();
@@ -77,104 +87,183 @@ pub fn lay_out(groups: &[Group], room: (f32, f32)) -> Wall {
     wall
 }
 
+/// How many tiles `wide` px wide a line of `room` px has.
+fn columns_of(room: f32, wide: f32) -> usize {
+    (((room + GAP) / (wide + GAP)).floor() as usize).max(1)
+}
+
+/// What is left of a group to be placed.
+#[derive(Clone, Copy)]
+struct Left {
+    group: usize,
+    /// Those of it that have their place.
+    before: usize,
+    tiles: usize,
+}
+
 /// Tiles of one group beside each other in a line.
 struct Run {
     group: usize,
-    /// Those of the group that stand in lines before.
     before: usize,
     tiles: usize,
-    x: f32,
-    wide: f32,
+    column: usize,
+    /// It goes on from another part of the wall, and says again whose it is.
+    again: bool,
 }
 
-/// The groups one after the other as words are, in lines of `room` px and tiles of `wide`, and how
-/// much of the lines' width is taken. A group that fits in one line is never parted.
-fn flow(groups: &[Group], room: f32, wide: f32) -> (Wall, f32) {
+/// Takes groups off `left` and places them one after the other as words are, in at most `most`
+/// lines from column `first` on, `columns` wide. One that fits in one line is never parted; one
+/// that has no room in all of them ends it, or is parted if that is asked for (`parts`).
+fn lines_of(
+    left: &mut VecDeque<Left>,
+    (first, columns): (usize, usize),
+    most: usize,
+    parts: bool,
+) -> Vec<Vec<Run>> {
     let mut lines: Vec<Vec<Run>> = Vec::new();
-    let mut x = 0.0;
-    let mut alone = true;
-    for (index, group) in groups.iter().enumerate().filter(|(_, group)| group.tiles > 0) {
-        let own = if group.large { (wide * LARGE).min(LARGE_MOST).min(room) } else { wide };
-        let wide = own.floor();
-        let taken = |tiles: usize| tiles as f32 * (wide + GAP) - GAP;
-        let in_line = (((room + GAP) / (wide + GAP)).floor() as usize).max(1);
-        // Those that need the user stand by themselves.
-        let after = if alone || group.large { None } else { Some(x + APART) };
-        let after = after.filter(|x| x + taken(group.tiles) <= room);
-        let mut before = 0;
-        while before < group.tiles {
-            let tiles = (group.tiles - before).min(in_line);
-            let at = match after {
-                Some(at) => at,
-                None => {
-                    lines.push(Vec::new());
-                    0.0
-                }
-            };
-            let Some(line) = lines.last_mut() else { break };
-            line.push(Run { group: index, before, tiles, x: at, wide });
-            x = at + taken(tiles);
-            before += tiles;
+    // What the last of them has left.
+    let mut free = 0;
+    let mut again = left.front().is_some_and(|part| part.before > 0);
+    while let Some(&Left { group, mut before, mut tiles }) = left.front() {
+        let new = most - lines.len();
+        let fits = tiles <= free || tiles.div_ceil(columns) <= new;
+        if !fits && (!parts || free + new.saturating_mul(columns) == 0) {
+            break;
         }
-        alone = group.large;
+        let mut here = if fits && tiles > free { 0 } else { free };
+        while tiles > 0 {
+            if here == 0 {
+                if lines.len() == most {
+                    break;
+                }
+                lines.push(Vec::new());
+                here = columns;
+            }
+            let run = tiles.min(here);
+            let column = first + columns - here;
+            if let Some(line) = lines.last_mut() {
+                line.push(Run { group, before, tiles: run, column, again });
+            }
+            (before, tiles, here, again) = (before + run, tiles - run, here - run, false);
+        }
+        free = here;
+        if tiles > 0 {
+            left[0] = Left { group, before, tiles };
+            break;
+        }
+        left.pop_front();
     }
+    lines
+}
+
+/// The wall with tiles of `wide` in lines of `room` px, all of them on the same columns, and how
+/// much of that width it takes.
+fn flow(groups: &[Group], room: f32, wide: f32, parts: bool) -> (Wall, f32) {
+    let columns = columns_of(room, wide);
+    let all = groups.iter().enumerate().filter(|(_, group)| group.tiles > 0);
+    let (large, small): (Vec<_>, Vec<_>) = all.partition(|(_, group)| group.large);
+    let mut left: VecDeque<Left> =
+        small.iter().map(|(at, group)| Left { group: *at, before: 0, tiles: group.tiles }).collect();
     let mut wall = Wall::default();
     let (mut y, mut used) = (0.0, 0.0f32);
-    for (index, line) in lines.iter().enumerate() {
-        if index > 0 {
-            y += if line[0].before > 0 && line.len() == 1 { GAP } else { BELOW };
+    for (group, Group { tiles, .. }) in large {
+        let span = columns.min(2);
+        let own = wide * span as f32 + GAP * (span as f32 - 1.0);
+        let in_line = columns / span;
+        let mut before = 0;
+        while before < *tiles {
+            let run = (tiles - before).min(in_line);
+            let taken = run * span;
+            if before == 0 {
+                let w = run as f32 * (own + GAP) - GAP;
+                wall.heads.push(Head { group, at: Rect { x: 0.0, y, w, h: HEAD }, again: false });
+            }
+            let top = if before == 0 { y + HEAD } else { y };
+            // Beside the last ones the others begin, in two lines as high as those are.
+            let last = before + run == *tiles && taken < columns;
+            let beside = if last { (taken, columns - taken) } else { (0, 1) };
+            let lines = lines_of(&mut left, beside, if last { 2 } else { 0 }, parts);
+            let from = wall.tiles.len();
+            let at = |n: usize| Rect { x: n as f32 * (own + GAP), y: top, w: own, h: 0.0 };
+            wall.tiles.extend((0..run).map(at));
+            let foot = place(&mut wall, &lines, wide, y, &mut used);
+            let high = if lines.len() == 2 { foot - top } else { tile_high(own) };
+            wall.tiles[from..from + run].iter_mut().for_each(|at| at.h = high);
+            used = used.max(taken as f32 * (wide + GAP) - GAP);
+            y = foot.max(top + high) + GAP;
+            before += run;
         }
+        y += BELOW - GAP;
+    }
+    let lines = lines_of(&mut left, (0, columns), usize::MAX, false);
+    let below = y;
+    y = place(&mut wall, &lines, wide, y, &mut used);
+    // Nothing came after the large ones.
+    wall.high = if lines.is_empty() { below - BELOW } else { y };
+    (wall, used)
+}
+
+/// `lines` with their headings from `y` on: where the last of them ends.
+fn place(wall: &mut Wall, lines: &[Vec<Run>], wide: f32, mut y: f32, used: &mut f32) -> f32 {
+    let mut foot = y;
+    for (index, line) in lines.iter().enumerate() {
         // A line that only goes on with a group needs no heading.
-        let headed = line.iter().any(|run| run.before == 0);
+        let headed = line.iter().any(|run| run.before == 0 || run.again);
+        if index > 0 {
+            y = foot + if headed { BELOW } else { GAP };
+        }
         let top = if headed { y + HEAD } else { y };
-        let mut high = 0.0f32;
         for run in line {
-            let all = run.tiles as f32 * (run.wide + GAP) - GAP;
+            let x = run.column as f32 * (wide + GAP);
+            let all = run.tiles as f32 * (wide + GAP) - GAP;
             if headed {
-                let at = Rect { x: run.x, y, w: all, h: HEAD };
+                let at = Rect { x, y, w: all, h: HEAD };
                 wall.heads.push(Head { group: run.group, at, again: run.before > 0 });
             }
-            let tile = tile_high(run.wide);
             wall.tiles.extend((0..run.tiles).map(|n| Rect {
-                x: run.x + n as f32 * (run.wide + GAP),
+                x: x + n as f32 * (wide + GAP),
                 y: top,
-                w: run.wide,
-                h: tile,
+                w: wide,
+                h: tile_high(wide),
             }));
-            high = high.max(tile);
-            used = used.max(run.x + all);
+            *used = used.max(x + all);
         }
-        y = top + high;
+        foot = top + tile_high(wide);
     }
-    wall.high = y;
-    (wall, used)
+    foot
 }
 
 fn middle(at: &Rect) -> (f32, f32) {
     (at.x + at.w / 2.0, at.y + at.h / 2.0)
 }
 
-/// The tile an arrow goes to from tile `from`: the next one in the line, and at its end the first
-/// of the next line; up and down the one of the nearest line that lies most over or under it.
-/// `None`: there is none.
+/// The tile an arrow goes to from tile `from`: the next one there. At a line's end the first of the
+/// next one, up and down the one of the nearest line that lies most over or under it. `None`: there
+/// is none.
 pub fn beside(tiles: &[Rect], from: usize, toward: Toward) -> Option<usize> {
     let here = tiles.get(from)?;
-    match toward {
-        Toward::Left => return from.checked_sub(1),
-        Toward::Right => return Some(from + 1).filter(|next| *next < tiles.len()),
-        Toward::Up | Toward::Down => {}
-    }
-    let down = toward == Toward::Down;
-    let away = |at: &Rect| {
-        let gap = if down { at.y - (here.y + here.h) } else { here.y - (at.y + at.h) };
-        (gap >= 0.0).then_some(gap)
+    let away = |at: &Rect| match toward {
+        Toward::Left => here.x - (at.x + at.w),
+        Toward::Right => at.x - (here.x + here.w),
+        Toward::Up => here.y - (at.y + at.h),
+        Toward::Down => at.y - (here.y + here.h),
     };
-    let nearest = tiles.iter().filter_map(away).fold(f32::INFINITY, f32::min);
-    let across = |at: &Rect| (middle(at).0 - middle(here).0).abs();
+    let sideways = matches!(toward, Toward::Left | Toward::Right);
+    let level = |at: &Rect| at.y < here.y + here.h && here.y < at.y + at.h;
+    let there = |at: &Rect| away(at) >= 0.0 && (!sideways || level(at));
+    let nearest = tiles.iter().filter(|at| there(at)).map(away).fold(f32::INFINITY, f32::min);
     // Tiles of one line can be of two sizes: what begins within a head of the nearest is of it.
-    let in_line = |at: &Rect| away(at).is_some_and(|gap| gap <= nearest + HEAD);
-    let line = tiles.iter().enumerate().filter(|(_, at)| in_line(at));
-    line.min_by(|(_, a), (_, b)| across(a).total_cmp(&across(b))).map(|(index, _)| index)
+    let line = tiles.iter().enumerate().filter(|(_, at)| there(at) && away(at) <= nearest + HEAD);
+    let far = |at: &Rect| match sideways {
+        true => (at.y - here.y).abs(),
+        false => (middle(at).0 - middle(here).0).abs(),
+    };
+    let next = line.min_by(|(_, a), (_, b)| far(a).total_cmp(&far(b))).map(|(index, _)| index);
+    match toward {
+        Toward::Left => next.or(from.checked_sub(1)),
+        Toward::Right => next.or(Some(from + 1).filter(|next| *next < tiles.len())),
+        Toward::Up | Toward::Down => next,
+    }
 }
 
 /// What a pane is found by.
@@ -288,14 +377,34 @@ mod tests {
         assert_eq!(wall.heads.len(), 2);
     }
 
-    /// WHEN panes need the user THEN they stand in front of all others, larger.
+    /// WHEN panes need the user THEN they stand in front, twice as large, the others beside them and
+    /// under them on the same columns, with no hole beside the large ones.
     #[test]
     fn those_that_wait_are_larger_and_in_front() {
-        let mut all = groups(&[4, 3]);
-        all.insert(0, Group { tiles: 2, large: true });
-        let wall = lay_out(&all, ROOM);
-        let foot = wall.tiles[1].y + wall.tiles[1].h;
-        assert!(wall.tiles[2..].iter().all(|at| at.y > foot && at.w < wall.tiles[0].w));
+        let within = |needs: usize, rest: &[usize], room| {
+            let mut all = groups(rest);
+            all.insert(0, Group { tiles: needs, large: true });
+            lay_out(&all, room)
+        };
+        let large = |needs: usize, rest: &[usize]| within(needs, rest, ROOM);
+        let wall = large(1, &[4, 2, 1, 1]);
+        let (first, rest) = wall.tiles.split_first().unwrap();
+        let wide = rest[0].w;
+        assert_eq!(first.w, 2.0 * wide + GAP);
+        let column = |at: &Rect| (at.x - first.x) / (wide + GAP);
+        assert!(rest.iter().all(|at| at.w == wide && column(at).fract() == 0.0), "{wall:?}");
+        // What stands beside it ends where it ends.
+        let beside: Vec<&Rect> = rest.iter().filter(|at| at.y < first.y + first.h).collect();
+        assert_eq!(beside[0].y, first.y);
+        assert_eq!(beside.last().unwrap().y + beside[0].h, first.y + first.h);
+        // Alone it is large all the same, and one beside it is no reason to grow.
+        assert!(large(1, &[]).tiles[0].w > 800.0);
+        let two = large(1, &[1]).tiles;
+        assert!(two[1].x > two[0].x + two[0].w && two[1].h < two[0].h * 0.6);
+        // A group that is parted says again whose it is.
+        assert!(!large(1, &[4, 2, 1, 1]).heads.iter().any(|head| head.again));
+        let wall = within(1, &[7], (936.0, 578.0));
+        assert!(wall.heads.iter().any(|head| head.again), "{wall:?}");
     }
 
     /// WHEN a group is longer than a line THEN it goes on in the next one, and says once who it is.
@@ -331,6 +440,21 @@ mod tests {
         assert_eq!(beside(&tiles, 4, Toward::Down), Some(5));
         assert_eq!(beside(&tiles, 5, Toward::Down), None);
         assert_eq!(beside(&tiles, 9, Toward::Up), None);
+        // One large, two lines beside it, and one line under them.
+        let tiles = [
+            Rect { x: 0.0, y: 0.0, w: 300.0, h: 220.0 },
+            at(320.0, 0.0, 140.0),
+            at(480.0, 0.0, 140.0),
+            at(320.0, 120.0, 140.0),
+            at(0.0, 250.0, 140.0),
+        ];
+        assert_eq!(beside(&tiles, 0, Toward::Right), Some(1));
+        assert_eq!(beside(&tiles, 3, Toward::Left), Some(0));
+        assert_eq!(beside(&tiles, 2, Toward::Right), Some(3));
+        assert_eq!(beside(&tiles, 3, Toward::Right), Some(4));
+        assert_eq!(beside(&tiles, 0, Toward::Down), Some(4));
+        assert_eq!(beside(&tiles, 4, Toward::Up), Some(0));
+        assert_eq!(beside(&tiles, 4, Toward::Left), Some(3));
     }
 
     /// WHEN something is typed THEN names come before places, and what a pane shows counts only

@@ -12,7 +12,7 @@ use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::layout::PaneId;
 use trunkr_core::overview::TILE_HEAD;
 use trunkr_pulse::state::AgentState;
-use trunkr_ui::{chrome, cut_text, hsla, mono_ms, ui_font};
+use trunkr_ui::{chrome, cut_text, hsla, inner_rpx, mono_ms, ui_font};
 
 use crate::chat_pane::ChatLook;
 use crate::icons::{self, PaneMark, icon};
@@ -205,6 +205,7 @@ impl Tile {
             .gap(px(tokens::SPACE_SM))
             .h(px(if asks { ASKS } else { FOOT }))
             .px(px(PAD))
+            .rounded_b(inner_rpx(CARD_RADIUS))
             .border_t_1()
             .border_color(hsla(if asks { colour.with_alpha(0.35) } else { t.border }))
             .when(asks, |d| d.bg(hsla(colour.with_alpha(0.12))))
@@ -225,9 +226,11 @@ impl Tile {
         if room.0 < 20.0 || room.1 < 10.0 {
             return div().into_any_element();
         }
+        // Nothing of it reaches over the tile's round corners.
+        let ends = if foot > 0.0 { px(0.0) } else { inner_rpx(CARD_RADIUS) };
         let ground = |on: Rgba| {
             let ground = div().flex_1().min_h(px(0.0)).overflow_hidden().bg(hsla(on));
-            ground.px(px(PAD)).py(px(7.0))
+            ground.px(px(PAD)).py(px(7.0)).rounded_b(ends)
         };
         match &self.shown.body {
             Body::Screen(screen) => ground(screen.ground())
@@ -240,20 +243,26 @@ impl Tile {
                 ground(t.bg).child(chat.draw_within(room, size, cx)).into_any_element()
             }
             Body::Page { picture: Some(picture), .. } => {
+                let size = picture.size(0);
+                let shape = i32::from(size.height) as f32 / (i32::from(size.width) as f32).max(1.0);
+                // From its top, as wide as the tile; the lowest of it is as far up as the corners.
+                let (wide, room) = (wide - 2.0, high - TILE_HEAD - foot - 3.0);
+                let high = wide * shape;
+                let high = if (high - room).abs() < room * 0.06 { room } else { high };
                 let picture = gpui::img(gpui::ImageSource::Render(picture.clone()));
-                let shape = picture_shape(&self.shown.body);
                 div()
                     .debug_selector(|| "tile-page".into())
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_hidden()
                     .bg(gpui::white())
-                    // From its top, as wide as the tile.
+                    .rounded_b(ends)
                     .child(
                         picture
-                            .w(px(wide - 2.0))
-                            .h(px((wide - 2.0) * shape))
-                            .object_fit(ObjectFit::Fill),
+                            .w(px(wide))
+                            .h(px(high))
+                            .object_fit(ObjectFit::Fill)
+                            .rounded_b(ends),
                     )
                     .into_any_element()
             }
@@ -277,18 +286,12 @@ impl Tile {
             .items_center()
             .justify_center()
             .gap(px(tokens::SPACE_SM))
+            .rounded_b(inner_rpx(CARD_RADIUS))
             .bg(hsla(t.bg))
             .child(div().opacity(0.55).child(self.shown.mark.draw(26.0, t.text_faint)))
             .children(at)
             .into_any_element()
     }
-}
-
-/// How high a page's picture is for its width.
-fn picture_shape(body: &Body) -> f32 {
-    let Body::Page { picture: Some(picture), .. } = body else { return 1.0 };
-    let size = picture.size(0);
-    i32::from(size.height) as f32 / (i32::from(size.width) as f32).max(1.0)
 }
 
 impl Render for Tile {

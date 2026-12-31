@@ -115,7 +115,10 @@ impl Glance {
         let font = (font * 2.0).floor() / 2.0;
         let fits = (high / f32::from(cell_size(font, text).height)).floor().max(1.0) as usize;
         let mut shown = self.clone();
-        shown.frame.rows.drain(..shown.frame.rows.len().saturating_sub(fits));
+        // A program with its field at the foot of its screen leaves a gap that says nothing.
+        if shown.frame.rows.len() > fits {
+            shown.frame.rows = last_lines(shown.frame.rows, fits);
+        }
         shown.draw(font, cx)
     }
 

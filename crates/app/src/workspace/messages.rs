@@ -574,7 +574,8 @@ impl Workspace {
     }
 
     /// Whether a message is the title bar's: an agent's notice counts down while something is in
-    /// front of the panes, or the newest came up there.
+    /// front of the panes, the overview shows, which no card is to cover, or the newest came up
+    /// there.
     fn messages_in_bar(&self, cx: &App) -> bool {
         #[cfg(test)]
         if self.messages.barred {
@@ -583,7 +584,7 @@ impl Workspace {
         let front = self.page.is_some() || self.open.settings.is_some() || self.veils(cx);
         let lined = self.messages.lined.get();
         let stays = |c: &&Card<Run>| lined == Some((c.id, c.at));
-        (front && self.notice_counts()) || self.messages.stack.visible().last().is_some_and(stays)
+        self.on_overview() || (front && self.notice_counts()) || self.messages.stack.visible().last().is_some_and(stays)
     }
 
     /// Whether what is drawn after the messages is open: a list over the window or a dialog.

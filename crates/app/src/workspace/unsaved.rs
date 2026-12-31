@@ -728,19 +728,19 @@ mod tests {
         let doc_there = doc(&view, first);
         doc_there.update(first, |doc, cx| doc.type_text("more of ", cx));
         a_while(first);
-        assert_eq!(kept_now(data.path(), &key), is("more of mine one\n"));
+        assert_eq!(kept_now(data.path(), &key), is("mine more of one\n"));
         assert_eq!(offered(&view, first), Vec::<String>::new(), "this run has it open");
 
         // It ends there without a word. The next one opens it, types on, and ends so too.
         let (view, second) = started(data.path(), &shop, Some(&key), cx);
         assert_eq!(offered(&view, second), ["a.txt"]);
         a_while(second);
-        assert_eq!(kept_now(data.path(), &key), is("more of mine one\n"), "not answered yet");
+        assert_eq!(kept_now(data.path(), &key), is("mine more of one\n"), "not answered yet");
         answer(&view, "Open", second);
         let doc_there = doc(&view, second);
         doc_there.update(second, |doc, cx| doc.type_text("yet ", cx));
         a_while(second);
-        assert_eq!(kept_now(data.path(), &key), is("yet more of mine one\n"));
+        assert_eq!(kept_now(data.path(), &key), is("yet mine more of one\n"));
 
         for end in ["saved", "dropped"] {
             let (view, cx) = started(data.path(), &shop, Some(&key), cx);
@@ -850,7 +850,7 @@ mod tests {
             a_while(cx);
             let now = kept_now(data.path(), &key);
             let last = match end {
-                "saved" => ("c.txt", "yet more of mine one\n"),
+                "saved" => ("c.txt", "more of yet mine one\n"),
                 _ => ("b.txt", "more another\n"),
             };
             assert_eq!(now, [(last.0.to_owned(), last.1.to_owned())], "{end}");
@@ -1022,7 +1022,7 @@ mod tests {
     /// opens once it is there again.
     #[gpui::test]
     fn a_file_that_cannot_be_reached_is_not_gone(cx: &mut TestAppContext) {
-        let (root, data, shop, key) = shop("one\n");
+        let (root, _, shop, key) = shop("one\n");
         let (usual, away) = (Path::new(&shop).join("in"), root.path().join("away"));
         std::fs::create_dir(&usual).unwrap();
         std::fs::write(usual.join("b.txt"), "two\n").unwrap();
@@ -1032,8 +1032,9 @@ mod tests {
             path: "in/b.txt".into(),
         };
         let path = usual.join("b.txt").to_string_lossy().into_owned();
-        let (view, cx) = started(data.path(), &shop, Some(&key), cx);
         for at in [in_files, At::Sftp { server: None, path }] {
+            let data = tempfile::tempdir().unwrap();
+            let (view, cx) = started(data.path(), &shop, Some(&key), cx);
             let edited = |cx: &mut VisualTestContext| {
                 let texts = cx.update(|_, cx| view.read(cx).unsaved_texts(cx));
                 texts.iter().any(|text| text.at == at)

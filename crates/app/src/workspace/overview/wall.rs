@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, AnyView, Bounds, ClickEvent, Context, CursorStyle, Div, Entity, FocusHandle,
-    Focusable, FontWeight, KeyDownEvent, MouseMoveEvent, Pixels, ScrollHandle, SharedString,
+    Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, SharedString,
     StyleRefinement, Subscription, Task, WeakEntity, Window, div, point,
     prelude::*, px, size,
 };
@@ -22,7 +22,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::text_input_actions::{Down, Left, Right, Up};
 use trunkr_ui::{
-    ScrollArea, TextFieldEvent, TextInput, chrome, cut_text, hsla, mono_ms, motion, ui_font,
+    MenuFamily, ScrollArea, TextFieldEvent, TextInput, chrome, cut_text, hsla, mono_ms, motion, ui_font,
 };
 
 use super::Origin;
@@ -78,7 +78,7 @@ pub(in crate::workspace) struct Wall {
     all: usize,
     /// They were found by what they show, not by a name or a place.
     by_screen: bool,
-    chosen: Option<PaneId>,
+    pub(super) chosen: Option<PaneId>,
     laid: overview::Wall,
     laid_for: (Vec<Group>, (f32, f32)),
     /// Where the tiles are in the window, as drawn last.
@@ -222,7 +222,8 @@ impl Wall {
     /// The tiles go where they belong now, if that is elsewhere: a pane needs the user, or has its
     /// answer, one opened or closed. Not under a pointer that is on its way.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ws) = self.ws.upgrade() else { return };
+        // Not while all of it is on its way.
+        let Some(ws) = self.ws.upgrade().filter(|_| !window.is_retouched()) else { return };
         let now = sections(ws.read(cx), cx);
         let (now, all, by_screen) = self.found_in(now, cx);
         if now == self.sections {
@@ -351,6 +352,7 @@ impl Wall {
             back: false,
             holes: Vec::new(),
             over: Vec::new(),
+            over_next: Vec::new(),
             ground: hsla(chrome(cx).ground),
             top: TITLE_BAR_HEIGHT,
             ms: motion::ms(cx, AMONG_MS),
@@ -379,7 +381,7 @@ impl Wall {
         cx.notify();
     }
 
-    fn arrow(&mut self, toward: Toward, cx: &mut Context<Self>) {
+    pub(super) fn arrow(&mut self, toward: Toward, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let panes = self.panes();
         let at = self.chosen.and_then(|pane| panes.iter().position(|p| *p == pane));
@@ -671,6 +673,19 @@ impl Render for Wall {
                     .cursor_pointer()
                     .rounded(trunkr_ui::rpx(CARD_RADIUS))
                     .shadow_sm()
+                    // The pane's own menu, as on its row in the sidebar.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.choose(pane, cx);
+                            let at = e.position;
+                            let items = this.ws.update(cx, |ws, cx| ws.row_menu_items(pane, at, cx));
+                            if let Ok(items) = items {
+                                trunkr_ui::open_menu(window, cx, MenuFamily::Context, at, items);
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         this.go_into(pane, window, cx);
