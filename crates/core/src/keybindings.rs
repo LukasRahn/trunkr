@@ -36,6 +36,7 @@ pub enum Action {
     NextWorktree,
     PrevWorktree,
     NextWaiting,
+    Overview,
     Copy,
     Paste,
     BringToFront,
@@ -87,7 +88,7 @@ pub struct ActionDef {
     pub hud: &'static str,
 }
 
-const N: usize = 39;
+const N: usize = 40;
 
 const fn def(
     action: Action,
@@ -131,6 +132,8 @@ pub static ACTIONS: [ActionDef; N] = [
     ),
     // The agent that has waited on the user longest, then the next (#753).
     def(Action::NextWaiting, "next-waiting", "Next waiting agent", Group::App, "next waiting"),
+    // Every pane of every project, small.
+    def(Action::Overview, "overview", "Overview", Group::App, "overview"),
     def(Action::Copy, "copy", "Copy", Group::App, "copy"),
     def(Action::Paste, "paste", "Paste", Group::App, "paste"),
     // A system-wide shortcut (#618): the app's `global_key` holds it, no window's keymap.
@@ -291,6 +294,7 @@ pub fn default_bindings(mac: bool, global_keys: bool, pane: PaneModifier) -> [Op
     put(Action::PrevSession, "Ctrl+Shift+Tab".into());
     // #753: free in every preset, as Prompts' P is.
     put(Action::NextWaiting, (if mac { "Shift+Cmd+A" } else { "Ctrl+Shift+A" }).into());
+    put(Action::Overview, (if mac { "Shift+Cmd+O" } else { "Ctrl+Shift+O" }).into());
     if !mac {
         put(Action::Copy, "Ctrl+Shift+C".into());
         put(Action::Paste, "Ctrl+Shift+V".into());
@@ -966,7 +970,7 @@ mod tests {
     #[test]
     fn the_readme_names_the_keys_of_each_system() {
         use Action::*;
-        let rows: [(&str, &[Action]); 16] = [
+        let rows: [(&str, &[Action]); 17] = [
             ("Search projects, agents and actions", &[Launcher]),
             ("New tab / close tab", &[NewTab, CloseTab]),
             ("Split right / down", &[SplitRow, SplitCol]),
@@ -974,6 +978,7 @@ mod tests {
             ("Show / hide the sidebar / the right sidebar", &[Sidebar, SidePanel]),
             ("Keyboard into the projects / the right sidebar", &[ProjectList, PanelKeys]),
             ("Go round the agents that wait for you or are done", &[NextWaiting]),
+            ("Overview: all panes of all projects, small", &[Overview]),
             ("Messages", &[Messages]),
             ("Move focus", &[FocusLeft, FocusRight, FocusUp, FocusDown]),
             ("Next / previous pane", &[NextPane, PrevPane]),
@@ -1037,6 +1042,7 @@ mod tests {
                 ("next-worktree", Some("Ctrl+Shift+PageDown")),
                 ("prev-worktree", Some("Ctrl+Shift+PageUp")),
                 ("next-waiting", Some("Ctrl+Shift+A")),
+                ("overview", Some("Ctrl+Shift+O")),
                 ("copy", Some("Ctrl+Shift+C")),
                 ("paste", Some("Ctrl+Shift+V")),
                 ("bring-to-front", Some("Ctrl+Alt+1")),
@@ -1097,6 +1103,7 @@ mod tests {
                 ("next-worktree", Some("Ctrl+Shift+PageDown")),
                 ("prev-worktree", Some("Ctrl+Shift+PageUp")),
                 ("next-waiting", Some("Shift+Cmd+A")),
+                ("overview", Some("Shift+Cmd+O")),
                 ("copy", None),
                 ("paste", None),
                 ("bring-to-front", None),

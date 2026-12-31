@@ -16,6 +16,7 @@ mod doc_head;
 mod editor_dialogs;
 mod files_panel;
 mod find_bar;
+mod flight;
 mod folder_move;
 mod gallery;
 mod git_panel;
@@ -343,6 +344,7 @@ fn key_action(
         A::NextWorktree => (Box::new(NextWorktree), ws),
         A::PrevWorktree => (Box::new(PrevWorktree), ws),
         A::NextWaiting => (Box::new(NextWaiting), ws),
+        A::Overview => (Box::new(workspace::ShowOverview), ws),
         A::Copy => (Box::new(Copy), term),
         A::Paste => (Box::new(Paste), term),
         A::BringToFront => return None,

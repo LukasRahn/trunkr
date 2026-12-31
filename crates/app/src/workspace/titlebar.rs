@@ -73,7 +73,7 @@ pub(super) struct UpdateNotice {
     /// Where the pill was drawn last ([`pill_probe`]).
     pill: Rc<Cell<Bounds<Pixels>>>,
     /// Where the card was drawn last: it covers the browser pages it reaches.
-    at: Rc<Cell<Bounds<Pixels>>>,
+    pub(super) at: Rc<Cell<Bounds<Pixels>>>,
 }
 
 /// One of the title bar's items.
@@ -230,8 +230,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         match item {
-            // The introduction covers the sidebar.
-            BarItem::Sidebar if self.on_first_steps() => {
+            // The introduction covers the sidebar, and the overview.
+            BarItem::Sidebar if self.on_first_steps() || self.on_overview() => {
                 vec![div().flex_none().w(px(item_width(item, cx))).into_any_element()]
             }
             BarItem::Sidebar => vec![self.toggle_button(item, t, bindings, cx)],
@@ -316,6 +316,13 @@ impl Workspace {
         )
         .icon(icons::PROMPT);
         rows.push(says(prompts, bindings.chord(KeyAction::Prompts).map(str::to_owned)));
+        let overview = item(
+            "Overview",
+            Box::new(|ws, window, cx| ws.toggle_overview(&super::ShowOverview, window, cx)),
+            cx,
+        )
+        .icon(icons::OVERVIEW);
+        rows.push(says(overview, bindings.chord(KeyAction::Overview).map(str::to_owned)));
         rows
     }
 
@@ -988,7 +995,7 @@ mod tests {
             rows.into_iter().filter_map(label).collect()
         });
         let forwards = Flags::this_build().port_forwards;
-        let want = [trunkr_core::sftp::OPEN, "Port forwards", "Prompts"].into_iter();
+        let want = [trunkr_core::sftp::OPEN, "Port forwards", "Prompts", "Overview"].into_iter();
         let want: Vec<&str> = want.filter(|row| forwards || *row != "Port forwards").collect();
         assert_eq!(labels, want);
         // The library is a folder beside the config.

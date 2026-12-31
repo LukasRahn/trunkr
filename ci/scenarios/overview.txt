@@ -1,0 +1,49 @@
+# The overview: one key steps back to all panes, typing finds one by its name or what it shows,
+# Enter leads into it and Esc back.
+
+wait "Shop" 30s
+# The first start may open a terminal by itself: not while that comes up.
+pause 2s
+click "Shop"
+wait "New agent" 10s
+click "Terminal"
+gone "New agent" 10s
+pause 2s
+# What the shell answers, which the typed line does not hold, tells the first pane from the second.
+type "echo $((111*1111))"
+keys enter
+wait "123321" 10s
+action workspace::SplitRight
+pause 3s
+
+keys ctrl-shift-o
+wait "Find a pane" 5s
+gone "Projects" 5s
+wait "123321" 5s
+pause 1s
+picture wall
+type "nothing is called so"
+wait "Nothing found" 5s
+keys escape
+gone "Nothing found" 5s
+type "123321"
+wait "1 of 2 by content" 5s
+picture found
+keys enter
+gone "Find a pane" 5s
+wait "Projects" 5s
+
+# It is the pane with the keyboard now.
+type "echo $((11111*11111))"
+keys enter
+wait "123454321" 10s
+
+# Esc leads back to it.
+keys ctrl-shift-o
+wait "Find a pane" 5s
+keys escape
+gone "Find a pane" 5s
+type "echo $((22222*22222))"
+keys enter
+wait "493817284" 10s
+picture back

@@ -48,6 +48,7 @@ mod memory;
 mod messages;
 mod names;
 pub(crate) mod onboarding;
+mod overview;
 mod own_windows;
 mod page_pick;
 mod page_tools;
@@ -97,6 +98,7 @@ pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
 pub use browser::SplitBrowser;
 pub use earlier::EarlierConversations;
 pub use messages::{Message, say, say_in_main};
+pub use overview::ShowOverview;
 pub use pane_agent::NewAgent;
 pub use prompts::{OpenPrompts, UsePrompt};
 pub(crate) use pulse::state_mark;
@@ -496,6 +498,8 @@ pub struct Workspace {
     strip_width: f32,
     /// The panes and the columns beside them on their way to another layout.
     gliding: gliding::Gliding,
+    /// The wall of all panes, and the way to it and back.
+    overview: overview::Overview,
     /// The dev servers the terminals run.
     servers: servers::Servers,
     /// The app's button in the taskbar.
@@ -982,6 +986,7 @@ impl Workspace {
             strip_shift: Default::default(),
             strip_width: 0.0,
             gliding: gliding::Gliding::default(),
+            overview: overview::Overview::default(),
             servers: servers::Servers::default(),
             taskbar: crate::taskbar::Taskbar::of(window),
             window_size: (0.0, 0.0),
@@ -1337,6 +1342,7 @@ impl Workspace {
         let library = self.library.as_ref().filter(|_| self.on_library());
         match library {
             Some(library) => Some(library.focus_handle(cx)),
+            None if self.on_overview() => self.overview_focus(cx),
             None if self.on_home() => Some(self.home.read(cx).keys(self.on_first_step(cx), cx)),
             None if self.on_first_steps() => self.first_steps.as_ref().map(|v| v.focus_handle(cx)),
             None => Some(page.downcast::<crate::wizard::Wizard>().ok()?.focus_handle(cx)),
@@ -1505,11 +1511,16 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(AUTOSAVE_EVERY).await;
                 let left = this.update(cx, |this, cx| {
-                    this.settle_left(cx);
+                    let typed = this.keep_typed(cx);
                     this.note_work(cx);
-                    (this.persist(cx), this.unsaved_drafts(cx))
+                    (this.persist(cx), this.unsaved_drafts(cx), typed)
                 });
-                let Ok((job, drafts)) = left else { break };
+                let Ok((job, drafts, typed)) = left else { break };
+                if let Some(typed) = typed
+                    && let Err(e) = cx.background_spawn(async move { typed.run() }).await
+                {
+                    let _ = this.update(cx, |this, _| this.typed_not_kept(&e));
+                }
                 if let Some(drafts) = drafts {
                     cx.background_spawn(async move { drafts.save() }).await;
                 }
@@ -2844,6 +2855,10 @@ impl Workspace {
 
     /// Ctrl+Shift+W. Not under Home or the wizard (#859), as [`Self::close_front_tab`].
     fn close_active(&mut self, _: &ClosePane, window: &mut Window, cx: &mut Context<Self>) {
+        // On the overview it is the one with the ring.
+        if let Some(pane) = self.overview_chosen(cx) {
+            return self.close_pane_of(pane, window, cx);
+        }
         if !self.panes_in_front() {
             return;
         }
@@ -2853,7 +2868,7 @@ impl Workspace {
     }
 
     fn move_focus(&mut self, toward: Toward, window: &mut Window, cx: &mut Context<Self>) {
-        if self.on_empty_place() {
+        if self.overview_arrow(toward, cx) || self.on_empty_place() {
             return;
         }
         let rects = layout::rects(self.tabs.active(), Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 });
@@ -2889,7 +2904,7 @@ impl Workspace {
     }
 
     fn cycle_pane(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.on_empty_place() {
+        if self.overview_step(step < 0, cx) || self.on_empty_place() {
             return;
         }
         let panes = layout::panes(self.tabs.active());
@@ -3012,6 +3027,10 @@ impl Workspace {
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        // It is not to see there, whatever the key did.
+        if self.on_overview() {
+            return;
+        }
         self.sidebar.visible = !self.sidebar.visible;
         cx.notify();
     }
@@ -3594,6 +3613,7 @@ impl Workspace {
         d.on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::just_start))
             .on_action(cx.listener(Self::make_project))
+            .on_action(cx.listener(Self::toggle_overview))
             .on_action(|_: &crate::account_card::SignIn, window, cx| {
                 crate::account_card::open(trunkr_account::copy::Mode::Login, window, cx)
             })
@@ -3804,6 +3824,7 @@ impl Render for Workspace {
         self.prepare_block_panes(&drawn);
         self.retain_parts();
         self.set_flash_home(&drawn, cx);
+        let panes_drawn = drawn;
         // Only the splits drawn now keep their bounds; an id is never used twice.
         let drawn: HashSet<&str> = tree::all_node_ids(&tab).into_iter().collect();
         self.drags.split_bounds.retain(|id, _| drawn.contains(id.as_str()));
@@ -3811,13 +3832,18 @@ impl Render for Workspace {
         // new view.
         let shown = self.tabs.tab_key(self.tabs.active_index());
         let view_key = shown.map_or(0, |k| k.number() as usize);
+        let page = self.page.as_ref().map(|page| page.entity_id().as_u64() as usize);
+        let flies = self.fly((page.is_some(), page.unwrap_or(view_key)), &panes_drawn, window, cx);
         let body = match self.page.clone() {
             // A page stands beside the sidebar, over all the rest, and fades in.
             Some(page) => {
                 self.no_doc_drawn();
                 let id = ("page", page.entity_id().as_u64() as usize);
                 let view = div().debug_selector(|| "area-page".into()).size_full().child(page);
-                let view = motion::fade_in(view, id, cx).into_any_element();
+                let view = match flies {
+                    true => view.into_any_element(),
+                    false => motion::fade_in(view, id, cx).into_any_element(),
+                };
                 self.render_page_body(view, &stand, cx)
             }
             None => {
@@ -3836,7 +3862,7 @@ impl Render for Workspace {
                     .child(self.track_panes_area(cx))
                     .children(self.render_doc_cover(&t, cx))
                     // The tab fades in when it comes into view.
-                    .child(fade_cover(("view-in", view_key), &t, cx));
+                    .children((!flies).then(|| fade_cover(("view-in", view_key), &t, cx)));
                 self.render_body(view, &stand, cx)
             }
         };

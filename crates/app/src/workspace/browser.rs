@@ -129,6 +129,7 @@ impl Workspace {
         self.browsers.panes.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
         self.browsers.by_agent.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
         self.browsers.links.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
+        self.prune_pages(cx);
         let is_new = |ws: &Self, id| ws.is_browser(id) && !ws.browsers.panes.contains_key(&id);
         let new: Vec<PaneId> = drawn.iter().copied().filter(|id| is_new(self, *id)).collect();
         for &id in &new {
@@ -369,6 +370,7 @@ impl Workspace {
             }
         };
         cx.observe(&view, follow).detach();
+        cx.observe(&view, move |this, _, cx| this.page_changed(id, cx)).detach();
         self.browsers.panes.insert(id, Browser { view, slot, opener: None, _events: events });
     }
 

@@ -630,6 +630,9 @@ impl Workspace {
         let beside = self.open.settings.is_some()
             || self.list_has_keys(window).is_some()
             || self.side.has_keys(window, cx);
+        if !beside && self.overview_menu(window, cx) {
+            return;
+        }
         if beside || !self.panes_in_front() || !self.on_screen.contains(&self.active) {
             return cx.propagate();
         }
@@ -815,7 +818,17 @@ impl Workspace {
         if terminal && (in_row || !detached) {
             let this = this.clone();
             let in_its_row = move |window: &mut Window, cx: &mut gpui::App| {
-                let _ = this.update(cx, |ws, cx| ws.rename_in_row(pane, window, cx));
+                let _ = this.update(cx, |ws, cx| {
+                    // The overview has no row to type a name into: its header does, or, of one out
+                    // in a window of its own, the row beside the panes.
+                    if ws.on_overview() && ws.detached.panes.contains_key(&pane) {
+                        ws.leave_overview(window, cx);
+                    } else if ws.on_overview() {
+                        ws.pick_pane_row(pane, false, window, cx);
+                        return ws.begin_rename(pane, window, cx);
+                    }
+                    ws.rename_in_row(pane, window, cx)
+                });
             };
             let rename = match in_row {
                 true => MenuItem::item("Rename\u{2026}", in_its_row),
@@ -892,10 +905,19 @@ impl Workspace {
             let row = MenuItem::submenu("Connection", list).icon(icons::SERVER);
             rows.push(row.right(tag_text(&value)));
         }
-        let close = MenuItem::item(
-            "Close pane",
-            on(|ws, pane, _, window, cx| ws.close_pane_of(pane, window, cx)),
-        );
+        let first = on(|ws, pane, _, window, cx| ws.close_pane_of(pane, window, cx));
+        let close = {
+            let this = this.clone();
+            move |window: &mut Window, cx: &mut gpui::App| {
+                // From the overview it goes without a visit: the others stay in view.
+                let wall = this.upgrade().is_some_and(|ws| ws.read(cx).on_overview());
+                match this.upgrade().filter(|_| wall) {
+                    Some(ws) => ws.update(cx, |ws, cx| ws.close_pane_of(pane, window, cx)),
+                    None => first(window, cx),
+                }
+            }
+        };
+        let close = MenuItem::item("Close pane", close);
         let close = close.icon(icons::CLOSE).danger();
         // A torn-off window has none of the workspace's keys: there Alt+W goes to the shell.
         let close = if detached { close } else { with_chord(close, KeyAction::ClosePane) };

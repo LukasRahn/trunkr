@@ -331,6 +331,11 @@ impl SidePanel {
         self.over.then(|| self.over_at.get()).filter(|at| !at.is_empty())
     }
 
+    /// The same place, for as long as it lies there.
+    pub(super) fn lies_over(&self) -> Option<Rc<Cell<Bounds<Pixels>>>> {
+        self.over.then(|| self.over_at.clone())
+    }
+
     /// Finds its place in this frame's row, `row` wide with a sidebar of `sidebar`: beside `across`
     /// panes side by side. Where it loses its room (a smaller window, one more pane) it steps aside
     /// and comes back with it; one the user opens there, or that has the keyboard (`keys`) as that
@@ -455,6 +460,9 @@ impl Workspace {
                     DocEvent::ToList => return this.keys_to_list(kind, window, cx),
                 };
                 this.doc_effects(kind, doc, window, cx);
+                if !matches!(event, DocEvent::Open { unsaved: true, .. }) {
+                    this.keep_settled(cx);
+                }
             });
         let at = DrawnAt::default();
         view.update(cx, |view, cx| view.set_doc_at(at.clone(), cx));
@@ -487,6 +495,10 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // As the sidebar.
+        if self.on_overview() {
+            return;
+        }
         self.side.visible = !self.side.visible;
         self.side.asked = self.side.visible;
         self.side.held &= self.side.visible;

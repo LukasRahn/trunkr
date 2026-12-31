@@ -50,6 +50,7 @@ mod work;
 
 use arrival::Slot;
 use keys::{Keys, RowIs};
+pub(super) use look::held;
 pub(super) use menus::{Act, item};
 pub(super) use projects::locked;
 

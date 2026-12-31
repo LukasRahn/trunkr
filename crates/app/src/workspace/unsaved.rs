@@ -1,15 +1,17 @@
-//! Unsaved text when the system ends the app: a log-off or a shutdown asks nobody and does not wait.
-//! What every document has unsaved then goes into one file of the data folder, sealed with the
-//! keystore's key, as a file somebody edits may hold secrets; without a keystore nothing is written.
-//! The next start offers it again, one text after the other ([`trunkr_core::unsaved`]). A text
-//! stays in the file until the user discarded it, or saved or dropped it once it was back in its
-//! editor: what is typed after that save is not in the file. A quit that asked first writes nothing:
-//! what is unsaved then, the user let go.
+//! Unsaved text when the app ends without a word: a log-off or a shutdown asks nobody and does not
+//! wait, a crash or a kill does not even tell. So what every document has unsaved goes into one file
+//! of the data folder some seconds after it was typed, and as the system ends the app; sealed with
+//! the keystore's key, as a file somebody edits may hold secrets; without a keystore nothing is
+//! written. The next start offers it again, one text after the other ([`trunkr_core::unsaved`]).
+//!
+//! The file has what is unsaved now, and what earlier runs left until the user opened or discarded
+//! it. What is saved or dropped goes from it, and all that the user let go with a quit that asked.
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use gpui::{App, ClipboardItem, Context, Window};
+use gpui::{App, AppContext as _, ClipboardItem, Context, Window};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::file_stamp::FileStamp;
 use trunkr_core::folder_move::{Moves, Past};
@@ -17,6 +19,7 @@ use trunkr_core::path_links::is_network_path;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::unsaved::{At, Unsaved, parse, to_json, together};
 use trunkr_core::workspace_files::Unreadable;
+use trunkr_secrets::SafeStorage;
 use trunkr_sftp::text::NotOpened;
 use trunkr_ui::{confirm, flash};
 
@@ -73,9 +76,19 @@ impl NotBack {
 /// Hears once whether a text is back in its editor. Dropped unheard, it is not.
 pub(crate) type Done = Box<dyn FnOnce(Result<(), NotBack>, &mut App)>;
 
-/// What the last run left.
+/// What the last run left, and what this one has unsaved.
 #[derive(Default)]
 pub(super) struct Left {
+    /// What this run has unsaved, as its file has it.
+    typed: Vec<Unsaved>,
+    /// The file could not take the last of it.
+    failed: bool,
+    /// Opened with the first text that is kept. `Some(None)`: there is none.
+    keystore: Option<Option<Arc<SafeStorage>>>,
+    /// How many times the file was written, or was to be.
+    writes: u64,
+    /// Which of them the file has.
+    written: Arc<Mutex<u64>>,
     /// All that was read, the text offered next first.
     texts: Vec<Kept>,
     /// The files that nobody could look into yet: their key is out of reach, or another program
@@ -176,45 +189,110 @@ fn files(cx: &App) -> Option<[PathBuf; 2]> {
     crate::config::data_dir(cx).map(|folder| FILES.map(|file| folder.join(file)))
 }
 
-impl Workspace {
-    /// The app ends. Unless the user was asked, what is unsaved is kept for the next start, before
-    /// anything else is written: the system gives little time.
-    pub(super) fn keep_unsaved(&mut self, cx: &mut Context<Self>) {
-        if self.quit.under_way {
-            return;
+/// The file as it is to be: all it has in one, for whichever thread writes it.
+pub(super) struct Write {
+    /// Those that can take it.
+    files: Vec<PathBuf>,
+    texts: Vec<Unsaved>,
+    keystore: Option<Arc<SafeStorage>>,
+    number: u64,
+    written: Arc<Mutex<u64>>,
+}
+
+impl Write {
+    /// Into the first of the files that takes it. The others go, as it has their texts too. Not over
+    /// what was written after it.
+    pub(super) fn run(mut self) -> io::Result<()> {
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if *written > self.number {
+            return Ok(());
         }
-        let new = self.unsaved_texts(cx);
-        if new.is_empty() {
+        if !self.texts.is_empty() {
+            let keystore = self.keystore.ok_or_else(|| io::Error::other("no keystore"))?;
+            let sealed =
+                keystore.encrypt_string(&to_json(&self.texts)).map_err(io::Error::other)?;
+            let mut last = io::Error::other("nobody could look into what is there");
+            let taken = self.files.iter().position(|file| {
+                write_atomic(file, sealed.as_bytes()).map_err(|e| last = e).is_ok()
+            });
+            self.files.remove(taken.ok_or(last)?);
+        }
+        *written = self.number;
+        for file in self.files {
+            if let Err(e) = std::fs::remove_file(&file)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                log::error!("{}: not removed: {e}", file.display());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Workspace {
+    /// The system ends the app. Unless the user was asked, what is unsaved is kept for the next
+    /// start, before anything else is written: the system gives little time.
+    pub(super) fn keep_unsaved(&mut self, cx: &mut Context<Self>) {
+        if self.quit.under_way || self.unsaved_texts(cx).is_empty() {
             return;
         }
         let unread = std::mem::take(&mut self.left.unread);
         // One that is none of ours waits for the next start, which says so.
         let strange = self.read_left(unread, cx);
         self.left.unread.extend(strange);
-        // One that is back in its editor is kept as it is there now.
-        let before = std::mem::take(&mut self.left.texts).into_iter();
-        let before = before.filter(|kept| kept.back.is_none());
-        let (texts, left_out) = together(new, before.map(|kept| kept.text).collect());
-        if left_out > 0 {
-            log::error!("{left_out} unsaved text(s) are too long to keep for the next start");
-        }
-        self.left.texts = texts.into_iter().map(Kept::new).collect();
+        self.look_at_unsaved(cx);
         self.write_left(cx);
     }
 
-    /// A text that is back in its editor goes from the file once it is saved or dropped there,
-    /// whatever was typed since, or the user agreed to a quit that loses it.
-    pub(super) fn settle_left(&mut self, cx: &App) {
-        if self.left.texts.iter().all(|kept| kept.back.is_none()) {
+    /// Every few seconds: what is unsaved now is to be in the file, and what is saved or dropped is
+    /// not. `None`: the file has it so.
+    pub(super) fn keep_typed(&mut self, cx: &App) -> Option<Write> {
+        let write =
+            (self.look_at_unsaved(cx) || self.left.failed).then(|| self.next_write(cx))??;
+        // Without a keystore the last try is as the app ends.
+        (write.keystore.is_some() || write.texts.is_empty()).then_some(write)
+    }
+
+    /// A document says it has nothing unsaved, or closed. Its text goes from the file at once: a
+    /// kill a moment later offers nothing that is settled.
+    pub(super) fn keep_settled(&mut self, cx: &mut Context<Self>) {
+        if self.left.typed.is_empty() {
             return;
         }
-        let texts = if self.quit.under_way { Vec::new() } else { self.unsaved_texts(cx) };
-        let now: Vec<Version> = texts.iter().map(version).collect();
-        let all = self.left.texts.len();
-        self.left.texts.retain(|kept| kept.back.as_ref().is_none_or(|back| now.contains(back)));
-        if self.left.texts.len() < all {
+        let Some(write) = self.keep_typed(cx) else { return };
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = cx.background_spawn(async move { write.run() }).await {
+                let _ = this.update(cx, |this, _| this.typed_not_kept(&e));
+            }
+        })
+        .detach();
+    }
+
+    /// The file did not take what [`Workspace::keep_typed`] had for it: another try comes with the
+    /// next look.
+    pub(super) fn typed_not_kept(&mut self, e: &io::Error) {
+        if !std::mem::replace(&mut self.left.failed, true) {
+            log::error!("the unsaved text could not be kept: {e}");
+        }
+    }
+
+    /// The same at once: a text went from its editor, or the user agreed to a quit that loses all.
+    pub(super) fn settle_left(&mut self, cx: &App) {
+        if self.look_at_unsaved(cx) {
             self.write_left(cx);
         }
+    }
+
+    /// Looks at what is unsaved now. A text of an earlier run that is back in its editor is settled
+    /// once it is saved or dropped there, whatever was typed since. Whether the file is another now.
+    fn look_at_unsaved(&mut self, cx: &App) -> bool {
+        let now = if self.quit.under_way { Vec::new() } else { self.unsaved_texts(cx) };
+        let there: Vec<Version> = now.iter().map(version).collect();
+        let all = self.left.texts.len();
+        self.left.texts.retain(|kept| kept.back.as_ref().is_none_or(|back| there.contains(back)));
+        let another = self.left.texts.len() < all || now != self.left.typed;
+        self.left.typed = now;
+        another
     }
 
     /// The folders have the names `moves` gives them: what the last run left there is for them.
@@ -241,35 +319,32 @@ impl Workspace {
         file.into_iter().chain(note).chain(sftp).chain(placed).chain(forward).collect()
     }
 
-    fn write_left(&self, cx: &App) {
-        let Some(files) = files(cx) else { return };
-        if let Err(e) = self.write_left_to(files.into(), cx) {
-            log::error!("the unsaved text could not be kept: {e}");
+    fn write_left(&mut self, cx: &App) {
+        self.left.keystore = self.left.keystore.take().filter(Option::is_some);
+        if let Some(Err(e)) = self.next_write(cx).map(Write::run) {
+            self.typed_not_kept(&e);
         }
     }
 
-    /// Into the first of `files` that takes it. The others go, as it has their texts too.
-    fn write_left_to(&self, mut files: Vec<PathBuf>, cx: &App) -> io::Result<()> {
+    /// All that is to be kept, for the file. `None`: there is no data folder.
+    fn next_write(&mut self, cx: &App) -> Option<Write> {
+        let mut files: Vec<PathBuf> = files(cx)?.into();
         files.retain(|file| !self.left.unread.contains(file));
-        if !self.left.texts.is_empty() {
-            let keystore = crate::config::keystore(true, cx);
-            let keystore = keystore.ok_or_else(|| io::Error::other("no keystore"))?;
-            let texts = to_json(self.left.texts.iter().map(|kept| &kept.text));
-            let sealed = keystore.encrypt_string(&texts).map_err(io::Error::other)?;
-            let mut last = io::Error::other("nobody could look into what is there");
-            let taken = files.iter().position(|file| {
-                write_atomic(file, sealed.as_bytes()).map_err(|e| last = e).is_ok()
-            });
-            files.remove(taken.ok_or(last)?);
+        let left = &mut self.left;
+        // One that is back in its editor is kept as it is there now.
+        let before = left.texts.iter().filter(|kept| kept.back.is_none());
+        let before = before.map(|kept| kept.text.clone()).collect();
+        let (texts, left_out) = together(left.typed.clone(), before);
+        if left_out > 0 {
+            log::error!("{left_out} unsaved text(s) are too long to keep for the next start");
         }
-        for file in files {
-            if let Err(e) = std::fs::remove_file(&file)
-                && e.kind() != io::ErrorKind::NotFound
-            {
-                log::error!("{}: not removed: {e}", file.display());
-            }
+        if left.keystore.is_none() && !texts.is_empty() {
+            left.keystore = Some(crate::config::keystore(true, cx));
         }
-        Ok(())
+        left.writes += 1;
+        left.failed = false;
+        let (keystore, written) = (left.keystore.clone().flatten(), left.written.clone());
+        Some(Write { files, texts, keystore, number: left.writes, written })
     }
 
     /// Reads what earlier runs left in `files`, behind what there is. Those that are none of ours,
@@ -649,8 +724,93 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "password one\r\ntwo\r\n");
     }
 
-    /// An app that is killed keeps nothing by itself: a text that is back in its editor stays in the
-    /// file until it is saved there, dropped, or let go of with a quit. One run offers it once.
+    /// What the file in `data` has now, by its names.
+    fn kept_now(data: &Path, key: &SafeStorage) -> Vec<(String, String)> {
+        let Ok(sealed) = std::fs::read_to_string(data.join(FILE)) else { return Vec::new() };
+        let texts = parse(&key.decrypt_string(&sealed).unwrap()).unwrap();
+        texts.into_iter().map(|text| (text.name(), text.text)).collect()
+    }
+
+    /// WHEN the app is killed or crashes some seconds after something was typed THEN the next start
+    /// offers it; WHEN it was saved, dropped or typed on before that THEN nothing older is offered.
+    #[gpui::test]
+    fn what_was_typed_outlives_a_kill(cx: &mut TestAppContext) {
+        let (_root, data, shop, key) = shop("one\n");
+        let is = |text: &str| vec![("a.txt".to_owned(), text.to_owned())];
+        let (view, first) = started(data.path(), &shop, Some(&key), cx);
+        typed(&view, "a.txt", "mine ", first);
+        a_while(first);
+        assert_eq!(kept_now(data.path(), &key), is("mine one\n"));
+        let as_it_was = std::fs::metadata(data.path().join(FILE)).unwrap().modified().unwrap();
+        a_while(first);
+        let still = std::fs::metadata(data.path().join(FILE)).unwrap().modified().unwrap();
+        assert_eq!(as_it_was, still, "it is written again for nothing");
+        let doc_there = doc(&view, first);
+        doc_there.update(first, |doc, cx| doc.type_text("more of ", cx));
+        a_while(first);
+        assert_eq!(kept_now(data.path(), &key), is("mine more of one\n"));
+        assert_eq!(offered(&view, first), Vec::<String>::new(), "this run has it open");
+
+        // It ends there without a word. The next one opens it, types on, and ends so too.
+        let (view, second) = started(data.path(), &shop, Some(&key), cx);
+        assert_eq!(offered(&view, second), ["a.txt"]);
+        a_while(second);
+        assert_eq!(kept_now(data.path(), &key), is("mine more of one\n"), "not answered yet");
+        answer(&view, "Open", second);
+        let doc_there = doc(&view, second);
+        doc_there.update(second, |doc, cx| doc.type_text("yet ", cx));
+        a_while(second);
+        assert_eq!(kept_now(data.path(), &key), is("yet mine more of one\n"));
+
+        for end in ["saved", "dropped"] {
+            let (view, cx) = started(data.path(), &shop, Some(&key), cx);
+            assert_eq!(offered(&view, cx), ["a.txt"], "{end}");
+            answer(&view, "Open", cx);
+            // It is kept as it stands in its editor before it is settled there.
+            a_while(cx);
+            assert_eq!(kept_now(data.path(), &key).len(), 1, "{end}");
+            match end {
+                "saved" => save(&view, cx),
+                _ => doc(&view, cx).update(cx, |doc, cx| doc.drop_changes(cx)),
+            }
+            cx.run_until_parked();
+            assert_eq!(kept_now(data.path(), &key), [], "{end}, and killed at once");
+            typed(&view, "a.txt", "again ", cx);
+            a_while(cx);
+        }
+    }
+
+    /// WHEN there is no keystore THEN nothing is written, however long the text is unsaved.
+    #[gpui::test]
+    fn nothing_typed_is_written_in_the_clear(cx: &mut TestAppContext) {
+        let (_root, data, shop, _) = shop("one\n");
+        let (view, cx) = started(data.path(), &shop, None, cx);
+        typed(&view, "a.txt", "mine ", cx);
+        a_while(cx);
+        a_while(cx);
+        assert!(!FILES.iter().any(|file| data.path().join(file).exists()));
+    }
+
+    /// WHEN an older write comes after a newer one THEN the file keeps the newer text.
+    #[test]
+    fn an_older_write_changes_nothing() {
+        let (data, key) = (tempfile::tempdir().unwrap(), Arc::new(SafeStorage::with_random_key()));
+        let written = Arc::new(Mutex::new(0));
+        let write = |number: u64, text: &str| Write {
+            files: vec![data.path().join(FILE)],
+            texts: vec![was(At::Sftp { server: None, path: "/a.txt".into() }, text)],
+            keystore: Some(key.clone()),
+            number,
+            written: written.clone(),
+        };
+        let (old, new) = (write(1, "old"), write(2, "new"));
+        new.run().unwrap();
+        old.run().unwrap();
+        assert_eq!(kept_now(data.path(), &key), [("a.txt".to_owned(), "new".to_owned())]);
+    }
+
+    /// A text that is back in its editor stays in the file until it is saved there, dropped, or let
+    /// go of with a quit. One run offers it once.
     #[gpui::test]
     fn an_opened_text_stays_kept_until_it_is_settled(cx: &mut TestAppContext) {
         for end in ["saved", "dropped", "quit"] {
@@ -676,16 +836,13 @@ mod tests {
                 "dropped" => doc.update(cx, |doc, cx| doc.drop_changes(cx)),
                 _ => change(&view, cx, |ws, _, cx| ws.quit_now(false, cx)),
             }
-            if end != "quit" {
-                assert!(kept.exists());
-                a_while(cx);
-            }
+            cx.run_until_parked();
             assert!(!kept.exists(), "{end}: it would be offered once more");
         }
     }
 
-    /// The first save settles it, and so does another file in its editor, whatever is unsaved there
-    /// by the next look: what was kept is older than the file then. A new name settles nothing.
+    /// The first save settles it, and so does another file in its editor: what is typed by the next
+    /// look is kept in its place. A new name settles nothing.
     #[gpui::test]
     fn an_opened_text_is_settled_though_more_is_typed(cx: &mut TestAppContext) {
         for end in ["saved", "another file"] {
@@ -711,7 +868,12 @@ mod tests {
             }
             cx.update(|_, cx| assert_eq!(view.read(cx).unsaved_docs(cx).len(), 1));
             a_while(cx);
-            assert!(!kept.exists(), "{end}: an older text would be offered");
+            let now = kept_now(data.path(), &key);
+            let last = match end {
+                "saved" => ("c.txt", "more of yet mine one\n"),
+                _ => ("b.txt", "more another\n"),
+            };
+            assert_eq!(now, [(last.0.to_owned(), last.1.to_owned())], "{end}");
         }
     }
 
@@ -880,7 +1042,7 @@ mod tests {
     /// opens once it is there again.
     #[gpui::test]
     fn a_file_that_cannot_be_reached_is_not_gone(cx: &mut TestAppContext) {
-        let (root, data, shop, key) = shop("one\n");
+        let (root, _, shop, key) = shop("one\n");
         let (usual, away) = (Path::new(&shop).join("in"), root.path().join("away"));
         std::fs::create_dir(&usual).unwrap();
         std::fs::write(usual.join("b.txt"), "two\n").unwrap();
@@ -890,8 +1052,9 @@ mod tests {
             path: "in/b.txt".into(),
         };
         let path = usual.join("b.txt").to_string_lossy().into_owned();
-        let (view, cx) = started(data.path(), &shop, Some(&key), cx);
         for at in [in_files, At::Sftp { server: None, path }] {
+            let data = tempfile::tempdir().unwrap();
+            let (view, cx) = started(data.path(), &shop, Some(&key), cx);
             let edited = |cx: &mut VisualTestContext| {
                 let texts = cx.update(|_, cx| view.read(cx).unsaved_texts(cx));
                 texts.iter().any(|text| text.at == at)
