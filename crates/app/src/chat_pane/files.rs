@@ -3,50 +3,16 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{AppContext, Context, Task};
+use trunkr_core::file_walk::{self, Until};
 
 use super::ChatView;
 
+/// How many names, and how long it may take.
 const MOST: usize = 20_000;
-const DEEPEST: usize = 24;
-/// Folders nobody means with an `@`: what tools make, fetch and keep for themselves. Any other
-/// that begins with a dot is one of the project's own.
-const PASSED: [&str; 31] = [
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    "out",
-    "vendor",
-    "__pycache__",
-    "venv",
-    ".git",
-    ".hg",
-    ".svn",
-    ".jj",
-    ".venv",
-    ".next",
-    ".nuxt",
-    ".cache",
-    ".turbo",
-    ".gradle",
-    ".tox",
-    ".mypy_cache",
-    ".pytest_cache",
-    ".ruff_cache",
-    ".yarn",
-    ".pnpm-store",
-    ".terraform",
-    ".parcel-cache",
-    ".svelte-kit",
-    ".angular",
-    ".worktrees",
-    ".idea",
-    ".vs",
-];
-/// Whole projects of their own, in the folder of this one.
-const WORKTREES: &str = ".claude/worktrees";
+const TIME: Duration = Duration::from_secs(20);
 
 pub(super) struct Files {
     folder: PathBuf,
@@ -89,41 +55,9 @@ impl ChatView {
     }
 }
 
-/// What is under `folder`, `a/b.rs` for a file and `a/` for a folder, the nearest first; no link is
-/// followed.
+/// What is under `folder`, `a/b.rs` for a file and `a/` for a folder, the nearest first.
 fn walk(folder: &Path) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut level = vec![(folder.to_path_buf(), String::new())];
-    for _ in 0..DEEPEST {
-        let mut next = Vec::new();
-        for (dir, at) in level {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let (Ok(kind), Ok(name)) = (entry.file_type(), entry.file_name().into_string())
-                else {
-                    continue;
-                };
-                if kind.is_dir() {
-                    let path = format!("{at}{name}");
-                    if PASSED.contains(&name.as_str()) || path == WORKTREES {
-                        continue;
-                    }
-                    found.push(format!("{path}/"));
-                    next.push((entry.path(), format!("{path}/")));
-                } else if kind.is_file() {
-                    found.push(format!("{at}{name}"));
-                }
-                if found.len() >= MOST {
-                    return found;
-                }
-            }
-        }
-        if next.is_empty() {
-            break;
-        }
-        level = next;
-    }
-    found
+    file_walk::walk(folder, &Until { most: MOST, time: TIME, stop: &|| false }).paths
 }
 
 /// A name that begins with `find` before one that holds it, before a path that does, before one
@@ -165,7 +99,7 @@ fn best(list: &[String], find: &str, most: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{best, walk};
+    use super::best;
 
     #[test]
     fn a_name_goes_before_a_path() {
@@ -190,27 +124,5 @@ mod tests {
         assert_eq!(best(&list, "src/", 9), ["src/z/", "src/b.rs", "src/z/a.rs", "src/"]);
         assert_eq!(best(&list, "src/b", 9)[0], "src/b.rs");
         assert_eq!(best(&list, "git", 9), [".github/", ".github/ci.yml"]);
-    }
-
-    #[test]
-    fn a_walk_passes_what_nobody_means() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = [
-            "src/a.rs",
-            ".git/config",
-            ".github/ci.yml",
-            ".claude/worktrees/a/b.rs",
-            "node_modules/x/y.js",
-            "b.txt",
-        ];
-        for path in paths {
-            let path = dir.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "").unwrap();
-        }
-        let mut found = walk(dir.path());
-        found.sort_unstable();
-        let own = [".claude/", ".github/", ".github/ci.yml", "b.txt", "src/", "src/a.rs"];
-        assert_eq!(found, own);
     }
 }

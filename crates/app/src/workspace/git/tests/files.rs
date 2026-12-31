@@ -9,7 +9,7 @@ use trunkr_sftp::RemoteFs;
 const BOX: &str = "build-box";
 const ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
 
-fn sftp() -> Option<Arc<RemoteFs>> {
+pub(super) fn sftp() -> Option<Arc<RemoteFs>> {
     let known = [
         r"C:\Windows\System32\OpenSSH\sftp-server.exe",
         "/usr/lib/openssh/sftp-server",
@@ -32,7 +32,7 @@ fn there(folder: &str) -> String {
 }
 
 /// A window with one SSH pane in `folder` of the server, in no project, and the panel on Files.
-fn ssh_tab<'a>(
+pub(super) fn ssh_tab<'a>(
     folder: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
@@ -61,7 +61,7 @@ fn ssh_tab<'a>(
     (view, cx)
 }
 
-fn link(link: Link, cx: &mut VisualTestContext) {
+pub(super) fn link(link: Link, cx: &mut VisualTestContext) {
     cx.update(|_, cx| Servers::fake("p1", link, None, cx));
     draw(cx);
 }
@@ -70,13 +70,13 @@ fn retry(cx: &mut VisualTestContext) {
     link(Link::Retry { at: std::time::Instant::now() }, cx);
 }
 
-fn hand_out(fs: Result<Arc<RemoteFs>, String>, cx: &mut VisualTestContext) {
+pub(super) fn hand_out(fs: Result<Arc<RemoteFs>, String>, cx: &mut VisualTestContext) {
     cx.update(|_, cx| Servers::fake_files("p1", fs, cx));
 }
 
 /// Where the window shows `text`, the last one painted. A longer one may be cut in the middle of
 /// it.
-fn at(text: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+pub(super) fn at(text: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
     draw(cx);
     cx.update(|window, _| {
         let is = |line: &str| {
@@ -88,25 +88,25 @@ fn at(text: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
 }
 
 #[track_caller]
-fn shows(texts: &[&str], cx: &mut VisualTestContext) {
+pub(super) fn shows(texts: &[&str], cx: &mut VisualTestContext) {
     for text in texts {
         assert!(at(text, cx).is_some(), "{text:?} does not show: {:?}", painted(cx));
     }
 }
 
 #[track_caller]
-fn hides(texts: &[&str], cx: &mut VisualTestContext) {
+pub(super) fn hides(texts: &[&str], cx: &mut VisualTestContext) {
     for text in texts {
         assert!(at(text, cx).is_none(), "{text:?} shows");
     }
 }
 
-fn painted(cx: &mut VisualTestContext) -> Vec<String> {
+pub(super) fn painted(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|window, _| window.painted_text().iter().map(|line| line.text.to_string()).collect())
 }
 
 #[track_caller]
-fn press(text: &str, button: MouseButton, cx: &mut VisualTestContext) {
+pub(super) fn press(text: &str, button: MouseButton, cx: &mut VisualTestContext) {
     let Some(at) = at(text, cx) else { panic!("no {text:?}: {:?}", painted(cx)) };
     cx.simulate_mouse_down(at.center(), button, Modifiers::none());
     cx.simulate_mouse_up(at.center(), button, Modifiers::none());
@@ -115,13 +115,16 @@ fn press(text: &str, button: MouseButton, cx: &mut VisualTestContext) {
 
 /// `pick` of the menu of row `name`.
 #[track_caller]
-fn from_menu(name: &str, pick: &str, cx: &mut VisualTestContext) {
+pub(super) fn from_menu(name: &str, pick: &str, cx: &mut VisualTestContext) {
     press(name, MouseButton::Right, cx);
     press(pick, MouseButton::Left, cx);
 }
 
 /// The open file: its path, its text, and whether something in it is not saved.
-fn open(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<(String, String, bool)> {
+pub(super) fn open(
+    view: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<(String, String, bool)> {
     draw(cx);
     cx.update(|_, cx| {
         let doc = view.read(cx).files.as_ref()?.read(cx).doc_for_test();
@@ -130,7 +133,7 @@ fn open(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<(String,
     })
 }
 
-fn is(path: &str, text: &str, dirty: bool) -> Option<(String, String, bool)> {
+pub(super) fn is(path: &str, text: &str, dirty: bool) -> Option<(String, String, bool)> {
     Some((path.into(), text.into(), dirty))
 }
 

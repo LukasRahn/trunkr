@@ -163,8 +163,8 @@ const LARGEST: u64 = 1 << 20;
 /// How many files are read at a time.
 const AT_ONCE: usize = 4;
 
-/// The lines of the files `names` of `folder` that have `needle`, in the order of the names. At most
-/// `until.most` files are read.
+/// The lines of the files `names` of `folder` that have `needle`, by their paths, as git has them. At
+/// most `until.most` files are read, the first names first.
 pub fn in_folder(folder: &Path, names: &Names, needle: &Needle, until: &Until) -> Found {
     let ends = Instant::now() + until.time;
     let (next, lines) = (AtomicUsize::new(0), AtomicUsize::new(0));
@@ -194,7 +194,7 @@ pub fn in_folder(folder: &Path, names: &Names, needle: &Needle, until: &Until) -
         ended.into_iter().all(|whole| whole)
     });
     let mut hits = hits.into_inner().unwrap_or_else(PoisonError::into_inner);
-    hits.sort_by_key(|(at, _)| *at);
+    hits.sort_unstable_by_key(|(at, _)| paths[*at]);
     let cut = !whole || names.cut || names.len() > until.most;
     let (mut found, mut lines) = (Found { cut, ..Found::default() }, 0);
     for (at, of) in hits {
@@ -232,7 +232,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn a_folder_is_looked_through_in_the_order_of_its_names() {
+    fn a_folder_is_looked_through_file_by_file() {
         let dir = tempfile::tempdir().unwrap();
         let paths: Vec<String> = (0..60).map(|n| format!("f{n:02}.txt")).collect();
         for (n, path) in paths.iter().enumerate() {

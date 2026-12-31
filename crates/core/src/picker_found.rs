@@ -163,7 +163,7 @@ mod tests {
         let (rows, _) = list("hold.ts", &["src/hold.ts"], Rest::default());
         assert_eq!(rows[..2], ["# Files", "hold.ts"]);
         let (rows, _) = list("git", &[".gitignore"], Rest::default());
-        assert_eq!(rows[..3], ["# Actions", "Git", "# Files"]);
+        assert_eq!(rows[..3], ["# Actions", "Git panel", "# Files"]);
         // By its path, as it was copied.
         for query in ["src/hold.ts", "/code/shop/src/hold.ts", "src\\hold.ts:12"] {
             let (rows, _) = list(query, &["src/hold.ts"], Rest::default());

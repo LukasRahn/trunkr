@@ -54,7 +54,7 @@ fn said(file: &Path, rows: &[Value], age: u64) {
 /// A window with the projects "Shop", where both panes are, and "Docs", and five conversations: the
 /// cart's and the menu's in Shop, the footer's in a worktree of it that is gone, and one each in Docs
 /// and in a folder of no project's.
-fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
+pub(in crate::workspace) fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
     let (view, cx, two) = setup(cx);
     let found = ["claude", "codex"].iter().filter_map(|id| find(id));
     let found = found.map(|def| (def, def.commands[0])).collect();
@@ -94,7 +94,7 @@ fn list(view: &Entity<Workspace>, cx: &mut Cx) -> Option<Entity<EarlierList>> {
     cx.update(|_, cx| view.read(cx).open.earlier.as_ref().map(|(list, _)| list.clone()))
 }
 
-fn all_read(view: &Entity<Workspace>, cx: &mut Cx) {
+pub(in crate::workspace) fn all_read(view: &Entity<Workspace>, cx: &mut Cx) {
     until(cx, "the list", |cx| {
         let list = list(view, cx).expect("no list");
         cx.executor().advance_clock(Duration::from_millis(300));
@@ -102,7 +102,7 @@ fn all_read(view: &Entity<Workspace>, cx: &mut Cx) {
     });
 }
 
-fn lines(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<(String, String)> {
+pub(in crate::workspace) fn lines(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<(String, String)> {
     let list = list(view, cx).expect("no list");
     cx.update(|_, cx| list.read(cx).lines())
 }
@@ -126,7 +126,10 @@ fn pick(view: &Entity<Workspace>, title: &str, cx: &mut Cx) {
     cx.run_until_parked();
 }
 
-fn started(two: &Two, cx: &mut Cx) -> super::super::failover::tests::Start {
+pub(in crate::workspace) fn started(
+    two: &Two,
+    cx: &mut Cx,
+) -> super::super::failover::tests::Start {
     until(cx, "a start", |_| !two.starts.lock().unwrap().is_empty());
     let mut starts = two.starts.lock().unwrap();
     assert_eq!(starts.len(), 1, "{starts:?}");

@@ -89,11 +89,11 @@ fn a_text_is_found_as_it_is_written() {
     let tmp = tempfile::tempdir().unwrap();
     let main = Checkout::new(tmp.path());
     main.write("a.txt", "a.c\nabc\n--help me\n\tFit: Über\n");
-    main.write("b: 1.txt", "  a.c\r\n");
+    main.write("b 1.txt", "  a.c\r\n");
     main.write("bin.dat", b"a.c\0a.c\n");
     main.commit("texts");
     let root = path(&main.dir);
-    assert_eq!(search(&main, root, "a.c", false), ["a.txt:1:a.c", "b: 1.txt:1:a.c"]);
+    assert_eq!(search(&main, root, "a.c", false), ["a.txt:1:a.c", "b 1.txt:1:a.c"]);
     assert_eq!(search(&main, root, "--help", false), ["a.txt:3:--help me"]);
     assert_eq!(search(&main, root, "fit: über", false), ["a.txt:4:Fit: Über"]);
     assert!(search(&main, root, "fit", true).is_empty());

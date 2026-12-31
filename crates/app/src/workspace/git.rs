@@ -981,6 +981,7 @@ mod tests {
     mod files;
     mod pulls;
     mod renames;
+    mod search;
     mod worktrees;
 
     type Calls = Arc<Mutex<Vec<String>>>;

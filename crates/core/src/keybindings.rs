@@ -30,6 +30,7 @@ pub enum Action {
     Messages,
     Settings,
     Find,
+    SearchFiles,
     NextSession,
     PrevSession,
     NewWorktree,
@@ -87,7 +88,7 @@ pub struct ActionDef {
     pub hud: &'static str,
 }
 
-const N: usize = 39;
+const N: usize = 40;
 
 const fn def(
     action: Action,
@@ -118,6 +119,7 @@ pub static ACTIONS: [ActionDef; N] = [
     def(Action::Messages, "messages", "Messages", Group::App, "messages"),
     def(Action::Settings, "settings", "Settings", Group::App, "settings"),
     def(Action::Find, "find", "Find", Group::App, "find"),
+    def(Action::SearchFiles, "find-in-files", "Search in files", Group::App, "in files"),
     def(Action::NextSession, "next-session", "Next tab", Group::App, "next tab"),
     def(Action::PrevSession, "prev-session", "Previous tab", Group::App, "previous tab"),
     def(Action::NewWorktree, "new-worktree", "New worktree", Group::App, "new worktree"),
@@ -287,6 +289,7 @@ pub fn default_bindings(mac: bool, global_keys: bool, pane: PaneModifier) -> [Op
     put(Action::Messages, format!("{shift}+M"));
     put(Action::Settings, format!("{m}+,"));
     put(Action::Find, format!("{m}+F"));
+    put(Action::SearchFiles, format!("{shift}+F"));
     put(Action::NextSession, "Ctrl+Tab".into());
     put(Action::PrevSession, "Ctrl+Shift+Tab".into());
     // #753: free in every preset, as Prompts' P is.
@@ -966,8 +969,9 @@ mod tests {
     #[test]
     fn the_readme_names_the_keys_of_each_system() {
         use Action::*;
-        let rows: [(&str, &[Action]); 16] = [
-            ("Search projects, agents and actions", &[Launcher]),
+        let rows: [(&str, &[Action]); 17] = [
+            ("Search projects, files, agents and actions", &[Launcher]),
+            ("Search in the files of a project", &[SearchFiles]),
             ("New tab / close tab", &[NewTab, CloseTab]),
             ("Split right / down", &[SplitRow, SplitCol]),
             ("Close pane", &[ClosePane]),
@@ -1031,6 +1035,7 @@ mod tests {
                 ("messages", Some("Ctrl+Shift+M")),
                 ("settings", Some("Ctrl+,")),
                 ("find", Some("Ctrl+F")),
+                ("find-in-files", Some("Ctrl+Shift+F")),
                 ("next-session", Some("Ctrl+Tab")),
                 ("prev-session", Some("Ctrl+Shift+Tab")),
                 ("new-worktree", None),
@@ -1091,6 +1096,7 @@ mod tests {
                 ("messages", Some("Shift+Cmd+M")),
                 ("settings", Some("Cmd+,")),
                 ("find", Some("Cmd+F")),
+                ("find-in-files", Some("Shift+Cmd+F")),
                 ("next-session", Some("Ctrl+Tab")),
                 ("prev-session", Some("Ctrl+Shift+Tab")),
                 ("new-worktree", None),
