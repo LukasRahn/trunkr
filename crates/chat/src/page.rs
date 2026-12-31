@@ -119,8 +119,19 @@ pub fn without(md: &str) -> Cow<'_, str> {
     without_at(md).0
 }
 
+/// `md` with each page as one without a word in it: for a place that draws an answer small, and of a
+/// page its name alone.
+pub fn names_only(md: &str) -> Cow<'_, str> {
+    pages_as(md, |title| format!("~~~html page {title}\n~~~")).0
+}
+
 /// [`without`], and where in it the line of each page begins.
 pub fn without_at(md: &str) -> (Cow<'_, str>, Vec<usize>) {
+    pages_as(md, |title| format!("[{title}]"))
+}
+
+/// `md` with `says` in place of each page, by its title, and where that begins.
+fn pages_as(md: &str, says: impl Fn(&str) -> String) -> (Cow<'_, str>, Vec<usize>) {
     let mut at = Vec::new();
     if count(md) == 0 {
         return (Cow::Borrowed(md), at);
@@ -145,8 +156,8 @@ pub fn without_at(md: &str) -> (Cow<'_, str>, Vec<usize>) {
                     open = Some((fence, title.is_some()));
                     if let Some(title) = title {
                         at.push(out.len());
-                        let _ =
-                            writeln!(out, "[{}]", if title.is_empty() { "Page" } else { title });
+                        out.push_str(&says(if title.is_empty() { "Page" } else { title }));
+                        out.push('\n');
                         continue;
                     }
                 }
@@ -412,6 +423,13 @@ mod tests {
         assert!(broke_off("<b>not done") && !broke_off("<b>done</b>\n"));
         assert_eq!(without_at(md).1, ["Here:\n\n".len()]);
         assert!(matches!(without("no page here"), Cow::Borrowed(_)));
+        use crate::text::{Block, Source};
+        let named = crate::text::parse(&names_only(md));
+        let page = named.iter().find_map(|block| match block {
+            Block::Page { title, what: Source::Html(html), .. } => Some((title.as_str(), html)),
+            _ => None,
+        });
+        assert_eq!(page, Some(("Sales", &String::new())));
         assert!(may_have(md) && may_have("![a](b.HTML)") && count(&format!("{md}\n{md}")) == 2);
         assert!(!may_have("![a](b.png) and a.html".trim_end_matches(" and a.html")));
     }

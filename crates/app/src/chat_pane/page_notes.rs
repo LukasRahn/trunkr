@@ -12,7 +12,7 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Window, canvas, deferred, div, prelude::FluentBuilder, px,
 };
-use trunkr_chat::page_notes::{MOST, PageNotes};
+use trunkr_chat::page_notes::{MOST, PageNotes, shown};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::motion::Curve;
 use trunkr_core::own_page::with_answer;
@@ -374,7 +374,7 @@ impl ChatView {
                         .text_size(px(tokens::UI_FONT_XS))
                         .text_color(hsla(t.text_faint))
                         .child(div().flex_none().child((i + 1).to_string()))
-                        .child(cut_text(("note-on", i), note.on.clone())),
+                        .child(cut_text(("note-on", i), shown(&note.on))),
                 )
                 .child(
                     div()

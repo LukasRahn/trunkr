@@ -521,8 +521,8 @@ impl BrowserPane {
                     cx.listener(|this, _: &Pressed, window, cx| this.undo_discard(window, cx));
                 let undo = Button::new("own-notes-undo", "Undo").size(Size::Compact).on_press(undo);
                 let line = match gone.len() {
-                    1 => "Note discarded".to_owned(),
-                    n => format!("{n} notes discarded"),
+                    1 => "Note removed".to_owned(),
+                    n => format!("{n} notes removed"),
                 };
                 let line = cut_text("own-notes-line", line).flex_1().text_color(hsla(t.text_dim));
                 return Some(row.child(line).child(undo).child(close("Close", cx)));
@@ -561,11 +561,11 @@ impl BrowserPane {
             .disabled(!written || !known)
             .on_press(cx.listener(|this, _: &Pressed, _, cx| this.add_notes(cx)));
         let tip = match &own.home {
-            super::own::Home::There { name, .. } => format!("Into the message field of {name}"),
-            super::own::Home::Closed { .. } => "Its chat is closed".to_owned(),
-            super::own::Home::Unknown => "Its chat is not known".to_owned(),
+            super::own::Home::There { name, .. } => format!("Into the message to {name}"),
+            super::own::Home::Closed { .. } => "Its agent is closed".to_owned(),
+            super::own::Home::Unknown => "Its agent is not known".to_owned(),
         };
-        let discard = Button::new("own-notes-discard", "Discard")
+        let discard = Button::new("own-notes-discard", "Remove")
             .variant(ButtonVariant::Text)
             .size(Size::Compact)
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.discard_notes(window, cx)));
@@ -619,11 +619,12 @@ impl BrowserPane {
         let Some(own) = &self.own else { return Vec::new() };
         let item = |(i, note): (usize, &Note)| {
             let (this, id) = (cx.entity().downgrade(), note.id);
-            let words = if note.words.is_empty() { &note.on } else { &note.words };
+            let on = page_notes::shown(&note.on);
+            let words = if note.words.is_empty() { &on } else { &note.words };
             let open = move |window: &mut Window, cx: &mut App| {
                 let _ = this.update(cx, |pane, cx| pane.open_note(id, true, window, cx));
             };
-            let item = MenuItem::item(format!("{}  {words}", i + 1), open).tip(note.on.clone());
+            let item = MenuItem::item(format!("{}  {words}", i + 1), open).tip(on);
             if note.lost { item.right(LOST) } else { item }
         };
         own.notes.list.iter().enumerate().map(item).collect()
@@ -652,11 +653,10 @@ impl BrowserPane {
             .text_size(px(10.0))
             .font_weight(FontWeight::SEMIBOLD)
             .child((at + 1).to_string());
+        let on = page_notes::shown(&note.on);
         let on = match note.lost {
-            true => {
-                cut_text("own-note-on", format!("{LOST}: {}", note.on)).text_color(hsla(t.warning))
-            }
-            false => cut_text("own-note-on", note.on.clone()).text_color(hsla(t.text_dim)),
+            true => cut_text("own-note-on", format!("{LOST}: {on}")).text_color(hsla(t.warning)),
+            false => cut_text("own-note-on", on).text_color(hsla(t.text_dim)),
         };
         let away = cx.listener(move |this, _: &Pressed, window, cx| this.drop_note(id, window, cx));
         row.child(number).child(on.text_size(px(tokens::UI_FONT_XS)).flex_1()).child(bar_button(

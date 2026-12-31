@@ -120,8 +120,8 @@ fn asked(ask: &Ask) -> Option<Says> {
 fn back_from_the_last(chat: &Chat) -> impl Iterator<Item = (bool, String)> {
     let words = |kind: &Kind| match kind {
         Kind::User { text, .. } => Some((true, text.trim().to_owned())),
-        // A page by its title: it is not drawn here.
-        Kind::Text { text, .. } => Some((false, page::without(text).trim().to_owned())),
+        // A page by its name: it is not drawn here.
+        Kind::Text { text, .. } => Some((false, page::names_only(text).trim().to_owned())),
         _ => None,
     };
     let said = chat.thread.entries().iter().rev().filter_map(move |entry| words(&entry.kind));

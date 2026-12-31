@@ -514,6 +514,16 @@ impl Paper<'_> {
                     let quiet = |words: String| div().text_color(hsla(t.text_dim)).child(words);
                     let page = match (self.stills.get(&i), what) {
                         (Some(still), _) => super::page_foot::sheet(i, title, still, room, self),
+                        // Only named, as in a tile of the overview.
+                        (None, Source::Html(html)) if html.is_empty() => div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                icons::icon(icons::PAGES, self.size).text_color(hsla(t.text_faint)),
+                            )
+                            .child(quiet(title.clone()).min_w(px(0.0)))
+                            .into_any_element(),
                         // Where it is not drawn it is what it is made of: a yes to a plan is one to
                         // all that stands there.
                         (None, Source::Html(html)) => div()

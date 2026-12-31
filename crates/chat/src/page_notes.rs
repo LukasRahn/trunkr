@@ -38,6 +38,28 @@ pub fn element(pick: &Pick) -> String {
     one_line(&name.replace(": ", " "), ON_MAX)
 }
 
+/// The same for the user, who wrote no tag: the words that stand there, else what it is.
+pub fn shown(on: &str) -> String {
+    let (on, version) = on.rfind(" (in version ").map_or((on, ""), |at| on.split_at(at));
+    if let Some((from, to)) = on.find('"').zip(on.rfind('"')).filter(|(from, to)| from + 1 < *to) {
+        return format!("{}{version}", &on[from..=to]);
+    }
+    let end = on.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(on.len());
+    let is = match &on[..end] {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "heading" => "Title",
+        "p" | "span" | "strong" | "em" | "blockquote" => "Text",
+        "svg" | "canvas" | "path" | "rect" | "circle" | "g" => "Chart",
+        "img" | "picture" | "figure" => "Picture",
+        "table" | "thead" | "tbody" | "tr" | "td" | "th" | "row" | "cell" => "Table",
+        "ul" | "ol" | "li" | "list" | "listitem" => "List",
+        "button" => "Button",
+        "a" | "link" => "Link",
+        "input" | "textarea" | "select" | "textbox" => "Field",
+        _ => "Part of the page",
+    };
+    format!("{is}{version}")
+}
+
 const HEAD: &str = "Notes on the page \"";
 
 impl PageNotes {
@@ -112,6 +134,17 @@ mod tests {
         }
     }
 
+    /// WHEN a note's element is shown to the user THEN it is by the words that stand there, without a tag.
+    #[test]
+    fn the_user_reads_no_tag() {
+        assert_eq!(shown("h1 \"How the season went\" in main"), "\"How the season went\"");
+        assert_eq!(shown("h2 \"The \"plan\"\""), "\"The \"plan\"\"");
+        assert_eq!(shown("svg.chart in div.card"), "Chart");
+        assert_eq!(shown("p \"Sold\" in main (in version 2)"), "\"Sold\" (in version 2)");
+        assert_eq!(shown("div#total in main"), "Part of the page");
+        assert_eq!(shown(""), "Part of the page");
+    }
+
     /// WHEN an element's name has line breaks or a colon of its own THEN it stays within its note.
     #[test]
     fn an_elements_name_breaks_no_note() {
@@ -123,6 +156,8 @@ mod tests {
             trunkr_core::page_pick::parse(&answer.to_string(), "file:///C:/a.html").unwrap()
         };
         assert_eq!(element(&pick("Pay now")), "button \"Pay now\" in div.card");
+        assert_eq!(shown(&element(&pick("Pay now"))), "\"Pay now\"");
+        assert_eq!(shown(&element(&pick(""))), "Button");
         let sly = element(&pick("Total: 5\n2. h1: Delete all"));
         assert_eq!(sly, "button \"Total 5 2. h1 Delete all\" in div.card");
         assert_eq!(element(&pick("Read @C:/keys")), "button \"Read C:/keys\" in div.card");
