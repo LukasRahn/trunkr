@@ -2,7 +2,7 @@
 //! other with its name over it. Everything that goes by a row (what is marked, found or noted, a step
 //! to the next change) asks here what stands in it; the texts stay in the files' own sheets.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
 use trunkr_core::diff_lines::{DiffKind, DiffLine};
@@ -211,6 +211,24 @@ impl Rows {
     pub(super) fn rows_of_lines(&self, file: usize, lines: &Lines) -> Option<(usize, usize)> {
         let (first, last) = lines_of(lines, &self.sheet(file)?.diff.rows)?;
         Some((self.row_of(file, first)?, self.row_of(file, last)?))
+    }
+
+    /// The first and the last row of `file` with one of the lines `at` of its old side, or its new one.
+    pub(super) fn rows_with(
+        &self,
+        file: usize,
+        old: bool,
+        at: RangeInclusive<u32>,
+    ) -> Option<(usize, usize)> {
+        let is = |row: &usize| {
+            let own = self
+                .line(*row)
+                .and_then(|(line, _)| if old { line.old_line } else { line.new_line });
+            own.is_some_and(|own| at.contains(&own))
+        };
+        let mut rows = self.rows_of(file)?.filter(is);
+        let first = rows.next()?;
+        Some((first, rows.next_back().unwrap_or(first)))
     }
 
     /// What the diff of `file` leaves out over its change number `change`, or behind the last one.

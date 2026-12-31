@@ -1605,6 +1605,11 @@ impl GitPanel {
         doc.is_open().then(|| doc.says())
     }
 
+    /// The text marked in it.
+    pub(crate) fn diff_marked(&self, cx: &App) -> Option<String> {
+        self.doc.read(cx).marked_text()
+    }
+
     /// While its find bar is open: the marked match, and how many there are.
     pub(crate) fn diff_finds(&self, cx: &App) -> Option<(Option<String>, usize)> {
         self.doc.read(cx).finds()

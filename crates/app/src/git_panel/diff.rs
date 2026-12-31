@@ -1376,8 +1376,8 @@ impl DiffDoc {
         let held = look.held.as_ref();
         let held = held.is_some_and(|(own, lines)| Some(*own) == file && lines.hold(row));
         let ground = held.then(|| div().absolute().inset_0().bg(hsla(t.text).opacity(HELD)));
-        // git's own note, and a line without a number, take no notes.
-        let line_of = row.old_line.or(row.new_line).is_some();
+        // git's own note, and a line without a number, take no notes; nor does what is put aside.
+        let line_of = self.takes_notes() && row.old_line.or(row.new_line).is_some();
         let gutter = div()
             .flex()
             .flex_none()

@@ -85,8 +85,12 @@ impl GitPanel {
     ) {
         let wanted = std::mem::take(&mut self.wants_all);
         let State::Open(open) = &mut self.state else { return };
-        // git did not say this time: what it said last.
-        let Ok(all) = all else { return };
+        let all = match all {
+            Ok(all) => all,
+            Err(why) if wanted => return self.say_trouble(why, cx),
+            // git did not say this time: what it said last.
+            Err(_) => return,
+        };
         let other = open.all != all;
         open.all = all.clone();
         let shows = self.doc.read(cx).shows_branch().is_some();

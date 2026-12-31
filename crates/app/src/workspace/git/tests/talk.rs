@@ -130,8 +130,8 @@ fn what_was_written_goes_to_the_agent_quoted(cx: &mut TestAppContext) {
     assert!(got.contains("Say why b is needed.") && !got.contains("Nice"), "{got}");
 }
 
-/// WHEN the line of a comment is pressed THEN the branch's changes open there, in a file that is folded at
-/// first too.
+/// WHEN the line of a comment is pressed THEN the branch's changes open there with it marked, in a file that
+/// is folded at first too.
 #[gpui::test]
 fn a_comment_leads_to_its_line(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -141,6 +141,9 @@ fn a_comment_leads_to_its_line(cx: &mut TestAppContext) {
     click("pull-said-0-line", cx);
     let rows = diff(&view, cx).expect("nothing opened");
     assert_eq!(rows[..5], ["# Cargo.lock", "+1", "+2", "+3", "# b.txt"]);
+    // The line stands out until the next press.
+    let marked = panel(&view, cx, |panel, cx| panel.diff_marked(cx));
+    assert_eq!(marked.as_deref(), Some("2"));
     // And the row in this part leads to the same.
     cx.simulate_keystrokes("escape");
     draw(cx);

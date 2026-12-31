@@ -18,6 +18,7 @@ use super::draw::{SIGN, row};
 use super::*;
 use crate::chat_pane::rich::{Paper, To};
 use crate::git_panel::next::word_button;
+use crate::git_panel::whole::At;
 use crate::pane::open_markdown_link;
 
 /// What it says is read again after so long, whatever GitHub says of it: that a comment was settled
@@ -570,7 +571,8 @@ impl GitPanel {
         match (listed, page) {
             (true, _) => {
                 self.open_all_of(cx);
-                let at = line.at.filter(|_| !line.outdated).map(|(_, to)| (line.old, to));
+                let at = line.at.filter(|_| !line.outdated);
+                let at = at.map(|(from, to)| At { old: line.old, from, to });
                 self.doc.update(cx, |doc, cx| doc.show_line(&line.path, at, cx));
             }
             (false, Some(page)) => open_link(page, cx),

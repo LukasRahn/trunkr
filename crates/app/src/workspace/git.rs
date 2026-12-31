@@ -2988,6 +2988,7 @@ mod tests {
         let aside = ["# a.txt", "@Line 1", "-a", "+mine", "# new.txt", "+new"].map(str::to_owned);
         assert_eq!(diff(&view, cx), Some(aside.to_vec()));
         assert_eq!(says(&view, cx), Vec::<String>::new(), "it is still put aside");
+        assert!(cx.debug_bounds("diff-gutter-2").is_none(), "what is put aside takes no notes");
         click("button:whole-bring-back", cx);
         assert_eq!((says(&view, cx), diff(&view, cx)), (changed.map(str::to_owned).into(), None));
         assert_eq!(git(shop, &["stash", "list"]), "");

@@ -26,6 +26,7 @@ use trunkr_git::whole::{Base, WholeFile, WholeFiles};
 
 use super::changes::split;
 use super::diff::{Both, DiffDoc, DiffOut, LINE, Sheet};
+use super::marked::Marked;
 use super::notes;
 use super::rows::{Place, Rows, Shows};
 use super::{GitPanel, stash};
@@ -111,10 +112,18 @@ pub(super) struct Whole {
     /// come to the top.
     here: Option<(usize, f32)>,
     /// A file, and one of its lines, to bring into view once that is read.
-    wants: Option<(String, Option<(bool, u32)>)>,
+    wants: Option<(String, Option<At>)>,
     /// The names beside them, and the one that was brought into view there last.
     names: UniformListScrollHandle,
     named: Option<usize>,
+}
+
+/// Lines of a file, from 1: of its old side, or of its new one.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct At {
+    pub(super) old: bool,
+    pub(super) from: u32,
+    pub(super) to: u32,
 }
 
 /// One of them.
@@ -652,14 +661,8 @@ impl DiffDoc {
         self.cursor = None;
     }
 
-    /// Brings the file at `path` into view, and the line `at` of its old side (`true`) or its new one, as
-    /// soon as it is read.
-    pub(super) fn show_line(
-        &mut self,
-        path: &str,
-        at: Option<(bool, u32)>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Brings the file at `path` into view, and the lines `at` of it marked, as soon as it is read.
+    pub(super) fn show_line(&mut self, path: &str, at: Option<At>, cx: &mut Context<Self>) {
         if let Some(whole) = &mut self.whole {
             whole.wants = Some((path.to_owned(), at));
         }
@@ -671,7 +674,7 @@ impl DiffDoc {
         let Some((path, at)) = whole.wants.take() else { return };
         let is = |file: &File| {
             file.own.entry.path == path
-                || at.is_some_and(|(old, _)| old) && file.own.from() == Some(&path)
+                || at.is_some_and(|at| at.old) && file.own.from() == Some(&path)
         };
         let Some(n) = whole.files.iter().position(is) else {
             // The first read is still on its way.
@@ -685,10 +688,15 @@ impl DiffDoc {
         let path = whole.files[n].own.entry.path.clone();
         self.unfold(n, cx);
         self.go_to_file(n, cx);
-        let row = at.and_then(|line| self.rows.find(&Place::of_line(&path, line)));
-        if let Some((row, false)) = row {
+        let Some(at) = at else { return };
+        if let Some((row, false)) = self.rows.find(&Place::of_line(&path, (at.old, at.to))) {
             self.list.scroll_to_item(row, ScrollStrategy::Center);
             self.cursor = None;
+        }
+        // What is meant stands out, as marked text does: the next press takes that away.
+        if let Some((first, last)) = self.rows.rows_with(n, at.old, at.from..=at.to) {
+            let len = self.rows.line(last).map_or(0, |(_, line)| line.text.len());
+            self.marked = Some(Marked::rows(first, last, len));
         }
     }
 

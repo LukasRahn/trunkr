@@ -38,6 +38,12 @@ impl Marked {
         Marked { anchor: spot(part.start), head: spot(part.end), held: false }
     }
 
+    /// The rows `first` to `last`, whose text is `len` bytes long.
+    pub(super) fn rows(first: usize, last: usize, len: usize) -> Marked {
+        let (anchor, head) = (Spot { row: first, at: 0 }, Spot { row: last, at: len });
+        Marked { anchor, head, held: false }
+    }
+
     /// Where it begins in the text.
     pub(super) fn start(&self) -> Spot {
         self.anchor.min(self.head)
@@ -217,8 +223,7 @@ impl DiffDoc {
     pub(super) fn mark_all(&mut self, cx: &mut Context<Self>) {
         let Some(row) = self.rows.count().checked_sub(1) else { return };
         let len = self.rows.line(row).map_or(0, |(_, line)| line.text.len());
-        let head = Spot { row, at: len };
-        self.marked = Some(Marked { anchor: Spot::default(), head, held: false });
+        self.marked = Some(Marked::rows(0, row, len));
         cx.notify();
     }
 
