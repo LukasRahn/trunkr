@@ -361,15 +361,23 @@ const chart = (table) => {
 
 // ---- room and ground -----------------------------------------------------------------------------
 
+let rooms = new WeakMap();
 const roomy = (table) => {
-  table.removeAttribute("data-wide");
   const around = getComputedStyle(table.parentElement);
   const room = table.parentElement.clientWidth - parseFloat(around.paddingLeft) - parseFloat(around.paddingRight);
-  if (room <= 0 || table.offsetWidth <= room + 1) return;
+  // Measured only for another width or other words: whoever reads on its right stays there.
+  const state = `${room} ${table.textContent.length}`;
+  if (room <= 0 || rooms.get(table) === state) return;
+  rooms.set(table, state);
+  const at = table.scrollLeft;
+  table.removeAttribute("data-wide");
+  if (table.offsetWidth <= room + 1) return;
   table.dataset.wide = "";
   // It scrolls now, so no short word has to break any more.
-  if (table.rows.length > 400) return;
-  for (const row of table.rows) for (const cell of row.cells) cell.toggleAttribute("data-short", words(cell).length <= 24);
+  if (table.rows.length <= 400) {
+    for (const row of table.rows) for (const cell of row.cells) cell.toggleAttribute("data-short", words(cell).length <= 24);
+  }
+  table.scrollLeft = at;
 };
 
 const light = ([r, g, b]) => {
@@ -433,6 +441,7 @@ const watch = new MutationObserver(soon);
 const sheet = new MutationObserver(() => {
   theme = undefined;
   seen = new WeakSet();
+  rooms = new WeakMap();
   owns.clear();
   all("[data-ground]").forEach((el) => el.removeAttribute("data-ground"));
   look();
@@ -447,7 +456,10 @@ document.addEventListener("DOMContentLoaded", () => {
     if (width !== (width = root.clientWidth)) requestAnimationFrame(settle);
   }).observe(root);
 });
-document.fonts?.ready.then(settle);
+document.fonts?.ready.then(() => {
+  rooms = new WeakMap();
+  settle();
+});
 // In a picture and on paper nothing is folded away: what was hidden has no width until then.
 new MutationObserver(settle).observe(root, { attributes: true, attributeFilter: ["data-still"] });
 let folded = [];
