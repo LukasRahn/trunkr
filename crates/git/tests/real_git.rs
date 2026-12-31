@@ -108,7 +108,7 @@ fn a_bare_repository_is_not_made_anew() {
     let before = fs::read_to_string(bare.join("config")).unwrap();
     assert!(before.contains("bare = true"), "{before}");
     for folder in [&project, &bare] {
-        assert_eq!(git.resolve_root(path(folder)), Err(NoRoot::NotRepo));
+        assert_eq!(git.resolve_root(path(folder)), Err(NoRoot::Bare));
         let refused = Err("This folder is in a repository already".into());
         assert_eq!(git.init(path(folder)), refused);
     }
