@@ -14,7 +14,7 @@ use gpui::{
     Pixels, Point, ScrollHandle, ScrollStrategy, StyledText, Subscription, Task,
     UniformListScrollHandle, WeakEntity, WeakFocusHandle, Window, div, prelude::*, px,
 };
-use trunkr_chat::when;
+use trunkr_chat::{page, when};
 use trunkr_core::agents::find;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
@@ -22,7 +22,9 @@ use trunkr_core::home::age;
 use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_core::sftp::visible_name;
 use trunkr_pulse::agent_session::Thread;
-use trunkr_pulse::earlier::{Home, Known, Log, Needle, Talk, last_words, logs, mentions, read};
+use trunkr_pulse::earlier::{
+    Home, Known, Log, Needle, Said, Talk, last_words, logs, mentions, read,
+};
 use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{
     ScrollArea, TextFieldEvent, TextInput, UniformScroll, chrome, cut_text, hsla, segmented,
@@ -334,7 +336,13 @@ impl EarlierList {
             let said = cx.background_spawn(async move { last_words(log.thread.agent, &log.file) });
             let said = said.await.unwrap_or_default();
             let _ = this.update(cx, |list, cx| {
-                let said = said.iter().map(|said| (said.mine, said.text.as_str()));
+                // An answer's page by its title: it is not drawn here.
+                let shown = |said: &Said| match said.mine {
+                    true => said.text.clone(),
+                    false => page::without(&said.text).into_owned(),
+                };
+                let said: Vec<_> = said.iter().map(|said| (said.mine, shown(said))).collect();
+                let said = said.iter().map(|(mine, text)| (*mine, text.as_str()));
                 list.words.insert(file, Words::new(said));
                 cx.notify();
             });
