@@ -3,6 +3,7 @@
 
 use gpui::{App, Div, FontWeight, div, linear_color_stop, linear_gradient, prelude::*, px};
 use trunkr_chat::model::{Ask, AskKind, Chat, Kind, prefix};
+use trunkr_chat::page;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_ui::{chrome, cut_text, hsla, mono_font};
 
@@ -79,7 +80,8 @@ fn asked(ask: &Ask) -> Option<Says> {
 fn said(chat: &Chat) -> Option<Says> {
     let last = |kind: &Kind| match kind {
         Kind::User { text, .. } => Some((true, text.trim().to_owned())),
-        Kind::Text { text, .. } => Some((false, text.trim().to_owned())),
+        // A page by its title: it is not drawn here.
+        Kind::Text { text, .. } => Some((false, page::without(text).trim().to_owned())),
         _ => None,
     };
     let said = chat.thread.entries().iter().rev().filter_map(|entry| last(&entry.kind));
@@ -200,5 +202,9 @@ mod tests {
         assert!(matches!(said(&chat), Some(Says::Said { long: false, .. })));
         chat.thread.push(None, "", Kind::Text { text: "word ".repeat(1000), open: false });
         assert!(matches!(said(&chat), Some(Says::Said { long: true, .. })));
+        // A page stands there by its title, not as its code.
+        let page = format!("Here:\n```html page Sales\n{}```", "<p>1</p>\n".repeat(400));
+        chat.thread.push(None, "", Kind::Text { text: page, open: false });
+        assert!(matches!(said(&chat), Some(Says::Said { long: false, .. })));
     }
 }

@@ -214,7 +214,7 @@ impl Workspace {
     pub(in crate::workspace) fn can_restart(&self, pane: PaneId, cx: &App) -> bool {
         let Some(p) = self.panes.get(&pane) else { return false };
         let view = p.view.read(cx);
-        let agent = self.agent_of(pane, cx).map(|def| def.id);
+        let Some(agent) = self.agent_of(pane, cx) else { return false };
         let goes_on = p.agent.remembered.as_ref().map(|t| t.agent.name());
         let rests = view.pulse().is_some_and(|info| {
             let done = matches!(info.status, Status::Idle | Status::Done);
@@ -222,7 +222,7 @@ impl Workspace {
         });
         let free = matches!(self.pane_state(pane, cx), None | Some(AgentState::Done));
         let elsewhere = p.limit.is_met() || self.failover.contains_key(&pane);
-        goes_on.is_some() && goes_on == agent && rests && free && !elsewhere && !view.has_draft()
+        goes_on == Some(agent.id) && rests && free && !elsewhere && !view.holds_words(agent)
     }
 }
 

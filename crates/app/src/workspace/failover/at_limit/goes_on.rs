@@ -7,8 +7,8 @@
 //!
 //! A promise outlives the app. One whose time came while the app was closed or the computer slept
 //! counts a few seconds more, so that the user can still stop it. It is off once the agent works
-//! again or ends, and when the user picks another account. The user's own words in the prompt are
-//! never sent along: then a message says that it did not go on.
+//! again or ends, and when the user picks another account or begins another conversation. The user's
+//! own words in the prompt are never sent along: then a message says that it did not go on.
 //!
 //! Some go on by themselves: OpenCode tries again, a chat sends what waits in it, and Claude Code
 //! can say on its screen that it will. Nothing is offered there.
@@ -191,6 +191,19 @@ impl Workspace {
         }
     }
 
+    /// Pane `pane` is in the conversation `thread` now: what was promised to another one is off.
+    pub(in crate::workspace) fn promise_is_for(
+        &mut self,
+        pane: PaneId,
+        thread: &Thread,
+        cx: &mut Context<Self>,
+    ) {
+        let goes = self.panes.get(&pane).and_then(|p| p.limit.goes_on.as_ref());
+        if goes.is_some_and(|goes| goes.waits.thread != *thread) {
+            self.unpromise(pane, cx);
+        }
+    }
+
     /// Pane `pane` waits at its limit from here on: it goes on by itself if it always does. Whether
     /// it does.
     pub(super) fn promise_always(&mut self, pane: PaneId, cx: &mut Context<Self>) -> bool {
@@ -321,6 +334,14 @@ impl Workspace {
         let Step::Tries(since) = step else { return None };
         let long = now.saturating_sub(since) >= TRIES;
         let own = p.limit.met().flatten();
+        // They stay where they are in a chat; elsewhere they would be sent along or go with the
+        // program.
+        let agent = self.agent_of(pane, cx);
+        let words = agent.is_some_and(|agent| p.view.read(cx).holds_words(agent));
+        if words && self.chat_in(pane, cx).is_none() {
+            self.did_not_go_on(pane, "your own text is in its prompt", window, cx);
+            return None;
+        }
         if own.is_some_and(|until| until > now) {
             self.go_on_where_room_is(pane, waits, own, cx);
             return None;
@@ -328,16 +349,11 @@ impl Workspace {
         if let Some(chat) = self.chat_in(pane, cx) {
             return self.tell_chat(pane, &chat, long, window, cx);
         }
-        let claude = self.agent_of(pane, cx).is_some_and(|def| def.prompt_ready);
-        if !claude {
+        if !agent.is_some_and(|agent| agent.prompt_ready) {
             self.go_on_anew(pane, window, cx);
             return None;
         }
         let view = self.panes.get(&pane)?.view.read(cx);
-        if view.has_draft() {
-            self.did_not_go_on(pane, "your own text is in its prompt", window, cx);
-            return None;
-        }
         let itself = view.claude_goes_on_itself() && !long;
         if itself || !view.shows_claude_composer() {
             if long {
@@ -587,7 +603,7 @@ impl Workspace {
             .flex_row_reverse()
             .flex_wrap()
             .items_center()
-            .justify_start()
+            .justify_end()
             .gap_x(px(tokens::SPACE_XS))
             .max_h(px(PARTS))
             .overflow_hidden()

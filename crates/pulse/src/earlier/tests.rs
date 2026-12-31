@@ -193,6 +193,7 @@ fn what_was_said_is_found_and_what_a_tool_wrote_is_not() {
         json!({"type": "user", "cwd": "/a", "message": {"content": [
             {"type": "tool_result", "content": "grep: secret handshake"}]}}),
         agent("Because of the cookie\u{2019}s path: it is /app, and the größe is off."),
+        agent(&format!("{}the very end", "word ".repeat(2000))),
     ];
     claude(dir.path(), "/a", ONE, &rows, 1);
     let log = logs(&[home(Agent::Claude, None, dir.path())], None).pop().unwrap();
@@ -204,6 +205,10 @@ fn what_was_said_is_found_and_what_a_tool_wrote_is_not() {
     assert_eq!(find("GRÖSSE"), None);
     assert!(find("Größe").unwrap().starts_with("\u{2026}"));
     assert_eq!(find("handshake"), None);
+    assert_eq!(
+        find("the very end").as_deref(),
+        Some("\u{2026}word word word word word the very end")
+    );
     assert!(Needle::new(" ab ").is_none(), "too short");
     assert!(Needle::new("\u{fc}\u{fc}\u{fc}").is_none(), "nothing for the first look");
 }

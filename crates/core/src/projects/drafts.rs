@@ -167,9 +167,10 @@ impl Drafts {
 
 /// The folders a new draft can go into, the best first, for the next where nothing can be made in
 /// one: beside the project added last, where projects usually are, a folder for them of its own.
-/// Never the home folder itself nor one it is in, nor what a program keeps its own things in, nor a
-/// project (one on the home folder takes nothing), nor a repository of any kind: the draft would be
-/// a part of it. It reads the disk, so off the UI thread.
+/// Never the home folder itself nor one it is in, nor the downloads, which are cleared out, nor what
+/// a program keeps its own things in, nor a project (one on the home folder takes nothing), nor a
+/// repository of any kind: the draft would be a part of it. It reads the disk, so off the UI
+/// thread.
 pub fn drafts_folders(
     config: &Config,
     projects: &[Project],
@@ -180,6 +181,7 @@ pub fn drafts_folders(
         return Vec::new();
     }
     let first = || Path::new(home).join(FIRST_FOLDER).to_string_lossy().into_owned();
+    let downloads = Path::new(home).join("Downloads").to_string_lossy().into_owned();
     let of_project = |folder: &str| {
         let mut checkouts = projects.iter().flat_map(|p| &p.checkouts);
         checkouts.any(|c| {
@@ -190,6 +192,7 @@ pub fn drafts_folders(
     let asks = |folder: &str| cfg!(target_os = "macos") && Path::new(folder).ends_with("Documents");
     let fits = |folder: &String| {
         !inside(home, folder, windows)
+            && !same_path(folder, &downloads, windows)
             && !of_a_program(folder, home)
             && !asks(folder)
             && !is_network_path(folder)
@@ -464,6 +467,8 @@ mod tests {
         // Nor among what programs keep, nor in a folder the home folder is in.
         let theirs = made(".config/editor");
         assert_eq!(place(&config(&theirs), &[project(&theirs)]), documents);
+        let loaded = made("Downloads/site");
+        assert_eq!(place(&config(&loaded), &[project(&loaded)]), documents);
         let other = dir.path().join("other");
         std::fs::create_dir(&other).unwrap();
         assert_eq!(place(&config(&other), &[project(&other)]), documents);

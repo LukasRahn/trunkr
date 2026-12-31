@@ -296,7 +296,8 @@ pub fn last_words(agent: Agent, file: &Path) -> io::Result<Vec<Said>> {
         let text = part(file, size.saturating_sub(span), span)?;
         let mut answer = None;
         for row in text.rsplit(|&b| b == b'\n') {
-            let Some(said) = said_in(agent, row) else { continue };
+            let Some(mut said) = said_in(agent, row) else { continue };
+            said.text = short(said.text.trim(), WORDS_CHARS);
             if said.mine {
                 return Ok([Some(said), answer].into_iter().flatten().collect());
             }
@@ -319,11 +320,10 @@ fn said_in(agent: Agent, row: &[u8]) -> Option<Said> {
         return None;
     }
     let row: Value = serde_json::from_slice(row).ok()?;
-    let mut said = if agent == Agent::Codex { codex_said(&row) } else { claude_said(&row) }?;
+    let said = if agent == Agent::Codex { codex_said(&row) } else { claude_said(&row) }?;
     if said.text.trim().is_empty() || said.mine && takes_over(said.text.trim()) {
         return None;
     }
-    said.text = short(said.text.trim(), WORDS_CHARS);
     Some(said)
 }
 

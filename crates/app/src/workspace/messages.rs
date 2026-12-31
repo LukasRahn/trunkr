@@ -60,7 +60,7 @@ const BELL_MS: u64 = 900;
 const LINE_FITS: usize = 90;
 const LINE_FITS_BESIDE: usize = 58;
 /// A button of this many characters stands under the line: beside it the line would have no room.
-const WIDE_BUTTON: usize = 16;
+const WIDE_BUTTON: usize = 14;
 /// The × of a message, and of its line in the title bar.
 const CLOSE: f32 = 28.0;
 const CLOSE_IN_LINE: f32 = 22.0;

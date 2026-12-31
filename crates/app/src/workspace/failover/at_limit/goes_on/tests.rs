@@ -302,6 +302,27 @@ fn a_second_click_takes_nothing_back(cx: &mut TestAppContext) {
     assert_eq!(click(cx), 0, "one that is meant");
 }
 
+/// WHEN a pane is too narrow for both buttons THEN the first stays, at the line's right edge.
+#[gpui::test]
+fn the_offer_stays_at_the_right_edge(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    meet(&view, &two.log(&view, None, cx), "row-1", reset(2).0, cx);
+    let mut alone = 0;
+    for wide in (700..1500).step_by(20) {
+        cx.simulate_resize(gpui::size(px(wide as f32), px(700.0)));
+        draw(cx);
+        let line = cx.debug_bounds("waits-1").expect("the line");
+        let first = cx.debug_bounds("continue-at-1").expect("the offer");
+        let second = cx.debug_bounds("waits-accounts-1").expect("the accounts");
+        if first.left() < line.left() {
+            continue;
+        }
+        alone += usize::from(second.top() > first.top());
+        assert!(line.right() - first.right() < px(12.0), "{wide}: {line:?} {first:?}");
+    }
+    assert!(alone > 0, "both had room at every width");
+}
+
 /// Claude Code that goes on by itself is let go: nothing is offered, and nothing typed.
 #[gpui::test]
 fn one_that_goes_on_by_itself_is_offered_nothing(cx: &mut TestAppContext) {
@@ -371,6 +392,58 @@ fn codex_starts_again_with_the_word(cx: &mut TestAppContext) {
     let start = two.starts.lock().unwrap().pop().unwrap();
     let line = format!("codex resume {THREAD} \"Continue where you left off.\"");
     assert_eq!(start.lines, [line]);
+}
+
+/// WHEN the user's own words may wait in Codex's prompt THEN it does not start again, which would
+/// take them, and a message says so.
+#[gpui::test]
+fn codex_keeps_what_the_user_wrote(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let home = cx.update(|_, cx| view.read(cx).launcher.codex_home(None).unwrap());
+    let thread = "019b5a00-7777-7222-8333-94445555cccc";
+    let file = begin(thread, &home, &two.work);
+    end(&file, Some(reset(1).0));
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            let pane = ws.panes.get_mut(&2).unwrap();
+            pane.agent.remembered = Thread::new(Agent::Codex, thread);
+            pane.by_line = find("codex");
+            ws.resume_switches(window, cx)
+        })
+    });
+    cx.run_until_parked();
+    click_on("continue-at-2", cx);
+    cx.update(|_, cx| view.read(cx).panes[&2].view.read(cx).type_text("and then the"));
+    pass(HOUR + Duration::from_secs(20), cx);
+    assert!(two.starts.lock().unwrap().is_empty(), "the words went with it");
+    assert_eq!(news(&view, cx)[0].1, "Did not continue: your own text is in its prompt");
+    cx.update(|_, cx| view.read(cx).panes[&2].view.read(cx).type_text("\r"));
+    assert_eq!((says(&view, 2, cx), promised(cx)), (Some(Line::Over), 0));
+    pass(trunkr_ui::PRESS_REST, cx);
+    click_on("continue-now-2", cx);
+    // The two clocks may differ by a moment.
+    pass(Duration::from_secs(1), cx);
+    until(cx, "Codex's new start", |cx| runs(&view, 2, cx));
+    assert_eq!(two.starts.lock().unwrap().len(), 1);
+}
+
+/// WHEN the pane begins another conversation THEN what was promised to the one before is off: that
+/// one would get a word that says nothing to it.
+#[gpui::test]
+fn another_conversation_is_promised_nothing(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    screen(&view, CLAUDE, cx);
+    meet(&view, &two.log(&view, None, cx), "row-1", reset(1).0, cx);
+    click_on("continue-at-1", cx);
+    let on = |id: &str, cx: &mut Cx| {
+        let thread = Thread::new(Agent::Claude, id);
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.set_conversation(1, thread, None, cx)));
+        promised(cx)
+    };
+    assert_eq!(on(SID, cx), 1, "it is the same one");
+    assert_eq!(on("0b1e5a3b-2d4f-4a6e-9b8c-1f0e3d5a7b92", cx), 0);
+    pass(HOUR + Duration::from_secs(60), cx);
+    assert_eq!(typed(&view, cx), "");
 }
 
 /// The words of a time that is left.

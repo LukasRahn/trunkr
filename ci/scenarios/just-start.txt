@@ -1,7 +1,9 @@
 # Work without a project: "Just start" from the first page, what it is offered once something is in its
 # folder, the project it becomes, and a second one that is closed and gone on with.
 
-wait "Where to begin" 30s
+wait "Skip the rest" 30s
+click "Skip the rest"
+wait "Where to begin" 10s
 pause 1s
 picture home
 click "Terminal"
@@ -40,7 +42,8 @@ gone "Close tab?" 5s
 wait "draft-" 20s
 pause 1s
 picture closed
-click "draft-"
+# The row, not the project's message that names its folder.
+click 160,214
 pause 3s
 type "cat *.md"
 keys enter
