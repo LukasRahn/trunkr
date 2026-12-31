@@ -277,7 +277,7 @@ impl Water {
         }
         let by = lay.by;
         for (wave, front) in self.waves.iter().zip(&fronts).rev() {
-            light(wave, *front, now, space, scale, by, &mut self.pieces, out);
+            light(wave, *front, now, (space, scale), by, &mut self.pieces, out);
         }
         true
     }
@@ -620,8 +620,7 @@ fn light(
     wave: &Wave,
     front: Front,
     now: f64,
-    space: (f32, f32),
-    scale: f32,
+    (space, scale): ((f32, f32), f32),
     by: u32,
     pieces: &mut Vec<(Area, f32)>,
     out: &mut Scene,
