@@ -1312,6 +1312,7 @@ impl Workspace {
         {
             self.close_question(key, window, cx);
             self.names_put_away(key, cx);
+            self.offer_put_away(key, cx);
         }
     }
 

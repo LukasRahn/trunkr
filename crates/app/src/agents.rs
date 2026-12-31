@@ -28,6 +28,7 @@ use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::codex;
 use trunkr_pulse::codex::plan::{self, Answer, Used};
 use trunkr_pulse::failover::{self, Candidate, Mark, Marks, Memory, Pending, Promise, Room};
+use trunkr_pulse::handoff::HandOver;
 use trunkr_pulse::hooks::{PULSE_ARG, USAGE_ARG};
 use trunkr_pulse::limits::Hit;
 use trunkr_ui::mono_ms;
@@ -341,6 +342,27 @@ pub fn unpromise(thread: &Thread, cx: &mut App) {
 /// Who goes on by itself later.
 pub fn promises(cx: &App) -> &[Promise] {
     cx.try_global::<Plans>().map_or(&[], |plans| plans.memory.promises())
+}
+
+/// A conversation is on its way to another agent. It is kept until that one opens, or nobody does.
+pub fn hand_over(it: HandOver, cx: &mut App) {
+    let plans = cx.default_global::<Plans>();
+    plans.memory.hand_over(it);
+    plans.save();
+}
+
+/// Whoever goes on where `thread` was opens now, or nobody does: the next run starts none.
+pub fn handed_over(thread: &Thread, cx: &mut App) {
+    if hand_overs(cx).iter().any(|it| it.thread == *thread) {
+        let plans = cx.default_global::<Plans>();
+        plans.memory.handed_over(thread);
+        plans.save();
+    }
+}
+
+/// The conversations on their way to another agent.
+pub fn hand_overs(cx: &App) -> &[HandOver] {
+    cx.try_global::<Plans>().map_or(&[], |plans| plans.memory.hand_overs())
 }
 
 impl Plans {

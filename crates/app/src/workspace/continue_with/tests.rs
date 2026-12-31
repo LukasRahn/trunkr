@@ -1,10 +1,14 @@
+use std::path::Path;
+
 use gpui::{Entity, TestAppContext};
 use serde_json::json;
 use trunkr_core::agents::find;
 use trunkr_core::own_login::OWN_LOGIN;
+use trunkr_pulse::handoff::TICK_MS;
+use trunkr_pulse::{Key, PulseInfo, Status};
 use trunkr_ui::MenuItem;
 
-use super::super::failover::tests::{Cx, SID, Two, setup, until, write};
+use super::super::failover::tests::{Cx, SID, Two, claude_in, setup, until, write};
 use super::*;
 use crate::agents::Agents;
 use crate::config::AppConfig;
@@ -204,4 +208,185 @@ fn both_open_by_name(cx: &mut TestAppContext) {
         assert_eq!(opens(&crate::workspace::ContinueWith, cx), agent, "continue in {pane}");
         assert_eq!(opens(&crate::workspace::SwitchAccount, cx), agent, "account in {pane}");
     }
+}
+
+/// Agent status is on, and pane 1's Claude Code, at work, is asked for a summary for Codex.
+fn asks_for_a_summary(view: &Entity<Workspace>, data: &Path, cx: &mut Cx) {
+    cx.update(|window, cx| {
+        cx.set_global(crate::pulse::PulseSettings(json!({"enabled": true})));
+        crate::agents::remember_plans(cx);
+        view.update(cx, |ws, cx| {
+            ws.launcher.set_queues(data.join("home"), "key");
+            let works =
+                PulseInfo { status: Status::Working, key: Some(Key::Thinking), ..claude_in(SID) };
+            ws.panes[&1].view.update(cx, |pane, cx| pane.set_status(works, cx));
+            ws.continue_with(1, goes("codex", None, false), window, cx);
+        });
+    });
+    tick(cx);
+    let hint = cx.update(|_, cx| view.read(cx).handoff_hint(1));
+    assert_eq!(hint.as_deref(), Some("Waits for the agent"));
+}
+
+fn tick(cx: &mut Cx) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(TICK_MS));
+    cx.run_until_parked();
+}
+
+/// The app ends and starts again: what is known of a hand over is what the disk has, and pane 1's
+/// agent rests.
+fn starts_again(view: &Entity<Workspace>, cx: &mut Cx) {
+    cx.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            ws.handoffs.clear();
+            ws.handoff_offers.clear();
+            let rests = PulseInfo { key: Some(Key::Ready), ..claude_in(SID) };
+            ws.panes[&1].view.update(cx, |pane, cx| pane.set_status(rests, cx));
+        });
+        crate::agents::remember_plans(cx);
+    });
+    tick(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.resume_handoffs(window, cx)));
+    tick(cx);
+}
+
+fn on_their_way(cx: &mut Cx) -> Vec<trunkr_pulse::handoff::HandOver> {
+    cx.update(|_, cx| crate::agents::hand_overs(cx).to_vec())
+}
+
+/// The summary is there, and was a minute ago.
+fn is_written(data: &Path, cx: &mut Cx) {
+    let brief = data.join(trunkr_pulse::handoff::HANDOFFS_DIR).join(&on_their_way(cx)[0].brief);
+    std::fs::write(&brief, "Goal: the cart").unwrap();
+    let file = std::fs::File::options().write(true).open(&brief).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+}
+
+/// What was started, once something was.
+fn started(two: &Two, cx: &mut Cx) -> Vec<String> {
+    until(cx, "the other agent's start", |_| !two.starts.lock().unwrap().is_empty());
+    let starts = std::mem::take(&mut *two.starts.lock().unwrap());
+    starts.into_iter().map(|start| start.lines.last().unwrap().clone()).collect()
+}
+
+/// WHEN the app ends while an agent writes the summary for another one THEN that one goes on after the
+/// start, with the summary, once: the pane in front stays, and a message says so.
+#[gpui::test]
+fn a_hand_over_goes_on_after_a_restart(cx: &mut TestAppContext) {
+    let (view, cx, two, data) = installed(cx, &["claude", "codex"]);
+    asks_for_a_summary(&view, data.path(), cx);
+    is_written(data.path(), cx);
+    // As it ends the next run gets it, not this one.
+    cx.update(|_, cx| view.update(cx, |ws, _| ws.quit.under_way = true));
+    tick(cx);
+    assert_eq!((on_their_way(cx).len(), two.starts.lock().unwrap().len()), (1, 0));
+    cx.update(|_, cx| view.update(cx, |ws, _| ws.quit.under_way = false));
+
+    starts_again(&view, cx);
+    let lines = started(&two, cx);
+    assert!(lines[0].starts_with("codex \"Read the handoff brief at "), "{lines:?}");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(on_their_way(cx), []);
+    cx.update(|_, cx| {
+        let ws = view.read(cx);
+        assert_eq!((ws.active, ws.handoff_hint(1)), (1, None));
+        assert_eq!(ws.messages()[0].1, "Codex goes on here");
+        let root = ws.launcher.queue_root().unwrap();
+        assert!(trunkr_pulse::queue::list(&root, &layout::leaf_id(1)).is_empty(), "asked again");
+    });
+    starts_again(&view, cx);
+    tick(cx);
+    assert!(two.starts.lock().unwrap().is_empty(), "it started twice");
+}
+
+/// WHEN no summary comes any more after the restart THEN the other agent reads the end of the
+/// conversation, and still takes no pane from in front of the user.
+#[gpui::test]
+fn after_a_restart_without_a_summary_it_reads_the_conversation(cx: &mut TestAppContext) {
+    let (view, cx, two, data) = installed(cx, &["claude", "codex"]);
+    let message = json!({"role": "user", "content": "Fix the cart"});
+    let line = json!({"type": "user", "uuid": "u", "sessionId": SID, "message": message});
+    write(&two.log(&view, None, cx), &format!("{line}\n"));
+    asks_for_a_summary(&view, data.path(), cx);
+    // It met its limit meanwhile: nobody writes.
+    let limit = Some(Some(trunkr_core::clock::epoch_now_ms() + 3_600_000));
+    view.update(cx, |ws, _| ws.handoffs.clear());
+    view.update(cx, |ws, _| ws.panes.get_mut(&1).unwrap().limit.wait_at(limit));
+    starts_again(&view, cx);
+    let lines = started(&two, cx);
+    assert!(lines[0].starts_with("codex \"You take over from Claude Code, "), "{lines:?}");
+    assert_eq!((lines.len(), on_their_way(cx).len()), (1, 0));
+    cx.update(|_, cx| {
+        let ws = view.read(cx);
+        assert_eq!((ws.active, ws.messages()[0].1.as_str()), (1, "Codex goes on here"));
+    });
+}
+
+/// WHEN the conversation is in no pane any more after the restart, as its pane began another one, THEN
+/// nobody goes on for it, then or later.
+#[gpui::test]
+fn nobody_goes_on_for_a_conversation_that_is_gone(cx: &mut TestAppContext) {
+    let (view, cx, two, data) = installed(cx, &["claude", "codex"]);
+    asks_for_a_summary(&view, data.path(), cx);
+    is_written(data.path(), cx);
+    cx.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            ws.handoffs.clear();
+            let other = Thread::new(Agent::Claude, "0b1e5a3b-2d4f-4a6e-9b8c-1f0e3d5a7b92");
+            ws.set_conversation(1, other, None, cx);
+        });
+    });
+    cx.update(|window, cx| {
+        crate::agents::remember_plans(cx);
+        view.update(cx, |ws, cx| ws.resume_handoffs(window, cx));
+    });
+    tick(cx);
+    tick(cx);
+    assert!(two.starts.lock().unwrap().is_empty() && on_their_way(cx).is_empty());
+    cx.update(|_, cx| assert!(view.read(cx).messages().is_empty()));
+
+    // The same where its pane closes while the summary is written.
+    asks_for_a_summary(&view, data.path(), cx);
+    assert_eq!(on_their_way(cx).len(), 1);
+    cx.update(|_, cx| view.update(cx, |ws, cx| ws.forget_handoff(1, cx)));
+    assert_eq!(on_their_way(cx), []);
+}
+
+/// WHEN agents rest after a restart THEN a message about the pane offers what was under way: its button
+/// goes on, its × is the end of it, also for the next start.
+#[gpui::test]
+fn where_agents_rest_a_hand_over_is_offered(cx: &mut TestAppContext) {
+    use crate::workspace::{messages::tests::a_moment, pulse::tests::click_on};
+    let (view, cx, two, data) = installed(cx, &["claude", "codex"]);
+    asks_for_a_summary(&view, data.path(), cx);
+    is_written(data.path(), cx);
+    cx.update(|_, cx| {
+        crate::config::set_setting(cx, trunkr_pulse::come_back::GO_ON_KEY, json!("ask"))
+    });
+    let offered = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).messages());
+    let offer = [("fix".to_owned(), "Codex has not taken over yet".to_owned())];
+    starts_again(&view, cx);
+    assert_eq!(offered(cx), offer);
+    assert_eq!((on_their_way(cx).len(), two.starts.lock().unwrap().len()), (1, 0));
+    // Not answered it is there after the next start too.
+    starts_again(&view, cx);
+    assert_eq!(offered(cx), offer);
+    std::thread::sleep(trunkr_ui::GUARD);
+    a_moment(cx);
+    let id = cx.update(|_, cx| view.read(cx).last_message()).expect("no offer");
+    click_on(format!("button:message-action-{id}").leak(), cx);
+    tick(cx);
+    let lines = started(&two, cx);
+    assert!(lines[0].starts_with("codex \"Read the handoff brief at "), "{lines:?}");
+    assert_eq!((lines.len(), on_their_way(cx).len()), (1, 0));
+
+    asks_for_a_summary(&view, data.path(), cx);
+    starts_again(&view, cx);
+    assert!(offered(cx).contains(&offer[0]));
+    cx.update(|_, cx| view.update(cx, |ws, cx| ws.offer_put_away("hand-over", cx)));
+    assert_eq!(on_their_way(cx), []);
+    starts_again(&view, cx);
+    tick(cx);
+    assert!(two.starts.lock().unwrap().is_empty());
 }

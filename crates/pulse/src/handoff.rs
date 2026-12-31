@@ -2,14 +2,18 @@
 //! successor, and a new pane next to it (any account, fresh context) is told to read it. The brief
 //! is `<data folder>/handoffs/<id>.md`; nothing here deletes one, and the old pane is never touched
 //! after the request. Where none was written, the end of the conversation is read out into
-//! `<id>-end.md`, and that file goes after a while ([`clear_ends`]).
+//! `<id>-end.md`, and that file goes after a while ([`clear_ends`]). One that waits for its brief as
+//! the app ends is kept for the next run ([`HandOver`]).
 
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use serde_json::{Value, json};
 use trunkr_core::agents::AgentDef;
 use trunkr_core::pane_names::clamp_pane_name;
+
+use crate::agent_session::Thread;
 
 /// The briefs' folder in the data folder.
 pub const HANDOFFS_DIR: &str = "handoffs";
@@ -24,6 +28,64 @@ pub const TICK_MS: u64 = 1000;
 /// How long the agent may sit at its prompt again, its turn over and no brief written, before the
 /// handoff stops waiting (rate-limited, refused, or it asked something back).
 pub const GRACE_MS: u64 = 10_000;
+
+/// A handoff goes on by itself in a run that begins within this long; after that the user is at
+/// something else, and is asked.
+const NEW: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A conversation on its way to another agent, which waits for the brief: what the next run has to
+/// know of it if this one ends before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandOver {
+    /// Whose agent writes the brief.
+    pub thread: Thread,
+    /// The brief's name in [`HANDOFFS_DIR`].
+    pub brief: String,
+    /// The request for it waits in that agent's queue under this name.
+    pub queued: Option<String>,
+    /// Who goes on, by the catalog's id, and under which account; `None`: its own login.
+    pub to: String,
+    pub account: Option<String>,
+    /// When the user said so (ms).
+    pub at: u64,
+}
+
+impl HandOver {
+    /// Whether it goes on by itself in a run that begins at `now`.
+    pub fn is_new(&self, now: u64) -> bool {
+        now.saturating_sub(self.at) < NEW.as_millis() as u64
+    }
+
+    pub(crate) fn json(&self) -> Value {
+        let HandOver { thread, brief, queued, to, account, at } = self;
+        json!({
+            "agent": thread.agent.name(), "sid": thread.id, "brief": brief, "queued": queued,
+            "to": to, "account": account, "at": at
+        })
+    }
+
+    /// The one in `entry`; not one that is older than a week at `now`, or names another file than a
+    /// brief of ours.
+    pub(crate) fn parse(entry: &Value, now: u64) -> Option<HandOver> {
+        let text = |key: &str| entry[key].as_str().map(str::to_owned);
+        let brief = text("brief").filter(|name| is_brief(name))?;
+        let at = entry["at"].as_u64()?.min(now);
+        (now - at < END_STAYS.as_millis() as u64).then_some(HandOver {
+            thread: Thread::recorded(entry["agent"].as_str()?, entry["sid"].as_str()?)?,
+            brief,
+            queued: text("queued"),
+            to: text("to")?,
+            account: text("account"),
+            at,
+        })
+    }
+}
+
+/// Whether `name` is one the app gives a brief: eight digits.
+fn is_brief(name: &str) -> bool {
+    let id = name.strip_suffix(".md");
+    id.is_some_and(|id| id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
 
 /// A path with a blank in it (a user name, say) would end early inside a sentence.
 fn named(path: &Path) -> String {
@@ -118,10 +180,19 @@ pub fn brief_written(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
+/// Whether the brief has been left alone for a while at `now`: after a restart of the app nobody may
+/// be there any more who could be seen to be done with it.
+pub fn brief_at_rest(path: &Path, now: SystemTime) -> bool {
+    let written = fs::metadata(path).and_then(|m| m.modified()).ok();
+    let age = written.and_then(|at| now.duration_since(at).ok());
+    brief_written(path) && age.is_some_and(|age| age.as_millis() as u64 >= GRACE_MS)
+}
+
 /// The turn a TYPED request started, followed one look at a time: over when the agent is back at
 /// its prompt after having been seen away, or came to rest since the request: a turn can be shorter
 /// than one look, as without a network. Not followed: a QUEUED request, which goes out at the end of
-/// some later turn. That leaves the wait to [`WAIT_MS`].
+/// some later turn. That leaves the wait to [`WAIT_MS`]. After a restart it is: an agent that rests by
+/// then gets it no more.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Turn {
     away: bool,
@@ -246,6 +317,20 @@ mod tests {
         fs::write(&path, "goal").unwrap();
         assert!(brief_written(&path));
         assert!(!brief_written(dir.path()), "a folder is no brief");
+    }
+
+    /// WHEN nobody touched the brief for a while THEN it is whole, whoever wrote it.
+    #[test]
+    fn a_brief_nobody_writes_to_is_at_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0a1b2c3d.md");
+        let later = |ms: u64| SystemTime::now() + Duration::from_millis(ms);
+        assert!(!brief_at_rest(&path, later(2 * GRACE_MS)), "there is none");
+        fs::write(&path, "").unwrap();
+        assert!(!brief_at_rest(&path, later(2 * GRACE_MS)), "an empty one");
+        fs::write(&path, "goal").unwrap();
+        assert!(!brief_at_rest(&path, later(0)));
+        assert!(brief_at_rest(&path, later(2 * GRACE_MS)));
     }
 
     #[test]

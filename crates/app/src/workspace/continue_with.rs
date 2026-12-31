@@ -184,17 +184,20 @@ impl Workspace {
         if self.goes_on_elsewhere(pane) {
             return flash_refused(window, cx, "It is on its way already");
         }
+        self.drop_offers(pane, cx);
         match self.writes_summary(pane, cx) {
             true => self.start_handoff(pane, goes, window, cx),
-            false => self.continue_from_record(pane, goes, window, cx),
+            false => self.continue_from_record(pane, goes, None, window, cx),
         }
     }
 
-    /// The same without a summary: `goes` reads the end of the conversation.
+    /// The same without a summary: `goes` reads the end of the conversation. `done`: what a message
+    /// says then, in place of its pane in front.
     pub(super) fn continue_from_record(
         &mut self,
         pane: PaneId,
         goes: Goes,
+        done: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -202,7 +205,7 @@ impl Workspace {
         if let Some(chat) = self.chat_in(pane, cx) {
             let goes = Goes { chat: true, ..goes };
             let said = trunkr_chat::rows::tail(chat.read(cx).chat(), history::LINES_OUT);
-            return self.goes_on_after(pane, goes, name, said, window, cx);
+            return self.goes_on_after(pane, goes, name, said, done, window, cx);
         }
         let Some(p) = self.panes.get(&pane) else { return };
         let screen = p.view.read(cx).tail_text(ROWS_OUT);
@@ -218,19 +221,22 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let said = read.await;
             let _ = this.update_in(cx, |ws, window, cx| {
-                ws.goes_on_after(pane, goes, name, said, window, cx)
+                ws.goes_on_after(pane, goes, name, said, done, window, cx)
             });
         })
         .detach();
     }
 
-    /// `goes` opens beside pane `pane`, in front, and hears what was `said` there by `name`.
+    /// `goes` opens beside pane `pane` and hears what was `said` there by `name`: in front, or a
+    /// message says that it is `done`.
+    #[allow(clippy::too_many_arguments)]
     fn goes_on_after(
         &mut self,
         pane: PaneId,
         goes: Goes,
         name: &str,
         said: String,
+        done: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -242,8 +248,10 @@ impl Workspace {
             });
             Told { line: file.map(|path| take_over_line(name, &path)), text }
         });
-        match self.open_successor(pane, &goes, None, None, told, None, window, cx) {
-            Ok((id, _)) => self.show_pane_of(&layout::leaf_id(id), window, cx),
+        let in_front = done.is_none();
+        match self.open_successor(pane, &goes, None, None, told, done, window, cx) {
+            Ok((id, _)) if in_front => self.show_pane_of(&layout::leaf_id(id), window, cx),
+            Ok(_) => {}
             Err(why) => flash_refused(window, cx, format!("Not continued: {why}")),
         }
     }

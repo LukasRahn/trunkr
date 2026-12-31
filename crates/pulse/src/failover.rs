@@ -7,7 +7,8 @@
 //! back and forth between two full ones: a hit marks the account it was met on, and a marked one is
 //! not chosen. A switch that is announced is kept too ([`Pending`]), so it is announced anew when the
 //! app comes back before it was through. So is what the user promised an agent that waits: to go on
-//! once the limit is over ([`Promise`]).
+//! once the limit is over ([`Promise`]), and that another agent goes on where one still writes the
+//! summary for it ([`HandOver`]).
 //!
 //! It is kept on this device alone, in a small file of the data folder. One that does not read is an
 //! empty one.
@@ -24,6 +25,7 @@ use trunkr_config::format::to_pretty;
 use crate::account_card::time_label;
 use crate::accounts::{Limit, Usage};
 use crate::agent_session::Thread;
+use crate::handoff::HandOver;
 use crate::limits::Hit;
 use crate::usage::date_parse;
 use crate::usage::plan::plan_reading_fresh;
@@ -338,6 +340,8 @@ pub struct Memory {
     pending: Vec<Pending>,
     /// The conversations that go on by themselves later, each once.
     promises: Vec<Promise>,
+    /// The conversations on their way to another agent, each once.
+    hand_overs: Vec<HandOver>,
 }
 
 impl Memory {
@@ -394,6 +398,25 @@ impl Memory {
         self.promises.len() != before
     }
 
+    pub fn hand_overs(&self) -> &[HandOver] {
+        &self.hand_overs
+    }
+
+    /// `it` is under way, in place of an earlier one of its conversation.
+    pub fn hand_over(&mut self, it: HandOver) {
+        self.handed_over(&it.thread);
+        self.hand_overs.push(it);
+        let old = self.hand_overs.len().saturating_sub(PENDING);
+        self.hand_overs.drain(..old);
+    }
+
+    /// Whoever goes on where `thread` was is about to, or nobody does: whether it was under way.
+    pub fn handed_over(&mut self, thread: &Thread) -> bool {
+        let before = self.hand_overs.len();
+        self.hand_overs.retain(|it| it.thread != *thread);
+        self.hand_overs.len() != before
+    }
+
     /// An agent on account `key` finished a turn that began at `began`, without an error: whether
     /// that ended a mark.
     pub fn worked(&mut self, key: &str, began: u64) -> bool {
@@ -439,6 +462,8 @@ impl Memory {
         };
         let promises = file["promises"].as_array().into_iter().flatten();
         promises.filter_map(promise).for_each(|promise| memory.promise(promise));
+        let ways = file["handOvers"].as_array().into_iter().flatten();
+        ways.filter_map(|it| HandOver::parse(it, now)).for_each(|it| memory.hand_over(it));
         Some(memory)
     }
 
@@ -465,9 +490,10 @@ impl Memory {
             entry
         });
         let promises: Vec<Value> = promises.collect();
+        let hand_overs: Vec<Value> = self.hand_overs.iter().map(HandOver::json).collect();
         let text = to_pretty(&json!({
             "v": VERSION, "marks": marks, "handled": self.handled, "pending": pending,
-            "promises": promises
+            "promises": promises, "handOvers": hand_overs
         }));
         write_atomic(file, text.as_bytes())
     }
@@ -845,6 +871,39 @@ mod tests {
         ]});
         fs::write(&file, bad.to_string()).unwrap();
         assert_eq!(Memory::read(&file, NOW), Memory::default());
+    }
+
+    #[test]
+    fn a_hand_over_outlives_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let to = |id: &str, account: Option<&str>| HandOver {
+            thread: Thread::recorded("claude", id).unwrap(),
+            brief: "0a1b2c3d.md".into(),
+            queued: account.map(|_| "1-a.md".into()),
+            to: "codex".into(),
+            account: account.map(str::to_owned),
+            at: NOW,
+        };
+        let (one, two) = (to("s-1", None), to("s-2", Some("work")));
+        let mut memory = Memory::default();
+        memory.hand_over(to("s-1", Some("work")));
+        memory.hand_over(two.clone());
+        memory.hand_over(one.clone());
+        assert_eq!(memory.hand_overs(), [two.clone(), one.clone()], "one per conversation");
+        memory.write(&file).unwrap();
+        assert_eq!(Memory::read(&file, NOW + HOUR).hand_overs(), memory.hand_overs());
+        assert!(one.is_new(NOW + 23 * HOUR) && !one.is_new(NOW + 24 * HOUR));
+        assert_eq!(Memory::read(&file, NOW + 7 * 24 * HOUR).hand_overs(), [], "a week later");
+        assert!(memory.handed_over(&two.thread) && !memory.handed_over(&two.thread));
+
+        // Only a brief of ours is ever read out to an agent.
+        for name in ["../../key.md", "a.md", "0a1b2c3d", "0a1b2c3d-end.md", "0a1b/c3d.md"] {
+            let entry =
+                json!({"agent": "claude", "sid": "s-1", "brief": name, "to": "codex", "at": NOW});
+            fs::write(&file, json!({"v": 1, "handOvers": [entry]}).to_string()).unwrap();
+            assert_eq!(Memory::read(&file, NOW).hand_overs(), [], "{name}");
+        }
     }
 
     #[test]

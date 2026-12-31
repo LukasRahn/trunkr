@@ -416,6 +416,12 @@ impl Workspace {
         matches!(step, Some(Step::InLine | Step::Asked | Step::Waits(_)))
     }
 
+    /// Whether the agent of pane `id` was at work and is about to go on without the user.
+    pub(super) fn comes_back_soon(&self, id: PaneId) -> bool {
+        let step = self.comes_back.who.get(&id).map(|comes| comes.step);
+        matches!(step, Some(Step::InLine | Step::Told(_)))
+    }
+
     // ---- one after the other -------------------------------------------------------------------
 
     /// The next one goes on, if its turn has come: the pane in front before all, then those in view.
