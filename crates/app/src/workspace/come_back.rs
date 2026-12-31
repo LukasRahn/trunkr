@@ -777,7 +777,7 @@ impl Workspace {
             let next = match step {
                 Step::Told(_) if over => Some(Step::Waits(Why::Start)),
                 Step::Goes | Step::Stops if over => None,
-                Step::Stops => Some(step).filter(|_| !works),
+                Step::Stops => (!works).then_some(step),
                 Step::Asked if asks == Some(true) => None,
                 Step::Told(_) if works => Some(Step::Goes),
                 Step::Told(_) | Step::Goes => self.stopped_by(id, info, step, cx).or(Some(step)),
@@ -842,6 +842,7 @@ impl Workspace {
         let comes = self.comes_back.who.get_mut(&id);
         if let Some(comes) = comes.filter(|c| c.step == Step::Waits(Why::Failed)) {
             comes.step = Step::Waits(Why::Limit);
+            self.fewer_wait(cx);
             self.note_work(cx);
         }
     }
