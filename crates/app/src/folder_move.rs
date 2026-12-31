@@ -32,11 +32,14 @@ use trunkr_git::notes::Notes;
 use trunkr_git::run::run_git;
 use trunkr_git::service::Git;
 use trunkr_git::trust::TrustStore;
+use trunkr_process::folder_id::FolderId;
 use trunkr_process::holds::{Holder, who_holds};
 use trunkr_pulse::Agent;
 use trunkr_pulse::accounts::{SystemHomes, accounts_of};
 use trunkr_pulse::carry::Side;
-use trunkr_pulse::carry::folder::{Bucket, Carried, move_buckets, move_project_entry};
+use trunkr_pulse::carry::folder::{
+    Bucket, Carried, Left, copy_project_servers, move_buckets, move_project_entry,
+};
 use trunkr_pulse::codex::folder::move_trust;
 use trunkr_pulse::memory::mangle_project_dir;
 use trunkr_sync::manager::{SyncManager, follow_picked_folders};
@@ -118,23 +121,26 @@ impl Kept {
     }
 
     /// The conversations, the memory notes and what the user allowed there go to the new names. Done
-    /// again, it finds only what could not go before.
+    /// again, it finds only what could not go before. `same`: the folders under the new names are the ones
+    /// of before for sure. Else what was allowed there is asked anew.
     pub fn follow(
         &self,
         moves: &Moves,
         known: &[String],
         past: &Past,
         undone: &[Bucket],
+        same: bool,
     ) -> Carried {
         let folders: Vec<PathBuf> = self.claude.iter().map(|side| side.folder.clone()).collect();
         let carried = move_buckets(&folders, moves, known, past, undone);
         // What does not go is asked again: that is all.
         for side in &self.claude {
-            if let Err(e) = move_project_entry(&side.claude_config, moves) {
+            let follow = if same { move_project_entry } else { copy_project_servers };
+            if let Err(e) = follow(&side.claude_config, moves) {
                 log::warn!("what is allowed in a renamed project stayed behind: {e}");
             }
         }
-        for home in &self.codex {
+        for home in self.codex.iter().filter(|_| same) {
             if let Err(e) = move_trust(home, moves) {
                 log::warn!("what is allowed in a renamed project stayed behind: {e}");
             }
@@ -179,6 +185,10 @@ pub struct Rename {
     pub undo: Vec<Bucket>,
     /// It takes no notes on their way for deleted ones.
     pub sync: Option<Arc<SyncManager>>,
+    /// The number of the folder of before, which tells it under any name ([`FolderId`]).
+    pub number: Option<String>,
+    /// When the user picked another folder for it before this one ([`Past::forget`]).
+    pub instead: Option<u64>,
 }
 
 /// The folders have their new names.
@@ -188,6 +198,8 @@ pub struct Done {
     pub carried: Carried,
     /// Why git does not find a worktree any more.
     pub unlinked: Option<String>,
+    /// It is the folder of before for sure, and not only one the user picked for it.
+    pub same: bool,
 }
 
 /// Why nothing has another name.
@@ -198,6 +210,14 @@ pub enum Why {
     /// Other programs use the folder: these, as far as they can be told.
     Held(Vec<Holder>),
     Said(String),
+}
+
+/// `carry`, which moves notes, while no round of the memory sync reads them. Blocks.
+pub fn between_rounds<T>(sync: Option<&SyncManager>, carry: impl FnOnce() -> T) -> T {
+    match sync {
+        Some(sync) => sync.between_rounds(ROUND_ENDS, carry),
+        None => carry(),
+    }
 }
 
 impl Rename {
@@ -225,21 +245,20 @@ impl Rename {
         let linked: Vec<String> =
             linked_worktrees(Path::new(&new)).into_iter().map(|it| moves.now(&it.folder)).collect();
         let known = [&self.known[..], &names_before(&linked, &moves)].concat();
-        Some(Done { carried: self.carry(&moves, &known), moves, unlinked: None })
+        let number = FolderId::of(Path::new(&new)).map(FolderId::to_text);
+        let same = self.number.is_some() && self.number == number;
+        Some(Done { carried: self.carry(&moves, &known, same), moves, unlinked: None, same })
     }
 
     /// What the agents keep goes to the new names, and what an Undo takes back before that.
-    fn carry(&self, moves: &Moves, known: &[String]) -> Carried {
-        let carry = || {
-            let left: usize = self.undo.iter().rev().map(Bucket::undo).sum();
-            let mut carried = self.kept.follow(moves, known, &self.past, &self.undo);
+    fn carry(&self, moves: &Moves, known: &[String], same: bool) -> Carried {
+        between_rounds(self.sync.as_deref(), || {
+            let mut left = Left::default();
+            self.undo.iter().rev().for_each(|bucket| left += bucket.undo());
+            let mut carried = self.kept.follow(moves, known, &self.past, &self.undo, same);
             carried.left += left;
             carried
-        };
-        match &self.sync {
-            Some(sync) => sync.between_rounds(ROUND_ENDS, carry),
-            None => carry(),
-        }
+        })
     }
 
     /// Nothing is renamed, or not any more.
@@ -334,7 +353,7 @@ impl Rename {
             log::error!("what was discarded in a renamed project cannot be brought back: {e}");
         }
         let known: Vec<String> = self.known.iter().chain(&linked).cloned().collect();
-        Ok(Done { carried: self.carry(&moves, &known), moves, unlinked })
+        Ok(Done { carried: self.carry(&moves, &known, true), moves, unlinked, same: true })
     }
 }
 
@@ -464,9 +483,9 @@ fn finish(
     let past = Past::load(&file.config, WINDOWS);
     let mut known = names_before(&linked, &moves);
     file.config.values().for_each(|value| names_in(value, &moves, &mut known));
-    let left = kept(&file.config).follow(&moves, &known, &past, &[]).left;
-    if left > 0 {
-        log::warn!("{left} conversations of a renamed project stayed behind");
+    let left = kept(&file.config).follow(&moves, &known, &past, &[], !journal.picked).left;
+    if !left.is_none() {
+        log::warn!("something of a renamed project stayed behind: {left:?}");
     }
     follow_written(data, &moves);
     let mut config = file.config.clone();
@@ -655,6 +674,8 @@ mod tests {
                 },
                 undo: Vec::new(),
                 sync: None,
+                number: None,
+                instead: None,
             }
         }
 
@@ -725,7 +746,7 @@ mod tests {
         let shop = Shop::new();
         let rename = shop.rename();
         let done = rename.run().ok().unwrap();
-        assert_eq!((done.carried.left, done.unlinked), (0, None));
+        assert_eq!((done.carried.left, done.unlinked), (Left::default(), None));
         assert_eq!(shop.finish().1, json!(shop.at("store")));
         shop.is_whole("store", "shop");
         assert_eq!(shop.finish(), (vec![], json!(shop.at("store"))));

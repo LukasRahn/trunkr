@@ -266,7 +266,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.project_goes_to(project, path, cx) {
-            Some(along) => self.come_along(along, project.entries.clone(), cx),
+            Some(along) => self.come_along(along, project, project.entries.clone(), cx),
             None => self.offer_restart(&project.entries, window, cx),
         }
     }
@@ -280,7 +280,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(along) = self.project_goes_to(project, path, cx) {
-            self.come_along(along, Vec::new(), cx);
+            self.come_along(along, project, Vec::new(), cx);
         }
     }
 

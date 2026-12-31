@@ -460,6 +460,42 @@ fn a_folder_that_is_held_stays_as_it_was(cx: &mut TestAppContext) {
     assert!(trusted(shop.at("store"), cx) && !trusted(shop.at("shop"), cx));
 }
 
+/// A memory note that a program holds stays behind, and is told of: a second try takes it along.
+#[cfg(windows)]
+#[gpui::test]
+fn a_note_that_stays_behind_is_told_of(cx: &mut TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (view, cx, shop) = open(cx);
+    let [old, new] = ["shop", "store"].map(|name| {
+        let of = |it: &str| shop.log(name).with_file_name("memory").join(it);
+        [of("tax.md"), of("MEMORY.md")]
+    });
+    old.iter().for_each(|file| write(file, "- [Tax](tax.md)\n"));
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(&old[0]).unwrap();
+    rename(&view, shop.wish("store"), cx);
+    agree(&view, cx);
+    until(&view, cx, |ws| ws.messages().len() == 2);
+    is_over(&view, cx);
+    assert_eq!(said(&view, cx).iter().filter(|it| *it == "store: 1 note stayed behind").count(), 1);
+    assert_eq!(
+        [&old[0], &old[1], &new[0], &new[1]].map(|it| it.is_file()),
+        [true, false, false, true]
+    );
+    drop(held);
+    std::thread::sleep(trunkr_ui::GUARD);
+    let id = cx.update(|_, cx| view.read(cx).last_message()).unwrap() - 1;
+    click(&format!("button:message-action-{id}"), cx);
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if new[0].is_file() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(new.iter().all(|it| it.is_file()) && !old[0].exists());
+    assert_eq!(said(&view, cx).len(), 1, "nothing stayed behind");
+}
+
 /// A pane that is opened in the folder while it gets its name starts with the others, in the new one.
 #[gpui::test]
 fn a_pane_that_comes_meanwhile_starts_in_the_new_folder(cx: &mut TestAppContext) {

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext as _, Context, IntoElement, SharedString, Window, div, prelude::*, px};
 use trunkr_askpass::peer;
@@ -33,7 +33,7 @@ use trunkr_git::github::{ELSEWHERE, Readdress, Renamed};
 use trunkr_git::service::{Git, NoRepo, NoRoot, RepoAt};
 use trunkr_process::holds::{Holder, who_stands_in};
 use trunkr_pulse::agent_session::Thread;
-use trunkr_pulse::carry::folder::Bucket;
+use trunkr_pulse::carry::folder::{Bucket, Left};
 use trunkr_ui::{
     CardHandle, Choice, ChoiceKind, DialogOptions, Tip, chrome, cut_text, flash_refused, hsla,
     open_dialog,
@@ -270,7 +270,8 @@ impl Look {
         }
         let folders: Vec<PathBuf> = moves.folders().map(|(old, _)| old.into()).collect();
         let held = ours.map(|ours| {
-            let ours: HashSet<u32> = peer::trees(&ours).into_iter().map(|(pid, _)| pid).collect();
+            let ours: HashSet<u32> =
+                peer::trees(&ours, Instant::now()).into_iter().map(|(pid, _)| pid).collect();
             who_stands_in(&folders, &|pid| ours.contains(&pid))
         });
         // They keep whole paths.
@@ -752,7 +753,7 @@ impl Workspace {
             panel.update(cx, |panel, cx| panel.let_go(&moves, cx));
         }
         leave_folder(&moves, cx);
-        let mut ending = Ending::default();
+        let mut ending = Ending::now();
         let panes = self.panes_under(&moves);
         let known = self.folders_known(&moves, cx);
         let rested: Vec<Rested> = panes
@@ -782,6 +783,8 @@ impl Workspace {
             known,
             undo: wish.back.iter().flat_map(|back| back.went.clone()).collect(),
             sync: crate::sync::manager(cx),
+            number: None,
+            instead: None,
         };
         let work = move |_: &Git| {
             ending.wait();
@@ -828,7 +831,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Done { moves, carried, unlinked } = done;
+        let Done { moves, carried, unlinked, .. } = done;
         let called = self.called_as(&moves, &wish, cx);
         let at_ms = rename.journal.at_ms;
         let saved = config::update_saved(cx, |config| {
@@ -966,8 +969,8 @@ impl Workspace {
                 self.say(Message::failed(name.clone(), visible_name(line)), cx);
             }
         }
-        if *left > 0 {
-            self.say_left(&name, *left, moves.clone(), cx);
+        if !left.is_none() {
+            self.say_left(&name, *left, moves.clone(), true, cx);
         }
         if undoes {
             return;
@@ -997,29 +1000,34 @@ impl Workspace {
         self.say(undo, cx);
     }
 
-    /// Some conversations are still under the old name: whole, and found there by a second try.
+    /// Some conversations or notes are still under the old name: whole, and found there by a second try.
     pub(super) fn say_left(
         &mut self,
         name: &str,
-        left: usize,
+        left: Left,
         moves: Moves,
+        same: bool,
         cx: &mut Context<Self>,
     ) {
-        let line = format!("{} stayed behind", count(left, "conversation"));
+        let all = [(left.conversations, "conversation"), (left.notes, "note")];
+        let all = all.into_iter().filter(|(n, _)| *n > 0).map(|(n, one)| count(n, one));
+        let line = format!("{} stayed behind", listed(all.collect()));
         let title = visible_name(last_name(name));
         let said = Message::failed(title.clone(), line);
         let again = said.action("Try again", move |ws, window, cx| {
             let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else { return };
             let (kept, past) = (ws.launcher.kept(config), folder_move::past(cx));
+            let sync = crate::sync::manager(cx);
             // They are known by the names of before.
             let known: Vec<String> = ws.folders_known(&moves.back(), cx);
             let known: Vec<String> = known.iter().map(|it| moves.back().now(it)).collect();
             let (own, title) = (moves.clone(), title.clone());
-            let work = move |_: &Git| kept.follow(&own, &known, &past, &[]).left;
+            let carry = move || kept.follow(&own, &known, &past, &[], same).left;
+            let work = move |_: &Git| folder_move::between_rounds(sync.as_deref(), carry);
             let moves = moves.clone();
             ws.in_background(window, cx, work, move |ws, left, _, cx| {
-                if left > 0 {
-                    ws.say_left(&title, left, moves, cx);
+                if !left.is_none() {
+                    ws.say_left(&title, left, moves, same, cx);
                 }
             });
         });
@@ -1104,7 +1112,7 @@ struct After {
     wish: Wish,
     moves: Moves,
     went: Vec<Bucket>,
-    left: usize,
+    left: Left,
     unlinked: Option<String>,
     addresses: Result<Vec<Readdress>, String>,
     worktrees: usize,

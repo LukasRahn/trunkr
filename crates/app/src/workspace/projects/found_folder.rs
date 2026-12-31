@@ -3,6 +3,11 @@
 //! own ([`super::rename_folder`]). Only where the old folder is not there any more: else it still is
 //! somebody's, with all it has. Nothing in the picked folder is trusted for it, and git runs there only
 //! once the user vouches for it: then its worktrees find it again.
+//!
+//! Whether the picked folder is the one of before can be told by its number alone
+//! ([`super::went_to`]). Where it is not, or nobody can tell, what the agents were allowed in the old one
+//! is asked anew. Where it is not for sure, the next folder the user picks for the project gets it all
+//! instead.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,7 +18,8 @@ use trunkr_core::folder_move::{Journal, Moves, Past};
 use trunkr_core::home::same_path;
 use trunkr_core::layout::{PaneId, Tab, panes};
 use trunkr_core::path_links::{is_network_path, ws_link_key};
-use trunkr_core::projects::Project;
+use trunkr_core::projects::{Project, listing_key};
+use trunkr_pulse::carry::folder::Bucket;
 
 use super::moved::new_names;
 use super::{WINDOWS, is_linked};
@@ -22,6 +28,17 @@ use crate::folder_move::{Done, Rename, follow_in, has_git};
 use crate::launch::NOT_HERE;
 use crate::workspace::Workspace;
 use crate::workspace::git::service;
+
+/// What a project had, whose folder the user is still to find.
+#[derive(Clone, Debug, Default)]
+pub(super) struct LeftBehind {
+    from: String,
+    /// The number of that folder.
+    number: Option<String>,
+    /// What came along to a folder that is another one, and when.
+    went: Vec<Bucket>,
+    at_ms: u64,
+}
 
 impl Workspace {
     /// What is to come along as `project` is on `path` from now on, noted for the next start, if this one
@@ -35,7 +52,12 @@ impl Workspace {
     ) -> Option<Rename> {
         let gone = self.saved.missing.contains(&ws_link_key(&project.id));
         let left = self.projects.left_behind.remove(&project.id);
-        let from = left.or_else(|| gone.then(|| project.folder.clone()))?;
+        let left = left.or_else(|| {
+            let mark = self.projects.whereabouts.mark(&listing_key(&project.folder, WINDOWS));
+            let (from, number) = (project.folder.clone(), mark.map(|mark| mark.number));
+            gone.then(|| LeftBehind { from, number, ..LeftBehind::default() })
+        })?;
+        let from = left.from.clone();
         let far = is_network_path(&from) || is_network_path(path);
         if from.is_empty() || far || same_path(&from, path, WINDOWS) {
             return None;
@@ -43,7 +65,7 @@ impl Workspace {
         let git = service(cx);
         // It was a repository: this is a folder beside, over or in it, picked by mistake.
         if git.was_trusted(&from) && !has_git(Path::new(path)) {
-            self.projects.left_behind.insert(project.id.clone(), from);
+            self.projects.left_behind.insert(project.id.clone(), left);
             return None;
         }
         let moves = Moves::elsewhere(&from, path, true, WINDOWS);
@@ -63,8 +85,10 @@ impl Workspace {
                 called: None,
                 at_ms: epoch_now_ms(),
             },
-            undo: Vec::new(),
+            instead: (left.at_ms > 0).then_some(left.at_ms),
+            undo: left.went,
             sync: crate::sync::manager(cx),
+            number: left.number,
         };
         if let Err(e) = rename.note() {
             log::warn!("a folder that was found is not noted: {e}");
@@ -77,10 +101,12 @@ impl Workspace {
     pub(super) fn come_along(
         &mut self,
         rename: Rename,
+        project: &Project,
         entries: Vec<String>,
         cx: &mut Context<Self>,
     ) {
         self.projects.coming += 1;
+        let id = project.id.clone();
         let work = cx.background_spawn(async move {
             let done = rename.come_along();
             if done.is_none() {
@@ -93,7 +119,7 @@ impl Workspace {
             let (rename, done) = work.await;
             let rest = main.update(cx, |_, window, cx| {
                 this.update(cx, |ws, cx| match done {
-                    Some(done) => ws.came_along(rename, done, entries, window, cx),
+                    Some(done) => ws.came_along((rename, done), id, entries, window, cx),
                     None => {
                         ws.offer_restart(&entries, window, cx);
                         Task::ready(())
@@ -113,17 +139,27 @@ impl Workspace {
 
     fn came_along(
         &mut self,
-        rename: Rename,
-        done: Done,
+        (rename, done): (Rename, Done),
+        id: String,
         entries: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let Done { moves, carried, .. } = done;
+        let Done { moves, carried, same, .. } = done;
         let at_ms = rename.journal.at_ms;
+        let before = rename.instead;
+        let number = rename.number.clone().filter(|_| !same);
+        if let Some((number, (from, _))) = number.zip(moves.folders().next()) {
+            let (number, went) = (Some(number), carried.buckets.clone());
+            let left = LeftBehind { from, number, went, at_ms };
+            self.projects.left_behind.insert(id, left);
+        }
         let saved = config::update_saved(cx, |config| {
             let mut config = config.clone();
             follow_in(&mut config, &moves);
+            if let Some(before) = before {
+                Past::forget(&mut config, before);
+            }
             Past::note(&mut config, &moves, at_ms);
             config
         });
@@ -156,8 +192,8 @@ impl Workspace {
                             ws.start_pane(pane, launch, window, cx);
                         }
                     }
-                    if left > 0 {
-                        ws.say_left(&new, left, moves, cx);
+                    if !left.is_none() {
+                        ws.say_left(&new, left, moves, same, cx);
                     }
                     ws.offer_restart(&entries, window, cx);
                 })
@@ -196,21 +232,25 @@ fn is_away(pane: &crate::workspace::Pane) -> bool {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
     use trunkr_config::repair::Platform;
+    use trunkr_core::folder_marks::Mark;
     use trunkr_core::layout::PaneId;
+    use trunkr_core::projects::listing_key;
     use trunkr_git::run::run_git;
     use trunkr_git::service::Git;
     use trunkr_git::trust::TrustStore;
+    use trunkr_process::folder_id::FolderId;
     use trunkr_pulse::Agent;
     use trunkr_pulse::memory::mangle_project_dir;
 
     use super::super::clone::tests::{title, until};
     use super::super::tests::{change, folders, forget_ends, plain, tab, window_in};
+    use super::super::went_to::Seen;
     use crate::launch::NOT_HERE;
     use crate::workspace::Workspace;
     use crate::workspace::failover::tests::{Start, noted_starts, write};
@@ -346,6 +386,47 @@ pub(super) mod tests {
             assert_eq!(gone.of(picked).join("one.jsonl").is_file(), comes);
             assert_eq!(gone.of(&gone.old).join("one.jsonl").is_file(), !comes);
         }
+    }
+
+    /// Another project was picked by mistake. What the agents were allowed is asked anew there, and the right
+    /// folder gets the conversations and the notes all the same, those of the other one not.
+    #[cfg(windows)]
+    #[gpui::test]
+    fn the_right_folder_gets_what_went_to_a_wrong_one(cx: &mut TestAppContext) {
+        let (view, cx, gone) = open(cx);
+        let wrong = PathBuf::from(&gone.new).with_file_name("wrong");
+        std::fs::create_dir(&wrong).unwrap();
+        let wrong = wrong.to_string_lossy().into_owned();
+        write(&gone.of(&wrong).join("two.jsonl"), &format!("{}\n", json!({"cwd": wrong})));
+        let config = change(&view, cx, |ws, _, cx| {
+            let number = FolderId::of(Path::new(&gone.new)).unwrap().to_text();
+            let mark = Mark { number, trusted: false };
+            ws.folder_seen(&listing_key(&gone.old, true), Seen::There(Some(mark)), cx);
+            ws.launcher.side(Agent::Claude, None).unwrap().claude_config
+        });
+        let trusted = |folder: &str| {
+            let all = std::fs::read_to_string(&config).unwrap();
+            let all: serde_json::Value = serde_json::from_str(&all).unwrap();
+            all["projects"][folder.replace('\\', "/")]["hasTrustDialogAccepted"] == true
+        };
+        let key = gone.old.replace('\\', "/");
+        write(&config, &json!({"projects": {key: {"hasTrustDialogAccepted": true}}}).to_string());
+        let own = |folder: &str| {
+            let of = gone.of(folder);
+            ["one.jsonl", "two.jsonl", "memory/MEMORY.md"].map(|at| of.join(at).is_file())
+        };
+        change(&view, cx, |ws, window, cx| ws.move_project_folder("shop", &wrong, window, cx));
+        until(&view, cx, |ws| ws.is_live(1) && ws.projects.coming == 0);
+        assert_eq!((own(&wrong), trusted(&wrong)), ([true, true, true], false));
+
+        change(&view, cx, |ws, window, cx| ws.move_project_folder("shop", &gone.new, window, cx));
+        until(&view, cx, |ws| ws.projects.coming == 0);
+        assert_eq!((own(&gone.new), trusted(&gone.new)), ([true, false, true], true));
+        assert_eq!(own(&wrong), [false, true, false]);
+        cx.update(|_, cx| {
+            let past = crate::folder_move::past(cx);
+            assert_eq!(past.now(&gone.old, 0), gone.new, "an old path leads to the right one");
+        });
     }
 
     /// Something still runs in the saved tab, as only a pane that left its folder can: that is asked about,

@@ -40,14 +40,20 @@ pub(in crate::workspace) struct Rested {
 }
 
 /// The programs that end with the panes.
-#[derive(Default)]
 pub(in crate::workspace) struct Ending {
+    /// Since when: all panes share one list of the system's processes.
+    since: Instant,
     programs: Vec<(u32, u64)>,
     chats: Vec<trunkr_process::Gone>,
     starts: Vec<JoinHandle<()>>,
 }
 
 impl Ending {
+    pub(in crate::workspace) fn now() -> Ending {
+        let (programs, chats, starts) = Default::default();
+        Ending { since: Instant::now(), programs, chats, starts }
+    }
+
     /// Waits until they are gone. Blocks.
     pub(in crate::workspace) fn wait(self) {
         let until = Instant::now() + ENDS_WITHIN;
@@ -113,7 +119,7 @@ impl Workspace {
         let check = thread.as_ref().and_then(|_| self.check_move(pane, account.as_deref(), cx));
         let check = check.and_then(Result::ok);
         let typing = self.has_keys(pane, window, cx);
-        ending.programs.extend(peer::trees(&programs));
+        ending.programs.extend(peer::trees(&programs, ending.since));
         ending.starts.extend(self.stop_start(pane));
         self.leave_switch(pane, cx);
         self.rest_chat(pane, cx);

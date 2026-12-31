@@ -102,9 +102,9 @@ pub(super) struct Projects {
     names: renamed::Names,
     /// The folder that gets another name, or is looked at for that.
     renaming: Option<rename_folder::Renaming>,
-    /// The folder a project had, by its id, where what hangs on it did not come along yet, as the
-    /// one the user picked was not it ([`found_folder`]).
-    left_behind: HashMap<String, String>,
+    /// The folder a project had, by its id, where the one the user picked was not it, or nobody can tell
+    /// ([`found_folder`]).
+    left_behind: HashMap<String, found_folder::LeftBehind>,
     /// How many are on their way to a folder that was found.
     coming: usize,
     /// Where the folders are that went elsewhere without the app.

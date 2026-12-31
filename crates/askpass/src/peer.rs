@@ -44,13 +44,14 @@ pub fn runs((pid, start): (u32, u64)) -> bool {
     }
 }
 
-/// `roots` and every process they started, and those started, that runs now: what ends with a pane.
-/// Where the system's list cannot be read, `roots` alone.
-pub fn trees(roots: &[(u32, u64)]) -> Vec<(u32, u64)> {
+/// `roots` and every process they started, and those started, that ran at `since` or later: what ends with a
+/// pane. Where the system's list cannot be read, `roots` alone.
+pub fn trees(roots: &[(u32, u64)], since: Instant) -> Vec<(u32, u64)> {
     #[cfg(any(windows, target_os = "linux"))]
-    if let Some(list) = sys::processes() {
+    if let Some(list) = list_since(since) {
         return trees_in(roots, &list);
     }
+    let _ = since;
     roots.to_vec()
 }
 
