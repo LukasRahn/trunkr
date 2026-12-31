@@ -228,10 +228,6 @@ impl Wall {
         // Not while all of it is on its way.
         let Some(ws) = self.ws.upgrade().filter(|_| !window.is_retouched()) else { return };
         let now = sections(ws.read(cx), cx);
-        if now.is_empty() {
-            // The last one closed: there is nothing left to look at.
-            return self.back(window, cx);
-        }
         let (now, all, by_screen) = self.found_in(now, cx);
         if now == self.sections {
             self.waits = None;
@@ -596,11 +592,10 @@ fn sections(ws: &Workspace, cx: &gpui::App) -> Vec<Section> {
     let mut others = Vec::new();
     for index in 0..ws.tabs.count() {
         let panes = ws.panes_in_tab(index).into_iter().filter(|pane| !needs.contains(pane));
-        let Some((at, checkout)) = ws.spot_of_tab(index) else {
+        let Some((at, _)) = ws.spot_of_tab(index) else {
             others.extend(panes);
             continue;
         };
-        let _ = checkout;
         let Some(project) = ws.projects.built.get(at) else { continue };
         let what = What::Project(at, project.id.clone());
         match projects.iter_mut().find(|section| section.what == what) {
