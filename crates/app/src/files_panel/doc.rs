@@ -58,6 +58,8 @@ const FIND_CONTEXT: &str = "FileFind";
 /// Above this many bytes the text is drawn without colours (`HL_MAX_CHARS`): colouring a large
 /// file on every keystroke is not worth it.
 pub(crate) const HIGHLIGHT_MAX: usize = 100_000;
+/// So many matches have a ground of their own; with more only the one stepped to is marked.
+const MARKED_MAX: usize = 10_000;
 
 /// Ctrl+S saves, Esc leads out of the text to the list, Tab and Shift+Tab move the text in and out,
 /// Ctrl+E goes between what a file shows and its text, and what is shown is marked and copied as a
@@ -654,7 +656,10 @@ impl FileDoc {
             let ground = found_ground(&crate::theme::paper(cx).chrome);
             let ground = HighlightStyle { background_color: Some(ground), ..Default::default() };
             let found = bar.matches.iter().map(|found| (found.clone(), ground));
-            styles = gpui::combine_highlights(styles, found).collect();
+            // A letter that stands everywhere marks nothing.
+            if bar.count <= MARKED_MAX {
+                styles = gpui::combine_highlights(styles, found).collect();
+            }
         }
         self.input.update(cx, |input, cx| input.set_highlights(styles, cx));
         cx.notify();
