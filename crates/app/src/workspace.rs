@@ -73,6 +73,7 @@ mod settings;
 mod settings_account;
 mod settings_admin;
 mod settings_sync;
+mod show_page;
 pub(crate) mod side_panel;
 mod sidebar;
 mod ssh_exit;
@@ -593,6 +594,8 @@ pub struct Workspace {
     codex_offered: bool,
     /// The panes agents started (#439), by the new pane's id.
     started: HashMap<PaneId, agent_asks::Started>,
+    /// The pages agents showed beside their panes, and those the user did not want.
+    answered_pages: show_page::Answered,
     /// When the user last typed into each pane (ms since the epoch): a message an agent sends
     /// there waits while they may be at it (#761).
     typed_at: HashMap<PaneId, u64>,
@@ -1045,6 +1048,7 @@ impl Workspace {
             update_notice: titlebar::UpdateNotice::default(),
             codex_offered: false,
             started: HashMap::new(),
+            answered_pages: Default::default(),
             typed_at: HashMap::new(),
             ssh_allowed: HashMap::new(),
             keeps_name: HashSet::new(),

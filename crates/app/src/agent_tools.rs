@@ -25,14 +25,15 @@ use trunkr_core::agent_tools::{
     ADD_FORWARD, ADD_SSH, CLOSE_PANE, CLOSE_TAB, CREATE_PROJECT, CREATE_WORKSPACE, CREATE_WORKTREE,
     ForwardAsk, GET_CONTEXT, HAND_OFF, HandOff, InCodex, LIST_PROJECTS, LIST_SSH_PROFILES,
     NAME_PANE, OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, PAGE_PICTURE, PLUGIN_DIR,
-    PaneAsk, ProjectAsk, READ_OUTPUT, READ_PAGE, RUN_IN_PANE, SEND_TO_PANE, SSH_RUN, START_FORWARD,
-    STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, TEST_SSH, TOOLS_ON, UNREACHABLE,
-    WAIT_FOR_PANE, WorktreeAsk, add_forward_args, add_ssh_args, close_pane_arg, close_tab_arg,
-    codex_config_state, codex_config_without, create_project_args, create_workspace_args,
-    create_worktree_args, forward_name_arg, hand_off_args, is_tool, open_file_args,
-    open_folder_path, open_url_arg, page_pane_arg, pane_name_arg, plugin_files, read_output_lines,
-    replace_arg, run_in_pane_args, run_on_server_args, send_to_pane_args, ssh_run_args,
-    ssh_test_args, wait_for_pane_args, with_earlier, workspace_name_arg,
+    PageAsk, PaneAsk, ProjectAsk, READ_OUTPUT, READ_PAGE, RUN_IN_PANE, SEND_TO_PANE, SHOW_PAGE,
+    SSH_RUN, START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, TEST_SSH,
+    TOOLS_ON, UNREACHABLE, WAIT_FOR_PANE, WorktreeAsk, add_forward_args, add_ssh_args,
+    close_pane_arg, close_tab_arg, codex_config_state, codex_config_without, create_project_args,
+    create_workspace_args, create_worktree_args, forward_name_arg, hand_off_args, is_tool,
+    open_file_args, open_folder_path, open_url_arg, page_pane_arg, pane_name_arg, plugin_files,
+    read_output_lines, replace_arg, run_in_pane_args, run_on_server_args, send_to_pane_args,
+    show_page_args, ssh_run_args, ssh_test_args, wait_for_pane_args, with_earlier,
+    workspace_name_arg,
 };
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::PaneId;
@@ -214,6 +215,9 @@ pub enum ToolRequest {
     RunOnServer { pane: PaneId, command: String, profile: String, reply: Reply },
     /// Offer to open `url` in a browser pane beside `pane`.
     OpenUrl { pane: PaneId, url: String, reply: Reply },
+    /// Show the page the agent wrote beside `pane`, once it is stored: where it is open at once,
+    /// else on a card.
+    ShowPage { pane: PaneId, ask: PageAsk, reply: Reply },
     /// What the page in the browser pane named `target`, or in the one `pane` means without a
     /// name, says, or its `picture`: once the user agreed, but for a page that is the agent's.
     SeePage { pane: PaneId, target: Option<String>, picture: bool, reply: Reply },
@@ -296,6 +300,7 @@ impl ToolRequest {
             | ToolRequest::ReplacePane { pane, .. }
             | ToolRequest::RunOnServer { pane, .. }
             | ToolRequest::OpenUrl { pane, .. }
+            | ToolRequest::ShowPage { pane, .. }
             | ToolRequest::SeePage { pane, .. }
             | ToolRequest::NamePane { pane, .. }
             | ToolRequest::OpenFile { pane, .. }
@@ -335,6 +340,7 @@ impl ToolRequest {
             | ToolRequest::ReplacePane { reply, .. }
             | ToolRequest::RunOnServer { reply, .. }
             | ToolRequest::OpenUrl { reply, .. }
+            | ToolRequest::ShowPage { reply, .. }
             | ToolRequest::SeePage { reply, .. }
             | ToolRequest::NamePane { reply, .. }
             | ToolRequest::OpenFile { reply, .. }
@@ -899,6 +905,9 @@ fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> 
             OPEN_URL => {
                 let url = open_url_arg(args, &crate::browser_pane::wide_folders());
                 card(url.map(|url| ToolRequest::OpenUrl { pane, url, reply }))
+            }
+            SHOW_PAGE => {
+                card(show_page_args(args).map(|ask| ToolRequest::ShowPage { pane, ask, reply }))
             }
             READ_PAGE | PAGE_PICTURE => {
                 let picture = tool == PAGE_PICTURE;

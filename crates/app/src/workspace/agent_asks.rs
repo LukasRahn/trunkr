@@ -175,6 +175,8 @@ enum Card {
         cwd: PathBuf,
     },
     OpenUrl(String),
+    /// A page the agent wrote, beside its pane.
+    PageBeside(super::show_page::NewPage),
     /// A command in a new SSH pane on profile `id` (`name`, at `destination`), as long as the
     /// profile is still what the card showed (`fingerprint`, #556).
     RunOnServer {
@@ -721,6 +723,7 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         Card::OpenFolder(_) => OPEN_FOLDER,
         Card::RunInPane { .. } | Card::ReplacePane { .. } | Card::RunOnServer { .. } => RUN_IN_PANE,
         Card::OpenUrl(url) if opens_on_allow(url) => OPEN_URL,
+        Card::PageBeside(page) if !page.anyway => trunkr_core::agent_tools::SHOW_PAGE,
         Card::ShowPage(ask) if ask.picture => PAGE_PICTURE,
         Card::ShowPage(_) => READ_PAGE,
         Card::ShowFile { .. } => OPEN_FILE,
@@ -742,6 +745,7 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         | Card::CreateProject { .. }
         | Card::StopForward { mine: false, .. }
         | Card::OpenUrl(_)
+        | Card::PageBeside(_)
         | Card::AddForward { .. }
         | Card::SshRun(_)
         | Card::AddSsh(_)
@@ -851,6 +855,7 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
         | Card::RunInPane { .. }
         | Card::ReplacePane { .. }
         | Card::OpenUrl(_)
+        | Card::PageBeside(_)
         | Card::ShowPage(_)
         | Card::ShowFile { .. }
         | Card::ClosePane { .. }
@@ -1136,6 +1141,14 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
                 lines.push("The agent can see this page, too.".to_owned());
             }
             ("Open in a browser pane?".to_owned(), plain(lines), "Open")
+        }
+        // The yes holds for what the agent makes of it later, too.
+        Card::PageBeside(page) => {
+            let lines = vec![
+                "Its new versions show there by themselves.".to_owned(),
+                "The agent can see this page, too.".to_owned(),
+            ];
+            (format!("Show \u{201c}{}\u{201d} beside?", page.name), plain(lines), "Show")
         }
         // A new project goes by its folder's name, whatever the tab in it is called.
         Card::CreateWorkspace { create, project, joins: false, lines, .. } => {
@@ -1632,6 +1645,12 @@ impl Workspace {
             ToolRequest::RunInPane { reply, .. } => {
                 return self.refuse(pane, &reply, UNKNOWN_PANE);
             }
+            ToolRequest::ShowPage { ask, reply, .. } => {
+                if gone {
+                    return self.refuse(pane, &reply, UNKNOWN_PANE);
+                }
+                return self.ask_show_page(pane, ask, reply, cx);
+            }
             ToolRequest::OpenUrl { url, reply, .. } => {
                 // #691: a page open beside it already loads again, with no card: how an agent
                 // shows each change to a mockup.
@@ -1892,6 +1911,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.put_card(pane, Card::ShowPage(page), Some(reply), cx);
+    }
+
+    /// The card that asks whether a page the agent wrote opens beside pane `pane`.
+    pub(super) fn ask_to_open_page(
+        &mut self,
+        pane: PaneId,
+        page: super::show_page::NewPage,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        self.put_card(pane, Card::PageBeside(page), Some(reply), cx);
     }
 
     /// Counts pane `pane`'s notice down from `left` (#951) until it is gone, answered or ran out.
@@ -2417,8 +2447,15 @@ impl Workspace {
             if session {
                 self.offer_no_more(pane, cx);
             }
+            if let Card::PageBeside(page) = &ask.card {
+                self.page_is_answered(&page.id);
+            }
             if let Some(reply) = &ask.reply {
-                let says = if session { projects::NOT_AGAIN } else { "The user declined." };
+                let says = match &ask.card {
+                    _ if session => projects::NOT_AGAIN,
+                    Card::PageBeside(_) => super::show_page::DECLINED,
+                    _ => "The user declined.",
+                };
                 let _ = reply.try_send(Outcome::ok(says));
             }
             return;
@@ -2646,6 +2683,7 @@ impl Workspace {
                 self.browser_beside(pane, url.clone(), clicked, cx)?;
                 Ok("the page is open in a browser pane beside yours.".into())
             }
+            Card::PageBeside(page) => self.show_new_page(pane, page, clicked, window, cx),
             // As a click on the path printed in the pane: the document comes up over the panes,
             // with the keyboard, but only on the user's own click.
             Card::ShowFile { workspace, rel, line } => {
@@ -3392,7 +3430,7 @@ impl Workspace {
     }
 
     /// The folder pane `pane`'s agent works in, as its own Pulse says, else where its shell is.
-    fn works_in(&self, pane: PaneId, cx: &App) -> PathBuf {
+    pub(super) fn works_in(&self, pane: PaneId, cx: &App) -> PathBuf {
         let pulse = pulse_folder(self.pulse_of(pane, cx).and_then(|p| p.cwd));
         pulse.or_else(|| self.pane_folder(pane)).unwrap_or_default()
     }
@@ -4488,7 +4526,7 @@ impl Workspace {
     /// What pane `pane`'s files are under and their folder on this device: what `open_file` shows
     /// from. Its tab's checkout, else in a loose tab the folder its shell started in (#485); none for
     /// an SSH pane.
-    fn tool_files_root(&self, pane: PaneId, cx: &App) -> Option<(String, PathBuf)> {
+    pub(super) fn tool_files_root(&self, pane: PaneId, cx: &App) -> Option<(String, PathBuf)> {
         if self.panes.get(&pane).is_some_and(|p| p.launch.ssh.is_some()) || self.files.is_none() {
             return None;
         }
@@ -4565,7 +4603,7 @@ impl Workspace {
     /// `open_url`'s Open: a browser pane on `url` beside `pane`, as "Browser pane" opens one
     /// beside the active pane. The keyboard stays where it is. `clicked`: the user's own yes, which
     /// lets the agent see the page too, as the card said.
-    fn browser_beside(
+    pub(super) fn browser_beside(
         &mut self,
         pane: PaneId,
         url: String,

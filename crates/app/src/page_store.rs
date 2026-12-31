@@ -19,6 +19,9 @@ const SWEEPS: usize = 64;
 /// What was shown in the last day does not go: a chat may have it still. In ms.
 const SHOWN: u64 = 24 * 60 * 60 * 1000;
 
+/// The switch "Pages in answers", in `settings`; they are on where nobody said.
+pub(crate) const SWITCH: &str = "chatPages";
+
 /// What became of the pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PageEvent {
@@ -29,7 +32,13 @@ pub(crate) enum PageEvent {
 }
 
 enum Job {
-    Note { writer: Writer, pages: Vec<Written>, css: Arc<str> },
+    /// `told` closes once it is done.
+    Note {
+        writer: Writer,
+        pages: Vec<Written>,
+        css: Arc<str>,
+        told: Option<Sender<()>>,
+    },
     Save,
     Tidy,
 }
@@ -60,6 +69,11 @@ pub(crate) fn store(cx: &mut App) -> Entity<PageStore> {
     cx.global::<Shared>().0.clone()
 }
 
+/// Whether the user wants pages at all: agents hear of them, and those they write show as such.
+pub(crate) fn are_on(cx: &App) -> bool {
+    crate::config::setting(cx, SWITCH, true)
+}
+
 /// It, once somebody asked for it.
 pub(crate) fn known(cx: &App) -> Option<&PageStore> {
     Some(cx.try_global::<Shared>()?.0.read(cx))
@@ -78,8 +92,15 @@ impl PageStore {
     /// of them.
     pub fn note(&self, writer: Writer, pages: Vec<Written>, css: Arc<str>) {
         if !pages.is_empty() {
-            let _ = self.jobs.try_send(Job::Note { writer, pages, css });
+            let _ = self.jobs.try_send(Job::Note { writer, pages, css, told: None });
         }
+    }
+
+    /// The same of one page, for who waits until it is there: what comes back ends then.
+    pub fn note_one(&self, writer: Writer, page: Written, css: Arc<str>) -> Receiver<()> {
+        let (told, done) = async_channel::bounded(1);
+        let _ = self.jobs.try_send(Job::Note { writer, pages: vec![page], css, told: Some(told) });
+        done
     }
 }
 
@@ -160,7 +181,7 @@ async fn work(
     while let Ok(job) = todo.recv().await {
         if matches!(job, Job::Tidy) {
             tidy(&this, cx).await?;
-        } else if let Job::Note { writer, pages, css } = job {
+        } else if let Job::Note { writer, pages, css, told: _told } = job {
             let folder = data.as_ref().map(|data| data.join(FOLDER));
             let write = async move { files_of(folder.as_deref(), &css, pages) };
             let told = cx.background_spawn(write).await;

@@ -47,6 +47,7 @@ pub(super) const TOOL_GROUPS: [(&str, &[Tool]); 6] = [
                 "Open a page",
                 concat!("Allow is for pages of ", trunkr_core::here!(), ". Websites ask."),
             ),
+            ("show_page", "Show a page of its own", "Shows a page it writes beside its pane."),
             ("read_page", "Read a page", "Reads a page's title, address and console."),
             ("page_picture", "See a page", "Gets a picture of a page."),
         ],
