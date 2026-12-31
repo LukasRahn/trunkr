@@ -1,6 +1,7 @@
 //! One command of the user's that runs to its end while they look at something else: ended with all it
 //! started, and what it writes kept as it comes, both outputs in the order they were written.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{ErrorKind, PipeReader, Read, pipe};
 use std::path::Path;
@@ -45,7 +46,7 @@ impl Written {
     /// Its lines, and whether there were more before them.
     pub fn text(&self) -> (String, bool) {
         let kept = self.lock();
-        let open = written_line(&String::from_utf8_lossy(&kept.open));
+        let open = written_line(&text_of(&kept.open));
         let open = Some(open).filter(|open| !open.is_empty());
         let mut lines: Vec<&str> =
             kept.lines.iter().map(String::as_str).chain(open.as_deref()).collect();
@@ -58,7 +59,7 @@ impl Written {
     /// The last line that says something.
     pub fn last(&self) -> String {
         let kept = self.lock();
-        let open = written_line(&String::from_utf8_lossy(&kept.open));
+        let open = written_line(&text_of(&kept.open));
         if !open.is_empty() {
             return open;
         }
@@ -84,7 +85,7 @@ impl Written {
             kept.open.truncate(LINE);
             if ends {
                 let line = std::mem::take(&mut kept.open);
-                kept.lines.push_back(written_line(&String::from_utf8_lossy(&line)));
+                kept.lines.push_back(written_line(&text_of(&line)));
                 if kept.lines.len() > LINES {
                     kept.lines.pop_front();
                     kept.cut = true;
@@ -105,6 +106,36 @@ impl Written {
         }
         self.lock().closed = true;
     }
+}
+
+/// What `line` says. Most programs write UTF-8, but Windows' own shells and tools write the letters of
+/// the console where nobody shows them.
+fn text_of(line: &[u8]) -> Cow<'_, str> {
+    match std::str::from_utf8(line) {
+        Ok(text) => text.into(),
+        // The rest of its last letter is still to come.
+        Err(cut) if cut.error_len().is_none() => String::from_utf8_lossy(line),
+        Err(_) => of_console(line).map_or_else(|| String::from_utf8_lossy(line), Cow::from),
+    }
+}
+
+#[cfg(windows)]
+fn of_console(line: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar};
+    let len = i32::try_from(line.len()).ok()?;
+    let mut wide = vec![0_u16; line.len()];
+    // SAFETY: both buffers are as long as is said, and no letter there takes more than one of `wide`
+    // for each of its bytes.
+    let got = unsafe {
+        MultiByteToWideChar(CP_OEMCP, 0, line.as_ptr(), len, wide.as_mut_ptr(), wide.len() as i32)
+    };
+    let got = usize::try_from(got).ok().filter(|&got| got > 0)?;
+    Some(String::from_utf16_lossy(&wide[..got]))
+}
+
+#[cfg(not(windows))]
+fn of_console(_: &[u8]) -> Option<String> {
+    None
 }
 
 /// Runs `program` in `cwd` until it ends or `watch` is cancelled, which ends all it started. Its exit
@@ -156,6 +187,17 @@ mod tests {
         }
         let (text, cut) = written.text();
         assert!(cut && text.starts_with("line 0\n"), "{}", &text[..20]);
+    }
+
+    #[test]
+    fn a_line_reads_whatever_letters_it_came_in() {
+        assert_eq!(text_of("f\u{fc}r".as_bytes()), "f\u{fc}r");
+        // Cut within its last letter, which comes with the next read.
+        assert_eq!(text_of(b"f\xc3"), "f\u{fffd}");
+        // A shell of Windows', in whichever letters this one has.
+        let said = text_of(b"f\x81r");
+        assert!(said.starts_with('f') && said.ends_with('r') && said.chars().count() == 3);
+        assert_eq!(said.contains('\u{fffd}'), !cfg!(windows), "{said}");
     }
 
     #[test]
