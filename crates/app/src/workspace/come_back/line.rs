@@ -34,9 +34,9 @@ pub(in crate::workspace) enum Line {
 }
 
 /// How it stands with an agent that was at work when the last run ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::workspace) enum Since {
-    Waits(&'static str),
+    Waits(SharedString),
     GoesOn,
     /// It went on and has got done, and nobody has looked.
     Done,
@@ -70,12 +70,18 @@ impl Workspace {
             all.extend(match comes.step {
                 Step::RanOn | Step::Stops => None,
                 Step::InLine | Step::Told(_) | Step::Goes => Some(of(id, Since::GoesOn, false)),
-                Step::Asked => Some(of(id, Since::Waits("Its question is open again"), false)),
+                Step::Asked => {
+                    Some(of(id, Since::Waits("Its question is open again".into()), false))
+                }
+                Step::Waits(why) if self.limit_holds(id) => {
+                    let line = self.waits_line(id, cx).unwrap_or_else(|| why.line().into());
+                    Some(of(id, Since::Waits(line.into()), false))
+                }
                 Step::Waits(why) => {
                     let line = self.waits_words(id).map_or(why.line(), |(line, _)| line);
                     let own = matches!(why, Why::Command | Why::SignedOut);
                     let own = own && self.says_it_itself(id, why, cx);
-                    Some(of(id, Since::Waits(line), !own))
+                    Some(of(id, Since::Waits(line.into()), !own))
                 }
             });
         }
@@ -84,7 +90,7 @@ impl Workspace {
         for id in went.into_iter().filter(|id| self.panes.contains_key(id)) {
             let since = match self.pane_state(id, cx) {
                 Some(AgentState::Working) => Since::GoesOn,
-                Some(AgentState::NeedsYou) => Since::Waits("Needs you"),
+                Some(AgentState::NeedsYou) => Since::Waits("Needs you".into()),
                 _ => Since::Done,
             };
             all.push(of(id, since, false));
@@ -126,6 +132,11 @@ impl Workspace {
             None => why.line(),
         };
         Some((line, since))
+    }
+
+    /// Whether pane `id` waits at a limit of its plan that is known to hold still.
+    pub(super) fn limit_holds(&self, id: PaneId) -> bool {
+        self.waits_since_restart(id) == Some(Why::Limit) && self.waits_words(id).is_none()
     }
 
     /// Whether pane `id` says itself why its agent waits, with what helps there.

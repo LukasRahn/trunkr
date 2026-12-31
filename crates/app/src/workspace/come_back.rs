@@ -628,9 +628,16 @@ impl Workspace {
         }
     }
 
-    /// Whether any rests until the user lets it go on.
+    /// Those that rest until the user lets them go on. Not where that is known to help nothing yet.
+    fn who_rests(&self) -> impl Iterator<Item = PaneId> {
+        let rests = |(id, comes): (&PaneId, &Comes)| {
+            (matches!(comes.step, Step::Waits(_)) && !self.limit_holds(*id)).then_some(*id)
+        };
+        self.comes_back.who.iter().filter_map(rests)
+    }
+
     pub(super) fn any_rests(&self) -> bool {
-        self.comes_back.who.values().any(|comes| matches!(comes.step, Step::Waits(_)))
+        self.who_rests().next().is_some()
     }
 
     /// Home shows, which lists them all.
@@ -640,8 +647,8 @@ impl Workspace {
 
     /// All that wait, one after the other.
     pub(super) fn go_on_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for comes in self.comes_back.who.values_mut() {
-            if matches!(comes.step, Step::Waits(_)) {
+        for id in self.who_rests().collect::<Vec<_>>() {
+            if let Some(comes) = self.comes_back.who.get_mut(&id) {
                 comes.steps_to(Step::InLine);
             }
         }
@@ -792,6 +799,15 @@ impl Workspace {
         failed.then(|| Step::Waits(info.broke.unwrap_or(Why::Failed)))
     }
 
+    /// The turn that pane `id`'s agent went on with ended at its plan's limit, as it turns out.
+    pub(super) fn broke_at_limit(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let comes = self.comes_back.who.get_mut(&id);
+        if let Some(comes) = comes.filter(|c| c.step == Step::Waits(Why::Failed)) {
+            comes.step = Step::Waits(Why::Limit);
+            self.note_work(cx);
+        }
+    }
+
     /// The start of pane `id` came to nothing: `why` its agent does not go on.
     pub(super) fn cannot_go_on(
         &mut self,
@@ -873,6 +889,7 @@ impl Workspace {
             if let Some(comes) = self.comes_back.who.get(&id).filter(|c| c.step != Step::Goes) {
                 let (at, waits) = match comes.step {
                     Step::Stops => return None,
+                    Step::Waits(Why::Limit) => (At::Limit, Some(Why::Limit)),
                     Step::Waits(why) => (comes.back.entry.at, Some(why)),
                     Step::Asked => (At::Asks, Some(Why::Asked)),
                     _ => (comes.back.entry.at, None),

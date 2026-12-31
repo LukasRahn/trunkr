@@ -172,10 +172,29 @@ fn at_its_limit_there_is_one_line(cx: &mut TestAppContext) {
     };
     assert!(until(epoch_now_ms() + 60 * MIN, cx), "the limit's own line");
     assert!(!shows("back-1".into(), cx), "two lines under one pane");
+    // To go on now would only bring it there again.
+    let helps = |cx: &mut Cx| (home(&view, cx), cx.update(|_, cx| view.read(cx).any_rests()));
+    let (rows, rests) = helps(cx);
+    let resets = |line: &str| line.starts_with("Limit reached. Resets");
+    assert!(matches!(&rows[..], [(1, Since::Waits(line), false)] if resets(line)), "{rows:?}");
+    assert!(!rests);
     assert!(!until(epoch_now_ms() - MIN, cx));
     assert!(shows("back-1".into(), cx));
+    assert!(helps(cx).1);
     let words = cx.update(|_, cx| view.read(cx).waits_words(1).unwrap().0);
     assert_eq!(words, "Its plan has room again");
+}
+
+/// WHEN it turns out a moment later that it was its limit an agent broke off at THEN that is why it
+/// waits, at the next start too.
+#[gpui::test]
+fn a_limit_found_later_is_why_it_waits(cx: &mut TestAppContext) {
+    let (view, cx, world) = window(1, cx);
+    comes_back(&view, vec![world.back(1, Fate::Waits(Why::Failed))], &world, cx);
+    change(&view, cx, |ws, _, cx| ws.broke_at_limit(1, cx));
+    assert_eq!(at_pane(&view, 1, cx), Some(Line::Waits(Why::Limit)));
+    after(GAP * 2, cx);
+    assert_eq!(world.noted(), [("pane-1".into(), At::Limit, Some(Why::Limit))]);
 }
 
 /// WHEN there was a restart THEN Home lists who waits, who goes on and who has got done, with "Go
@@ -197,8 +216,8 @@ fn home_lists_who_came_back(cx: &mut TestAppContext) {
     change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
     draw(cx);
     let rows = [
-        (2, Since::Waits(Why::Twice.line()), true),
-        (3, Since::Waits(Why::Folder.line()), true),
+        (2, Since::Waits(Why::Twice.line().into()), true),
+        (3, Since::Waits(Why::Folder.line().into()), true),
         (1, Since::GoesOn, false),
     ];
     assert_eq!(home(&view, cx), rows);

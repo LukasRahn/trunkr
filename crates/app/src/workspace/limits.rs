@@ -339,6 +339,7 @@ impl Workspace {
     ) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         let waits = p.limit.met.replace(hit.until).is_some();
+        self.broke_at_limit(pane, cx);
         cx.notify();
         if !agents::knows_hit(hit, cx) {
             self.account_full(pane, hit, cx);

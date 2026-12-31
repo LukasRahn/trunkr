@@ -57,8 +57,8 @@ impl Home {
 
     fn back_row(&self, one: &Came, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let id = one.id;
-        let (words, state) = match one.since {
-            Since::Waits(line) => (line, AgentState::NeedsYou),
+        let (words, state) = match &one.since {
+            Since::Waits(line) => (&**line, AgentState::NeedsYou),
             Since::GoesOn => ("Goes on", AgentState::Working),
             Since::Done => ("Went on, and is done", AgentState::Done),
         };
