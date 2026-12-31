@@ -361,6 +361,7 @@ fn a_permission_prompt_is_told_at_once_and_never_decided() {
         let said = pane.event("ask", asks);
         let state = &said.state;
         assert_eq!((&state["k"], &state["needsApproval"]), (&json!("input"), &json!(true)));
+        assert_eq!(state["then"], json!({"k": "shell", "detail": "rm -r out"}));
         let printed: Vec<&String> = said.out.as_object().unwrap().keys().collect();
         assert_eq!(printed, ["suppressOutput", "terminalSequence"], "it decides");
     }
@@ -369,6 +370,7 @@ fn a_permission_prompt_is_told_at_once_and_never_decided() {
     pane.event("subagent-start", agent("a1"));
     let asks = pane.state("ask", json!({"tool_name": "AskUserQuestion"}));
     assert_eq!((&asks["k"], asks.get("needsApproval")), (&json!("input"), None));
+    assert_eq!(asks.get("then"), None);
     let call = json!({"agent_id": "a1", "tool_name": "Read"});
     assert_eq!(pane.state("post", call), Value::Null);
 }
