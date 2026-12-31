@@ -127,14 +127,21 @@ impl Workspace {
         self.home_lists(cx).then(|| self.home.read(cx).opened.of(&self.askers(cx))).flatten()
     }
 
-    /// The panes with a question Home can show, the longest wait first.
+    /// The panes with a question Home can show: first those with one that is answered here, the
+    /// longest wait first.
     fn askers(&self, cx: &App) -> Vec<PaneId> {
         let needing = self.needing(mono_ms(), cx);
-        needing.into_iter().filter(|&id| self.asks_on_home(id, cx)).collect()
+        let asking = needing.into_iter().filter(|&id| self.asks_on_home(id, cx));
+        let (here, there): (Vec<_>, Vec<_>) = asking.partition(|&id| self.answered_here(id, cx));
+        [here, there].concat()
     }
 
     fn asks_on_home(&self, id: PaneId, cx: &App) -> bool {
-        self.has_card_for_home(id) || self.asking_chat(id, cx).is_some() || self.screen_asks(id, cx)
+        self.answered_here(id, cx) || self.screen_asks(id, cx)
+    }
+
+    fn answered_here(&self, id: PaneId, cx: &App) -> bool {
+        self.has_card_for_home(id) || self.asking_chat(id, cx).is_some()
     }
 
     /// The chat of pane `id` while it asks something that can be answered outside it. One in a window
@@ -245,7 +252,7 @@ impl Workspace {
 impl Home {
     /// The list, or nothing while there is nobody to speak of.
     pub(super) fn render_now(
-        &self,
+        &mut self,
         width: f32,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
@@ -257,6 +264,10 @@ impl Home {
         }
         // Not `home_opens`: that reads this Home, which is busy with its own frame.
         let open = self.opened.of(&ws.read(cx).askers(cx));
+        // Until it is answered: one that is read must not give way to another.
+        if let Some(id) = open {
+            self.opened = Opened::This(id);
+        }
         // One more is no longer than the line that would stand for it.
         let shown = if self.all_now || rows.len() <= ROWS + 1 { rows.len() } else { ROWS };
         let mut list = div().flex().flex_col();

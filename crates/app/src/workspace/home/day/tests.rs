@@ -223,7 +223,8 @@ fn a_wait_for_the_user_is_noted(cx: &mut TestAppContext) {
     assert_eq!(kept(cx), was);
 }
 
-/// WHEN the user comes back after a while THEN what the agents did meanwhile stands over the lanes.
+/// WHEN the user comes back after a while THEN what the agents did meanwhile stands over the list,
+/// once.
 #[gpui::test]
 fn what_was_done_while_the_user_was_away(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
@@ -238,18 +239,21 @@ fn what_was_done_while_the_user_was_away(cx: &mut TestAppContext) {
         cx.executor().advance_clock(READ_AFTER);
         cx.run_until_parked();
         draw(cx);
-        cx.update(|_, cx| days(cx).away.and_then(|(_, sum)| sum))
+        cx.update(|_, cx| days(cx).away.and_then(|away| away.sum))
     };
     look(false, now - 25 * MIN, cx);
     assert_eq!(look(true, now - 20 * MIN, cx), None, "a coffee is no absence");
     look(false, now - 40 * MIN, cx);
     let sum = look(true, now, cx).expect("nothing is said of it");
     assert_eq!((sum.agents, sum.turns, sum.worked / MIN), (1, 1, 20));
-    // Right after midnight that is no part of today.
-    let of_today = band::day_of(Local::now().date_naive(), &Local).unwrap().from < now - 10 * MIN;
-    assert_eq!(there("home-day-away", cx), of_today || there("home-day", cx));
+    assert!(there("home-day-away", cx));
     let later = cx.update(|_, cx| days(cx).away_at(now + BACK_MS));
     assert_eq!(later, None, "it goes after a while");
+    // Read once is enough: it is gone as Home comes up again.
+    change(&view, cx, |ws, window, cx| _ = ws.leave_home(window, cx));
+    change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+    draw(cx);
+    assert!(!there("home-day-away", cx));
 }
 
 #[test]

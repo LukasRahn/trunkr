@@ -265,6 +265,7 @@ impl Home {
         self.page_scroll.set_offset(Point::default());
         self.probe(cx);
         calendar::refresh(cx);
+        self.away_is_known(cx);
         self.day_begins(cx);
         window.focus(&self.keys(starting, cx), cx);
         cx.notify();
@@ -785,6 +786,7 @@ impl Render for Home {
         let width = self.width.min(PAGE_MAX);
         let main_width = width - self.actions_width() - MAIN_LEFT - MAIN_RIGHT;
         self.glides.begin(shown.searching, &self.page_scroll, cx);
+        let away = if shown.searching { None } else { self.render_away(main_width, &t, cx) };
         let now = if shown.searching { None } else { self.render_now(main_width, &t, cx) };
         // The days and the calendar step aside for a search's results.
         let [today, past] =
@@ -798,6 +800,7 @@ impl Render for Home {
             .flex()
             .flex_col()
             .child(self.glides.top())
+            .children(away.map(|away| self.glides.part("away", away)))
             .children(now)
             .children(today.map(|day| self.glides.part("today", day)))
             .children(calendar.map(|calendar| self.glides.part("calendar", calendar)))

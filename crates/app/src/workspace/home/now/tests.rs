@@ -121,6 +121,24 @@ fn one_question_stands_open_at_a_time(cx: &mut TestAppContext) {
     assert_eq!(open(cx), (true, false), "on with the next one");
 }
 
+/// WHEN one of those that ask can be answered here THEN its question stands open, and not one that
+/// waits longer on a screen; but none that is open gives way to another.
+#[gpui::test]
+fn what_is_answered_here_stands_open_first(cx: &mut TestAppContext) {
+    let (view, _, cx) = home(2, cx);
+    let open = |cx: &mut VisualTestContext| {
+        draw(cx);
+        (there("home-now-asks-1", cx), there("home-now-asks-2", cx))
+    };
+    ask_approval(&view, 1, cx);
+    assert_eq!(open(cx), (true, false));
+    ask(&view, 2, PathBuf::from("/site"), cx);
+    assert_eq!(open(cx), (true, false), "it was being read");
+    change(&view, cx, |ws, window, cx| _ = ws.leave_home(window, cx));
+    change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+    assert_eq!(open(cx), (false, true));
+}
+
 /// WHEN a chat asks something THEN it is answered on Home, and the keyboard stays there.
 #[gpui::test]
 fn a_chat_is_answered_on_home(cx: &mut TestAppContext) {

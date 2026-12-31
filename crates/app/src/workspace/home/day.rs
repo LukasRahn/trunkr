@@ -6,7 +6,8 @@
 //! What the agents wrote down is read off the UI thread while Home shows, as it comes up and a moment
 //! after an agent changes its state (`trunkr_pulse::day`). A permission that was asked for stands in
 //! no file of theirs: the app notes how long that took ([`Workspace::note_wait`]). After the user was
-//! away for a while the stretch is shaded, with what was done in it.
+//! away for a while the stretch is shaded, and what was done in it is the first line of the page, until
+//! Home comes up again.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -83,10 +84,25 @@ pub(in crate::workspace) struct Days {
     saving: Task<()>,
     /// Since when no window of the app is in front.
     gone: Option<u64>,
-    /// The last time the user was away, and what the agents did meanwhile once that is read.
-    away: Option<(Span, Option<Sum>)>,
+    away: Option<Away>,
     #[cfg(test)]
     pub(super) homes: Vec<trunkr_pulse::earlier::Home>,
+}
+
+/// The last time the user was away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Away {
+    span: Span,
+    /// What the agents did meanwhile, once that is read.
+    sum: Option<Sum>,
+    /// Home has said so.
+    told: bool,
+}
+
+impl Away {
+    fn over(from: u64, to: u64) -> Self {
+        Away { span: Span { from, to }, sum: None, told: false }
+    }
 }
 
 impl Global for Days {}
@@ -135,21 +151,21 @@ impl Days {
         else {
             return false;
         };
-        self.away = Some((Span { from, to: now }, None));
+        self.away = Some(Away::over(from, now));
         true
     }
 
     /// The last time away while it is still of interest at `now`.
-    fn away_at(&self, now: u64) -> Option<(Span, Option<Sum>)> {
-        self.away.filter(|(away, _)| now.saturating_sub(away.to) < BACK_MS)
+    fn away_at(&self, now: u64) -> Option<Away> {
+        self.away.filter(|away| now.saturating_sub(away.span.to) < BACK_MS)
     }
 }
 
 /// A debug build can be started as if the user had been away for `TRUNKR_AWAY` minutes, to look at that.
-fn away_for_a_look() -> Option<(Span, Option<Sum>)> {
+fn away_for_a_look() -> Option<Away> {
     let minutes = std::env::var("TRUNKR_AWAY").ok().filter(|_| cfg!(debug_assertions))?;
     let (now, long) = (epoch_now_ms(), minutes.parse::<u64>().ok()? * 60_000);
-    Some((Span { from: now.saturating_sub(long), to: now }, None))
+    Some(Away::over(now.saturating_sub(long), now))
 }
 
 fn save((file, text): (PathBuf, String)) {
@@ -384,7 +400,7 @@ impl Home {
         #[cfg(test)]
         let homes = Some(homes).and(Some(days(cx).homes.clone())).unwrap();
         let days = days(cx);
-        let away = days.away_at(epoch_now_ms()).map(|(away, _)| away);
+        let away = days.away_at(epoch_now_ms()).map(|away| away.span);
         let (reader, waits) = (days.reader.clone(), days.waits.clone());
         let look = cx
             .background_executor()
@@ -401,10 +417,8 @@ impl Home {
                     days.read.retain(|date, _| dates.contains(date));
                 }
                 days.read.extend(dates.iter().copied().zip(read.into_iter().map(Rc::new)));
-                if let Some((was, known)) = &mut days.away
-                    && Some(*was) == away
-                {
-                    *known = sum;
+                if let Some(was) = days.away.as_mut().filter(|was| Some(was.span) == away) {
+                    (was.sum, was.told) = (sum, sum.is_some());
                 }
                 home.shows.reading = None;
                 if std::mem::take(&mut home.shows.again)
@@ -502,6 +516,7 @@ impl Home {
         let days = cx.try_global::<Days>()?;
         let read = days.read.get(&date).cloned();
         let away = days.away_at(clock).filter(|_| !unfolded);
+        let away = away.filter(|away| away.sum.is_some_and(|sum| sum.turns > 0));
         let lanes = read.as_ref().map_or(&[][..], |lanes| lanes);
         let lanes = Self::shown_lanes(ws.read(cx), lanes, (day, now), cx);
         if lanes.is_empty() && !unfolded {
@@ -512,9 +527,6 @@ impl Home {
         let sum = Sum::of(lanes.iter().map(|lane| (&*lane.turns, &*lane.waits)), day);
         let (narrow, name) = (width < NARROW, name_width(width));
         let at = Place { scale, name, track: (width - name - NAME_GAP).max(80.0) };
-        let away_line = away.and_then(|(away, sum)| {
-            Some(self.away_line(away, sum.filter(|sum| sum.turns > 0)?, t))
-        });
         let mut least = 0.0;
         let body = if lanes.is_empty() {
             if read.is_none() {
@@ -522,8 +534,8 @@ impl Home {
             }
             Self::empty_day(read.is_some(), calendar::day(cx, date).is_some(), t)
         } else {
-            let shade = away.filter(|_| away_line.is_some());
-            let shade = shade.and_then(|(away, _)| away.within(scale)).filter(|away| away.ms() > 0);
+            let shade = away.and_then(|away| away.span.within(scale));
+            let shade = shade.filter(|away| away.ms() > 0);
             let mut list = div()
                 .relative()
                 .flex()
@@ -554,7 +566,6 @@ impl Home {
                 .flex_none()
                 .mb(px(tokens::SPACE_XL))
                 .child(self.day_title(band, sum, narrow, t, cx))
-                .children(away_line)
                 .child(div().min_h(px(least)).child(body)),
         )
     }
@@ -636,7 +647,8 @@ impl Home {
             if !narrow {
                 parts.push(counted(sum.agents, "agent", "agents"));
             }
-            if sum.messages > 0 {
+            // A narrow title of an unfolded day has the ways to other days, too.
+            if sum.messages > 0 && !(narrow && band.unfolded) {
                 parts.push(counted(sum.messages, "message", "messages"));
             }
             parts.push(format!("{} of work", agent_time(sum.worked as f64)));
@@ -662,29 +674,49 @@ impl Home {
         )
     }
 
-    /// What was done while the user was `away`.
-    fn away_line(&self, away: Span, sum: Sum, t: &ChromeTheme) -> Div {
-        let mut says = format!(
-            "While you were away, {}: {}, {} of work",
-            agent_time(away.ms() as f64),
+    /// What the agents did while the user was away, first on the page, over the names and the lines of
+    /// what goes on now; nothing where they did nothing.
+    pub(super) fn render_away(&self, width: f32, t: &ChromeTheme, cx: &App) -> Option<Div> {
+        let away = cx.try_global::<Days>()?.away_at(epoch_now_ms())?;
+        let sum = away.sum.filter(|sum| sum.turns > 0)?;
+        let mut says = vec![
+            agent_time(away.span.ms() as f64),
             counted(sum.turns, "turn", "turns"),
-            agent_time(sum.worked as f64),
-        );
+            format!("{} of work", agent_time(sum.worked as f64)),
+        ];
         if sum.waited >= 60_000 {
-            says.push_str(&format!(", {} waiting for you", agent_time(sum.waited as f64)));
+            says.push(format!("{} waiting for you", agent_time(sum.waited as f64)));
         }
-        div()
-            .debug_selector(|| "home-day-away".into())
+        let title = div()
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(tokens::SPACE_SM))
+            .when(width >= NARROW, |d| d.w(px(NAME - tokens::SPACE_SM)))
+            .child(icon(icons::MOON, tokens::ICON).flex_none().text_color(hsla(t.text_dim)))
+            .child("While you were away");
+        let line = div()
+            .debug_selector(|| "home-day-away".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(NAME_GAP))
             .h(px(LANE))
-            .mb(px(tokens::SPACE_XS))
+            .mb(px(tokens::SPACE_MD))
             .px(px(tokens::SPACE_SM))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text))
-            .child(icon(icons::MOON, tokens::ICON).flex_none().text_color(hsla(t.text_dim)))
-            .child(trunkr_ui::cut_text("home-day-away-says", says))
+            .child(title);
+        let says = trunkr_ui::cut_text("home-day-away-says", says.join(" \u{b7} "));
+        Some(line.child(says.min_w(px(0.0)).text_color(hsla(t.text_dim))))
+    }
+
+    /// Home comes up again: what it said of the time away is known by now.
+    pub(super) fn away_is_known(&self, cx: &mut App) {
+        if cx.has_global::<Days>() {
+            let days = days(cx);
+            days.away = days.away.filter(|away| !away.told);
+        }
     }
 
     /// The hours behind the lanes, and the time the user was away.
