@@ -214,7 +214,7 @@ impl Look {
         }
         let at = match git.repo_at(&folder) {
             Ok(at) => Some(at),
-            Err(NoRepo::No(NoRoot::NotRepo)) if !has_git(Path::new(&folder)) => None,
+            Err(NoRepo::No(NoRoot::NotRepo | NoRoot::Bare)) if !has_git(Path::new(&folder)) => None,
             Err(why) => return Err(no_repo(why)),
         };
         // Of a linked worktree it is the repository's own checkout.
@@ -755,6 +755,9 @@ impl Workspace {
         self.projects.watch.let_go(&moves);
         if let Some(panel) = self.git_panel.clone() {
             panel.update(cx, |panel, cx| panel.let_go(&moves, cx));
+        }
+        if let Some(files) = self.files.clone() {
+            files.update(cx, |files, _| files.let_go(&moves));
         }
         leave_folder(&moves, cx);
         let mut ending = Ending::now();

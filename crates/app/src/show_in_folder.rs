@@ -1,4 +1,5 @@
-//! A file in the system's own file manager, marked there; a folder opens itself.
+//! A file in the system's own file manager, marked there; a folder opens itself. And a file in the
+//! system's own program for it.
 //!
 //! Windows' shell takes no path with a `/` in it, and an agent, a project's file list and a page
 //! all write one, so what goes to the system is spelled its way first.
@@ -6,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{App, Task};
+use trunkr_core::file_kind::{is_page, opens_outside};
 
 /// `path` as the system writes it: its own separators, and on Windows without the `\\?\` before a
 /// drive.
@@ -62,6 +64,39 @@ pub(crate) fn browse(file: &Path, cx: &mut App) {
     cx.open_url(&url);
 }
 
+/// Opens `file` with the system's own program for it: by the user's own click only, and only what
+/// [`opens_outside`] names, under its name and where a link of that name leads. Whether that went
+/// well.
+pub(crate) fn open_outside(file: &Path, cx: &App) -> Task<bool> {
+    let file = file.to_owned();
+    cx.spawn(async move |cx| {
+        let named = |path: &Path| path.to_str().is_some_and(opens_outside);
+        let looked = file.clone();
+        let is_one = cx.background_executor().spawn(async move {
+            let real = looked.canonicalize().ok().filter(|real| real.is_file());
+            named(&looked) && real.is_some_and(|real| named(&real))
+        });
+        if !is_one.await {
+            return false;
+        }
+        // A check run must not open one (`crate::pane::open_link`).
+        if cfg!(debug_assertions) && std::env::var_os("TRUNKR_LINK_LOG").is_some() {
+            log::warn!("open file {}", file.display());
+            return true;
+        }
+        if file.to_str().is_some_and(is_page) {
+            cx.update(|cx| browse(&file, cx));
+            return true;
+        }
+        let file = as_the_system_writes(&file);
+        #[cfg(windows)]
+        let went = cx.background_executor().spawn(async move { shell::launch(&file) }).await;
+        #[cfg(not(windows))]
+        let went = std::io::Result::Ok(cx.update(|cx| cx.open_with_system(&file)));
+        went.inspect_err(|e| log::error!("a file could not be opened outside: {e}")).is_ok()
+    })
+}
+
 #[cfg(windows)]
 mod shell {
     use std::path::{Path, PathBuf};
@@ -75,7 +110,7 @@ mod shell {
         SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteW,
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{Error, HSTRING, PWSTR, Result, w};
+    use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
 
     /// The shell's name for something on the disk.
     pub(super) struct Item(*mut ITEMIDLIST);
@@ -125,6 +160,33 @@ mod shell {
         found.ok().ok()?;
         let end = path.iter().position(|c| *c == 0)?;
         Some(PathBuf::from(String::from_utf16(&path[..end]).ok()?)).filter(|path| path.is_file())
+    }
+
+    /// Opens a file with the program the user has for it. Without one Windows asks which.
+    pub(super) fn launch(file: &Path) -> Result<()> {
+        const NO_PROGRAM: isize = 31;
+        // SAFETY: as in `show`.
+        let com =
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        let file = HSTRING::from(file);
+        let run = |what: PCWSTR| {
+            // SAFETY: both strings live until after the call.
+            let done = unsafe { ShellExecuteW(None, what, &file, None, None, SW_SHOWNORMAL) };
+            match done.0 as isize {
+                // Its answer is a number above 32 where it went well.
+                33.. => Ok(()),
+                no => Err((no, Error::from_thread())),
+            }
+        };
+        let done = match run(w!("open")) {
+            Err((NO_PROGRAM, _)) => run(w!("openas")),
+            done => done,
+        };
+        if com.is_ok() {
+            // SAFETY: as in `show`.
+            unsafe { CoUninitialize() };
+        }
+        done.map_err(|(_, e)| e)
     }
 
     fn mark(path: &Path) -> Result<()> {

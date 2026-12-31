@@ -235,6 +235,21 @@ pub fn say_in_main(cx: &mut App, m: Message) -> Option<Message> {
     None
 }
 
+/// What the button of the message with `title` and `line` offers was done without it: it goes.
+pub fn done_elsewhere(cx: &mut App, title: String, line: String) {
+    let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()) else {
+        return;
+    };
+    cx.defer(move |cx| {
+        let _ = main.update(cx, |ws, _, cx| {
+            if ws.messages.stack.drop_said(&title, &line, mono_ms()).is_some() {
+                ws.message_gone();
+                cx.notify();
+            }
+        });
+    });
+}
+
 /// What the window keeps of its messages.
 #[derive(Default)]
 pub(super) struct Messages {

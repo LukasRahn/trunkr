@@ -7,7 +7,7 @@
 //! answer. What touches the repository or an agent is the panel's ([`PullOut`]): a push before a new
 //! pull request, a log over the panes, a text into an agent's prompt.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -37,17 +37,20 @@ use trunkr_git::remote::{Standing, There};
 use trunkr_git::run::{Watch, gh_program};
 use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_git::steps;
+use trunkr_git::talk::Line;
 use trunkr_ui::{
     AreaLook, Button, ButtonVariant, Checkbox, ChoiceKind, DialogOptions, MenuFamily, MenuItem,
     Pressed, ReadText, ScrollArea, Size, TextArea, TextField, TextFieldEvent, TextFieldOptions,
-    Tip, chrome, cut_text, flash, flash_by, flash_refused, hsla, menu_anchor, mono_ms, motion,
-    open_dropdown, open_menu, pressable,
+    Tip, chrome, cut_text, flash, flash_by, flash_refused, flash_result, hsla, menu_anchor,
+    mono_ms, motion, open_dropdown, open_menu, pressable,
 };
 
+use super::message::{FOOT, NO_FOOT};
 use super::moved::under;
 use super::next::Until;
 use super::{GitPanel, Job as Step, PATIENCE, Part, Shows, middle, notes, running};
 use crate::account::clock_label;
+use crate::chat_pane::rich::Texts;
 use crate::folder_move::is_under_way;
 use crate::icons::{self, icon};
 use crate::list_keys::{asks_for_menu, off_row};
@@ -58,6 +61,11 @@ use crate::workspace::{BUTTON, ROW, git_on, nav_button, row_button, swap};
 
 mod draw;
 pub(super) mod log;
+mod talk;
+mod write;
+
+use talk::{Heard, Unfolded};
+use write::Writing;
 
 actions!(git_pull_request, [Create, Leave]);
 
@@ -169,6 +177,10 @@ pub(super) enum PullOut {
     Log(Box<PullRequest>, Check),
     /// Which agent is meant? Then [`PullRequests::gather`].
     Agent,
+    /// What somebody wrote, for the agent that is meant.
+    Say(String),
+    /// Where a comment stands, and its page.
+    Line(Line, Option<String>),
     /// Into the agent's prompt.
     Tell(PaneId, String),
     /// A step begins: what went wrong before is over.
@@ -232,6 +244,8 @@ struct Kept {
     does: Option<Does>,
     /// Something was committed or pushed since: what was found does not hold for that.
     moved: bool,
+    /// What was written at its pull request.
+    heard: Heard,
 }
 
 impl Kept {
@@ -318,6 +332,11 @@ pub(super) struct PullRequests {
     slow: bool,
     /// The checks that passed are listed.
     all: bool,
+    /// The part itself is on screen, and what is unfolded of the talk in it.
+    reads: bool,
+    unfolded: Unfolded,
+    texts: Rc<RefCell<Texts>>,
+    writing: Option<Writing>,
     /// The check whose log was opened last.
     opened: Option<FocusHandle>,
     title: Entity<TextField>,
@@ -340,7 +359,8 @@ impl PullRequests {
         let title = cx.new(|cx| {
             TextField::new(TextFieldOptions { size: Size::Compact, ..Default::default() }, cx)
         });
-        let text = cx.new(|cx| TextArea::new(5, "", cx).look(AreaLook::Panel).wraps(cx).grows(14));
+        let text =
+            cx.new(|cx| TextArea::new(ROWS, "", cx).look(AreaLook::Panel).wraps(cx).grows(14));
         let typed = |this: &mut Self, event: &TextFieldEvent, cx: &mut Context<Self>| {
             if *event == TextFieldEvent::Changed {
                 this.typed(cx);
@@ -368,6 +388,10 @@ impl PullRequests {
             by_hand: false,
             slow: false,
             all: false,
+            reads: false,
+            unfolded: Unfolded::new(),
+            texts: Rc::default(),
+            writing: None,
             opened: None,
             title,
             text,
@@ -426,6 +450,12 @@ impl PullRequests {
         self.now()?.found.as_ref().filter(|found| !there || **found != Found::Unpublished)
     }
 
+    /// The branch an open pull request goes into, as it is known here.
+    pub(super) fn goes_to(&self) -> Option<String> {
+        let shown = self.now()?.shown().filter(|shown| shown.pull.stage == Stage::Open)?;
+        Some(shown.from.as_ref()?.full.clone())
+    }
+
     /// What the one button of the changes goes by.
     pub(super) fn known(&self) -> steps::Pull {
         match self.now().and_then(|kept| kept.found.as_ref()) {
@@ -458,6 +488,7 @@ impl PullRequests {
                 self.watch.cancel();
                 self.pace.forget();
                 (self.by_hand, self.slow, self.all) = (false, false, false);
+                self.unfolded.clear();
                 self.opened = None;
                 self.scroll = ScrollHandle::new();
                 self.here = here;
@@ -535,6 +566,7 @@ impl PullRequests {
             gh_on(&here.at.disk, cx).ask_hosts_again();
         }
         self.by_hand = true;
+        self.hear_again();
         self.hint(cx);
         cx.notify();
     }
@@ -588,6 +620,7 @@ impl PullRequests {
         self.tell_row(key, cx);
         self.show_form(cx);
         cx.notify();
+        self.hear(cx);
         self.poke(cx);
     }
 
@@ -730,6 +763,8 @@ impl PullRequests {
             window.focus(&self.title.focus_handle(cx), cx);
             return;
         }
+        self.stop_writing();
+        let Some(kept) = self.kept.get_mut(&target.0) else { return };
         if to_push == 0 {
             return self.make(target, cx);
         }
@@ -939,6 +974,9 @@ impl PullRequests {
     }
 }
 
+/// The rows its text has at least, the button in it counted as one.
+const ROWS: usize = 5;
+
 /// What fails in a run is run again together.
 const AGAIN: &str = "Run failed jobs again";
 
@@ -970,7 +1008,11 @@ impl GitPanel {
         let there = here.as_ref().is_some_and(|here| here.standing.is_pushed());
         let looks = self.part == Part::PullRequest || self.part == Part::Changes && there;
         let shown = looks && self.in_panel && self.front;
-        self.pulls.update(cx, |pulls, cx| pulls.follow(here, shown, cx));
+        let reads = self.part == Part::PullRequest;
+        self.pulls.update(cx, |pulls, cx| {
+            pulls.follow(here, shown, cx);
+            pulls.listen(reads, cx)
+        });
     }
 
     /// Whether the pull request of the checkout it is at is on screen.
@@ -986,6 +1028,14 @@ impl GitPanel {
             PullOut::Agent => self.with_agent(open_dropdown, window, cx, |this, pane, _, cx| {
                 this.pulls.update(cx, |pulls, cx| pulls.gather(pane, cx))
             }),
+            PullOut::Say(text) => {
+                let text = text.clone();
+                self.with_agent(open_dropdown, window, cx, move |this, pane, window, cx| {
+                    let said = this.put(pane, &text, window, cx);
+                    flash_result(window, cx, said)
+                })
+            }
+            PullOut::Line(line, page) => self.show_said_line(line, page.as_deref(), window, cx),
             PullOut::Tell(pane, text) => {
                 let said = self.put(*pane, text, window, cx);
                 let at = self.pulls.read(cx).tell_at();
@@ -1062,7 +1112,7 @@ impl GitPanel {
         let Some(disk) = self.checkout().map(|at| at.disk.clone()) else { return };
         let named = self.log.update(cx, |log, cx| log.open(disk, pull, check, cx));
         let Some((title, tip)) = named else { return };
-        if self.doc.read(cx).subject().is_some() {
+        if self.doc.read(cx).is_open() {
             self.doc.update(cx, |doc, cx| doc.close(cx));
             self.mark_file(cx);
         }

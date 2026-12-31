@@ -189,6 +189,19 @@ impl PullRequests {
             div().flex().flex_col().gap(px(tokens::SPACE_XS)).child(label).child(field)
         };
         let title = div().debug_selector(|| "pull-title".into()).child(self.title.clone());
+        // The field is as high with the button as without.
+        let write = self.render_write(here, blank, t, cx);
+        let foot = if write.is_some() { (FOOT, ROWS - 1) } else { (NO_FOOT, ROWS) };
+        self.text.update(cx, |area, _| area.set_foot(foot.0, foot.1));
+        let write = write.map(|write| {
+            crate::git_panel::keeps_keys(div())
+                .absolute()
+                .right(px(6.0))
+                .bottom(px(6.0))
+                .child(write)
+        });
+        let text = div().relative().debug_selector(|| "pull-text-field".into());
+        let text = text.child(self.text.clone()).children(write);
         Some(
             div()
                 .flex()
@@ -196,7 +209,7 @@ impl PullRequests {
                 .gap(px(tokens::SPACE_SM))
                 .px(px(tokens::SPACE_MD))
                 .child(field("Title", title.into_any_element()))
-                .child(field("Description", self.text.clone().into_any_element()))
+                .child(field("Description", text.into_any_element()))
                 .child(
                     div()
                         .flex()
@@ -296,8 +309,19 @@ impl PullRequests {
             .flex()
             .flex_col()
             .child(head)
+            .children(self.render_text(kept, t, cx))
+            .children(self.render_all_of(t, cx).filter(|_| open))
             .child(self.render_checks(pull, kept, t, cx))
             .children(steps)
+            .children(self.render_talk(kept, t, cx))
+    }
+
+    /// The way to all that the branch changed.
+    fn render_all_of(&self, t: &ChromeTheme, cx: &App) -> Option<Div> {
+        let panel = self.panel.upgrade()?;
+        let row = panel.read(cx).render_all_of("pull-all-of-branch", self.panel.clone(), t, cx)?;
+        // Its sign stands under the title, its ground beside it.
+        Some(div().px(px(tokens::SPACE_XS)).child(row))
     }
 
     /// "Update from main", where that is what it waits for.
@@ -600,9 +624,9 @@ impl PullRequests {
 /// What the workflow and the time take of a check's row at most: the name comes first.
 const MOST_BESIDE: f32 = 120.0;
 /// The size of the sign in front of a row.
-const SIGN: f32 = 14.0;
+pub(super) const SIGN: f32 = 14.0;
 
-fn row(id: SharedString, t: &ChromeTheme) -> gpui::Stateful<Div> {
+pub(super) fn row(id: SharedString, t: &ChromeTheme) -> gpui::Stateful<Div> {
     let selector = id.clone();
     div()
         .id(id)
@@ -628,7 +652,12 @@ impl Render for PullRequests {
             (None, Some(kept), Some(here)) => {
                 let content = match &kept.found {
                     Some(Found::Pull(shown)) => Some(self.render_pull(here, kept, shown, &t, cx)),
-                    Some(Found::None(blank)) => self.render_form(here, kept, blank, &t, cx),
+                    Some(Found::None(blank)) => {
+                        let form = self.render_form(here, kept, blank, &t, cx);
+                        let all =
+                            self.render_all_of(&t, cx).map(|all| all.pb(px(tokens::SPACE_SM)));
+                        form.map(|form| div().flex().flex_col().children(all).child(form))
+                    }
                     _ => None,
                 };
                 match content {

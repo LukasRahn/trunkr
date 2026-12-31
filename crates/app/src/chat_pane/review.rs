@@ -29,7 +29,7 @@ use trunkr_git::notes::Lines;
 
 use super::pictures::file_of;
 use super::stage::{GLIDE, MORPH, Spring, Stage};
-use crate::git_panel::{DrawnLine, drawn_lines};
+use crate::git_panel::{DrawnLine, drawn_lines, with_words};
 use crate::workspace::chat_ways::on_disk;
 use notes::{Card, Mark, Put};
 

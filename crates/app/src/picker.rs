@@ -47,11 +47,12 @@ use crate::workspace::projects::{
 use crate::workspace::tour::ShowTour;
 use crate::workspace::{
     AddProject, AddServer, AddServerProject, ClearTerminal, CloneRepository, CloseFinished,
-    CloseOthers, ConnectServer, ContinueWith, EarlierConversations, FindInPane, GitFetch,
-    GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder,
-    OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane, RenameProject, RenameTab,
-    SelectTerminal, ShowPane, ShowPlans, ShowSetting, ShowSideTab, SplitBrowser, StartAgain,
-    SwitchAccount, SwitchBranch, SwitchPaneSsh, WaitingGoOn, WriteCommit, row_button,
+    CloseOthers, ConnectServer, ContinueWith, EarlierConversations, FindInPane, GitAllOfBranch,
+    GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab,
+    OpenFolder, OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane,
+    RenameProject, RenameTab, SelectTerminal, ShowPane, ShowPlans, ShowSetting, ShowSideTab,
+    SplitBrowser, StartAgain, SwitchAccount, SwitchBranch, SwitchPaneSsh, WaitingGoOn, WriteCommit,
+    row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -643,6 +644,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "git-fetch" => Box::new(GitFetch),
         "git-history" => Box::new(GitHistory),
         "git-pull-request" => Box::new(GitPullRequest),
+        "git-all-of-branch" => Box::new(GitAllOfBranch),
         "git-switch" => Box::new(SwitchBranch),
         "memory" => Box::new(ShowSideTab { tab: "memory".into() }),
         "project-note" => Box::new(ProjectNote),
@@ -702,6 +704,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "git-push" => icons::UP,
         "git-history" => icons::GIT_HISTORY,
         "git-pull-request" => icons::GIT_PULL,
+        "git-all-of-branch" => icons::GIT_DIFF,
         "memory" | "project-note" => icons::NOTE,
         "files" => icons::FILE,
         "library" | "library-skills" => icons::NAV_LIBRARY,

@@ -11,6 +11,7 @@ use trunkr_ui::MenuItem;
 
 use super::changes::Later;
 use super::next::Offer;
+use super::whole::Of;
 use super::{Asked, GitPanel, Job, Open, Shows};
 use crate::icons;
 use crate::workspace::{Message, git_on, say};
@@ -93,6 +94,20 @@ impl GitPanel {
         );
     }
 
+    /// The files that are put aside in `stash`, with a button that brings them back.
+    fn look_into(&mut self, at: RepoAt, stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
+        if self.still_at(&at, window, cx) {
+            self.show_whole(at, Of::Aside(stash), None, cx);
+        }
+    }
+
+    /// Brings back what is put aside and shows.
+    pub(super) fn bring_back_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((at, stash)) = self.doc.read(cx).shows_aside() {
+            self.unstash(at, stash, window, cx);
+        }
+    }
+
     fn unstash(&mut self, at: RepoAt, stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
         if !self.still_at(&at, window, cx) || self.may_change(window, cx).is_none() {
             return;
@@ -105,6 +120,7 @@ impl GitPanel {
             cx,
             |this, window, cx| {
                 let Some(at) = this.may_change(window, cx) else { return };
+                let id = stash.id.clone();
                 let work = move |git: &Git, at: &RepoAt| git.unstash(at, &stash);
                 let job = Job::new(Shows::Line, "Bringing back\u{2026}");
                 this.run(
@@ -115,6 +131,11 @@ impl GitPanel {
                     work,
                     move |this, done, here, window, cx| match done {
                         Ok(Back::Done) => {
+                            // It is on the list no more.
+                            let shown = this.doc.read(cx).shows_aside();
+                            if shown.is_some_and(|(_, shown)| shown.id == id) {
+                                this.close_diff(cx);
+                            }
                             this.worked("Bring back", "Brought back", here, window, cx)
                         }
                         Ok(Back::Conflicts) => {
@@ -184,11 +205,11 @@ impl GitPanel {
         });
     }
 
-    /// "Bring back ▸": a click brings one back, its × deletes it.
+    /// "Bring back… ▸": a click shows what is in one, its × deletes it.
     pub(super) fn stashes_menu(&self, cx: &Context<Self>) -> Option<MenuItem> {
         let at = self.open()?.at.clone();
         let this = cx.weak_entity();
-        let list = MenuItem::submenu_lazy("Bring back", move |menu, window, cx| {
+        let list = MenuItem::submenu_lazy("Bring back\u{2026}", move |menu, window, cx| {
             let (git, on) = (git_on(&at.disk, cx), at.clone());
             let stashes = cx.background_executor().spawn(async move { git.stashes(&on) });
             let (this, at) = (this.clone(), at.clone());
@@ -208,7 +229,7 @@ impl GitPanel {
 
 /// What a stash is called: "app.rs and 2 more" of `On main: app.rs and 2 more`. One made without a
 /// name is called after the commit it was made at, which says nothing about what is in it.
-fn label(stash: &Stash) -> String {
+pub(super) fn label(stash: &Stash) -> String {
     let text = visible_name(&stash.text);
     let name = match text.split_once(": ") {
         Some((on, _)) if on.starts_with("WIP on ") => on,
@@ -228,7 +249,7 @@ fn rows(stashes: Vec<Stash>, at: &RepoAt, this: &WeakEntity<GitPanel>) -> Vec<Me
         let (on, at) = (at.clone(), at.clone());
         MenuItem::item(label(&stash), move |window, cx| {
             let ((this, stash), at) = (back.clone(), on.clone());
-            let _ = this.update(cx, |this, cx| this.unstash(at, stash, window, cx));
+            let _ = this.update(cx, |this, cx| this.look_into(at, stash, window, cx));
         })
         .icon(icons::GIT_ASIDE)
         .right(age(when, epoch_now_ms()).unwrap_or_default())

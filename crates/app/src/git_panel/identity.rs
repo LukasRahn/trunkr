@@ -14,7 +14,6 @@ use trunkr_ui::{
 
 use super::GitPanel;
 use super::changes::Later;
-use super::next::Press;
 use crate::servers;
 use crate::workspace::git_on;
 
@@ -38,11 +37,14 @@ impl Render for Form {
 }
 
 impl GitPanel {
-    /// Asks who commits in the checkout `at`, and goes on with `press` once it is known.
+    /// Asks who commits in the checkout `at`, and goes on with `then` once it is known: with the step
+    /// `what`, whose button said `says`.
     pub(super) fn ask_identity(
         &self,
         at: RepoAt,
-        press: Press,
+        what: &'static str,
+        says: &'static str,
+        then: impl FnOnce(&mut GitPanel, RepoAt, &mut Window, &mut Context<GitPanel>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -70,15 +72,6 @@ impl GitPanel {
             (text(&fields.0), text(&fields.1))
         };
         let (said, check) = (typed.clone(), form.clone());
-        let what = press.name();
-        // As the button that was pressed: it pushes too.
-        let plan = &press.plan;
-        let says = match (&plan.commit, &plan.pull, &plan.push) {
-            (Some(_), None, Some(_)) => "Commit and push",
-            (Some(_), Some(_), Some(_)) => "Commit and sync",
-            (None, Some(_), Some(_)) => "Sync",
-            _ => what,
-        };
         let mut go_on = Choice::new(says, ChoiceKind::Primary, true);
         go_on.validate = Some(Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
             let (name, email) = said(cx);
@@ -116,10 +109,7 @@ impl GitPanel {
                     let kept = kept.await;
                     let _ = this.update_in(cx, |this, window, cx| match kept {
                         Ok(()) => {
-                            let press = Later::Do(Box::new(move |this, at, window, cx| {
-                                this.run_plan(at, press, window, cx)
-                            }));
-                            this.start(at, press, window, cx);
+                            this.start(at, Later::Do(Box::new(then)), window, cx);
                         }
                         Err(why) => {
                             this.failed(what, why, this.is_at(&at), window, cx);

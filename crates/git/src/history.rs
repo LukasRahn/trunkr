@@ -14,7 +14,7 @@ use trunkr_core::git_names::validate_branch_name;
 use trunkr_core::sftp::visible_name;
 
 use crate::changes::{Entry, EntryKind, Lines, parse_counts};
-use crate::diff::{DIFF_ARGS, empty_tree};
+use crate::diff::{DIFF_ARGS, Side, between};
 use crate::graph::Oid;
 use crate::run::{Call, Failed, LOCAL, SCAN, WRITE, Watch};
 use crate::service::{Disk, Git, RepoAt, failure, not_run};
@@ -334,10 +334,22 @@ impl Git {
         watch: &Watch,
     ) -> Result<Details, String> {
         let message = self.message(at, id, watch)?;
-        let id = id.to_string();
-        let parent = parent.map_or_else(|| empty_tree(&id).to_owned(), |id| id.to_string());
+        let (id, parent) = (id.to_string(), parent.map(|id| id.to_string()));
+        let (files, more) = self.files_of(at, &Side::Commit { id, parent }, watch)?;
+        Ok(Details { message, files, more })
+    }
+
+    /// The files that differ on `side`, and whether there are more than are kept.
+    pub(crate) fn files_of(
+        &self,
+        at: &RepoAt,
+        side: &Side,
+        watch: &Watch,
+    ) -> Result<(Vec<CommitFile>, bool), String> {
+        self.gate(&at.root)?;
+        let between = between(side)?;
         let ask = |count: &[&str]| {
-            let args = [&DIFF_ARGS[..], &["--raw"], count, &["-z", "-M", &parent, &id, "--"]];
+            let args = [&DIFF_ARGS[..], &["--raw"], count, &["-z", "-M"], &between, &["--"]];
             let args = args.concat();
             self.run(&Call { watch: Some(watch), ..Call::new(&args, &at.root, &SCAN) })
         };
@@ -352,7 +364,7 @@ impl Git {
             return Err(failure(&out.stderr, "git diff failed"));
         }
         let (files, more) = parse_files(&out.stdout, counted);
-        Ok(Details { message, files, more: more || out.cut })
+        Ok((files, more || out.cut))
     }
 
     /// Makes the branch `name` at a commit, and stays on the one checked out.

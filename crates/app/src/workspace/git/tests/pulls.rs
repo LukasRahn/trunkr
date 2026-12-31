@@ -13,7 +13,9 @@ const APP: &str = "https://github.com/jane/app.git";
 #[derive(Default)]
 pub(super) struct Hub {
     pub(super) pull: Option<Value>,
-    calls: Vec<String>,
+    /// What was written at it.
+    pub(super) talk: Value,
+    pub(super) calls: Vec<String>,
     /// The end of the log of every job.
     pub(super) log: String,
     /// Why nothing is answered.
@@ -52,6 +54,11 @@ impl Hub {
                 String::new()
             }
             ["run", "view"] => self.log.clone(),
+            ["api", "graphql"] if call.args.iter().any(|arg| arg.contains("TrunkrTalk")) => {
+                let nothing = json!({"body": "", "author": {"login": "jane"}});
+                let talk = if self.talk.is_null() { &nothing } else { &self.talk };
+                json!({"data": {"repository": {"pullRequest": talk}}}).to_string()
+            }
             // What the rows of the sidebar ask, for each of their branches.
             ["api", "graphql"] => {
                 let asked = call.args.iter().filter_map(|arg| arg.split_once('='));
@@ -414,6 +421,20 @@ fn a_failed_check_is_read_and_told(cx: &mut TestAppContext) {
     assert_eq!(asked(&hub), ["run view"]);
     let lines = ["Run tests", "assertion failed: 1 == 2"].map(str::to_owned).to_vec();
     assert_eq!((log(&view, cx), diff(&view, cx)), (Some(lines), None));
+    // Find goes through it, and Esc closes the bar before the log.
+    let found = |cx: &mut VisualTestContext| panel(&view, cx, |panel, cx| panel.log_finds(cx));
+    super::finding::look_for("ed", cx);
+    assert_eq!(found(cx), Some((Some("ed".into()), 1)));
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("s");
+    let steps = (0..4).map(|_| {
+        cx.simulate_keystrokes("enter");
+        found(cx).unwrap().1
+    });
+    assert_eq!(steps.collect::<Vec<_>>(), [2; 4]);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(found(cx), None);
+    assert!(log(&view, cx).is_some());
     claude_waits(&view, cx);
     let told = "1 check failed on pull request #3 (branch login). Find out why";
     click("button:log-tell", cx);
@@ -453,8 +474,8 @@ fn the_checks_are_read_with_the_keyboard_alone(cx: &mut TestAppContext) {
     change(&view, cx, |ws, window, cx| ws.git_pull_request(&GitPullRequest, window, cx));
     assert_eq!(seen(&view, cx)[0], "#3 Open");
     asked(&hub);
-    // "Open on GitHub" comes before them.
-    for (keys, job) in [("tab tab enter", "--job=1"), ("tab enter", "--job=2")] {
+    // "Open on GitHub" and "All of this branch" come before them.
+    for (keys, job) in [("tab tab tab enter", "--job=1"), ("tab enter", "--job=2")] {
         cx.simulate_keystrokes(keys);
         assert!(log(&view, cx).is_some(), "{keys}");
         let calls = std::mem::take(&mut hub.lock().unwrap().calls);

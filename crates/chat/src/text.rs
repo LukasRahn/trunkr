@@ -94,11 +94,19 @@ enum Open {
     Quote,
 }
 
+/// That, its text so far, and the line it began in.
+type Waiting = Option<(Open, String, usize)>;
+
 pub fn parse(md: &str) -> Vec<Block> {
+    parse_lines(md).into_iter().map(|(_, block)| block).collect()
+}
+
+/// [`parse`], each block with the line it begins in, from 0.
+pub fn parse_lines(md: &str) -> Vec<(usize, Block)> {
     let src = md.replace("\r\n", "\n").replace('\0', "");
     let lines: Vec<&str> = src.split('\n').collect();
-    let mut out = Vec::new();
-    let mut open: Option<(Open, String)> = None;
+    let mut out: Vec<(usize, Block)> = Vec::new();
+    let mut open: Waiting = None;
     // The columns the open list's texts begin at, outermost first.
     let mut list: Vec<usize> = Vec::new();
     let mut blank = false;
@@ -108,6 +116,7 @@ pub fn parse(md: &str) -> Vec<Block> {
         let line = lines[i].trim_end();
         let body = line.trim_start_matches([' ', '\t']);
         let column = indent(line);
+        let at = i;
         i += 1;
         if body.is_empty() {
             flush(&mut open, &mut out, &mut pages);
@@ -139,11 +148,11 @@ pub fn parse(md: &str) -> Vec<Block> {
             if let Some(title) = page::title_in(info).filter(|_| pages < page::MAX) {
                 pages += 1;
                 let title = page::name_of(title, &text);
-                out.push(Block::Page { depth, title, what: Source::Html(text), open });
+                out.push((at, Block::Page { depth, title, what: Source::Html(text), open }));
                 continue;
             }
             let lang = info.split([' ', '{', ',']).next().unwrap_or("").to_owned();
-            out.push(Block::Code { depth, lang, text, open });
+            out.push((at, Block::Code { depth, lang, text, open }));
             continue;
         }
         let hashes = body.bytes().take_while(|b| *b == b'#').count();
@@ -151,25 +160,25 @@ pub fn parse(md: &str) -> Vec<Block> {
             flush(&mut open, &mut out, &mut pages);
             list.clear();
             let text = body[hashes..].trim().trim_end_matches('#').trim_end();
-            out.push(Block::Heading { level: hashes as u8, text: inline(text) });
+            out.push((at, Block::Heading { level: hashes as u8, text: inline(text) }));
             continue;
         }
         if rule(body) {
             flush(&mut open, &mut out, &mut pages);
             list.clear();
-            out.push(Block::Rule);
+            out.push((at, Block::Rule));
             continue;
         }
         if let Some(quoted) = body.strip_prefix('>') {
             let quoted = quoted.trim();
             match &mut open {
-                Some((Open::Quote, text)) => {
+                Some((Open::Quote, text, _)) => {
                     text.push(if quoted.is_empty() { '\n' } else { ' ' });
                     text.push_str(quoted);
                 }
                 _ => {
                     flush(&mut open, &mut out, &mut pages);
-                    open = Some((Open::Quote, quoted.to_owned()));
+                    open = Some((Open::Quote, quoted.to_owned(), at));
                 }
             }
             continue;
@@ -189,7 +198,7 @@ pub fn parse(md: &str) -> Vec<Block> {
                     i += 1;
                 }
                 let head = head.iter().map(|c| inline(c)).collect();
-                out.push(Block::Table { align, head, rows });
+                out.push((at, Block::Table { align, head, rows }));
                 continue;
             }
         }
@@ -201,12 +210,12 @@ pub fn parse(md: &str) -> Vec<Block> {
             let depth = list.len().min(MAX_DEPTH as usize) as u8;
             // Two columns in is further in, however wide the mark was.
             list.push(column + 2);
-            open = Some((Open::Item(depth, mark), text.to_owned()));
+            open = Some((Open::Item(depth, mark), text.to_owned(), at));
             continue;
         }
         match &mut open {
             // A line goes on with the text before it; two spaces or a backslash break it.
-            Some((_, text)) if !was_blank => {
+            Some((_, text, _)) if !was_blank => {
                 let hard = lines[i - 2].ends_with("  ") || text.ends_with('\\');
                 if text.ends_with('\\') {
                     text.pop();
@@ -216,7 +225,7 @@ pub fn parse(md: &str) -> Vec<Block> {
             }
             _ => {
                 flush(&mut open, &mut out, &mut pages);
-                open = Some((Open::Para(depth), body.to_owned()));
+                open = Some((Open::Para(depth), body.to_owned(), at));
             }
         }
     }
@@ -225,42 +234,42 @@ pub fn parse(md: &str) -> Vec<Block> {
 }
 
 /// Puts what is `open` among the blocks; `pages`: how many of them are pages.
-fn flush(open: &mut Option<(Open, String)>, out: &mut Vec<Block>, pages: &mut usize) {
-    let Some((what, text)) = open.take() else { return };
+fn flush(open: &mut Waiting, out: &mut Vec<(usize, Block)>, pages: &mut usize) {
+    let Some((what, text, at)) = open.take() else { return };
     let (words, all) = pictures(&text);
     let text = inline(words.as_deref().unwrap_or(&text));
     let depth = match what {
         Open::Para(depth) => {
             // One that only named pictures has no words left.
             if all.is_empty() || !text.text.trim().is_empty() {
-                out.push(Block::Para { depth, text });
+                out.push((at, Block::Para { depth, text }));
             }
             depth
         }
         Open::Item(depth, mark) => {
-            out.push(Block::Item { depth, mark, text });
+            out.push((at, Block::Item { depth, mark, text }));
             depth + 1
         }
         Open::Quote => {
-            out.push(Block::Quote(text));
+            out.push((at, Block::Quote(text)));
             0
         }
     };
     let (files, all): (Vec<Named>, Vec<Named>) =
         all.into_iter().partition(|one| page::is_file(&one.target));
     if !all.is_empty() {
-        out.push(Block::Pictures { depth, all });
+        out.push((at, Block::Pictures { depth, all }));
     }
     for Named { about, target } in files {
         if *pages == page::MAX {
             // Its name, as if the agent had only named it.
-            out.push(Block::Para { depth, text: inline(&format!("`{target}`")) });
+            out.push((at, Block::Para { depth, text: inline(&format!("`{target}`")) }));
             continue;
         }
         *pages += 1;
         let file = || target.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
         let title = if about.is_empty() { file() } else { about };
-        out.push(Block::Page { depth, title, what: Source::File(target), open: false });
+        out.push((at, Block::Page { depth, title, what: Source::File(target), open: false }));
     }
 }
 

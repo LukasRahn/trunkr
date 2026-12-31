@@ -14,7 +14,7 @@ use gpui::{
     UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
     size,
 };
-use trunkr_core::text_edit::{EditBuffer, row_of, utf16_to_byte};
+use trunkr_core::text_edit::{EditBuffer, indent_unit, row_of, utf16_to_byte};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::scroll::{GUTTER, offset_for_thumb, page, thumb_metrics};
@@ -69,6 +69,9 @@ const A11Y_VALUE_MAX: usize = 64 * 1024;
 
 /// A password field shows one of these per character.
 const MASK: &str = "•";
+
+/// The room between a line's number and the text, in the size of the text.
+const NUMBERS_AIR: f32 = 1.4;
 
 /// Half the blink period of the caret.
 const BLINK: Duration = Duration::from_millis(500);
@@ -187,12 +190,20 @@ pub struct TextInput {
     /// A tab is drawn as spaces up to the next multiple of this many columns; 0: as the font
     /// draws it.
     tabs: usize,
+    /// Its lines have their numbers beside them.
+    numbers: bool,
+    /// A new line begins as far in as the one before it.
+    keeps_indent: bool,
+    /// What Tab moves its lines in with, once the text says it. Lines that were moved say another.
+    unit: Option<&'static str>,
     /// Long lines go on in the next row, not sideways.
     wrap: bool,
     /// A text to read: it is selected and copied, never changed ([`crate::ReadText`]).
     read_only: bool,
     /// Colours over parts of the text: byte ranges, in order, not overlapping.
     highlights: Vec<(Range<usize>, HighlightStyle)>,
+    /// Selected, this part has no ground of a selection ([`Self::set_found`]).
+    found: Option<Range<usize>>,
     scroll: Point<Pixels>,
     /// Scroll the caret into view on the next frame (it moved or the text changed).
     reveal: bool,
@@ -226,9 +237,13 @@ impl TextInput {
             placeholder: SharedString::default(),
             masked: false,
             tabs: 0,
+            numbers: false,
+            keeps_indent: false,
+            unit: None,
             wrap: false,
             read_only: false,
             highlights: Vec::new(),
+            found: None,
             scroll: Point::default(),
             reveal: true,
             reveal_unfocused: false,
@@ -279,6 +294,7 @@ impl TextInput {
     }
 
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.unit = None;
         self.buffer.set_text(text);
         self.changed(true, cx);
     }
@@ -349,6 +365,34 @@ impl TextInput {
         cx.notify();
     }
 
+    /// The text of a file: its lines are numbered, and a new one begins as far in as the one before.
+    pub fn set_code(&mut self, cx: &mut Context<Self>) {
+        (self.numbers, self.keeps_indent) = (true, true);
+        cx.notify();
+    }
+
+    /// Tab (`out`: Shift+Tab) in the text of a file: on to the next stop, or the lines selected
+    /// further in or out, by what the text itself is moved in with.
+    pub fn indent(&mut self, out: bool, cx: &mut Context<Self>) {
+        self.unit = self.unit.or_else(|| indent_unit(self.buffer.text()));
+        let unit = self.unit.unwrap_or("\t");
+        if out {
+            self.buffer.move_out(unit)
+        } else {
+            self.buffer.move_in(unit)
+        }
+        self.changed(true, cx);
+    }
+
+    fn break_line(&mut self, cx: &mut Context<Self>) {
+        if self.keeps_indent {
+            self.buffer.break_line()
+        } else {
+            self.buffer.insert("\n")
+        }
+        self.changed(true, cx);
+    }
+
     /// Colours parts of the text (the Files editor's syntax highlighting): byte ranges, in order,
     /// not overlapping. One that no longer fits the text is drawn plain.
     pub fn set_highlights(
@@ -357,6 +401,13 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         self.highlights = highlights;
+        cx.notify();
+    }
+
+    /// The part a search stands on, whose highlight says so: while exactly that is selected, it is no
+    /// selection that shows.
+    pub fn set_found(&mut self, found: Option<Range<usize>>, cx: &mut Context<Self>) {
+        self.found = found;
         cx.notify();
     }
 
@@ -508,7 +559,8 @@ impl TextInput {
             font.weight = style.font_weight.unwrap_or(font.weight);
             font.style = style.font_style.unwrap_or(font.style);
             let color = style.color.unwrap_or(run.color);
-            runs.push(TextRun { len: b - a, color, font, ..run.clone() });
+            let background_color = style.background_color;
+            runs.push(TextRun { len: b - a, color, font, background_color, ..run.clone() });
             at = b;
         }
         if at < shown_len || runs.is_empty() {
@@ -562,6 +614,17 @@ impl TextInput {
     /// `line` shaped as the last frame drew its rows (a cache hit for one it drew).
     fn shape_row(&self, layout: &Layout, line: &Range<usize>, window: &Window) -> ShapedLine {
         self.shape(line, &layout.font, layout.font_size, layout.color, window)
+    }
+
+    /// Where in the window the row of the byte `at` was drawn last; without a window the first row.
+    pub(crate) fn drawn_at(&self, at: usize, window: Option<&Window>) -> Option<Pixels> {
+        let layout = self.layout.as_ref()?;
+        let row = window.map_or(0, |window| row_of(&self.rows_of(layout, window), at));
+        Some(layout.origin.y + layout.line_height * row as f32)
+    }
+
+    pub(crate) fn index_at(&self, place: Point<Pixels>, window: &Window) -> usize {
+        self.index_for_point(place, window)
     }
 
     /// The text offset under a window position, by the last frame's scroll.
@@ -826,9 +889,7 @@ impl TextInput {
             return;
         }
         if self.multiline {
-            self.buffer.insert("\n");
-            self.changed(true, cx);
-            return;
+            return self.break_line(cx);
         }
         cx.emit(TextFieldEvent::Submit);
         // A dialog around the field takes Enter as its default button.
@@ -841,8 +902,7 @@ impl TextInput {
             cx.propagate();
             return;
         }
-        self.buffer.insert("\n");
-        self.changed(true, cx);
+        self.break_line(cx);
     }
 
     // The mouse.
@@ -1196,6 +1256,8 @@ fn path_from(text: &str, x: Pixels, x_of: impl Fn(usize) -> Pixels) -> usize {
 }
 
 struct Prepaint {
+    /// The numbers of the lines in view, where each stands.
+    numbers: Vec<(Point<Pixels>, ShapedLine)>,
     /// The rows in view, shaped, from row `first` on (an empty field's placeholder from row 0).
     lines: Vec<ShapedLine>,
     first: usize,
@@ -1277,6 +1339,32 @@ impl Element for TextElement {
         let font = style.font();
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
+        // The numbers stand in a margin of their own, which the text never goes under.
+        let whole = bounds;
+        let numeral = |text: String, color: Hsla| {
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window.text_system().shape_line(text.into(), font_size, &[run], None)
+        };
+        let margin = if input.numbers {
+            let lines = input.buffer.text().bytes().filter(|b| *b == b'\n').count() + 1;
+            let digits = lines.ilog10() as usize + 1;
+            numeral("0".repeat(digits.max(3)), style.color).width
+        } else {
+            px(0.0)
+        };
+        let mut bounds = bounds;
+        if input.numbers {
+            let aside = margin + font_size * NUMBERS_AIR;
+            bounds.origin.x += aside;
+            bounds.size.width = (bounds.size.width - aside).max(px(1.0));
+        }
         // A caret's width short of the edge, so the caret after the last character shows.
         let room = |width: Pixels| input.wrap.then(|| (width - px(1.0)).max(px(1.0)));
         let overflows = |rows: usize| line_height * rows as f32 > bounds.size.height + px(0.5);
@@ -1405,7 +1493,7 @@ impl Element for TextElement {
 
         let sel = input.buffer.selection();
         let mut selection = Vec::new();
-        if !sel.is_empty() {
+        if !sel.is_empty() && input.found.as_ref() != Some(&sel) {
             for (k, line) in lines.iter().enumerate() {
                 let r = &ranges[first + k];
                 if sel.end < r.start || sel.start > r.end {
@@ -1427,6 +1515,28 @@ impl Element for TextElement {
                 ));
             }
         }
+        let numbers = if input.numbers {
+            let text = input.buffer.text();
+            let starts = |row: &Range<usize>| row.start == 0 || text[..row.start].ends_with('\n');
+            let shown = first..(first + lines.len().max(1)).min(ranges.len());
+            let above = &text.as_bytes()[..ranges[shown.start].start];
+            let mut number = above.iter().filter(|b| **b == b'\n').count();
+            // The first row in view may go on a line that began above it.
+            number += usize::from(!starts(&ranges[shown.start]));
+            let on = input.focus.is_focused(window);
+            let mut numbers = Vec::new();
+            for i in shown.filter(|i| starts(&ranges[*i])) {
+                number += 1;
+                let here = on && row_of(&ranges, cursor) == i;
+                let line =
+                    numeral(number.to_string(), hsla(if here { t.text_dim } else { t.text_faint }));
+                let x = whole.left() + margin - line.width;
+                numbers.push((point(x, origin.y + line_height * i as f32), line));
+            }
+            numbers
+        } else {
+            Vec::new()
+        };
         let caret_row =
             Bounds::new(point(origin.x + caret_x, origin.y + caret_y), size(px(1.0), line_height));
         if !input.read_only && input.focus.is_focused(window) {
@@ -1475,6 +1585,7 @@ impl Element for TextElement {
             bar,
         };
         Prepaint {
+            numbers,
             lines,
             first,
             aside: px(if empty { 2.0 } else { 0.0 }),
@@ -1507,7 +1618,20 @@ impl Element for TextElement {
         let (origin, line_height, first) = (layout.origin, layout.line_height, prepaint.first);
         let lines = std::mem::take(&mut prepaint.lines);
         let mask = prepaint.mask;
+        let numbers = std::mem::take(&mut prepaint.numbers);
+        if !numbers.is_empty() {
+            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                for (at, line) in numbers {
+                    let _ = line.paint(at, line_height, TextAlign::Left, None, window, cx);
+                }
+            });
+        }
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+            for (k, line) in lines.iter().enumerate() {
+                let x = origin.x + prepaint.aside;
+                let at = point(x, origin.y + line_height * (first + k) as f32);
+                let _ = line.paint_background(at, line_height, TextAlign::Left, None, window, cx);
+            }
             for quad in prepaint.selection.drain(..) {
                 window.paint_quad(quad);
             }

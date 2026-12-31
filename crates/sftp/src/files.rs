@@ -18,7 +18,7 @@ use trunkr_core::workspace_files::{MAX_ENTRIES, Unreadable};
 
 use crate::fs::{Fs, is_inside, name_allowed, remove_tree};
 use crate::session::{Error, ErrorKind, Result};
-use crate::text::{NotOpened, Saved, left_of, read_text, stamp_of, write_text};
+use crate::text::{NotOpened, Saved, left_of, read_bytes, read_text, stamp_of, write_text};
 
 /// Said of whatever the connection went away under: what ssh said last tells nobody more.
 const LOST: &str = "Connection lost";
@@ -67,6 +67,21 @@ impl Files {
         match self {
             Files::Here(root) => here::read_file(root, rel).map_err(NotOpened::from),
             Files::There { fs, root } => There::of(fs, root).read(rel).map_err(|no| {
+                let message = no.message.map(|why| if self.closed() { LOST.into() } else { why });
+                NotOpened { message, ..no }
+            }),
+        }
+    }
+
+    /// All bytes of file `rel`, of at most `max`, whatever they are, with the version they are of.
+    pub fn bytes(
+        &self,
+        rel: &str,
+        max: u64,
+    ) -> std::result::Result<(Vec<u8>, FileStamp), NotOpened> {
+        match self {
+            Files::Here(root) => here::read_bytes(root, rel, max).map_err(NotOpened::from),
+            Files::There { fs, root } => There::of(fs, root).bytes(rel, max).map_err(|no| {
                 let message = no.message.map(|why| if self.closed() { LOST.into() } else { why });
                 NotOpened { message, ..no }
             }),
@@ -282,11 +297,22 @@ impl<'a> There<'a> {
     }
 
     fn read(&self, rel: &str) -> std::result::Result<FileText, NotOpened> {
-        let (path, _) = self.real(rel).map_err(|e| match e.kind {
-            ErrorKind::Invalid | ErrorKind::NotFound => NotOpened::from(Unreadable::Missing),
-            _ => NotOpened { why: Unreadable::Error, message: Some(e.message) },
-        })?;
-        read_text(self.fs, &path)
+        read_text(self.fs, &self.readable(rel)?)
+    }
+
+    fn bytes(&self, rel: &str, max: u64) -> std::result::Result<(Vec<u8>, FileStamp), NotOpened> {
+        read_bytes(self.fs, &self.readable(rel)?, max)
+    }
+
+    /// The path of a file to read.
+    fn readable(&self, rel: &str) -> std::result::Result<String, NotOpened> {
+        match self.real(rel) {
+            Ok((path, _)) => Ok(path),
+            Err(e) if matches!(e.kind, ErrorKind::Invalid | ErrorKind::NotFound) => {
+                Err(Unreadable::Missing.into())
+            }
+            Err(e) => Err(NotOpened { why: Unreadable::Error, message: Some(e.message) }),
+        }
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<()> {

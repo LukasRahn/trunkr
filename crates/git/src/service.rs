@@ -136,6 +136,8 @@ pub(crate) fn not_run(failed: Failed) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoRoot {
     NotRepo,
+    /// A repository without files of its own: a bare one, or the folder git keeps its things in.
+    Bare,
     NoGit,
     /// The probe timed out: no verdict, so the next poll asks again.
     Unknown,
@@ -154,6 +156,7 @@ impl NoRoot {
     pub fn message(&self) -> &str {
         match self {
             NoRoot::NotRepo => "This folder is not a git repository",
+            NoRoot::Bare => "This is a repository without files",
             NoRoot::NoGit => "git is not available here",
             NoRoot::Unknown => "git has not responded here yet. Try again",
             NoRoot::Unsafe => "This repository's git files point outside it",
@@ -672,6 +675,7 @@ impl Git {
         let other = || Err(ANOTHER_BY_NOW.into());
         match self.resolve_root(folder) {
             Err(NoRoot::NotRepo) => {}
+            Err(NoRoot::Bare) => return Err(HAS_ONE.into()),
             Err(why) => return Err(why.message().into()),
             Ok(_) => return other(),
         }
@@ -1200,10 +1204,10 @@ fn no_answer(failed: Failed, at: &str) -> NoRoot {
 /// What a git that ran and named no repository means: there is none, or it says what is wrong with
 /// it. A mistake in the user's own settings ends every call: no folder would have a repository.
 fn no_root(out: &Output) -> NoRoot {
-    let none = ["not a git repository", "must be run in a work tree"];
     match error_line(&out.stderr) {
         line if out.code == 0 || line.is_empty() => NoRoot::NotRepo,
-        _ if none.iter().any(|sign| out.stderr.contains(sign)) => NoRoot::NotRepo,
+        _ if out.stderr.contains("not a git repository") => NoRoot::NotRepo,
+        _ if out.stderr.contains("must be run in a work tree") => NoRoot::Bare,
         line => NoRoot::Failed(line),
     }
 }
@@ -1620,7 +1624,7 @@ mod tests {
         let cases = [
             (fail(128, "fatal: not a git repository"), NoRoot::NotRepo),
             (fail(128, foreign), NoRoot::Owner),
-            (fail(128, "fatal: this operation must be run in a work tree"), NoRoot::NotRepo),
+            (fail(128, "fatal: this operation must be run in a work tree"), NoRoot::Bare),
             (fail(128, settings), NoRoot::Failed(settings.trim_end().into())),
             (Err(Failed::Spawn), NoRoot::NoGit),
             (Err(Failed::Broken), NoRoot::Failed("Could not run git".into())),

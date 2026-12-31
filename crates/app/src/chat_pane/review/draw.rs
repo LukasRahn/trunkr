@@ -564,7 +564,8 @@ impl Review {
             Some(line) => {
                 let styles = line.tokens.iter();
                 let styles = styles.map(|k| (k.range.clone(), token_style(&paper, k.kind)));
-                StyledText::new(line.text.clone()).with_highlights(styles.collect::<Vec<_>>())
+                let styles = with_words(styles.collect(), line, row.kind, t);
+                StyledText::new(line.text.clone()).with_highlights(styles)
             }
             // Its colours are on their way.
             None => StyledText::new(plain(&row.text)),

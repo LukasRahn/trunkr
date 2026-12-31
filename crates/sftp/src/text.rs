@@ -42,12 +42,23 @@ impl From<Unreadable> for NotOpened {
 
 /// The text of file `p`.
 pub fn read_text(fs: &dyn Fs, p: &str) -> Result<FileText, NotOpened> {
+    let (bytes, stamp) = read_bytes(fs, p, MAX_TEXT_BYTES)?;
+    if bytes.contains(&0) {
+        return Err(Unreadable::Binary.into());
+    }
+    let content = String::from_utf8(bytes).map_err(|_| Unreadable::Encoding)?;
+    let info = detect_eol(&content);
+    Ok(FileText { content, eol: info.eol, mixed_eol: info.mixed, stamp })
+}
+
+/// All bytes of file `p`, of at most `max`, with the version they are of.
+pub fn read_bytes(fs: &dyn Fs, p: &str, max: u64) -> Result<(Vec<u8>, FileStamp), NotOpened> {
     let failed = |e: crate::Error| NotOpened { why: Unreadable::Error, message: Some(e.message) };
     let st = fs.stat(p).map_err(failed)?.ok_or(Unreadable::Missing)?;
     if st.kind != Kind::File {
         return Err(Unreadable::Missing.into());
     }
-    if st.size > MAX_TEXT_BYTES {
+    if st.size > max {
         return Err(Unreadable::TooLarge.into());
     }
     // Before the read: a rewrite in between pairs the OLD stamp with the new text (the next save
@@ -57,16 +68,11 @@ pub fn read_text(fs: &dyn Fs, p: &str) -> Result<FileText, NotOpened> {
     let mut bytes = Vec::new();
     while let Some(chunk) = file.next_chunk().map_err(failed)? {
         bytes.extend(chunk);
-        if bytes.len() as u64 > MAX_TEXT_BYTES {
+        if bytes.len() as u64 > max {
             return Err(Unreadable::TooLarge.into());
         }
     }
-    if bytes.contains(&0) {
-        return Err(Unreadable::Binary.into());
-    }
-    let content = String::from_utf8(bytes).map_err(|_| Unreadable::Encoding)?;
-    let info = detect_eol(&content);
-    Ok(FileText { content, eol: info.eol, mixed_eol: info.mixed, stamp })
+    Ok((bytes, stamp))
 }
 
 /// Whether nothing is at `p` while its folder is there: a save makes the file.

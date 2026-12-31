@@ -11,6 +11,7 @@ pub mod checked;
 pub mod claude;
 pub mod codex;
 pub mod command;
+pub mod document;
 pub mod engine;
 pub mod families;
 pub mod flow;

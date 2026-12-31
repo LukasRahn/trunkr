@@ -16,6 +16,7 @@ use trunkr_git::refresh::Stamp;
 use trunkr_git::run::{Failed, Output, Watch, run_git};
 use trunkr_git::service::{Disk, RepoAt};
 use trunkr_git::ticks::{Tick, Ticked, Ticks};
+use trunkr_git::tree::Mark;
 
 mod common;
 use common::{Checkout, around, filter, path, plain, repo, service, spelled, trap, with_global};
@@ -799,4 +800,65 @@ fn nothing_runs_in_a_repository_nobody_trusts() {
     assert_eq!(trusted.discarded(&at).len(), 1);
     assert!(!marker.exists(), "an untrusted repository ran its filter");
     assert_eq!(fs::read(dir.join("a.txt")).unwrap(), before);
+}
+
+/// Each side of a diff has its two versions, byte for byte, and one that was not there has none.
+#[test]
+fn a_picture_is_handed_over_as_it_was_and_as_it_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = Checkout::new(tmp.path());
+    let (one, two, three) = (&b"\x89PNG\r\n\0\xff\xfe one"[..], &b"\0two\r\n"[..], &b"\0three"[..]);
+    let both = |side: &Side, path: &str, from: Option<&str>| {
+        open.git.versions(&open.at, side, path, from, &watch()).unwrap()
+    };
+    let own = |bytes: &[u8]| Some(bytes.to_vec());
+    open.write("art/logo.png", one);
+    assert_eq!(both(&Side::New, "art/logo.png", None), (None, own(one)));
+    let first = open.commit("logo");
+    open.write("art/logo.png", two);
+    assert_eq!(both(&Side::Unstaged, "art/logo.png", None), (own(one), own(two)));
+    plain(&open.dir, &["add", "-A"]);
+    open.write("art/logo.png", three);
+    assert_eq!(both(&Side::Staged, "art/logo.png", None), (own(one), own(two)));
+    assert_eq!(both(&Side::Unstaged, "art/logo.png", None), (own(two), own(three)));
+    let second = open.commit("another");
+    let of = Side::Commit { id: second, parent: Some(first.clone()) };
+    assert_eq!(both(&of, "art/logo.png", None), (own(one), own(three)));
+    let of = Side::Commit { id: first, parent: None };
+    assert_eq!(both(&of, "art/logo.png", None), (None, own(one)));
+    plain(&open.dir, &["mv", "art/logo.png", "art/mark.png"]);
+    assert_eq!(both(&Side::Staged, "art/mark.png", Some("art/logo.png")), (own(three), own(three)));
+    fs::remove_file(open.dir.join("art/mark.png")).unwrap();
+    assert_eq!(both(&Side::Unstaged, "art/mark.png", None), (own(three), None));
+    let odd = Side::Commit { id: "--all".into(), parent: None };
+    assert!(open.git.versions(&open.at, &odd, "a.txt", None, &watch()).is_err());
+    let there = open.git.versions(&open.at, &Side::Unstaged, "../out.png", None, &watch());
+    assert_eq!(there, Ok((None, None)), "nothing outside the checkout");
+}
+
+/// The tree of a folder in the checkout, against what git itself ignores.
+#[test]
+fn a_tree_has_the_marks_of_its_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = Checkout::new(tmp.path());
+    open.write(".gitignore", "node_modules/\n*.log\n");
+    open.write("app/src/one.rs", "1\n");
+    open.write("app/src/two.rs", "2\n");
+    open.commit("app");
+    open.write("app/src/one.rs", "changed\n");
+    open.write("app/new/deep/x.rs", "new\n");
+    open.write("app/node_modules/a/b.js", "x\n");
+    open.write("app/src/today.log", "x\n");
+    let app = open.dir.join("app");
+    let look = open.git.tree_marks(&open.at, path(&app), &watch()).unwrap();
+    assert_eq!(look.status.branch.as_deref(), Some("main"));
+    let marks = look.marks;
+    assert_eq!(marks.of_row("src/one.rs", false), Some(Mark::Changed));
+    assert_eq!(marks.of_row("src/two.rs", false), None);
+    assert_eq!(marks.of_row("src", true), Some(Mark::Changed));
+    assert_eq!(marks.of_row("new", true), Some(Mark::New));
+    assert_eq!(marks.of_row("new/deep/x.rs", false), Some(Mark::New));
+    assert!(marks.is_ignored("node_modules") && marks.is_ignored("node_modules/a"));
+    assert!(marks.is_ignored("src/today.log") && !marks.is_ignored("src"));
+    assert!(open.git.tree_marks(&open.at, path(tmp.path()), &watch()).is_err(), "above it");
 }

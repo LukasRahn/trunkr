@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
 
 /// The largest file the editor opens or saves, in bytes.
@@ -267,7 +267,7 @@ fn real_target(root: &Path, rel: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
 
 /// [`safe_resolve_real`], refusing the root itself, under any name (a link or junction onto it
 /// included): these ops need an entry inside it. Answers the [`on_disk`] path to act on.
-fn entry_path(root: &Path, rel: &str) -> Result<PathBuf, FileError> {
+pub fn entry_path(root: &Path, rel: &str) -> Result<PathBuf, FileError> {
     match real_target(root, rel) {
         Some((abs, real, real_root)) if abs != resolve(root) && real != real_root => {
             Ok(on_disk(&abs))
@@ -428,6 +428,24 @@ pub fn read_file(root: &Path, rel: &str) -> Result<FileText, Unreadable> {
     let content = String::from_utf8(bytes).map_err(|_| Unreadable::Encoding)?;
     let info = detect_eol(&content);
     Ok(FileText { content, eol: info.eol, mixed_eol: info.mixed, stamp })
+}
+
+/// All bytes of a file of at most `max`, of any kind, with the version they are of.
+pub fn read_bytes(root: &Path, rel: &str, max: u64) -> Result<(Vec<u8>, FileStamp), Unreadable> {
+    let abs = on_disk(&safe_resolve_real(root, rel).ok_or(Unreadable::Missing)?);
+    let meta = fs::metadata(&abs).map_err(|_| Unreadable::Missing)?;
+    if !meta.is_file() {
+        return Err(Unreadable::Missing);
+    }
+    if meta.len() > max {
+        return Err(Unreadable::TooLarge);
+    }
+    // Stamped before the read, as `read_file` does it.
+    let stamp = FileStamp::of(&meta);
+    let mut bytes = Vec::new();
+    let file = fs::File::open(&abs).map_err(|_| Unreadable::Error)?;
+    file.take(max + 1).read_to_end(&mut bytes).map_err(|_| Unreadable::Error)?;
+    if bytes.len() as u64 > max { Err(Unreadable::TooLarge) } else { Ok((bytes, stamp)) }
 }
 
 // ---- changing ----------------------------------------------------------------------------------
