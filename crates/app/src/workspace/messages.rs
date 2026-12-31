@@ -18,12 +18,12 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, MouseMoveEvent,
-    Pixels, SharedString, SystemNotification, Task, Transformation, Window, div, prelude::*, px,
-    radians, relative,
+    Pixels, Point, SharedString, SystemNotification, Task, Transformation, Window, div, prelude::*,
+    px, radians, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::keybindings::Action as KeyAction;
@@ -69,6 +69,9 @@ const SPREAD_MS: u64 = 200;
 /// How far each one behind looks out under the one before it, and is narrower on both sides.
 const PEEK: f32 = 8.0;
 const PEEK_IN: f32 = 10.0;
+/// So long a message that came up where another one was, or under the pointer, takes no press: it was
+/// meant for what was there before.
+const MEANT: Duration = Duration::from_millis(500);
 /// The tile with the sign of what a message is about, and the sign in it.
 const TILE: f32 = 34.0;
 const SIGN: f32 = 18.0;
@@ -238,6 +241,10 @@ pub(super) struct Messages {
     column: Rc<RefCell<Column>>,
     /// How they lay in the last frame.
     laid: RefCell<Laid>,
+    /// The message that came up where a press may be meant for something else, and when ([`MEANT`]).
+    came: Cell<Option<(u64, Instant)>>,
+    /// Whether the pointer left the window.
+    left: Left,
     /// Where the bell was drawn last: for its list by key, and its place over Settings.
     bell_at: Rc<Cell<Bounds<Pixels>>>,
     /// When the next one goes, and what waits for that.
@@ -259,6 +266,34 @@ impl Messages {
     /// Where the message in the title bar begins, while one is there.
     pub(super) fn line_at(&self) -> &Rc<Cell<Bounds<Pixels>>> {
         &self.line_at
+    }
+}
+
+/// Whether the pointer left the window: its last place in it says nothing any more. Where it never
+/// was in the window (a scripted run moves one of its own) it left nothing.
+#[derive(Default)]
+struct Left {
+    here: bool,
+    /// Where it was last.
+    at: Option<Point<Pixels>>,
+}
+
+impl Left {
+    /// Takes whether the window has the pointer (`here`) and where that was last. Whether it left
+    /// just now.
+    fn look(&mut self, here: bool, at: Point<Pixels>) -> bool {
+        let goes = std::mem::replace(&mut self.here, here) && !here;
+        if goes {
+            self.at = Some(at);
+        } else if here {
+            self.at = None;
+        }
+        goes
+    }
+
+    /// Whether the window's last word on the pointer, `at`, is from before it left.
+    fn is_old(&self, at: Point<Pixels>) -> bool {
+        self.at == Some(at)
     }
 }
 
@@ -678,11 +713,16 @@ impl Workspace {
 
     /// The messages whose time ends `at` go. By their own deadline, not by the clock when the timer
     /// fires: one that fires a little early would leave them for good. News was in front of the
-    /// user all that time and is read; what an agent finished and what failed wait in the bell.
+    /// user and is read, unless another message covered it; what an agent finished and what failed
+    /// wait in the bell.
     fn messages_due(&mut self, at: u64, cx: &mut Context<Self>) {
         self.messages.timer = None;
+        let stack = &self.messages.stack;
+        let covered: Vec<u64> =
+            stack.visible().iter().map(|c| c.id).filter(|&id| !stack.in_front(id)).collect();
         for card in self.messages.stack.expire(at.max(mono_ms())) {
-            if let Some(entry) = card.entry.filter(|_| card.kind == Kind::News) {
+            let seen = card.kind == Kind::News && !covered.contains(&card.id);
+            if let Some(entry) = card.entry.filter(|_| seen) {
                 self.messages.bell.read(entry);
             }
         }
@@ -753,6 +793,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let waits = self.messages_wait(cx);
+        if self.messages.left.look(window.is_window_hovered(), window.mouse_position())
+            && let Some(id) = self.messages.hover.take()
+        {
+            // It sends no hover-out then either.
+            self.messages.stack.hover(id, false, mono_ms());
+            window.on_next_frame(|window, _| window.refresh());
+        }
         self.messages.line_at.set(Default::default());
         let shown = if waits {
             None
@@ -848,7 +895,9 @@ impl Workspace {
             Bounds::from_corners(gpui::point(at.left(), begins.min(at.top())), at.bottom_right())
         };
         let at = self.messages.at.get();
-        let pointed = !at.is_empty() && column(at).contains(&window.mouse_position());
+        let mouse = window.mouse_position();
+        let pointed =
+            !at.is_empty() && !self.messages.left.is_old(mouse) && column(at).contains(&mouse);
         let counts = self.notice_counts();
         let mut ids: Vec<u64> = self.messages.stack.visible().iter().map(|card| card.id).collect();
         if !counts {
@@ -863,11 +912,15 @@ impl Workspace {
         let pile_high = one + (ids.len() - 1) as f32 * PEEK;
         let can_pile = ids.len() > 1 && !counts;
         let place = |high: f32| self.messages_top(left, wide, high, pointed, window, cx);
-        // Spread out under the pointer, unless they would have to go elsewhere for that.
+        // Spread out under the pointer, unless they would have to go elsewhere for that, or out of
+        // the window.
         let spread = place(high);
         let pile = if can_pile { place(pile_high) } else { None };
-        let is_same = spread.map(|(top, _)| top) == pile.map(|(top, _)| top);
-        let piled = can_pile && !(pointed && is_same);
+        let floor = f32::from(window.viewport_size().height) - EDGE;
+        let fits = pile
+            .zip(spread)
+            .is_some_and(|((pile, _), (top, _))| pile == top && top + high <= floor);
+        let piled = can_pile && !(pointed && fits);
         if piled {
             // On each other they leave no room empty: the one in front stands at the top.
             let mut column = self.messages.column.borrow_mut();
@@ -932,6 +985,16 @@ impl Workspace {
                 it if laid.behind.contains(&it) => Way::None,
                 _ => Way::In,
             };
+            let stood = laid.whole.iter().find(|was| was.shown.0 == spot.id).map(|was| was.top);
+            let is_here = |was: f32| (was - (top + y)).abs() < 1.0;
+            // An agent's notice has a guard of its own, and its Cancel waits no longer than that.
+            let covers = !counts && nth == 0 && y == 0.0 && !stood.is_some_and(is_here);
+            let covers = covers && laid.whole.iter().any(|was| is_here(was.top));
+            let (over, under) = (f32::from(mouse.x) - left, f32::from(mouse.y) - top - y);
+            let under = (0.0..wide).contains(&over) && (0.0..spot.high).contains(&under);
+            if covers || (stood.is_none() && way == Way::In && under) {
+                self.messages.came.set(Some((spot.id, cx.background_executor().now())));
+            }
             let more = if piled && nth == 0 { ids.len() - 1 } else { 0 };
             let (el, words) = self.message_card(at, shown[at], (way, more), t, cx);
             let (title, said) = words;
@@ -956,7 +1019,8 @@ impl Workspace {
         });
         let edges: Vec<_> = edges.collect();
         let hidden = if open == 0.0 { edges_of(&ids[1..]) } else { Vec::new() };
-        laid.take(whole, &hidden, now, motion::ms(cx, OUT_MS));
+        // Nothing lies over an agent's notice while its time runs.
+        laid.take(whole, &hidden, now, if counts { 0 } else { motion::ms(cx, OUT_MS) });
         if piled {
             let all = edges_of(&ids[1..]);
             laid.behind.extend(all);
@@ -1042,7 +1106,10 @@ impl Workspace {
         let place = if room.is_some() { Room::Line } else { Room::None };
         self.messages.stack.set_room(place, mono_ms());
         let (room, card) = room.zip(self.messages.stack.visible().into_iter().next())?;
-        self.messages.lined.set(Some((card.id, card.at)));
+        let was = self.messages.lined.replace(Some((card.id, card.at)));
+        if was.is_some_and(|(was, _)| was != card.id) && !self.notice_counts() {
+            self.messages.came.set(Some((card.id, cx.background_executor().now())));
+        }
         let line = self.message_line(card, t, cx);
         let (at, line_at) = (self.messages.at.clone(), self.messages.line_at.clone());
         let probe =
@@ -1193,7 +1260,8 @@ impl Workspace {
     /// A press on message `id`, on its button or its ×, takes it away and returns it. In the title
     /// bar and in a pile that has no room to spread out the next one comes up in its place, its button
     /// under the pointer: a second click right after is not for that one. The column leaves the room of
-    /// one that went empty ([`Column`]).
+    /// one that went empty ([`Column`]). A message that only just came up there takes no click either
+    /// ([`MEANT`]).
     fn press_message(
         &mut self,
         id: u64,
@@ -1201,7 +1269,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Card<Run>> {
         let clicked = !window.last_input_was_keyboard();
-        if clicked && self.message_under_rest(window, cx) && trunkr_ui::press_rests(window, cx) {
+        let now = cx.background_executor().now();
+        let came = self.messages.came.get().filter(|(came, _)| *came == id);
+        let is_new = came.is_some_and(|(_, at)| now.duration_since(at) < MEANT);
+        let rests = self.message_under_rest(window, cx) && trunkr_ui::press_rests(window, cx);
+        if clicked && (is_new || rests) {
             return None;
         }
         if clicked && (!self.messages.line_at.get().is_empty() || self.messages.stack.piled()) {
@@ -1797,7 +1869,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::pulse::tests::{
         activate, activate_window, ask_approval, click_on, draw, set_info, set_status, setup,
     };
@@ -1872,6 +1944,12 @@ mod tests {
     /// Far from every message.
     fn point_away(cx: &mut VisualTestContext) {
         point_at(point(px(5.0), px(5.0)), cx);
+    }
+
+    /// What came up was there long enough to be meant ([`MEANT`]).
+    pub(in crate::workspace) fn a_moment(cx: &mut VisualTestContext) {
+        draw(cx);
+        cx.executor().advance_clock(MEANT);
     }
 
     fn menu_open(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
@@ -2355,10 +2433,84 @@ mod tests {
             assert!(hidden(cx) && at("message-2", cx) == Some(front), "they did not close up");
         }
         // The next one comes to the front.
+        a_moment(cx);
         click_on("message-close-2", cx);
         point_away(cx);
         assert_eq!(at("message-1", cx).map(|b| b.origin), Some(front.origin));
         assert!(at("message-edge-1", cx).is_some() && at("message-edge-2", cx).is_none());
+    }
+
+    /// WHEN a message comes up where another one is THEN a press meant for that one does nothing, and
+    /// a moment later its button works.
+    #[gpui::test]
+    fn a_press_meant_for_the_message_before_goes_nowhere(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        let pressed = Rc::new(RefCell::new(Vec::new()));
+        for name in ["one", "two"] {
+            let pressed = pressed.clone();
+            let undo = Message::news(name, "Discarded")
+                .action("Undo", move |_, _, _| pressed.borrow_mut().push(name));
+            tell(&view, undo, cx);
+        }
+        let id = cx.update(|_, cx| view.read(cx).messages.stack.visible()[1].id);
+        let button: &'static str = format!("button:message-action-{id}").leak();
+        for on in [button, "message-1", "message-close-1"] {
+            click_on(on, cx);
+            assert!(pressed.borrow().is_empty(), "{on}");
+            assert_eq!(cx.update(|_, cx| view.read(cx).messages().len()), 2, "{on}");
+        }
+        a_moment(cx);
+        click_on(button, cx);
+        assert_eq!(*pressed.borrow(), ["two"]);
+    }
+
+    /// WHEN the window is too low for the pile to open THEN it stays a pile, and no message stands
+    /// out of the window.
+    #[gpui::test]
+    fn a_pile_opens_only_where_all_of_it_fits(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        for n in 1..=3 {
+            let m = Message::failed(format!("File {n}"), "Not saved").action("Open", |_, _, _| {});
+            tell(&view, m.or("Discard", |_, _, _| {}), cx);
+        }
+        for (high, opens) in [(400.0, false), (900.0, true)] {
+            cx.simulate_resize(gpui::size(px(1000.0), px(high)));
+            point_away(cx);
+            let front = at("message-2", cx).expect("the newest");
+            point_at(front.center(), cx);
+            assert_eq!(at("message-edge-1", cx).is_none(), opens, "{high} px");
+            let last = at("message-0", cx);
+            assert_eq!(last.is_some(), opens, "{high} px");
+            assert!(last.is_none_or(|last| last.bottom() <= px(high - EDGE)), "{high} px");
+        }
+    }
+
+    /// WHEN news lies behind a message that does not go by itself THEN it goes after its time, and
+    /// stays marked in the bell: nobody could read it.
+    #[gpui::test]
+    fn news_that_was_covered_stays_unread(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        tell(&view, Message::news("Shop", "On another branch now"), cx);
+        tell(&view, Message::failed("Settings", "Not saved").stays("settings"), cx);
+        let before = unread(&view, cx);
+        cx.executor().advance_clock(Duration::from_secs(60));
+        draw(cx);
+        let left = cx.update(|_, cx| view.read(cx).messages());
+        assert_eq!(left, [("Settings".to_owned(), "Not saved".to_owned())]);
+        assert_eq!(unread(&view, cx), before);
+    }
+
+    /// WHEN the pointer leaves the window over a message THEN its last place counts no more, until it
+    /// is back.
+    #[test]
+    fn a_pointer_that_left_the_window_points_at_nothing() {
+        let (a, b) = (point(px(5.0), px(5.0)), point(px(9.0), px(5.0)));
+        let mut left = Left::default();
+        assert!(!left.look(false, a) && !left.is_old(a), "it never was in the window");
+        assert!(!left.look(true, a) && !left.is_old(a));
+        assert!(left.look(false, a) && left.is_old(a));
+        assert!(!left.look(false, a) && left.is_old(a) && !left.is_old(b));
+        assert!(!left.look(true, a) && !left.is_old(a), "it is back at the same place");
     }
 
     /// WHEN several messages lie as a pile THEN each has its whole time in front.
@@ -2397,6 +2549,7 @@ mod tests {
         let below = at("message-0", cx).expect("two messages");
         let id = cx.update(|_, cx| view.read(cx).messages.stack.visible()[1].id);
         let button = at(format!("button:message-action-{id}").leak(), cx).expect("its button");
+        a_moment(cx);
         for _ in 0..2 {
             cx.simulate_click(button.center(), gpui::Modifiers::none());
             draw(cx);
@@ -2439,15 +2592,18 @@ mod tests {
             cx.simulate_click(first, gpui::Modifiers::none());
             draw(cx);
         };
+        a_moment(cx);
         click(cx);
         // The pointer is on the next one's button now, and on that message.
         let next = in_bar(cx).expect("the next one");
         assert!(next.contains(&first) && (button(cx) - first).magnitude() < 4.0);
         click(cx);
         assert_eq!(*pressed.borrow(), ["three"]);
+        a_moment(cx);
         cx.simulate_click(next.origin + point(px(20.0), px(8.0)), gpui::Modifiers::none());
         assert_eq!(lines(&view, cx).len(), 1, "a click elsewhere on it is for it");
         assert_eq!(*pressed.borrow(), ["three"], "and presses no button");
+        a_moment(cx);
         click(cx);
         assert_eq!(*pressed.borrow(), ["three", "one"]);
     }
@@ -2638,6 +2794,7 @@ mod tests {
         };
         assert_eq!((tabs(cx), said(cx)), (1, vec!["Tab closed".to_owned()]), "one offer");
         assert_eq!(unread(&view, cx), 0, "it is in the bell");
+        a_moment(cx);
         let undo = cx.update(|_, cx| view.read(cx).messages.undo).expect("no Undo");
         click_on(format!("button:message-action-{undo}").leak(), cx);
         assert_eq!((tabs(cx), lines(&view, cx)), (2, vec![]), "Undo brought nothing back");
@@ -2650,6 +2807,7 @@ mod tests {
         cx.run_until_parked();
         let closed = ("Pane closed".to_owned(), name);
         assert_eq!(cx.update(|_, cx| view.read(cx).messages()), [closed], "after the question");
+        a_moment(cx);
         let undo = cx.update(|_, cx| view.read(cx).messages.undo).expect("no Undo");
         click_on(format!("button:message-action-{undo}").leak(), cx);
         cx.update(|_, cx| {

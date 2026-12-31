@@ -430,7 +430,8 @@ impl<A> Stack<A> {
     }
 
     /// They lie on each other in their column, the newest in front (`piled`), or beside each other
-    /// again. The time of those behind stands: nobody can read them.
+    /// again. The time of those behind stands: nobody can read them. Not behind one that does not go
+    /// by itself: they would be there for as long as that is.
     pub fn pile(&mut self, piled: bool, now: u64) {
         if self.piled != piled {
             self.piled = piled;
@@ -441,6 +442,16 @@ impl<A> Stack<A> {
     /// Whether they lie on each other ([`Self::pile`]).
     pub fn piled(&self) -> bool {
         self.piled
+    }
+
+    /// Whether card `id` can be read: on screen, and behind no other.
+    pub fn in_front(&self, id: u64) -> bool {
+        self.shown.contains(&id) && (!self.piled || self.front().is_some_and(|c| c.id == id))
+    }
+
+    /// The newest on screen.
+    fn front(&self) -> Option<&Card<A>> {
+        self.cards.iter().rfind(|c| self.shown.contains(&c.id))
     }
 
     /// Takes the cards whose time is up.
@@ -494,21 +505,22 @@ impl<A> Stack<A> {
         });
         self.shown = by_rank.into_iter().take(most).map(|(_, c)| c.id).collect();
         self.cards.retain(|c| self.shown.contains(&c.id) || !c.gives_way());
-        let front = self.cards.iter().rfind(|c| self.shown.contains(&c.id)).map(|c| c.id);
+        let front = self.front().filter(|_| self.piled).map(|c| (c.id, c.stays()));
         for card in &mut self.cards {
-            let behind = self.piled && front != Some(card.id);
-            let waits = behind || !self.shown.contains(&card.id);
-            if waits {
+            let off = !self.shown.contains(&card.id);
+            let behind = front.filter(|(id, _)| *id != card.id);
+            if off || behind.is_some() {
                 card.clock.hover(false, now);
             }
+            let waits = off || behind.is_some_and(|(_, stays)| !stays);
             card.clock.hold(self.held || waits, now);
         }
     }
 }
 
 /// Where the messages stand in their column, from the top down. While the pointer is over them one
-/// that goes leaves its room, so no second click presses the next one's button; else the others
-/// close up.
+/// that goes leaves its room, so no second click presses the next one's button, until a new one
+/// takes it at the end; else the others close up.
 #[derive(Default)]
 pub struct Column {
     spots: Vec<Spot>,
@@ -539,6 +551,9 @@ impl Column {
         }
         for &id in ids {
             if !self.spots.iter().any(|s| s.id == id) {
+                if let Some(last) = self.spots.iter().rposition(|s| !s.gone) {
+                    self.spots.truncate(last + 1);
+                }
                 let high = before.iter().find(|s| s.id == id).map_or(Self::ONE, |s| s.high);
                 self.spots.push(Spot { id, high, gone: false });
             }
@@ -722,6 +737,23 @@ mod tests {
         assert!(column.spots().is_empty());
     }
 
+    /// WHEN messages come and go below one the pointer rests on THEN they do not wander down and out
+    /// of the window: a new one takes the room at the end.
+    #[test]
+    fn a_new_message_takes_the_empty_room_at_the_end() {
+        let mut column = Column::default();
+        column.settle(&[1, 2], false);
+        for new in 3..20 {
+            column.settle(&[1], true);
+            assert!(column.holds_room());
+            column.settle(&[1, new], true);
+            assert_eq!(column.spots().len(), 2, "it stands below an empty room");
+        }
+        // The only one went as the next one came: that one is not where the pointer is.
+        column.settle(&[20], true);
+        assert_eq!(column.spots().len(), 3);
+    }
+
     #[test]
     fn a_new_message_comes_in_at_the_end() {
         let mut stack = Stack::default();
@@ -757,6 +789,26 @@ mod tests {
         stack.show(card(Kind::Done, "c"), 8_000);
         stack.pile(false, 9_000);
         assert_eq!(expired(&mut stack, 30_000), ["a", "c"]);
+    }
+
+    /// WHEN one that does not go by itself (a question) lies in front THEN the time of those behind it
+    /// goes on, and an older question whose place an Undo has comes back after that.
+    #[test]
+    fn behind_one_that_stays_a_messages_time_goes_on() {
+        let question = |leaf: &str| Card { key: Some(leaf.into()), ..card(Kind::NeedsYou, leaf) };
+        let mut stack = Stack::default();
+        stack.pile(true, 0);
+        stack.show(question("a"), 0);
+        stack.show(question("b"), 0);
+        let undo =
+            stack.show(Card { action: Some(("Undo".into(), ())), ..card(Kind::News, "c") }, 0);
+        assert!(stack.in_front(undo));
+        stack.show(question("d"), 2_000);
+        assert_eq!(shown(&stack), ["b", "c", "d"]);
+        assert!(!stack.in_front(undo));
+        assert_eq!(stack.next_deadline(), Some(12_000), "the Undo's time stands");
+        assert_eq!(expired(&mut stack, 12_000), ["c"]);
+        assert_eq!(shown(&stack), ["a", "b", "d"]);
     }
 
     /// Three at once: the oldest makes room, the others are in the bell alone. What failed or has
