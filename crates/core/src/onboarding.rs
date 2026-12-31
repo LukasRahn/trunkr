@@ -87,6 +87,70 @@ pub struct Release {
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
     Release {
+        version: "0.75.0",
+        notes: &[
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "One key shows every agent and every terminal at once",
+                body: Some(
+                    "Ctrl+Shift+O, on a Mac Shift+Cmd+O. Type to find one, Enter goes there.",
+                ),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Home says who needs you, and you can answer right there",
+                body: Some(
+                    "Below it is your day: when each agent worked, and when it waited for you.",
+                ),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Pages your agents make stand beside the chat and keep their versions",
+                body: Some(
+                    "Point at a part to leave a note, or press what the page offers. Pages… in Ctrl+K has them all.",
+                ),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "The search finds files, words in them and earlier conversations",
+                body: Some(
+                    "Ctrl+K for names, Ctrl+Shift+F for what is in the files. On a Mac Cmd+K and Shift+Cmd+F.",
+                ),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Everything a branch changed, in one scroll",
+                body: Some(
+                    "Git › All of this branch. Tick off what you have looked at, and leave notes on lines.",
+                ),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "A pull request's description and comments show in Git",
+                body: Some(
+                    "A press on a comment leads to its line. Send to agent puts it into the prompt.",
+                ),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Files shows pictures, and Markdown as it reads",
+                body: Some("Deleting goes to the recycle bin, with Undo."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Improvement,
+                title: "Unsaved text outlives a crash",
+                body: Some("The next start offers it again."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Improvement,
+                title: "What waits for a limit or a summary outlives a restart",
+                body: Some(
+                    "A text you queued goes out at the reset, and the other agent still takes over.",
+                ),
+            },
+        ],
+    },
+    Release {
         version: "0.74.3",
         notes: &[
             ReleaseNote {
