@@ -120,7 +120,9 @@ pub const CHANGELOG: &[Release] = &[
             ReleaseNote {
                 kind: NoteKind::Feature,
                 title: "Twelve new themes, each for day and night",
-                body: Some("Settings › Appearance. Yours stays as it is."),
+                body: Some(
+                    "Settings › Appearance. Yours stays as it is, and a pair can follow your system.",
+                ),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
