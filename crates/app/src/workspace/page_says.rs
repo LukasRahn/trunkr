@@ -160,8 +160,7 @@ mod tests {
         assert_eq!(sent(&view, cx), pasted("Checkout: Take C"));
 
         shows(&view, "Checkout: Take C, please", cx);
-        let below = take("Checkout: Take D", cx);
-        assert!(below.starts_with("\x1b[200~") && below.ends_with("Checkout: Take D\x1b[201~"));
-        assert!(!below.contains('\r'), "{below:?}");
+        // A line break within what is pasted is a new line there, no Enter.
+        assert_eq!(take("Checkout: Take D", cx), pasted("\rCheckout: Take D"));
     }
 }
