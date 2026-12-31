@@ -8,8 +8,9 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
 use trunkr_core::palette::ThemeId;
-use trunkr_core::theme_file::{Palette, Problem, ThemeFile};
+use trunkr_core::theme_file::{Problem, ThemeFile};
 use trunkr_core::theme_ours;
+pub(in crate::workspace) use trunkr_core::theme_system::Pick as ThemePick;
 use trunkr_ui::motion::{self, Motion};
 use trunkr_ui::{Button, MenuItem, Size, flash_refused};
 
@@ -17,14 +18,9 @@ use super::rows::{Line, card, heading, icheck, irow, more, row, seg};
 use super::{
     Cat, SettingsPanel, config_of, page_failed, set_setting, setting, setting_value, theme_history,
 };
+use crate::theme_system;
+pub(in crate::workspace) use crate::theme_system::{colours, other_side};
 use crate::workspace::Workspace;
-
-/// A theme to pick (#815): a built-in theme, or a theme file by its id.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::workspace) enum ThemePick {
-    Builtin(ThemeId),
-    File(String),
-}
 
 /// The themes with their names, and which of them is in use.
 pub(in crate::workspace) type ThemeRows = (Vec<(SharedString, ThemePick)>, usize);
@@ -93,34 +89,16 @@ fn own_files<'a>(mut good: Vec<(&'a String, &'a ThemeFile)>, cx: &App) -> Vec<&'
     ids
 }
 
-/// The theme that is the other side of `pick`, the night to a day: each of the two files names the
-/// other (`pair`). A built-in theme has none.
-pub(in crate::workspace) fn other_side(pick: &ThemePick, cx: &App) -> Option<ThemePick> {
-    let ThemePick::File(id) = pick else { return None };
-    let good = &cx.try_global::<crate::theme_files::ThemeFiles>()?.look.good;
-    let other = good.get(id)?.pair.as_ref()?;
-    (good.get(other)?.pair.as_ref() == Some(id)).then(|| ThemePick::File(other.clone()))
-}
-
-/// The colours of `pick`; `None` for a theme file that is gone.
-pub(in crate::workspace) fn colours(pick: &ThemePick, cx: &App) -> Option<Palette> {
-    match pick {
-        ThemePick::Builtin(theme) => Some(Palette::builtin(*theme)),
-        ThemePick::File(id) => {
-            let files = cx.try_global::<crate::theme_files::ThemeFiles>()?;
-            files.look.good.get(id).map(|theme| theme.palette)
-        }
-    }
-}
-
 /// #815: a built-in theme is the config's `theme` and ends this device's theme file; a theme file is
-/// this device's `themeFile`, the config's theme left as it is. Either shows at once.
+/// this device's `themeFile`, the config's theme left as it is. Either shows at once, and is a side
+/// of a theme that follows the system.
 pub(in crate::workspace) fn use_theme(
     pick: ThemePick,
     workspace: &WeakEntity<Workspace>,
     cx: &mut App,
 ) {
     let Some(palette) = colours(&pick, cx) else { return };
+    theme_system::took(&pick, cx);
     let file = match pick {
         ThemePick::Builtin(theme) => {
             crate::theme_files::set_in_use(cx, None);
@@ -132,6 +110,22 @@ pub(in crate::workspace) fn use_theme(
             Some(id)
         }
     };
+    let _ = workspace.update(cx, |ws, cx| ws.apply_theme(palette, file, cx));
+}
+
+/// The switch "Follow the system": on, the theme in use is the day's or the night's, and the one for
+/// now shows; off, the theme that shows stays.
+fn follow_system(on: bool, workspace: &WeakEntity<Workspace>, cx: &mut App) {
+    let (rows, now) = theme_rows(cx);
+    let Some((_, now)) = rows.into_iter().nth(now) else { return };
+    if !on {
+        theme_system::stop(cx);
+        return use_theme(now, workspace, cx);
+    }
+    let dark = crate::theme::system_is_dark(cx);
+    let Some((palette, file)) = theme_system::begin(now, dark, true, cx) else { return };
+    // Picked now, whoever picked the theme before.
+    crate::theme_files::set_in_use(cx, file.as_deref());
     let _ = workspace.update(cx, |ws, cx| ws.apply_theme(palette, file, cx));
 }
 
@@ -198,7 +192,13 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> Div {
         let frame = FrameSize::parse(setting_value(cx, "frameSize").and_then(Value::as_str));
+        let (follows, workspace) = (theme_system::follow(cx).is_some(), self.workspace.clone());
         let mut rows = vec![
+            icheck("set-theme-system", follows, move |on, window, cx| {
+                crate::theme_wave::is_pressed(window, cx);
+                follow_system(on, &workspace, cx);
+            })
+            .into_any_element(),
             self.render_themes(width, window, t, cx),
             irow(
                 "set-theme-folder",

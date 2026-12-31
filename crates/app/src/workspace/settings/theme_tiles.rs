@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Corners, Div, KeyDownEvent, Pixels, SharedString,
     Stateful, Window, div, prelude::*, px,
 };
-use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::theme_ours::{DARK, DUOS, LIGHT};
 use trunkr_ui::{
     Button, RowKey, Size, Tip, chrome, cut_text, focus_visible, hsla, list_ring, typeahead_char,
@@ -21,7 +21,7 @@ use super::appearance::{ThemePick, ThemeRows, group_of, other_side, short, theme
 use super::rows::spot;
 use super::theme_window::{LittleWindow, Look, look_of};
 use crate::icons::{self, icon};
-use crate::theme_wave;
+use crate::{theme_system, theme_wave};
 
 /// The groups, in their order.
 const GROUPS: [&str; 4] = ["Day and night", "Dark", "Light", "Your theme files"];
@@ -128,9 +128,11 @@ pub(in crate::workspace) fn theme_groups(
 ) -> Vec<Div> {
     let mut groups = GROUPS.map(|_| Vec::new());
     let rows = &shelf.rows.0;
+    let follow = theme_system::follow(cx);
+    let next = follow.and_then(|f| rows.iter().position(|(_, pick)| pick == f.next()));
     for unit in units(&rows[..shelf.shown], cx) {
         let group = group_of(&rows[unit.rows.start].1, cx);
-        groups[group].push(theme_tile(shelf, &unit, &dress, t, cx));
+        groups[group].push(theme_tile(shelf, &unit, next, &dress, t, cx));
     }
     let groups = GROUPS.into_iter().zip(groups).filter(|(_, tiles)| !tiles.is_empty());
     let groups = groups.map(|(title, tiles)| {
@@ -156,10 +158,11 @@ fn like_window(unit: &Unit, cx: &App) -> usize {
 }
 
 /// The tile of `unit`, one or two columns wide: the small window of each of its themes over their
-/// name, which takes the side that is like the window.
+/// name, which takes the side that is like the window. Row `next` comes when the system turns.
 fn theme_tile(
     shelf: &Shelf,
     unit: &Unit,
+    next: Option<usize>,
     dress: &impl Fn(usize, Stateful<Div>) -> AnyElement,
     t: &ChromeTheme,
     cx: &mut App,
@@ -172,11 +175,16 @@ fn theme_tile(
             let (name, pick) = &rows[i];
             let look = look_of(pick, cx)?;
             let corners = rounded(i == unit.rows.start, i + 1 == unit.rows.end);
-            let says = match unit.tip {
-                Some(tip) => format!("{name}\n{tip}").into(),
-                None => name.clone(),
-            };
-            let picture = dress(i, picture(id, i, look, corners, i == *now, t));
+            let turns = (next == Some(i)).then(|| match look.palette.chrome.is_light() {
+                true => (icons::SUN, "Shows when your computer turns light"),
+                false => (icons::MOON, "Shows when your computer turns dark"),
+            });
+            let lines = [Some(name.as_ref()), unit.tip, turns.map(|(_, says)| says)];
+            let says =
+                SharedString::from(lines.into_iter().flatten().collect::<Vec<_>>().join("\n"));
+            let mark =
+                if i == *now { Some(Mark::On) } else { turns.map(|(sign, _)| Mark::Next(sign)) };
+            let picture = dress(i, picture(id, i, look, corners, mark, t));
             let tip = Tip::new((SharedString::from(format!("{id}-tip")), i), says, picture);
             Some(tip.flex_1().min_w(px(0.0)))
         })
@@ -208,13 +216,21 @@ fn theme_tile(
         )
 }
 
-/// The small window of a theme, `on` for the one in use.
+/// What a tile's small window is marked with.
+enum Mark {
+    /// The theme in use.
+    On,
+    /// The one that comes when the system turns, with its sign: a sun or a moon.
+    Next(&'static [u8]),
+}
+
+/// The small window of a theme.
 fn picture(
     id: &'static str,
     i: usize,
     look: Rc<Look>,
     corners: Corners<Pixels>,
-    on: bool,
+    mark: Option<Mark>,
     t: &ChromeTheme,
 ) -> Stateful<Div> {
     let group = SharedString::from(format!("{id}-{i}"));
@@ -222,12 +238,9 @@ fn picture(
     let around = || with_corners(div().absolute().inset_0(), corners);
     let edge = around().border_1().border_color(hsla(t.border));
     let c = look.palette.chrome;
-    let mark = on.then(|| {
-        // Two lines, so it shows on a light and on a dark one.
-        let ring = around().border_2().border_color(hsla(t.text));
-        let ring = ring.child(div().absolute().inset_0().border_1().border_color(hsla(t.bg)));
-        let check = div()
-            .debug_selector(move || format!("{id}-{i}-on"))
+    let sign = |name: &'static str, sign: &'static [u8], bg: Rgba, ink: Rgba| {
+        div()
+            .debug_selector(move || format!("{id}-{i}-{name}"))
             .absolute()
             .right(px(6.0))
             .bottom(px(6.0))
@@ -236,9 +249,17 @@ fn picture(
             .justify_center()
             .size(px(16.0))
             .rounded_full()
-            .bg(hsla(c.accent))
-            .child(icon(icons::CHECK, 11.0).text_color(hsla(c.accent_contrast)));
-        around().child(ring).child(check)
+            .bg(hsla(bg))
+            .child(icon(sign, 11.0).text_color(hsla(ink)))
+    };
+    let mark = mark.map(|mark| match mark {
+        Mark::On => {
+            // Two lines, so it shows on a light and on a dark one.
+            let ring = around().border_2().border_color(hsla(t.text));
+            let ring = ring.child(div().absolute().inset_0().border_1().border_color(hsla(t.bg)));
+            around().child(ring).child(sign("on", icons::CHECK, c.accent, c.accent_contrast))
+        }
+        Mark::Next(of) => around().child(sign("next", of, c.bg_elev, c.text)),
     });
     div()
         .id((id, i))

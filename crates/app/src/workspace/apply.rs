@@ -7,7 +7,7 @@ use serde_json::Value;
 use trunkr_config::repair::Config;
 use trunkr_core::frame_size::FrameSize;
 use trunkr_core::keybindings::{chord_from_key, way_back_chord};
-use trunkr_core::palette::ThemeId;
+use trunkr_core::palette::{Theme, ThemeId};
 use trunkr_core::theme_file::Palette;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_to_range};
 use trunkr_discord::presence_enabled;
@@ -18,6 +18,7 @@ use trunkr_ui::motion::{self, Motion};
 use super::settings::config_of;
 use super::{Message, Workspace};
 use crate::theme::{ActiveFrame, ActiveTheme};
+use crate::theme_system;
 use crate::theme_wave::{self, Origin};
 
 /// A gallery theme on screen for a look before its install (#942): nothing of it is saved.
@@ -75,6 +76,8 @@ impl Applied {
     }
 }
 
+/// How long after the start a desktop has said whether it is light or dark.
+const SAID_BY: std::time::Duration = std::time::Duration::from_millis(1500);
 /// The key of the message that the theme file in use is broken.
 const THEME_BROKEN: &str = "theme";
 
@@ -105,15 +108,17 @@ impl Workspace {
             // One a new start picked by itself gives way to the user's own, from another device.
             let unpicked = crate::theme_files::is_unpicked(cx);
             if unpicked {
+                theme_system::stop(cx);
                 crate::theme_files::set_in_use(cx, None);
             }
             // A theme file in front (#815) stays until it is left: the config's theme lies under.
             let theme = Palette::builtin(now.theme);
             let shown = cx.try_global::<ActiveTheme>();
             // A trial stays on screen: its end reads the config (#942).
-            let tried = self.open.trial.is_some();
+            // One that follows this device's system does so on, too.
+            let stays = self.open.trial.is_some() || theme_system::follow(cx).is_some();
             let ours = |s: &ActiveTheme| (s.file.is_none() || unpicked) && s.palette != theme;
-            if !tried && shown.is_none_or(ours) {
+            if !stays && shown.is_none_or(ours) {
                 theme_wave::comes_from(Origin::Outside, cx);
                 self.apply_theme(theme, None, cx);
             }
@@ -180,9 +185,63 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         crate::theme::activate(palette, file, cx);
+        self.recolour_panes(palette.terminal, cx);
+    }
+
+    /// The terminals of every pane in the colours of `theme`.
+    pub(crate) fn recolour_panes(&self, theme: Theme, cx: &mut Context<Self>) {
         for pane in self.panes.values() {
-            pane.view.update(cx, |view, cx| view.set_theme(palette.terminal, cx));
+            pane.view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
+    }
+
+    /// The system is dark now or not: a theme that follows it changes sides, softly. A trial stays
+    /// on screen; its end shows the new side.
+    pub(super) fn system_turned(&mut self, night: bool, cx: &mut Context<Self>) {
+        let Some((palette, file)) = theme_system::turned(night, cx) else { return };
+        if self.open.trial.is_none() {
+            theme_wave::comes_from(Origin::System { night }, cx);
+            self.apply_theme(palette, file, cx);
+        }
+        cx.notify();
+    }
+
+    /// Follows the system as it turns light or dark, and looks once a moment after the start: a
+    /// desktop that says it late has said it by then.
+    pub(super) fn watch_system(window: &mut Window, cx: &mut Context<Self>) {
+        let night = |window: &Window| {
+            use gpui::WindowAppearance::{Dark, VibrantDark};
+            matches!(window.appearance(), Dark | VibrantDark)
+        };
+        cx.observe_window_appearance(window, move |ws, window, cx| {
+            ws.system_turned(night(window), cx)
+        })
+        .detach();
+        // To look at it, a debug build takes the system to turn every so many milliseconds.
+        #[cfg(debug_assertions)]
+        if let Some(ms) = std::env::var("TRUNKR_SYSTEM_TURNS").ok().and_then(|s| s.parse().ok()) {
+            cx.spawn(async move |ws, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
+                    let turn = |ws: &mut Self, cx: &mut Context<Self>| {
+                        let night = theme_system::follow(cx).is_some_and(|f| !f.system_night);
+                        ws.system_turned(night, cx);
+                    };
+                    if ws.update(cx, turn).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        if crate::theme::system_at_start(cx).is_some() {
+            return;
+        }
+        cx.spawn_in(window, async move |ws, cx| {
+            cx.background_executor().timer(SAID_BY).await;
+            let _ = ws.update_in(cx, |ws, window, cx| ws.system_turned(night(window), cx));
+        })
+        .detach();
     }
 
     /// #815: the theme file in use as the themes folder has it after a look. A good new version is
@@ -219,16 +278,20 @@ impl Workspace {
                 let shown = cx.try_global::<ActiveTheme>().and_then(|t| t.file.clone());
                 if shown.as_deref() == Some(id.as_str()) {
                     let theme = config_of(cx).map(crate::theme::from_config);
-                    self.apply_theme(Palette::builtin(theme.unwrap_or_default()), None, cx);
+                    let builtin = (Palette::builtin(theme.unwrap_or_default()), None);
+                    let (palette, file) = theme_system::shown(cx).unwrap_or(builtin);
+                    self.apply_theme(palette, file, cx);
                 }
             }
         }
     }
 
-    /// #815: back to Graphite from any theme. It ends this device's theme file and writes nothing
-    /// else, so Graphite stays until a theme is picked or the config's theme changes.
+    /// #815: back to Graphite from any theme. It ends this device's theme file, and that the theme
+    /// follows the system, and writes nothing else, so Graphite stays until a theme is picked or the
+    /// config's theme changes.
     pub(super) fn way_back(&mut self, cx: &mut Context<Self>) {
         (self.open.trial, self.open.trying) = (None, None);
+        theme_system::stop(cx);
         crate::theme_files::set_in_use(cx, None);
         theme_wave::comes_from(Origin::Middle, cx);
         self.apply_theme(Palette::builtin(ThemeId::Graphite), None, cx);
@@ -279,7 +342,8 @@ impl Workspace {
     }
 
     /// A trial ends: the theme in use as it is now shows (the file in use, read good; else the
-    /// config's built-in theme; else what the trial kept). Nothing without a trial.
+    /// system's side of one that follows it; else the config's built-in theme; else what the trial
+    /// kept). Nothing without a trial.
     pub(super) fn end_trial(&mut self, cx: &mut Context<Self>) {
         self.open.trying = None;
         let Some(trial) = self.open.trial.take() else { return };
@@ -289,7 +353,8 @@ impl Workspace {
             Some((good, Some(id)))
         });
         let builtin = config_of(cx).map(|c| (Palette::builtin(crate::theme::from_config(c)), None));
-        let (palette, file) = file.or(builtin).unwrap_or(trial.kept);
+        let follows = || theme_system::shown(cx);
+        let (palette, file) = file.or_else(follows).or(builtin).unwrap_or(trial.kept);
         self.apply_theme(palette, file, cx);
         cx.notify();
     }
@@ -336,6 +401,7 @@ mod tests {
     use trunkr_core::shell::PaneLaunch;
     use trunkr_core::theme_ours;
     use trunkr_core::theme_style::Fill;
+    use trunkr_core::theme_system::Pick;
 
     /// Pane 1 in a tab, pane 2 in a second one, their shells never started.
     fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -436,6 +502,11 @@ mod tests {
         };
         let dracula = Palette::builtin(ThemeId::Dracula);
         assert_eq!(arrives("dracula", cx), (dracula, None));
+        assert_eq!(
+            cx.update(|_, cx| theme_system::follow(cx)),
+            None,
+            "nor does it follow the system"
+        );
         assert_eq!(backgrounds(&view, cx), [dracula.terminal.background; 2]);
         // Picked here, the same one stays.
         cx.update(|_, cx| {
@@ -446,6 +517,86 @@ mod tests {
             })
         });
         assert_eq!(arrives("nord", cx).1.as_deref(), Some(night));
+    }
+
+    /// WHEN the theme follows the system THEN its day and its night change as that turns, in every
+    /// terminal, and the other devices' theme is not touched; WHEN another is picked THEN it shows
+    /// until the system next changes, and is there again on the next day or night; the way back ends
+    /// it.
+    #[gpui::test]
+    fn the_theme_changes_sides_with_the_system(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let tmp = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| cx.set_global(theme_files::open(Some(themes_in(tmp.path())))));
+        let shows = |cx: &mut VisualTestContext| {
+            let shown = cx.update(|_, cx| cx.global::<ActiveTheme>().palette);
+            assert_eq!(backgrounds(&view, cx), [shown.terminal.background; 2]);
+            cx.update(|_, cx| (shown.base, theme_files::in_use(cx).unwrap_or_default()))
+        };
+        let turn = |night: bool, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |ws, cx| ws.system_turned(night, cx)));
+            shows(cx).1
+        };
+        let pick = |pick: Pick, cx: &mut VisualTestContext| {
+            let ws = view.downgrade();
+            cx.update(|_, cx| super::super::settings::use_theme(pick, &ws, cx));
+            shows(cx)
+        };
+        // A new start by day.
+        let (day, night) = (theme_ours::first(false), theme_ours::first(true));
+        cx.update(|_, cx| {
+            let (palette, file) = theme_files::start_new(false, cx).expect("it is shipped");
+            view.update(cx, |ws, cx| ws.apply_theme(palette, Some(file), cx));
+        });
+        assert_eq!((turn(false, cx).as_str(), turn(true, cx).as_str()), (day, night));
+        assert_eq!(turn(false, cx), day);
+        // They switch it on themselves.
+        cx.update(|_, cx| theme_system::begin(Pick::File(day.into()), false, true, cx));
+        // By day the user takes a night: it shows now, and its own day comes with the next one.
+        let other = theme_ours::DUOS.iter().find(|duo| duo.day.0 != day).unwrap();
+        assert_eq!(pick(Pick::File(other.night.0.into()), cx).1, other.night.0);
+        assert_eq!(turn(true, cx), other.night.0, "it is there already");
+        assert_eq!(turn(false, cx), other.day.0);
+        // One without another side is the night's from now on, and leaves the day's.
+        assert_eq!(pick(Pick::Builtin(ThemeId::Nord), cx), (ThemeId::Nord, String::new()));
+        assert_eq!((turn(true, cx).as_str(), turn(false, cx).as_str()), ("", other.day.0));
+        assert_eq!(turn(true, cx), "");
+        assert_eq!(shows(cx).0, ThemeId::Nord);
+        // Another device's theme does not reach in here; a start shows what shows now.
+        cx.update(|window, cx| {
+            assert_eq!(setting_value(cx, "theme"), Some(&serde_json::json!("nord")), "picked");
+            crate::config::set_setting(cx, "theme", serde_json::json!("light"));
+            view.update(cx, |ws, cx| ws.settings_changed(window, cx));
+        });
+        assert_eq!(shows(cx).0, ThemeId::Nord);
+        let nord = Some((Palette::builtin(ThemeId::Nord), None));
+        cx.update(|_, cx| assert_eq!(theme_system::at_start(Some(true), cx), nord));
+        cx.update(|_, cx| assert_eq!(theme_system::at_start(None, cx), nord));
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.way_back(cx)));
+        assert_eq!((turn(false, cx).as_str(), shows(cx).0), ("", ThemeId::Graphite));
+    }
+
+    /// WHEN someone who never asked to follow the system takes a theme with one side only, or a dark
+    /// one by day, THEN it stays by day and by night; WHEN they take another day THEN its night comes.
+    #[gpui::test]
+    fn a_pick_against_the_system_ends_what_a_new_start_began(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let tmp = tempfile::tempdir().unwrap();
+        let other = &theme_ours::DUOS[1];
+        cx.update(|_, cx| {
+            cx.set_global(theme_files::open(Some(themes_in(tmp.path()))));
+            let night = Pick::File(other.night.0.into());
+            for (pick, follows) in [
+                (Pick::Builtin(ThemeId::Light), false),
+                (night.clone(), false),
+                (Pick::File(other.day.0.into()), true),
+            ] {
+                theme_files::start_new(false, cx).expect("it is shipped");
+                super::super::settings::use_theme(pick, &view.downgrade(), cx);
+                let next = theme_system::follow(cx).map(|f| f.next().clone());
+                assert_eq!(next, follows.then(|| night.clone()));
+            }
+        });
     }
 
     const FOREST: &str = r##"{"base":"nord","terminal":{"background":"#010203"}}"##;

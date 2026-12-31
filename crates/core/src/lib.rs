@@ -130,6 +130,7 @@ pub mod theme_ground;
 pub mod theme_history;
 pub mod theme_ours;
 pub mod theme_style;
+pub mod theme_system;
 pub mod timers;
 pub mod token_format;
 pub mod tree;

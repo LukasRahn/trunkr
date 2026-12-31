@@ -638,6 +638,39 @@ fn a_day_and_its_night_are_one_tile(cx: &mut gpui::TestAppContext) {
     assert_eq!(marked_tile(cx), Some(fathom));
 }
 
+/// WHEN "Follow the system" is switched on THEN the theme in use is one side of it, the system's own
+/// side shows, and the tile that comes next says so; WHEN it is switched off THEN what shows stays.
+#[gpui::test]
+fn the_switch_makes_the_theme_follow_the_system(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join(crate::theme_files::FOLDER);
+    std::fs::create_dir_all(&dir).unwrap();
+    cx.update(|_, cx| cx.set_global(crate::theme_files::open(Some(dir))));
+    appearance(&view, cx);
+    draw_now(cx);
+    let next = |i: usize| -> &'static str { format!("set-theme-{i}-next").leak() };
+    // The night of the first pair, under a system that is light.
+    press_at(tile(1), cx);
+    assert!(cx.debug_bounds(next(0)).is_none());
+    press_at("set-theme-system", cx);
+    assert_eq!(marked_tile(cx), Some(0));
+    assert!(cx.debug_bounds(next(1)).is_some(), "its night comes next");
+    // One that is picked shows at once, and stays the day or the night.
+    press_at(tile(3), cx);
+    assert_eq!(marked_tile(cx), Some(3));
+    assert!(cx.debug_bounds(next(2)).is_some(), "and brings its own day");
+    press_at("set-theme-system", cx);
+    assert_eq!(marked_tile(cx), Some(3), "what shows stays");
+    assert!((0..30).all(|i| cx.debug_bounds(next(i)).is_none()));
+    cx.update(|_, cx| {
+        assert_eq!(setting_value(cx, trunkr_core::theme_system::KEY), None);
+        let theirs = Some(&json!("graphite"));
+        assert_eq!(setting_value(cx, "theme"), theirs, "what the other devices read stays");
+    });
+}
+
 /// WHEN a theme is looked for by its name or by a colour THEN it is found, and its tile is where the
 /// hit leads.
 #[gpui::test]

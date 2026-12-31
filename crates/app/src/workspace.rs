@@ -1024,6 +1024,7 @@ impl Workspace {
         this.refresh_missing(cx);
         Self::observe_app(window, cx);
         cx.observe_window_bounds(window, Self::note_window_place).detach();
+        Self::watch_system(window, cx);
         Self::watch_keys(window, cx);
         this.watch_focus(window, cx);
         this.watch_list_keys(window, cx);

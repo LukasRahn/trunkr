@@ -20,6 +20,7 @@ use trunkr_core::theme_file::{self, MAX_BYTES, Palette, Parsed, Problem, ThemeFi
 use trunkr_core::theme_history::{BURST_MS, Kind, is_plain_name};
 use trunkr_core::theme_ours;
 use trunkr_core::theme_style::{Bytes, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE, Style};
+use trunkr_core::theme_system::Pick;
 
 use crate::theme_history::listed;
 
@@ -122,14 +123,15 @@ pub fn set_in_use(cx: &mut App, id: Option<&str>) {
 }
 
 /// A start on a device that has no config yet: the first theme of the collection, its night where
-/// the system is dark, saved as the one in use here. Any other start keeps the theme it had. The
-/// synced theme is not touched: other devices keep theirs, and one that a sync brings wins here
-/// ([`is_unpicked`]).
+/// the system is dark, saved as the one in use here, and from then on it follows the system. Any
+/// other start keeps the theme it had. The synced theme is not touched: other devices keep theirs,
+/// and one that a sync brings wins here ([`is_unpicked`]).
 pub fn start_new(dark: bool, cx: &mut App) -> Option<(Palette, String)> {
     let id = theme_ours::first(dark);
     let palette = cx.try_global::<ThemeFiles>()?.look.good.get(id)?.palette;
     set_in_use(cx, Some(id));
     crate::config::set_setting(cx, UNPICKED, true.into());
+    crate::theme_system::begin(Pick::File(id.to_owned()), dark, false, cx);
     Some((palette, id.to_owned()))
 }
 

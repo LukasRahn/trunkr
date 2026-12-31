@@ -8,7 +8,8 @@
 //! `sshKeyFiles` (the SSH key files of this device, #569), `premiumWelcomed` (the accounts this
 //! device showed "You're Premium now", #695), `soundFiles` (#758) and `keepTerminals` (whether a
 //! quit here keeps its terminals running, #765), `themeFile` (a theme file in this device's folder,
-//! #815) and `themeFileUnpicked` (a new start picked it, nobody else), `catPettedAt` (when the title-bar cat was petted here, #748), and `pathLinks`,
+//! #815), `themeFileUnpicked` (a new start picked it, nobody else) and `themeSystem` (the day's and
+//! the night's theme while it follows this device's system), `catPettedAt` (when the title-bar cat was petted here, #748), and `pathLinks`,
 //! `recents`, `lastLayout`, `ui`, `version`. Secrets travel as `apiKeyPlain` / `passwordPlain`
 //! inside the sealed payload only and never reach a config. A secret the user removed travels as
 //! [`SECRET_REMOVED`] on its entry.
@@ -40,7 +41,8 @@ pub const SCHEMA: u64 = 5;
 /// a file of this device), the skills and Claude Code plugins installed here (#637:
 /// files on this device, a plugin's hooks run here), the accounts this device showed
 /// "You're Premium now" (#695: once per account on each device), the own sound files (#758:
-/// files on this device), the theme file in use (#815: a file in this device's themes folder),
+/// files on this device), the theme file in use (#815: a file in this device's themes folder) and
+/// the two themes that follow this device's system,
 /// when the title-bar cat was petted last (#748: a cat on another device keeps her own mood),
 /// the gallery's themes installed here with the newest list's serial seen here (#942: files in
 /// this device's themes folder, and this device's floor), what only an earlier version read: its
@@ -48,7 +50,7 @@ pub const SCHEMA: u64 = 5;
 /// Codex and OpenCode a new pane gets and which accounts may be switched to (those agents' accounts
 /// are logins of this device), the zoom of each site in the browser panes (for this screen), and
 /// the projects whose pages keep their data apart (folders and logins of this device).
-const LOCAL_SETTINGS: [&str; 33] = [
+const LOCAL_SETTINGS: [&str; 34] = [
     "shell",
     "paneModifier",
     "scrollback",
@@ -69,6 +71,7 @@ const LOCAL_SETTINGS: [&str; 33] = [
     trunkr_core::keep_terminals::KEY,
     "themeFile",
     "themeFileUnpicked",
+    trunkr_core::theme_system::KEY,
     trunkr_core::cat::PETTED_KEY,
     trunkr_core::library_items::Kind::Theme.key(),
     trunkr_core::gallery::SERIAL_KEY,
@@ -1589,13 +1592,17 @@ mod tests {
         c["settings"]["theme"] = json!("nord");
         c["settings"]["themeFile"] = json!("forest");
         c["settings"]["themeFileUnpicked"] = json!(true);
+        let follow = json!({"day": {"theme": "light"}, "night": {"themeFile": "forest"}});
+        c["settings"]["themeSystem"] = follow.clone();
         let p = pick(&c, 1, unwrap_a, |_| None);
         assert!(p["settings"].get("themeFile").is_none());
         assert!(p["settings"].get("themeFileUnpicked").is_none());
+        assert!(p["settings"].get("themeSystem").is_none());
         assert_eq!(p["settings"]["theme"], "nord");
         let theirs = with_settings(json!({"theme": "light", "themeFile": "desert"}), 2);
         let out = apply(&c, &theirs, rewrap_b);
         assert_eq!(out["settings"]["themeFile"], "forest");
+        assert_eq!(out["settings"]["themeSystem"], follow);
         assert_eq!(out["settings"]["theme"], "light");
     }
 

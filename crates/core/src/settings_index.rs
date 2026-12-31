@@ -152,6 +152,17 @@ pub const ROWS: &[Row] = &[
     row(
         "Appearance",
         "Theme",
+        "set-theme-system",
+        "Follow the system",
+        Some("Day and night change with your computer."),
+        Some(
+            "The theme you pick shows at once, and is the day's or the night's from then on. A sun \
+             or a moon marks the one that comes next.",
+        ),
+    ),
+    row(
+        "Appearance",
+        "Theme",
         "set-theme-folder",
         "Theme files",
         Some("Your own themes, one file each."),
@@ -596,6 +607,7 @@ pub const ROWS: &[Row] = &[
 /// built-in theme's name too.
 const WORDS: &[(&str, &str)] = &[
     ("set-theme", "dark mode light mode colour colours color colors look skin"),
+    ("set-theme-system", "auto automatic automatically dark light switch sunset schedule os"),
     ("set-theme-folder", "colour colours color colors own custom"),
     ("set-font-size", "text letters bigger smaller"),
     ("set-zoom", "text size bigger smaller"),

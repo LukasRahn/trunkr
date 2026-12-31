@@ -54,6 +54,7 @@ mod theme_files;
 mod theme_gallery;
 mod theme_history;
 mod theme_sync;
+mod theme_system;
 mod theme_wave;
 mod timing;
 mod updates;
@@ -821,6 +822,11 @@ fn main() {
         let first = new_start.then(|| theme_files::start_new(theme::system_is_dark(cx), cx));
         let (palette, theme_file) = match first.flatten() {
             Some((palette, file)) => (palette, Some(file)),
+            // The system may have turned since the last run.
+            None if !options.gallery => {
+                let follows = theme_system::at_start(theme::system_at_start(cx), cx);
+                follows.unwrap_or((palette, theme_file))
+            }
             None => (palette, theme_file),
         };
         theme::activate(palette, theme_file, cx);
@@ -874,6 +880,8 @@ fn main() {
                     cx.new(|cx| {
                         let mut ws =
                             Workspace::new(tabs, shells, launcher, own_session, window, cx);
+                        // The panes were started before anyone asked the system.
+                        ws.recolour_panes(palette.terminal, cx);
                         for (id, starting) in starts {
                             ws.follow_start(id, starting, cx);
                         }
@@ -1190,8 +1198,11 @@ fn press_key(key: &str, window: &mut Window, cx: &mut App) -> Result<u64, String
     }
     let keystroke = Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
     window.dispatch_keystroke(keystroke.clone(), cx);
-    // And let go of it, as a keyboard does: a second press is no auto-repeat.
-    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    // And let go of it, as a keyboard does: a second press is no auto-repeat. It comes on its own,
+    // once all that the press put off is done.
+    window.defer(cx, |window, cx| {
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    });
     Ok(150)
 }
 
