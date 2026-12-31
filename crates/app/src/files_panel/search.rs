@@ -14,11 +14,12 @@ use gpui::{
     prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::file_find::{Hits, Query, name_of};
+use trunkr_core::file_find::{Hits, Query};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::text_find::{Found, Needle};
 use trunkr_git::run::Watch;
 use trunkr_ui::motion::{self, Curve};
+use trunkr_ui::text_input_actions::Enter;
 use trunkr_ui::{
     FieldLook, IconButton, IconKind, Pressed, RowKey, Size, TextField, TextFieldEvent,
     TextFieldOptions, Tip, UniformScroll, chrome, cut_text, hsla, mono_font,
@@ -39,6 +40,8 @@ const ALL_NAMES: usize = 200;
 /// How many lines of one file stand there until its others are asked for.
 const LINES: usize = 8;
 const ROW: f32 = 26.0;
+const TRUST_TIP: &str = "Git looks into the files there, and it runs only where you trust the \
+    repository. The Git tab asks you for that";
 /// The room of a line's number.
 const NUMBER: f32 = 34.0;
 
@@ -525,12 +528,15 @@ fn with_marks(text: &str, found: &[std::ops::Range<usize>], t: &ChromeTheme) -> 
         .with_highlights(found.iter().map(|range| (range.clone(), look)))
 }
 
-/// A file by its name, with `marks` in it, and the folder it is in behind that.
-fn render_path(path: &str, marks: &[std::ops::Range<usize>], t: &ChromeTheme) -> gpui::Div {
+/// A file by its name and the folder it is in behind that, with what is `typed` marked in both.
+fn render_path(path: &str, typed: Option<&Query>, t: &ChromeTheme) -> gpui::Div {
     let (below, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let shown = visible_name(name);
-    // Letters that are shown as others are nothing to be marked.
-    let marks = if shown == name { marks } else { &[] };
+    let marked = |text: &str| {
+        let shown = visible_name(text);
+        // Letters that are shown as others are nothing to be marked.
+        let marks = typed.filter(|_| shown == text).map(|typed| typed.marks(text));
+        with_marks(&shown, &marks.unwrap_or_default(), t)
+    };
     let below = div()
         .flex_1()
         .min_w(px(0.0))
@@ -538,15 +544,15 @@ fn render_path(path: &str, marks: &[std::ops::Range<usize>], t: &ChromeTheme) ->
         .text_ellipsis_start()
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(t.text_faint))
-        .child(visible_name(below));
-    let name = div().min_w(px(0.0)).max_w_full().overflow_hidden().text_ellipsis();
+        .child(marked(below));
+    let first = div().min_w(px(0.0)).max_w_full().overflow_hidden().text_ellipsis();
     div()
         .flex_1()
         .min_w(px(0.0))
         .flex()
         .items_center()
         .gap(px(6.0))
-        .child(name.child(with_marks(&shown, marks, t)))
+        .child(first.child(marked(name)))
         .child(below)
 }
 
@@ -570,14 +576,10 @@ impl Search {
             Row::Heading(..) => unreachable!("drawn above"),
             Row::Name(name) => {
                 let path = &self.names.best[*name].path;
-                let marks = self.typed.as_ref().map(|typed| typed.marks(name_of(path)));
                 tip = Some(visible_name(path));
                 let icon = icons::icon(file_icon(path), tokens::ICON).flex_none();
-                base.pl(px(8.0)).child(icon.text_color(hsla(t.text_faint))).child(render_path(
-                    path,
-                    &marks.unwrap_or_default(),
-                    t,
-                ))
+                let icon = icon.text_color(hsla(t.text_faint));
+                base.pl(px(8.0)).child(icon).child(render_path(path, self.typed.as_ref(), t))
             }
             Row::File(found) => {
                 let found = &self.found.files[*found];
@@ -587,7 +589,7 @@ impl Search {
                 let count = format!("{}{}", found.lines.len(), if found.more { "+" } else { "" });
                 base.pl(px(4.0))
                     .child(icons::icon(chevron, 14.0).flex_none().text_color(hsla(t.text_faint)))
-                    .child(render_path(&found.path, &[], t))
+                    .child(render_path(&found.path, None, t))
                     .child(faint(div().flex_none()).child(count))
             }
             Row::Line(found, line) => {
@@ -662,7 +664,11 @@ impl Search {
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_faint));
         if let Some(why) = &self.failed {
-            return Some(line.child(cut_text("found-failed", why.clone())).into_any_element());
+            let says = line.child(cut_text("found-failed", why.clone()));
+            return Some(match why.as_ref() == file_lists::ONLY_TRUSTED {
+                true => Tip::new("found-why", TRUST_TIP, says).into_any_element(),
+                false => says.into_any_element(),
+            });
         }
         if busy {
             let spin = motion::spinner("found-spin", 13.0, hsla(t.text_faint), cx);
@@ -739,6 +745,9 @@ impl Render for Search {
             .on_action(cx.listener(move |this, _: &PageUp, _, cx| up(this, cx)))
             .on_action(cx.listener(move |this, _: &PageDown, _, cx| down(this, cx)))
             .on_action(cx.listener(|_, _: &CloseSearch, _, cx| cx.emit(SearchEvent::Closed)))
+            // The field has done with it. Left to go on, it would come back as a letter, over what is
+            // marked.
+            .on_action(|_: &Enter, _, _| {})
             .map(|d| if self.is_blank() { d.flex_none() } else { d.flex_1().min_h(px(0.0)) })
             .flex()
             .flex_col()

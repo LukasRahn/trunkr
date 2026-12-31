@@ -142,6 +142,13 @@ impl Lists {
         self.reading.iter().any(|(at, _)| at == folder)
     }
 
+    /// Reads the names in `folder`, unless any are known: to have them once they are asked for.
+    pub fn look_first(&mut self, folder: &Folder, cx: &mut Context<Self>) {
+        if self.names(folder).is_none() {
+            self.look(folder, cx);
+        }
+    }
+
     /// Reads the names in `folder` anew, unless they were read just now.
     pub fn look(&mut self, folder: &Folder, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();

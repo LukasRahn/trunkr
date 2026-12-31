@@ -127,6 +127,7 @@ fn the_search_goes_by_keyboard(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down down enter");
     assert_eq!(open(&view, cx).map(|open| open.0).as_deref(), Some("src/list.txt"));
     assert_eq!(marked(&view, cx), "1:price");
+    shows(&["31 in 2 files"], cx);
     // The mark is where it was: on to the row that has the others.
     search(&view, "price", cx);
     cx.simulate_keystrokes("down down down down down down down down enter");

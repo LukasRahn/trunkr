@@ -19,13 +19,19 @@ fn ask(view: &Entity<Workspace>, query: &str, cx: &mut Cx) -> Vec<String> {
     }
     let picker = picker(view, cx).expect("Ctrl+K is open");
     cx.update(|_, cx| picker.update(cx, |picker, cx| picker.type_text(query, cx)));
+    all_of_it(view, cx);
+    rows(view, cx).0
+}
+
+/// Until Ctrl+K has all it finds.
+fn all_of_it(view: &Entity<Workspace>, cx: &mut Cx) {
+    let picker = picker(view, cx).expect("Ctrl+K is open");
     // Files and conversations are read on threads of their own.
     until(cx, "what it finds", |cx| {
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
         cx.update(|_, cx| !picker.read(cx).still_looks(cx))
     });
-    rows(view, cx).0
 }
 
 fn picker(view: &Entity<Workspace>, cx: &mut Cx) -> Option<Entity<Picker>> {
@@ -145,22 +151,49 @@ fn an_earlier_conversation_goes_on_from_ctrl_k(cx: &mut TestAppContext) {
     assert_eq!(found, ["Write the guide"]);
 }
 
-/// What comes late does not take the row from under the mark once the user moved it.
-#[gpui::test]
-fn what_comes_late_leaves_the_mark_where_it_is(cx: &mut TestAppContext) {
+/// The rows of `query` before any file was read, once `then` was done, and with all that came later;
+/// each with the marked one.
+fn early_and_late(
+    query: &str,
+    then: impl FnOnce(&mut Picker, &mut Context<Picker>),
+    cx: &mut TestAppContext,
+) -> [(Vec<String>, String); 2] {
     let (view, cx, two) = window(cx);
-    write(&two, &[("settings.json", "{}\n"), ("src/set.ts", "")]);
+    write(&two, &[("hold.ts", "one\n"), ("src/holds.ts", "")]);
     cx.update(|window, cx| {
         view.update(cx, |ws, cx| ws.open_picker(&OpenPicker::default(), window, cx));
         let picker = view.read(cx).open.picker.as_ref().unwrap().0.clone();
-        picker.update(cx, |picker, cx| picker.type_text("settings", cx));
+        picker.update(cx, |picker, cx| picker.type_text(query, cx));
     });
-    let (early, at) = rows(&view, cx);
-    let marked = early[at.expect("nothing is marked")].clone();
-    ask(&view, "settings", cx);
-    let (late, at) = rows(&view, cx);
-    assert!(late.len() > early.len() && late.contains(&"settings.json".to_owned()), "{late:?}");
-    assert_eq!(late[at.unwrap()], marked);
+    let up = picker(&view, cx).unwrap();
+    cx.update(|_, cx| up.update(cx, then));
+    let marked = |cx: &mut Cx| {
+        let (rows, at) = rows(&view, cx);
+        let marked = rows[at.expect("nothing is marked")].clone();
+        (rows, marked)
+    };
+    let early = marked(cx);
+    assert!(!early.0.contains(&"hold.ts".to_owned()), "{early:?}");
+    all_of_it(&view, cx);
+    let late = marked(cx);
+    assert!(late.0.contains(&"hold.ts".to_owned()), "{late:?}");
+    [early, late]
+}
+
+/// What comes late and answers better is what Enter does.
+#[gpui::test]
+fn the_mark_goes_to_the_best_answer_that_comes(cx: &mut TestAppContext) {
+    let [early, late] = early_and_late("hold", |_, _| {}, cx);
+    assert_eq!(early.1, "Shortcut hints");
+    assert_eq!(late.1, "hold.ts");
+}
+
+/// It never takes the row from under the mark once the user moved it.
+#[gpui::test]
+fn what_comes_late_leaves_a_moved_mark_where_it_is(cx: &mut TestAppContext) {
+    let [early, late] = early_and_late("hold", |picker, cx| picker.mark_next(cx), cx);
+    assert_ne!(early.1, "Shortcut hints");
+    assert_eq!(late.1, early.1);
 }
 
 /// The search in the files takes what was typed in Ctrl+K along.

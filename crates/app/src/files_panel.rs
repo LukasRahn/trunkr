@@ -862,6 +862,10 @@ impl FilesPanel {
         if self.root.is_none() {
             return;
         }
+        // Not connected: the way to the files is what shows, and the keyboard is there.
+        if self.off(cx).is_some_and(|off| !off.passes()) {
+            return window.focus(&self.keys.focus.clone(), cx);
+        }
         let doc = self.doc.read(cx);
         let written = doc.whole_focus().contains_focused(window, cx);
         let marked = Some(text).filter(|text| !text.is_empty()).map(str::to_owned);

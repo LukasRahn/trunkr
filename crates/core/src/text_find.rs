@@ -73,7 +73,9 @@ impl Line {
             let cut = raw[..first].char_indices().rev().nth(BEFORE - 1).map_or(from, |(at, _)| at);
             // At a word's begin, where one is near.
             let word = raw[cut..first].find(char::is_whitespace).map(|at| cut + at + 1);
-            word.filter(|&word| word < first).unwrap_or(cut)
+            let from = word.filter(|&word| word < first).unwrap_or(cut);
+            // Not at the blanks of a table's column.
+            first - raw[from..first].trim_start().len()
         } else {
             from
         };
@@ -288,6 +290,8 @@ mod tests {
         let far = "\t\treturn answers.filter((one) => one.seat === hold(seats, now))";
         let line = Line::new(1, far, &needle("hold"));
         assert_eq!(line.text, "\u{2026}one.seat === hold(seats, now))");
+        let column = format!("| seats |{}hold |", " ".repeat(40));
+        assert_eq!(Line::new(1, &column, &needle("hold")).text, "\u{2026}hold |");
         let packed = format!("{}hold{}", "x".repeat(5000), "y".repeat(5000));
         let line = Line::new(1, &packed, &needle("hold"));
         assert!(line.text.starts_with("\u{2026}xxxxxxxxxxxxxxhold"), "{}", line.text);

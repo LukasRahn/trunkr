@@ -48,14 +48,16 @@ wait "Search “coupon” in files" 5s
 pause 1s
 picture find-file
 keys enter
-wait "src/coupon.txt" 10s
+gone "Search “coupon” in files" 5s
+wait "Save" 10s
 keys ctrl-shift-f
 wait "Search in files…" 5s
 type "three"
 wait "1 in 1 file" 10s
 picture find-text
-keys down, enter
-wait "src/cart.txt" 10s
+keys enter
+wait "1/1" 10s
+picture found-line
 keys escape, escape
 
 # The search finds a project by its name, and Enter goes there.

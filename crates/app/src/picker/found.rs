@@ -1,7 +1,7 @@
 //! What the picker finds beside its own list once something is typed: files of the folder in front, by
 //! their names, and earlier conversations, by their titles. Both are read off the UI's thread, when
-//! they are looked for the first time. What comes late takes its place in the list, and the mark
-//! stays on the row it was on.
+//! they are looked for the first time. What comes late takes its place in the list; the mark is on
+//! the best answer, or stays on the row the user moved it to.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use trunkr_core::file_find::{Hits, Names, Query};
 use trunkr_core::picker::{Entry, Row, Target, parse_query, rows, start_selection};
 use trunkr_core::picker_found::{self, Rest, add_rest, files_for, wants_talks};
 use trunkr_core::sftp::visible_name;
+use trunkr_git::service::Disk;
 use trunkr_pulse::earlier::{Home, Talk};
 
 use super::{For, Picker};
@@ -53,7 +54,9 @@ pub(super) struct Found {
     hits: Hits,
     typed: Option<Query>,
     finding: Option<Task<()>>,
-    lists: Option<Subscription>,
+    /// The names were asked for.
+    looked: bool,
+    _lists: Option<Subscription>,
     /// The conversations, by their entry's key, and their entries, the newest first.
     talks: HashMap<String, (Talk, bool)>,
     talk_entries: Vec<Entry>,
@@ -82,7 +85,7 @@ impl Found {
         }
     }
 
-    #[cfg(test)]
+    /// Whether something is still to come.
     pub(super) fn still_looks(&self, cx: &App) -> bool {
         let reads = |here: &Here| {
             let lists = crate::file_lists::try_lists(cx);
@@ -114,8 +117,21 @@ impl Picker {
             let folder = Folder::of(&key, cx).filter(|folder| !folder.is_vast())?;
             folder.is_there(cx).then_some(Here { key, folder })
         });
+        let lists = here.as_ref().map(|here| {
+            let lists = lists(cx);
+            // The first time in a folder here, so that its names are there with the first letters typed.
+            if here.folder.disk == Disk::Here {
+                lists.update(cx, |lists, cx| lists.look_first(&here.folder, cx));
+            }
+            cx.observe(&lists, |this, _, cx| {
+                let query = this.query(cx);
+                this.look_for_files(&query, cx);
+                this.come(cx);
+            })
+        });
         self.entries.extend(places.open);
-        self.found = Found { here, homes: places.homes, ws: Some(places.ws), ..Found::default() };
+        let (homes, ws) = (places.homes, Some(places.ws));
+        self.found = Found { here, homes, ws, _lists: lists, ..Found::default() };
         self.refilter(cx);
     }
 
@@ -140,13 +156,8 @@ impl Picker {
         };
         let lists = lists(cx);
         // Once while the picker is up.
-        if self.found.lists.is_none() {
+        if !std::mem::replace(&mut self.found.looked, true) {
             lists.update(cx, |lists, cx| lists.look(&folder, cx));
-            self.found.lists = Some(cx.observe(&lists, |this, _, cx| {
-                let query = this.query(cx);
-                this.look_for_files(&query, cx);
-                this.come(cx);
-            }));
         }
         let (names, recent) = {
             let lists = lists.read(cx);
@@ -223,13 +234,13 @@ impl Picker {
         rows
     }
 
-    /// Something was found later than what shows. Where the user is on a row, or was given one to
-    /// open, they stay on it.
+    /// Something was found later than what shows. Where the user moved the mark to a row, it stays on
+    /// that.
     fn come(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
         let marked = self.selected.and_then(|at| self.rows.get(at));
-        let stays = marked.filter(|row| self.navigated || matches!(row, Row::Entry(_)));
-        let key = stays.and_then(Row::entry).map(|entry| entry.key.clone());
+        let key =
+            marked.filter(|_| self.navigated).and_then(Row::entry).map(|entry| entry.key.clone());
         self.rows = self.rows_of(&query, cx);
         let is = |row: &Row| row.entry().is_some_and(|entry| Some(&entry.key) == key.as_ref());
         let at = self.rows.iter().position(is);

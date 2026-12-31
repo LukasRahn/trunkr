@@ -512,6 +512,11 @@ impl Picker {
     }
 
     #[cfg(test)]
+    pub(crate) fn mark_next(&mut self, cx: &mut Context<Self>) {
+        self.step(1, cx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn enter(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.choose_at(at, window, cx);
     }
@@ -533,7 +538,12 @@ impl Render for Picker {
         }
         if list.is_empty() {
             let nothing = parse_query(&self.query(cx)).1.is_empty() && self.what != For::Everything;
-            let line = if nothing { "No servers yet" } else { "Nothing found" };
+            let line = match nothing {
+                true => "No servers yet",
+                // Not to be taken for the end of it: a server takes a while.
+                false if self.found.still_looks(cx) => "Searching\u{2026}",
+                false => "Nothing found",
+            };
             let line = div().px(px(8.0)).py(px(6.0)).child(line);
             list.push(
                 line.text_size(px(tokens::UI_FONT_SM))
