@@ -240,6 +240,14 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn a_line_that_is_marked_is_looked_for_and_no_more() {
+        assert_eq!(few_words("addToCart"), Some("addToCart"));
+        assert_eq!(few_words("  "), None);
+        assert_eq!(few_words("one\ntwo"), None);
+        assert_eq!(few_words(&"long ".repeat(50)), None);
+    }
+
+    #[test]
     fn a_folder_is_looked_through_file_by_file() {
         let dir = tempfile::tempdir().unwrap();
         let paths: Vec<String> = (0..60).map(|n| format!("f{n:02}.txt")).collect();

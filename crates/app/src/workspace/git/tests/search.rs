@@ -2,8 +2,8 @@
 //! server the real `sftp-server` on this disk stands for it, as for the rest of Files.
 
 use super::files::{
-    ALL,
-    from_menu, hand_out, hides, is, link, open, painted, press, save, sftp, shows, ssh_tab, type_in,
+    ALL, from_menu, hand_out, hides, is, link, open, painted, press, save, sftp, shows, ssh_tab,
+    type_in,
 };
 use super::*;
 use crate::file_lists::ONLY_TRUSTED;

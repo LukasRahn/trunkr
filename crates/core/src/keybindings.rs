@@ -108,7 +108,7 @@ pub static ACTIONS: [ActionDef; N] = [
     def(Action::JustStart, "just-start", "Just start", Group::App, "just start"),
     def(Action::CloseTab, "close-tab", "Close tab", Group::App, "close tab"),
     def(Action::Home, "home", "Home", Group::App, "home"),
-    def(Action::Launcher, "launcher", "Search", Group::App, "folders"),
+    def(Action::Launcher, "launcher", "Search", Group::App, "search"),
     // The prompt list (#355).
     def(Action::Prompts, "prompts", "Prompts", Group::App, "prompts"),
     def(Action::Sidebar, "sidebar", "Toggle sidebar", Group::App, "sidebar"),
@@ -119,7 +119,7 @@ pub static ACTIONS: [ActionDef; N] = [
     def(Action::Messages, "messages", "Messages", Group::App, "messages"),
     def(Action::Settings, "settings", "Settings", Group::App, "settings"),
     def(Action::Find, "find", "Find", Group::App, "find"),
-    def(Action::SearchFiles, "find-in-files", "Search in files", Group::App, "in files"),
+    def(Action::SearchFiles, "find-in-files", "Search in files", Group::App, "search files"),
     def(Action::NextSession, "next-session", "Next tab", Group::App, "next tab"),
     def(Action::PrevSession, "prev-session", "Previous tab", Group::App, "previous tab"),
     def(Action::NewWorktree, "new-worktree", "New worktree", Group::App, "new worktree"),
@@ -1424,7 +1424,7 @@ mod tests {
     #[test]
     fn app_rows_carry_the_whole_chord() {
         let rows = binding_rows(&mac());
-        assert_eq!(rows.iter().find(|r| r.desc == "folders").unwrap().combos, [["Cmd", "K"]]);
+        assert_eq!(rows.iter().find(|r| r.desc == "search").unwrap().combos, [["Cmd", "K"]]);
         assert!(rows.iter().all(|r| r.desc != "copy"));
     }
 
