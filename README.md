@@ -17,12 +17,15 @@ of the work and the testing happens on Windows.
 
 - **Projects.** A project is a folder, on your computer or on a server. Trunkr finds its git
   worktrees by itself and makes new ones, each with an agent or a terminal in it if you like.
-  What is open in each shows as an icon in its row. Point at one for a look at its screen. A
+  What is open in each shows as an icon in its row. Point at one for a look at its screen. A new
+  worktree gets the files and the command you say once, and "Finish" tidies it up after the merge. A
   project note tells Claude Code and OpenCode at their start what the project is, and Codex can ask
   for it. On a server it reaches Claude Code alone.
+- **Just start.** An agent or a terminal opens without a project. One click makes it one later.
 - **Agents.** Trunkr finds the coding agents you have installed and starts them in terminals, as
   they are. For Claude Code, Codex, OpenCode, Gemini CLI and Qoder the sidebar and the pane show
-  who works, who needs you and who is done.
+  who works, who needs you and who is done. An agent can show as a chat instead, where you see what
+  a turn changed and write to it on a line.
 - **Accounts.** Claude Code, Codex and OpenCode can each have several accounts, and you pick one
   per agent you start. When a plan reaches its limit, the agent goes on with the same conversation
   under the next account that has room. You have 10 seconds to stop that, and can switch it off.
@@ -109,6 +112,7 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 |---|---|---|
 | Ctrl+K | Cmd+K | Search projects, agents and actions |
 | Ctrl+T / Ctrl+W | Cmd+T / Cmd+W | New tab / close tab |
+| Ctrl+Shift+N | Shift+Cmd+N | Just start, without a project |
 | Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp | the same | Next / previous tab |
 | Alt+1 to Alt+9 | Cmd+1 to Cmd+9 | A tab by its number, which it shows while Alt (Cmd) is held |
 | Ctrl+Shift+PgDn / Ctrl+Shift+PgUp | the same | Next / previous worktree |

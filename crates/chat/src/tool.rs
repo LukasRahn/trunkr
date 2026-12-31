@@ -77,8 +77,19 @@ fn first_text(input: &Value) -> Option<&str> {
 fn mcp_name(name: &str) -> String {
     let rest = name.strip_prefix("mcp__").unwrap_or(name);
     match rest.split_once("__") {
-        Some((server, tool)) => format!("{}: {}", server, tool.replace('_', " ")),
+        Some((server, tool)) => format!("{}: {}", server_name(server), tool.replace('_', " ")),
         None => rest.to_owned(),
+    }
+}
+
+/// What a server is called: one that came with a plugin of the same name, `plugin_docs_docs`, as `docs`.
+fn server_name(server: &str) -> &str {
+    let both = server.strip_prefix("plugin_").unwrap_or_default();
+    let (plugin, own) = both.split_at_checked(both.len() / 2).unwrap_or_default();
+    match own.strip_prefix('_').filter(|own| *own == plugin && !own.is_empty()) {
+        Some("trunkr") => "Trunkr",
+        Some(own) => own,
+        None => server,
     }
 }
 
@@ -294,6 +305,10 @@ mod tests {
         assert_eq!(t.note.as_deref(), Some("Test"));
         let t = tool("mcp__git_hub__create_issue", json!({"title": "x"}));
         assert_eq!((t.kind, t.title.as_str()), (ToolKind::Mcp, "git_hub: create issue"));
+        let title = |name: &str| tool(name, json!({})).title;
+        assert_eq!(title("mcp__plugin_trunkr_trunkr__create_project"), "Trunkr: create project");
+        assert_eq!(title("mcp__plugin_my_docs_my_docs__find"), "my_docs: find");
+        assert_eq!(title("mcp__plugin_docs_web__find"), "plugin_docs_web: find");
         let t = tool("Whatever", json!({"a": 1, "b": "words\nmore"}));
         assert_eq!((t.kind, t.title.as_str()), (ToolKind::Other, "words"));
     }

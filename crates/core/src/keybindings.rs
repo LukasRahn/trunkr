@@ -966,7 +966,7 @@ mod tests {
     #[test]
     fn the_readme_names_the_keys_of_each_system() {
         use Action::*;
-        let rows: [(&str, &[Action]); 15] = [
+        let rows: [(&str, &[Action]); 16] = [
             ("Search projects, agents and actions", &[Launcher]),
             ("New tab / close tab", &[NewTab, CloseTab]),
             ("Split right / down", &[SplitRow, SplitCol]),
@@ -981,6 +981,7 @@ mod tests {
             ("Even out all panes", &[Even]),
             ("Swap pane with its neighbour", &[SwapLeft, SwapRight, SwapUp, SwapDown]),
             ("Next / previous tab", &[NextSession, PrevSession]),
+            ("Just start, without a project", &[JustStart]),
             ("Copy / paste", &[Copy, Paste]),
         ];
         let readme = include_str!("../../../README.md");
