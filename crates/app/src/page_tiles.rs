@@ -58,7 +58,7 @@ enum State {
     Reads,
     /// It is to be taken.
     Wanted,
-    /// It is as it should be.
+    /// It is as it should be. Without an image there is nothing to see on it.
     Done,
     /// It did not come.
     Failed,
@@ -115,7 +115,7 @@ impl Tiles {
         let Some(tile) = self.all.get(file) else { return Shows::Waits };
         match (&tile.image, &tile.state) {
             (Some((image, high, came)), _) => Shows::Here(image.clone(), *high, *came),
-            (None, State::Failed) => Shows::Bare,
+            (None, State::Failed | State::Done) => Shows::Bare,
             (None, State::Wanted) if !shot::TAKES => Shows::Bare,
             (None, _) => Shows::Waits,
         }
@@ -171,7 +171,7 @@ impl Tiles {
         let read = cx.background_spawn(async move { read(&data.join(FOLDER), &sum, &its) });
         cx.spawn_in(window, async move |this, cx| {
             let (picture, done) = read.await;
-            let image = cx.background_spawn(async move { picture.map(drawn) }).await;
+            let image = cx.background_spawn(async move { picture.and_then(drawn) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.look.as_ref().is_none_or(|now| now.sum != look.sum) {
                     return;
@@ -199,7 +199,9 @@ impl Tiles {
         let now = cx.background_executor().now();
         let Some(tile) = self.all.get_mut(file) else { return };
         tile.state = state;
-        if let Some((image, high)) = image {
+        if image.is_none() && matches!(tile.state, State::Done) {
+            free(tile.image.take().into_iter().map(|(image, ..)| image).collect(), cx);
+        } else if let Some((image, high)) = image {
             // Only the first one fades in: another look of it takes its place at once.
             let came = tile.image.as_ref().map_or(now, |(_, _, came)| *came);
             let old = tile.image.replace((image, high, came));
@@ -261,13 +263,14 @@ async fn take_next(this: &WeakEntity<Tiles>, cx: &mut AsyncWindowContext) -> Opt
         })
         .await;
     this.update(cx, |this, cx| {
-        let (none, name) = (image.is_none(), name_of(&file, &look.sum));
-        if none {
+        let (failed, name) = (image.is_none(), name_of(&file, &look.sum));
+        if failed {
             cx.default_global::<Failed>().0.insert(name);
         }
         // In another theme it is still to be taken.
         if this.look.as_ref().is_some_and(|now| now.sum == look.sum) {
-            this.set(&file, image, if none { State::Failed } else { State::Done }, cx);
+            let state = if failed { State::Failed } else { State::Done };
+            this.set(&file, image.flatten(), state, cx);
         }
     })
     .ok()
@@ -310,12 +313,16 @@ fn fine(picture: RgbaImage, scale: f32) -> RgbaImage {
     imageops::resize(&picture, wide, high.max(1), imageops::FilterType::CatmullRom)
 }
 
-/// `picture` as gpui draws it, and how high it is for its width.
-fn drawn(mut picture: RgbaImage) -> (Arc<RenderImage>, f32) {
+/// `picture` as gpui draws it, and how high it is for its width. `None`: there is nothing on it.
+fn drawn(mut picture: RgbaImage) -> Option<(Arc<RenderImage>, f32)> {
+    let first = *picture.pixels().next()?;
+    if picture.pixels().all(|pixel| *pixel == first) {
+        return None;
+    }
     let high = picture.height() as f32 / picture.width().max(1) as f32;
     // As gpui wants them.
     picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
-    (Arc::new(RenderImage::new(vec![image::Frame::new(picture)])), high)
+    Some((Arc::new(RenderImage::new(vec![image::Frame::new(picture)])), high))
 }
 
 /// The picture of the page with this sum, and whether it has the look `look`: else it is one that
@@ -431,7 +438,9 @@ mod tests {
         assert_eq!((top.dimensions(), top.get_pixel(0, 0).0[0]), ((568, 352), 200));
         assert_eq!(fine(top.clone(), 1.0).dimensions(), (284, 176));
         assert_eq!(fine(top.clone(), 2.0).dimensions(), (568, 352), "it is never made larger");
-        assert_eq!(drawn(top).1, HIGH / WIDE);
+        assert_eq!(drawn(top).unwrap().1, HIGH / WIDE);
+        let blank = RgbaImage::from_pixel(8, 8, image::Rgba([9, 9, 9, 255]));
+        assert!(drawn(blank).is_none(), "its name stands there");
         assert!(top_of(b"no picture").is_none());
     }
 }

@@ -57,6 +57,8 @@ const NAME: f32 = 21.0;
 const LINE: f32 = 18.0;
 /// The field over the tiles.
 const FIELD: f32 = 40.0;
+/// So much of a project's name fits over the tiles.
+const LONG_NAME: usize = 24;
 /// How long the card takes to its height where there are more pages or fewer.
 const GROWS: u64 = 180;
 /// What is typed is looked for in the pages' words once the user paused that long.
@@ -958,9 +960,13 @@ impl PagesCard {
         let last = self.removed.last()?;
         let t = *chrome(cx);
         let words = format!("Removed \u{201c}{}\u{201d}", visible_name(last.name()));
-        let undo = Button::new("pages-undo", "Undo")
-            .size(Size::Compact)
-            .on_press(cx.listener(|this, _, _, cx| this.bring_back(cx)));
+        let undo = Button::new("pages-undo", "Undo").size(Size::Compact).on_press(cx.listener(
+            |this, _, window, cx| {
+                // The button goes, and would take the keys along.
+                window.focus(&this.input.focus_handle(cx), cx);
+                this.bring_back(cx);
+            },
+        ));
         Some(
             div()
                 .flex()
@@ -1018,13 +1024,20 @@ impl Render for PagesCard {
         };
         let scope = self.of.as_ref().map(|of| {
             let card = cx.weak_entity();
-            let names = [(of.name.clone(), self.here), ("All projects".to_owned(), !self.here)];
-            segmented("pages-of", &names, &t, move |i, window, cx| {
+            let cut = of.name.chars().count() > LONG_NAME;
+            let short = || of.name.chars().take(LONG_NAME - 1).chain(['\u{2026}']).collect();
+            let name = if cut { short() } else { of.name.clone() };
+            let names = [(name, self.here), ("All projects".to_owned(), !self.here)];
+            let scope = segmented("pages-of", &names, &t, move |i, window, cx| {
                 let _ = card.update(cx, |card, cx| {
                     card.set_here(i == 0, cx);
                     window.focus(&card.input.focus_handle(cx), cx);
                 });
-            })
+            });
+            match cut {
+                true => Tip::new("pages-of-whole", of.name.clone(), scope).into_any_element(),
+                false => scope.into_any_element(),
+            }
         });
         let head = div()
             .flex_none()
@@ -1033,7 +1046,7 @@ impl Render for PagesCard {
             .items_center()
             .gap(px(tokens::SPACE_SM))
             .child(field_box(&self.input, focused, &t).flex_1().min_w(px(0.0)))
-            .children(scope.map(|scope| div().flex_none().max_w(px(wide * 0.45)).child(scope)));
+            .children(scope.map(|scope| div().flex_none().child(scope)));
         // While a page gets a name its field has the keys for itself.
         let context = if self.renaming.is_some() { "PageName" } else { "Picker" };
         let card = div()
