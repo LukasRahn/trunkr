@@ -43,6 +43,27 @@ fn each_worktree_says_how_it_stands() {
     assert_eq!(rests.check.branch, Some(("work".into(), true)));
 }
 
+/// git calls both gone. Only one of them surely is: the other may be back with its drive.
+#[test]
+fn a_worktree_on_a_drive_that_is_away_is_told_from_a_deleted_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main = Checkout::new(tmp.path());
+    let drive = tmp.path().join("drive");
+    fs::create_dir(&drive).unwrap();
+    let far = drive.join("far");
+    plain(&main.dir, &["worktree", "add", "-q", "-b", "far", path(&far)]);
+    let stands = || {
+        let rows = main.git.list_worktrees(&main.at.root, &[]).unwrap();
+        let rests = main.git.rests(&main.at.root, &rows[1].entry.path).unwrap();
+        (rests.check.gone, rests.away)
+    };
+    assert_eq!(stands(), (false, false));
+    fs::rename(&drive, tmp.path().join("unplugged")).unwrap();
+    assert_eq!(stands(), (true, true));
+    fs::create_dir(&drive).unwrap();
+    assert_eq!(stands(), (true, false));
+}
+
 /// Only a folder with such a name that git ignores as a whole, and never one behind a link, with a
 /// repository of its own or with a file git tracks.
 #[test]

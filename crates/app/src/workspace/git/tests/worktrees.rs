@@ -233,6 +233,29 @@ fn the_project_s_own_folder_goes_back_to_main(cx: &mut TestAppContext) {
     assert!(has("notes.txt"));
 }
 
+/// An agent went on there after "Finish": its files stay as they are under it.
+#[gpui::test]
+fn undoing_a_finish_leaves_an_agent_at_work_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let hub = at_github(all, cx);
+    let [shop, _, other] = all;
+    git(shop, &["push", "-q", "-u", "origin", "login"]);
+    let world = Shop { shop: shop.clone(), other: other.clone(), beside: Vec::new(), hub };
+    world.take_in("login");
+    world.pull("login", &head(shop), "MERGED", None);
+    let (view, cx) = in_front(shop, cx);
+    change(&view, cx, |ws, window, cx| ws.git_pull_request(&GitPullRequest, window, cx));
+    seen(&view, cx);
+    click("button:pull-done", cx);
+    until(&view, cx, |ws, _| ws.messages().iter().any(|(title, _)| title == "Finished #5"));
+    let pane = cx.update(|_, cx| *view.read(cx).panes.keys().next().unwrap());
+    set_status(&view, pane, Status::Working, cx);
+    press_on(&view, true, cx);
+    until(&view, cx, |ws, _| ws.messages().iter().any(|(title, _)| title == "Not undone"));
+    assert_eq!(git(shop, &["branch", "--show-current"]), "main");
+}
+
 /// "main has new commits" and "Conflicts with main" lead on: what is new comes in and goes out with it,
 /// and a clash is there to be resolved.
 #[gpui::test]
@@ -423,6 +446,21 @@ fn the_worktrees_are_cleaned_up(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     draw(cx);
     assert!(Path::new(cart).exists());
+}
+
+/// Folded, its rows ask GitHub nothing. The card that cleans up does, as an open pull request is why a
+/// worktree stays.
+#[gpui::test]
+fn cleaning_up_a_folded_project_knows_its_pull_requests(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (at, view, cx) = with_worktrees(&dir, &["pay"], cx);
+    change(&view, cx, |ws, _, cx| ws.fold_project("shop", cx));
+    at.pull("pay", &head(&at.beside[0]), "OPEN", None);
+    change(&view, cx, |ws, window, cx| ws.clean_up_worktrees("shop", window, cx));
+    until(&view, cx, |ws, _| ws.work_at((0, 1)).pull.is_some());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let texts = shown(cx);
+    assert!(texts.iter().any(|line| line.contains("#5 open")), "{texts:?}");
 }
 
 /// The checks of a pull request end while nobody looks at it: one message, and what failed goes to the

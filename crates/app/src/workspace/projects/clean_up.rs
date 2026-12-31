@@ -35,6 +35,7 @@ use trunkr_ui::{
 
 use super::bring_back::Gone;
 use super::commands::NO_PROJECT;
+use super::follow::RESTED_MS;
 use super::manage::REMOVED;
 use super::new_worktree::NO_GIT;
 use super::remove::{
@@ -63,8 +64,6 @@ const COUNTS: Duration = Duration::from_millis(250);
 const NEXT: Duration = Duration::from_millis(50);
 /// So many checkouts git is asked of at a time.
 const AT_ONCE: usize = 4;
-/// Nobody worked there for so long: what a build makes again is ticked too.
-const RESTED_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 const BUILDS: &str =
     "Folders git ignores and a build makes again. The next build there takes longer";
@@ -157,7 +156,8 @@ fn stands(rests: &Rests, facts: &Facts) -> (Vec<String>, bool) {
         words.push(short.clone());
     }
     if check.gone {
-        words.push("Its folder is gone".into());
+        let what = if rests.away { "Its drive may be unplugged" } else { "Its folder is gone" };
+        words.push(what.into());
         return (words, false);
     }
     let lost = all_lost(check, facts.unsaved.as_deref());
@@ -199,7 +199,10 @@ fn goes(row: &Row, facts: &Facts) -> bool {
         return false;
     }
     let merged = rests.check.branch.as_ref().is_some_and(|(_, merged)| *merged);
-    rests.check.gone || merged && (!rests.fresh || row.has_rested())
+    match rests.check.gone {
+        true => !rests.away,
+        false => merged && (!rests.fresh || row.has_rested()),
+    }
 }
 
 /// `Remove 2 and free 14.4 GB`

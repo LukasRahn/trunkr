@@ -23,6 +23,7 @@ use crate::workspace::sidebar::locked;
 use crate::workspace::{Message, Workspace};
 
 const FINISHING: &str = "Finishing\u{2026}";
+const WORKS_THERE: &str = "An agent works in this folder";
 const ANOTHER: &str = "Another branch is checked out by now";
 
 /// A merged pull request while its checkout is finished.
@@ -245,7 +246,7 @@ impl Workspace {
             return flash_refused(window, cx, NOT_CONNECTED);
         }
         if self.works_at(spot, cx) {
-            return flash_refused(window, cx, "An agent works in this folder");
+            return flash_refused(window, cx, WORKS_THERE);
         }
         if self.is_removing(&folder) {
             return;
@@ -296,6 +297,10 @@ impl Workspace {
                 _ => said,
             };
             let undo = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let works = ws.spot_in(&folder).is_some_and(|spot| ws.works_at(spot, cx));
+                if works || ws.is_removing(&folder) {
+                    return ws.say(Message::failed("Not undone", WORKS_THERE), cx);
+                }
                 let (own, folder, root, was) =
                     (own.clone(), folder.clone(), root.clone(), was.clone());
                 let back = move |git: &Git| git.bring_back(&root, &root, &was, &Watch::default());

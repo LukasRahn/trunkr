@@ -35,7 +35,7 @@ pub(in crate::workspace) const UPDATE_ALL: &str = "Update worktrees";
 /// How long after a message that nobody took up there may be another one.
 const AGAIN: Duration = Duration::from_secs(30 * 60);
 /// A worktree nobody touched for so long, and in which nothing is open, waits for nothing.
-const RESTED_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+pub(super) const RESTED_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// How long a row says that it was updated.
 const SAID_FOR: Duration = Duration::from_millis(2500);
 const CHECKING: &str = "Checking\u{2026}";

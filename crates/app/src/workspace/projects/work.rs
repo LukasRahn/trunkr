@@ -234,18 +234,27 @@ impl Workspace {
         let of = self.clean_up_of().map(|(folder, _)| folder);
         let is = |project: &Project| of.is_some_and(|of| same_path(&project.folder, of, WINDOWS));
         let Some(at) = self.projects.built.iter().position(is) else { return Vec::new() };
-        (0..self.projects.built[at].checkouts.len()).map(|row| (at, row)).collect()
+        let rows = self.projects.built[at].checkouts.iter().enumerate();
+        let rows = rows.filter(|(_, row)| !row.gone && !is_network_path(&row.folder));
+        rows.map(|(row, _)| (at, row)).collect()
     }
 
     /// Asks what is due of the rows that show, and goes on until nothing is.
     pub(in crate::workspace) fn look_at_work(&mut self, cx: &mut Context<Self>) {
         self.follow_on(cx);
-        if !self.sidebar.visible || cx.active_window().is_none() {
+        // The card that cleans up shows them too, whatever the sidebar does.
+        let cleaned = self.cleaned_checkouts();
+        if cx.active_window().is_none() || !(self.sidebar.visible || !cleaned.is_empty()) {
             return self.ask_pulls(&self.watched_checkouts(), cx);
         }
-        let seen = self.seen_checkouts();
+        let mut seen = if self.sidebar.visible { self.seen_checkouts() } else { Vec::new() };
+        for spot in cleaned {
+            if !seen.contains(&spot) {
+                seen.push(spot);
+            }
+        }
         let mut asked = seen.clone();
-        for spot in self.watched_checkouts().into_iter().chain(self.cleaned_checkouts()) {
+        for spot in self.watched_checkouts() {
             if !asked.contains(&spot) {
                 asked.push(spot);
             }

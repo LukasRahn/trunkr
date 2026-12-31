@@ -1230,7 +1230,7 @@ fn forget_gone(store: &Mutex<TrustStore>, roots: &[String]) {
 /// cannot be listed (an unplugged drive, an unmounted share) tells nothing, and nor does a failed
 /// look at the folder itself: Windows keys are lower case, and a folder with case-sensitive names
 /// (WSL's) spells `MyRepo` its own way.
-fn is_gone(root: &str) -> bool {
+pub(crate) fn is_gone(root: &str) -> bool {
     let path = Path::new(root);
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return false };
     let Ok(mut entries) = fs::read_dir(parent) else { return false };

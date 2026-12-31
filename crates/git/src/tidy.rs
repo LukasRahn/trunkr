@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::removal::{MADE_AGAIN, RemovalCheck};
 use crate::run::{Call, SCAN, Watch};
-use crate::service::{Git, RepoAt, failure, gets_free, not_run};
+use crate::service::{Git, RepoAt, failure, gets_free, is_gone, not_run};
 use crate::setup::below;
 use crate::worktrees::{same_path, within};
 
@@ -31,6 +31,8 @@ pub struct Rests {
     pub own: usize,
     /// Its branch never got a commit.
     pub fresh: bool,
+    /// Its folder is not there, and nor is what it was in: it may be on a drive that is unplugged.
+    pub away: bool,
     /// When something was last done there, in milliseconds since 1970; 0: nobody knows.
     pub used: u64,
 }
@@ -56,7 +58,7 @@ impl Git {
     pub fn rests(&self, root: &str, path: &str) -> Result<Rests, String> {
         let check = self.removal_check(root, path)?;
         if check.gone {
-            return Ok(Rests { check, ..Rests::default() });
+            return Ok(Rests { check, away: !is_gone(path), ..Rests::default() });
         }
         let at = self.repo_at(path).map_err(|_| "git could not look into this worktree")?;
         let lines = |args: &[&str]| {
