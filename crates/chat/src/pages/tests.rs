@@ -168,6 +168,18 @@ fn a_file_nobody_knows_is_a_page_until_it_is_known() {
     assert!(page.kept && page.newest().at == 5 && page.agent == "claude");
 }
 
+/// WHEN a program nobody knows the name of writes a page once more THEN it has that page still.
+#[test]
+fn a_page_of_an_unknown_writer_stays() {
+    let mut pages = Pages::default();
+    let writer = Writer { agent: String::new(), conversation: None, folder: "/shop".into() };
+    for (html, versions) in [("1", 1), ("1", 1), ("2", 2), ("2", 2)] {
+        pages.note(&writer, &[told("Map", html, 5)], 0);
+        let [page] = pages.all()[..] else { panic!("{html}: {} pages", pages.all().len()) };
+        assert_eq!(page.versions().len(), versions);
+    }
+}
+
 /// WHEN a page was not seen for 30 days THEN it goes with all its versions, but not one that is
 /// kept, nor a file of the user's; and what is too much goes, the oldest first.
 #[test]
