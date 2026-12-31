@@ -65,7 +65,7 @@ fn a_clone_is_there_whole_and_trusted_and_a_failed_one_leaves_nothing() {
     let gone = clone("new", tmp.path().join("nothing").to_str().unwrap());
     let why = gone.unwrap_err();
     assert_eq!(why.lines().next(), Some("No repository at this address."), "{why}");
-    assert_eq!(names(&into), ["mine", "shop"]);
+    assert_eq!(names(&into), ["api", "mine", "shop"]);
 }
 
 /// 15. Cancel ends the process and removes only the folder the call made.

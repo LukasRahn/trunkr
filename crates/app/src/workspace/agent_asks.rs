@@ -12346,8 +12346,9 @@ steps"
     fn a_plain_tabs_agent_hears_no_about_and_cannot_keep_one(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, data.path());
+        // But that it can offer to make its tab a project.
         let told = done(&view, |reply| ToolRequest::AboutStart { pane: 1, reply }, cx);
-        assert_eq!(told, Outcome::ok(""));
+        assert!(!told.is_error && told.text.contains("in no Trunkr project"), "{told:?}");
         assert_eq!(done(&view, update("Notes", ""), cx), Outcome::error(NO_PROJECT));
         send(&view, update("Notes", "")(noreply()), cx);
         assert!(!asking(&view, 1, cx), "refused: the pane may ask again");
