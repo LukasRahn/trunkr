@@ -116,7 +116,8 @@ impl Sum {
             if own.is_empty() && waits.is_empty() {
                 continue;
             }
-            let began = |turn: &&Turn| turn.asked.is_some() && turn.span.from >= within.from;
+            // One that goes on from before stands in a day's lane from midnight on: it was asked then.
+            let began = |turn: &&Turn| turn.asked.is_some() && turn.span.from > within.from;
             sum.agents += 1;
             sum.turns += own.len();
             sum.messages += own.iter().filter(|turn| began(turn)).count();
@@ -209,5 +210,9 @@ mod tests {
         let away = Sum::of(lanes(), span(10.0, 12.5));
         assert_eq!((away.agents, away.messages, away.worked), (2, 0, hour(1.0)));
         assert_eq!(Sum::of(lanes(), span(20.0, 21.0)), Sum::default());
+        // What was said before midnight counts on the day it was said.
+        let over = [turn(0.0, 1.0, true), turn(2.0, 3.0, true)];
+        let sum = Sum::of([(&over[..], &[][..])], span(0.0, 24.0));
+        assert_eq!((sum.messages, sum.turns, sum.worked), (1, 2, hour(2.0)));
     }
 }

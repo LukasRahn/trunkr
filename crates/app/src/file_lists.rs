@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use serde::{Deserialize, Serialize};
 use trunkr_config::atomic::write_atomic;
-use trunkr_core::file_find::Names;
+use trunkr_core::file_find::{Hits, Names};
 use trunkr_core::file_walk::{self, Until, Walked};
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::{Kind, posix_join};
@@ -32,6 +32,9 @@ const MOST: usize = 50_000;
 const TIME: Duration = Duration::from_secs(15);
 const MOST_THERE: usize = 5_000;
 const TIME_THERE: Duration = Duration::from_secs(12);
+/// Up to so many names are looked through at each letter while the window waits; so few in a test that
+/// it has both ways.
+const AT_ONCE: usize = if cfg!(test) { 5 } else { 20_000 };
 /// Of one folder there.
 const MOST_IN_ONE: usize = 1_000;
 /// How long a text is looked for in the files here, where git does not do it.
@@ -222,6 +225,24 @@ impl Lists {
             })
             .detach();
         }
+    }
+}
+
+/// What was found among names, now or a moment later.
+pub(crate) enum Among {
+    Now(Hits),
+    Later(Task<Hits>),
+}
+
+/// What `find` makes of `names`: at once, or where there are many of them off the UI's thread.
+pub(crate) fn among(
+    names: Arc<Names>,
+    find: impl FnOnce(&Names) -> Hits + Send + 'static,
+    cx: &App,
+) -> Among {
+    match names.len() <= AT_ONCE {
+        true => Among::Now(find(&names)),
+        false => Among::Later(cx.background_spawn(async move { find(&names) })),
     }
 }
 

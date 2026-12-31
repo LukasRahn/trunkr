@@ -368,6 +368,11 @@ impl Home {
             self.shows.rows.set(0);
         }
         // The window may be what brings Home up, and is busy until then.
+        self.read_next(cx);
+    }
+
+    /// Reads the days once what goes on now is through.
+    fn read_next(&self, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         cx.defer(move |cx| _ = this.update(cx, |home, cx| home.read_day(cx)));
     }
@@ -493,6 +498,11 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> [Option<Div>; 2] {
         let today = Local::now().date_naive();
+        // Midnight came while Home was up: a day nobody has read yet.
+        let known = cx.try_global::<Days>().is_some_and(|days| days.read.contains_key(&today));
+        if !known && self.shows.reading.is_none() {
+            self.read_next(cx);
+        }
         let of_today = self.render_day(Band { date: today, unfolded: false }, width, t, cx);
         // A today with nothing in it has no band that could say it is picked.
         let past = self.picked.filter(|date| *date != today || of_today.is_none());

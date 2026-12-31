@@ -129,6 +129,34 @@ fn an_open_document_is_found_once(cx: &mut TestAppContext) {
     });
 }
 
+/// WHEN a file stays open in one project for what is unsaved in it THEN Ctrl+K in another says where
+/// it is, and finds the one that is called the same there beside it.
+#[gpui::test]
+fn an_open_file_of_another_project_says_so(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    write(&two, &[("total.ts", "one\n"), ("../docs/total.ts", "two\n")]);
+    ask(&view, "total", cx);
+    pick(&view, "total.ts", cx);
+    let details = |cx: &mut Cx| {
+        let places = cx.update(|_, cx| view.update(cx, |ws, cx| ws.picker_places(cx)));
+        places.open.into_iter().map(|entry| entry.detail).collect::<Vec<_>>()
+    };
+    assert_eq!(details(cx), ["total.ts"]);
+    cx.update(|window, cx| {
+        let files = view.read(cx).files.clone().unwrap();
+        let doc = files.read(cx).doc_for_test();
+        doc.update(cx, |doc, cx| doc.type_text("more ", cx));
+        view.update(cx, |ws, cx| ws.go_to_project("docs", window, cx));
+    });
+    draw(cx);
+    // It is asked about, and stays.
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(details(cx), ["total.ts \u{b7} Shop"]);
+    let rows = ask(&view, "total", cx);
+    assert_eq!(rows[..4], ["# Documents", "total.ts", "# Files", "total.ts"]);
+}
+
 /// A conversation goes on as it does from its own list, and what is typed can be taken there.
 #[gpui::test]
 fn an_earlier_conversation_goes_on_from_ctrl_k(cx: &mut TestAppContext) {
