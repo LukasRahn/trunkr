@@ -30,7 +30,7 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
     }
     // `is_plain` keeps a name from being read as an option.
     let git = name.to_ascii_lowercase().ends_with(".git");
-    (git || !is_plain(name)).then_some("GitHub takes letters, digits, - _ and .")
+    (git || !is_plain(name)).then_some("Only letters, digits, - _ and .")
 }
 
 /// A remote whose repository has another name now.

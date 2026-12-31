@@ -267,7 +267,10 @@ fn a_repository_gets_another_name_and_its_old_one_back() {
     assert_eq!(follow(), ["https://github.com/jane/store.git"]);
     assert_eq!(gh.renamed(&here.git, &here.at), [], "there is nothing left to follow");
     let back = gh.rename(&store, "shop").unwrap();
-    assert_eq!((back.shown(), follow()), (shop.shown(), vec!["https://github.com/jane/shop.git".into()]));
+    assert_eq!(
+        (back.shown(), follow()),
+        (shop.shown(), vec!["https://github.com/jane/shop.git".into()])
+    );
     assert_eq!(hub.calls.lock().unwrap().len(), asked + 1, "GitHub was asked for nothing more");
 }
 

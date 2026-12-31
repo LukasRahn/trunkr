@@ -593,7 +593,8 @@ pub(super) mod tests {
             cx.executor().advance_clock(Duration::from_millis(200));
             cx.run_until_parked();
         }
-        panic!("it never came to it");
+        draw(cx);
+        panic!("it never came to it: {:?}", shown(cx));
     }
 
     pub(in crate::workspace::projects) fn draw(cx: &mut VisualTestContext) {

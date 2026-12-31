@@ -5,7 +5,8 @@
 //! between. A quit or a crash in the middle is finished by the next start.
 //!
 //! It is the folder of the repository that is renamed, whichever of its checkouts or the folders in it the
-//! project is on, and the one its worktrees lie in goes along.
+//! project is on, and the one its worktrees lie in goes along. Where the repository gets another name at
+//! GitHub with it ([`at_github`]), that comes before anything here is touched: GitHub may refuse.
 
 use std::collections::HashSet;
 use std::fs;
@@ -24,7 +25,7 @@ use trunkr_core::git_names::worktrees_folder;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::{is_network_path, too_long_to_start_in};
-use trunkr_core::projects::{self, folder_name_problem, free_name, names};
+use trunkr_core::projects::{self, Project, folder_name_problem, free_name, names};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_git::folder_move::{Held, linked_worktrees};
@@ -34,7 +35,8 @@ use trunkr_process::holds::{Holder, who_stands_in};
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::carry::folder::Bucket;
 use trunkr_ui::{
-    Choice, ChoiceKind, DialogOptions, Tip, chrome, cut_text, flash_refused, hsla, open_dialog,
+    CardHandle, Choice, ChoiceKind, DialogOptions, Tip, chrome, cut_text, flash_refused, hsla,
+    open_dialog,
 };
 
 use super::moved::new_names;
@@ -49,33 +51,61 @@ use crate::workspace::failover::rest::{Ending, Rested};
 use crate::workspace::git::service;
 use crate::workspace::{Message, Workspace};
 
+mod at_github;
+mod dialog;
+
+use at_github::There;
+
 /// How long a look takes before the row says that there is one.
 const QUIET: Duration = Duration::from_millis(300);
 const WIDTH: f32 = 500.0;
 /// What a row of the question calls what it is about: as wide for all.
 const LABEL: f32 = 64.0;
+/// How tall its lines are, by their letters.
+const LINE: f32 = 1.5;
+const FOLDER: &str = "Folder";
+const GITHUB: &str = "GitHub";
+const ADDRESS: &str = "Address";
 const BUSY: &str = "Another folder is being renamed";
 pub(super) const RENAMING: &str = "It is being renamed";
 
 /// A folder that is to get another name.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(in crate::workspace) struct Wish {
     /// A folder of the repository, or the plain folder itself.
     pub folder: String,
     pub name: String,
     /// The new names of its remotes, which their addresses follow.
     pub addresses: Vec<Renamed>,
+    /// The name its project gets with it, by the project's id. `None`: it goes on being called as the
+    /// folder is, where it was.
+    pub called: Option<(String, String)>,
+    /// The name its repository gets at GitHub, before the folder does.
+    pub there: Option<There>,
     /// It takes one back.
     pub back: Option<Back>,
+    /// The dialog that waits for it, where what is in the way is said while it is open.
+    pub card: Option<CardHandle>,
 }
 
-/// What an Undo puts back beside the folder's name.
+impl Wish {
+    /// GitHub has the repository's new name.
+    fn is_there(&self) -> bool {
+        self.there.as_ref().is_some_and(|there| there.done)
+    }
+
+    /// `why` it cannot be, for the dialog that waits. Whether there is one.
+    fn fails(&self, why: &str, window: &mut Window, cx: &mut App) -> bool {
+        let card = self.card.as_ref().filter(|card| card.is_open(cx));
+        card.map(|card| card.fail(why.to_owned(), window, cx)).is_some()
+    }
+}
+
+/// What an Undo puts back beside the names.
 #[derive(Clone)]
 pub(in crate::workspace) struct Back {
     went: Vec<Bucket>,
     addresses: Vec<Readdress>,
-    /// The project that was called as the folder was, and its name.
-    project: Option<(String, String)>,
 }
 
 /// What a look at the disk goes by.
@@ -111,6 +141,8 @@ pub(super) struct Renaming {
 enum Stage {
     /// Looked at; `says`: for long enough that its row says so.
     Looking { says: bool },
+    /// GitHub is asked for its repository's name.
+    AtGitHub,
     /// The panes in it rest.
     Moving { moves: Moves, rested: Vec<Rested> },
 }
@@ -142,6 +174,19 @@ impl Costs {
 fn last_name(folder: &str) -> &str {
     let name = |c| c == '/' || (WINDOWS && c == '\\');
     folder.trim_end_matches(name).rsplit(name).next().unwrap_or(folder)
+}
+
+/// What `project` is called once its folder is `new`: as that, where it was called as its folder is. `None`:
+/// it keeps the name the user gave it.
+pub(super) fn name_after(project: &Project, new: &str, cx: &App) -> Option<String> {
+    let (old, new) = (last_name(&project.folder), last_name(new));
+    if project.name != old || old == new {
+        return None;
+    }
+    let config = &cx.try_global::<AppConfig>()?.0.config;
+    let taken = names(config, Some(&project.id));
+    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+    Some(free_name(new, &taken))
 }
 
 /// Why git does not say what `folder` is.
@@ -253,6 +298,10 @@ fn who(holders: &[Holder]) -> Option<String> {
     })
 }
 
+fn open_in(who: &str) -> String {
+    format!("It is open in {who}")
+}
+
 fn count(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
 }
@@ -295,16 +344,20 @@ fn rows(found: &Found, wish: &Wish, costs: &Costs) -> Vec<Row> {
     let (old, new) = folders.next().unwrap_or_default();
     let (old, new) = (shown_folder(&old), shown_folder(&new));
     let tip = was(&new, &old);
-    rows.push(row("Folder", new, tip));
+    rows.push(row(FOLDER, new, tip));
     // The way back puts the ones of before there.
     let addresses = wish.addresses.iter().map(|it| match wish.back {
         Some(_) => (visible_name(&it.from.arg()), visible_name(&it.to.arg())),
         None => (visible_name(&it.to.arg()), visible_name(&it.from.arg())),
     });
     let addresses: Vec<(String, String)> = addresses.collect();
-    if let Some((now, _)) = addresses.first() {
+    if let Some(there) = &wish.there {
+        // Its address goes with it.
+        let (now, before) = (there.new().shown(), there.repository.shown());
+        rows.push(row(GITHUB, now.clone(), was(&now, &before)));
+    } else if let Some((now, _)) = addresses.first() {
         let tip: Vec<String> = addresses.iter().map(|(now, before)| was(now, before)).collect();
-        rows.push(row("Address", now.clone(), tip.join("\n")));
+        rows.push(row(ADDRESS, now.clone(), tip.join("\n")));
     }
     if found.worktrees > 0 {
         let folder = folders.next().map(|(_, new)| shown_folder(&new)).unwrap_or_default();
@@ -358,39 +411,43 @@ fn lines(all: impl IntoIterator<Item = (bool, String)>) -> String {
     all.collect::<Vec<_>>().join("\n")
 }
 
+/// `rows`, one below the other, in letters of `size`.
+fn draw_rows(rows: &[Row], size: f32, cx: &App) -> gpui::Div {
+    let t = *chrome(cx);
+    let line = |(at, row): (usize, &Row)| {
+        let id = |of: &str| SharedString::from(format!("rename-{of}-{at}"));
+        let color = match row.tone {
+            Tone::Plain => t.text,
+            Tone::Quiet => t.text_dim,
+            Tone::Bad => t.danger,
+        };
+        let text = cut_text(id("text"), row.text.clone()).text_color(hsla(color));
+        let text = match row.tip.is_empty() {
+            false => Tip::new(id("tip"), row.tip.clone(), text).into_any_element(),
+            true => text.into_any_element(),
+        };
+        let label = div().flex_none().w(px(LABEL)).child(row.label);
+        div()
+            .flex()
+            .min_w(px(0.0))
+            .child(label.text_color(hsla(t.text_dim)))
+            .child(div().flex_1().min_w(px(0.0)).child(text))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(tokens::SPACE_XS))
+        .text_size(px(size))
+        .line_height(gpui::relative(LINE))
+        .children(rows.iter().enumerate().map(line))
+}
+
 /// The text of the question.
 struct Question(Vec<Row>);
 
 impl Render for Question {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
-        let line = |(at, row): (usize, &Row)| {
-            let id = |of: &str| SharedString::from(format!("rename-{of}-{at}"));
-            let color = match row.tone {
-                Tone::Plain => t.text,
-                Tone::Quiet => t.text_dim,
-                Tone::Bad => t.danger,
-            };
-            let text = cut_text(id("text"), row.text.clone()).text_color(hsla(color));
-            let text = match row.tip.is_empty() {
-                false => Tip::new(id("tip"), row.tip.clone(), text).into_any_element(),
-                true => text.into_any_element(),
-            };
-            let label = div().flex_none().w(px(LABEL)).child(row.label);
-            div()
-                .flex()
-                .min_w(px(0.0))
-                .child(label.text_color(hsla(t.text_dim)))
-                .child(div().flex_1().min_w(px(0.0)).child(text))
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(tokens::SPACE_XS))
-            .mb(px(tokens::SPACE_LG))
-            .text_size(px(tokens::UI_FONT_MD))
-            .line_height(gpui::relative(1.5))
-            .children(self.0.iter().enumerate().map(line))
+        draw_rows(&self.0, tokens::UI_FONT_MD, cx).mb(px(tokens::SPACE_LG))
     }
 }
 
@@ -415,6 +472,7 @@ impl Projects {
             Stage::Looking { says } => {
                 (*says && same_path(about, folder, WINDOWS)).then_some("Checking\u{2026}")
             }
+            Stage::AtGitHub => same_path(about, folder, WINDOWS).then_some("Renaming\u{2026}"),
             Stage::Moving { moves, .. } => moves.to(folder).map(|_| "Renaming\u{2026}"),
         }
     }
@@ -456,7 +514,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.projects.renaming.is_some() {
-            return flash_refused(window, cx, BUSY);
+            if !wish.fails(BUSY, window, cx) {
+                flash_refused(window, cx, BUSY);
+            }
+            return;
         }
         let folder = wish.folder.clone();
         let stage = Stage::Looking { says: false };
@@ -490,6 +551,7 @@ impl Workspace {
                 };
                 match found {
                     Ok(found) => ws.rename_or_ask(wish, found, agreed, window, cx),
+                    Err(why) if wish.fails(&why, window, cx) => {}
                     Err(why) => ws.keeps_its_name(&wish, why, false, cx),
                 }
             },
@@ -498,7 +560,7 @@ impl Workspace {
 
     fn rename_or_ask(
         &mut self,
-        wish: Wish,
+        mut wish: Wish,
         found: Found,
         agreed: Option<Agreed>,
         window: &mut Window,
@@ -506,14 +568,31 @@ impl Workspace {
     ) {
         let costs = self.costs_of(&self.panes_under(&found.moves), cx);
         let goes = match &agreed {
-            Some(agreed) => agreed.moves == found.moves && !costs.is_more_than(&agreed.costs),
+            Some(agreed) => agreed.is_still(&found.moves, &costs),
             // An Undo asks only about what would be lost.
-            None => wish.back.is_some() && !costs.loses(),
+            None if wish.back.is_some() => !costs.loses(),
+            // The dialog was faster than what it has to say.
+            None => wish.card.is_some() && costs == Costs::default(),
         };
-        if goes && found.held.is_empty() {
-            return self.rename_now(wish, found, window, cx);
+        if let Some(who) = who(&found.held)
+            && wish.fails(&open_in(&who), window, cx)
+        {
+            return;
         }
-        self.ask_rename_folder(wish, found, costs, window, cx);
+        if !goes || !found.held.is_empty() {
+            if let Some(card) = wish.card.take() {
+                card.close(window, cx);
+            }
+            return self.ask_rename_folder(wish, found, costs, window, cx);
+        }
+        let agreed = Agreed::to(&found.moves, costs);
+        if wish.there.as_ref().is_some_and(|there| !there.done) {
+            return self.rename_there_first(wish, agreed, window, cx);
+        }
+        if let Some(card) = wish.card.take() {
+            card.close(window, cx);
+        }
+        self.rename_now(wish, found, window, cx);
     }
 
     fn ask_rename_folder(
@@ -545,11 +624,13 @@ impl Workspace {
         opts.width = WIDTH;
         let this = cx.weak_entity();
         open_dialog(window, cx, opts, move |answer, window, cx| {
-            let agreed = Agreed { moves: found.moves, costs };
+            let agreed = Agreed::to(&found.moves, costs);
             let _ = this.update(cx, |ws, cx| match answer {
                 Answer::Rename => ws.rename_folder(wish, Some(agreed), window, cx),
                 Answer::Again => ws.rename_folder(wish, None, window, cx),
                 Answer::Address => ws.only_the_address(&wish, window, cx),
+                // GitHub does not take it back for that.
+                Answer::No if wish.is_there() => ws.only_there(&wish, cx),
                 Answer::No => {}
             });
         });
@@ -608,7 +689,7 @@ impl Workspace {
 
     /// Whether the message about its new name offers to change the address alone.
     fn has_address(&self, wish: &Wish) -> bool {
-        !wish.addresses.is_empty() && wish.back.is_none()
+        !wish.addresses.is_empty() && wish.back.is_none() && wish.there.is_none()
     }
 
     /// The addresses of `wish` follow, and its folder keeps its name.
@@ -627,14 +708,18 @@ impl Workspace {
         );
     }
 
-    /// Nothing was renamed, and `why`; `again`: another try may do.
+    /// Nothing was renamed here, and `why`; `again`: another try may do.
     fn keeps_its_name(&mut self, wish: &Wish, why: String, again: bool, cx: &mut Context<Self>) {
         let name = visible_name(last_name(&wish.folder));
-        self.say_kept(wish, Message::failed(name, format!("Not renamed. {why}")), again, cx);
+        let did = if wish.is_there() { "Only renamed on GitHub" } else { "Not renamed" };
+        self.say_kept(wish, Message::failed(name, format!("{did}. {why}")), again, cx);
     }
 
     fn say_kept(&mut self, wish: &Wish, said: Message, again: bool, cx: &mut Context<Self>) {
-        let (own, address) = (wish.clone(), wish.clone());
+        let (own, address) = (wish.folder_alone(), wish.clone());
+        if wish.is_there() {
+            self.only_there(wish, cx);
+        }
         let retry = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             ws.rename_folder(own.clone(), None, window, cx)
         };
@@ -681,6 +766,7 @@ impl Workspace {
         let empty = Config::new();
         let config = cx.try_global::<AppConfig>().map_or(&empty, |c| &c.0.config);
         let journal = Journal {
+            called: self.called_as(&moves, &wish, cx).map(|(id, _, name)| (id, name)),
             moves,
             renamed: false,
             picked: false,
@@ -801,22 +887,17 @@ impl Workspace {
         });
     }
 
-    /// The project that is called as the folder was, its name, and the one it has from now on. A name the
-    /// user gave it stays.
+    /// The project that gets another name with the folder, its name, and the one it has from now on: that of
+    /// `wish`, or the folder's, where it was called as the folder is. Another name the user gave it stays.
     fn called_as(&self, moves: &Moves, wish: &Wish, cx: &App) -> Option<(String, String, String)> {
-        if let Some((id, name)) = wish.back.as_ref().and_then(|back| back.project.clone()) {
-            let now = self.project_of_entry(&id)?.name.clone();
-            return Some((id, now, name));
+        if let Some((id, name)) = &wish.called {
+            let project = self.project_of_entry(id)?;
+            return Some((project.id.clone(), project.name.clone(), name.clone()));
         }
         let (old, new) = moves.folders().next()?;
         let project = self.projects.built.iter().find(|it| same_path(&it.folder, &old, WINDOWS))?;
-        if project.name != last_name(&old) || wish.back.is_some() {
-            return None;
-        }
-        let config = &cx.try_global::<AppConfig>()?.0.config;
-        let taken = names(config, Some(&project.id));
-        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-        Some((project.id.clone(), project.name.clone(), free_name(last_name(&new), &taken)))
+        let name = name_after(project, &new, cx).filter(|_| wish.back.is_none())?;
+        Some((project.id.clone(), project.name.clone(), name))
     }
 
     /// Everything is as it was: the panes go on where they were.
@@ -825,9 +906,12 @@ impl Workspace {
         self.end_rename(Path::to_path_buf, cx, move |ws, cx| match why {
             Why::Held(holders) => {
                 let line = match who(&holders) {
-                    Some(who) => format!("It is open in {who}"),
+                    Some(who) => open_in(&who),
                     None => "Another program has it open".to_owned(),
                 };
+                if wish.is_there() {
+                    return ws.keeps_its_name(&wish, line, true, cx);
+                }
                 let said = Message::failed("The folder is in use", line);
                 ws.say_kept(&wish, said, true, cx);
             }
@@ -851,7 +935,7 @@ impl Workspace {
         let Some(Renaming { folder, stage }) = self.projects.renaming.take() else { return };
         let rested = match stage {
             Stage::Moving { rested, .. } => rested,
-            Stage::Looking { .. } => Vec::new(),
+            Stage::Looking { .. } | Stage::AtGitHub => Vec::new(),
         };
         let folder = now(Path::new(&folder)).to_string_lossy().into_owned();
         self.look_anew(&folder, cx);
@@ -862,11 +946,11 @@ impl Workspace {
     fn say_renamed(&mut self, after: After, cx: &mut Context<Self>) {
         let After { wish, moves, went, left, unlinked, addresses, at, .. } = &after;
         let undoes = wish.back.is_some();
-        // The address has the new name now, or the old one again.
+        // The address has the new name now, or the old one again, which GitHub may not.
         if let Some(at) = at.as_ref().map(|at| at.moved(moves)) {
-            if undoes && !wish.addresses.is_empty() {
+            if undoes && !wish.addresses.is_empty() && !wish.is_there() {
                 self.heard_names(&at, wish.addresses.clone(), cx);
-            } else if addresses.as_ref().is_ok_and(|new| !new.is_empty()) {
+            } else if wish.is_there() || addresses.as_ref().is_ok_and(|new| !new.is_empty()) {
                 self.names_followed(&at.repository(), cx);
             }
         }
@@ -888,20 +972,26 @@ impl Workspace {
         if undoes {
             return;
         }
+        let there = wish.there.as_ref().map(There::undo);
         let back = Wish {
             folder: new,
             name: last_name(&old).to_owned(),
             addresses: match addresses {
+                // They follow GitHub back.
+                _ if there.is_some() => wish.addresses.iter().map(Renamed::undo).collect(),
                 Ok(changed) if !changed.is_empty() => wish.addresses.clone(),
                 _ => Vec::new(),
             },
+            called: after.project.clone(),
+            there,
             back: Some(Back {
                 went: went.clone(),
                 addresses: addresses.iter().flatten().map(Readdress::undo).collect(),
-                project: after.project.clone(),
             }),
+            card: None,
         };
-        let said = Message::news(format!("Renamed to {name}"), after.line());
+        let called = wish.called.as_ref().map_or(name, |(_, called)| visible_name(called));
+        let said = Message::news(format!("Renamed to {called}"), after.line());
         let undo = said
             .action("Undo", move |ws, window, cx| ws.rename_folder(back.clone(), None, window, cx));
         self.say(undo, cx);
@@ -989,11 +1079,24 @@ impl Workspace {
     }
 }
 
-/// What the user agreed to.
+/// What the user agreed to: that these folders get another name, which one is the [`Wish`]'s, and what that
+/// ends.
 #[derive(Clone)]
 pub(in crate::workspace) struct Agreed {
-    moves: Moves,
+    folders: Vec<String>,
     costs: Costs,
+}
+
+impl Agreed {
+    fn to(moves: &Moves, costs: Costs) -> Agreed {
+        Agreed { folders: moves.folders().map(|(old, _)| old).collect(), costs }
+    }
+
+    /// Whether no more than that is in `moves` and `costs`.
+    fn is_still(&self, moves: &Moves, costs: &Costs) -> bool {
+        moves.folders().all(|(old, _)| self.folders.contains(&old))
+            && !costs.is_more_than(&self.costs)
+    }
 }
 
 /// What there is to say of a rename that is done.
@@ -1013,19 +1116,19 @@ struct After {
 }
 
 impl After {
-    /// "Folder, address and 3 agents went along"
+    /// "2 worktrees and 3 agents went along": what the user named themselves is known to them. Without any,
+    /// "Folder and address went along".
     fn line(&self) -> String {
-        let address = self.addresses.as_ref().is_ok_and(|new| !new.is_empty());
+        let there = self.wish.is_there();
+        let address = !there && self.addresses.as_ref().is_ok_and(|new| !new.is_empty());
         let mut parts = Vec::new();
-        parts.extend(address.then(|| "address".to_owned()));
         parts.extend((self.worktrees > 0).then(|| count(self.worktrees, "worktree")));
         parts.extend((self.agents > 0).then(|| count(self.agents, "agent")));
-        let line = match parts.is_empty() {
-            true => "The folder has its new name".to_owned(),
-            false => {
-                parts.insert(0, "Folder".to_owned());
-                format!("{} went along", listed(parts))
-            }
+        let line = match (parts.is_empty(), there, address) {
+            (false, ..) => format!("{} went along", listed(parts)),
+            (true, true, _) => "Folder and repository went along".to_owned(),
+            (true, false, true) => "Folder and address went along".to_owned(),
+            (true, false, false) => "The folder has its new name".to_owned(),
         };
         match self.packages {
             true => format!("{line}. Install its packages again"),
@@ -1058,4 +1161,4 @@ fn leave_folder(moves: &Moves, cx: &App) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -22,6 +22,7 @@ use trunkr_config::repair::{Config, Platform};
 use trunkr_config::store::ConfigFile;
 use trunkr_core::folder_move::{Journal, Moves, Past, Plan, Seen, follow};
 use trunkr_core::path_links::is_network_path;
+use trunkr_core::projects::rename_project;
 use trunkr_core::workspace_files::same_file;
 use trunkr_git::discard;
 use trunkr_git::drafts::Drafts;
@@ -470,6 +471,9 @@ fn finish(
     follow_written(data, &moves);
     let mut config = file.config.clone();
     follow_in(&mut config, &moves);
+    if let Some((id, name)) = journal.called.as_ref().filter(|_| forward) {
+        config = rename_project(&config, id, name);
+    }
     // Its own time tells it apart: the way back is a rename of its own.
     Past::note(&mut config, &moves, journal.at_ms + u64::from(!forward));
     let saved = file.save(&config);
@@ -540,6 +544,7 @@ mod tests {
     use serde_json::json;
     use trunkr_config::rename::config_path;
     use trunkr_core::path_links::effective_path;
+    use trunkr_core::projects::names;
     use trunkr_git::drafts::Commit;
     use trunkr_pulse::memory::extract_cwd;
 
@@ -645,6 +650,7 @@ mod tests {
                         "github.com/acme/shop".into(),
                         "github.com/acme/store".into(),
                     )],
+                    called: Some(("shop".into(), "Store".into())),
                     at_ms: 5,
                 },
                 undo: Vec::new(),
@@ -701,6 +707,7 @@ mod tests {
         assert_eq!(shop.finish(), (vec![], json!(shop.at("shop"))));
         shop.is_whole("shop", "store");
         assert_eq!(shop.address("shop"), "git@github.com:acme/shop.git");
+        assert!(!names(&shop.start().config, None).contains(&"Store".to_owned()));
 
         // The first had, the folder of the worktrees not.
         let shop = Shop::new();
@@ -712,6 +719,7 @@ mod tests {
         assert_eq!(root, json!(shop.at("store")));
         shop.is_whole("store", "shop");
         assert_eq!(shop.address("store"), "git@github.com:acme/store.git");
+        assert_eq!(names(&shop.start().config, None), ["Store"]);
 
         // All of it but what the window writes, and a second start finds nothing more to do.
         let shop = Shop::new();

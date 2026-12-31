@@ -22,22 +22,22 @@ use crate::workspace::failover::tests::{SID, Start, claude_in, noted_starts, wri
 type Cx = VisualTestContext;
 
 /// "shop" with a worktree "fix", a terminal in the one and an agent in the other.
-struct Shop {
+pub(in crate::workspace::projects) struct Shop {
     _dir: tempfile::TempDir,
     code: PathBuf,
-    data: PathBuf,
+    pub(in crate::workspace::projects) data: PathBuf,
     /// Where Claude Code keeps its projects.
     claude: PathBuf,
     starts: Arc<Mutex<Vec<Start>>>,
 }
 
 impl Shop {
-    fn at(&self, path: &str) -> String {
+    pub(in crate::workspace::projects) fn at(&self, path: &str) -> String {
         path.split('/').fold(self.code.clone(), |at, part| at.join(part)).to_string_lossy().into()
     }
 
     /// Where the conversation about the folder `path` is kept.
-    fn log(&self, path: &str) -> PathBuf {
+    pub(in crate::workspace::projects) fn log(&self, path: &str) -> PathBuf {
         self.claude.join(mangle_project_dir(&self.at(path))).join(format!("{SID}.jsonl"))
     }
 
@@ -74,7 +74,7 @@ impl Shop {
     }
 
     fn wish(&self, name: &str) -> Wish {
-        Wish { folder: self.at("shop"), name: name.into(), addresses: Vec::new(), back: None }
+        Wish { folder: self.at("shop"), name: name.into(), ..Wish::default() }
     }
 
     /// The panes that started since the last look: their folders and what was typed in them.
@@ -98,7 +98,9 @@ impl Shop {
     }
 }
 
-fn open(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Shop) {
+pub(in crate::workspace::projects) fn open(
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, &mut Cx, Shop) {
     let dir = tempfile::tempdir().unwrap();
     let [code, data, home] = folders(&dir, ["code", "data", "home"]);
     let mut shop = Shop {
@@ -167,13 +169,13 @@ fn asks(view: &Entity<Workspace>, cx: &mut Cx) {
     panic!("nothing is asked: {:?}", said(view, cx));
 }
 
-fn said(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<String> {
+pub(in crate::workspace::projects) fn said(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<String> {
     let all = cx.update(|_, cx| view.read(cx).messages());
     all.into_iter().map(|(title, line)| format!("{title}: {line}")).collect()
 }
 
 /// Waits until the rename is over, whatever came of it, and both panes run.
-fn is_over(view: &Entity<Workspace>, cx: &mut Cx) {
+pub(in crate::workspace::projects) fn is_over(view: &Entity<Workspace>, cx: &mut Cx) {
     until(view, cx, |ws| {
         ws.projects.renaming.is_none()
             && !ws.messages().is_empty()
@@ -181,14 +183,17 @@ fn is_over(view: &Entity<Workspace>, cx: &mut Cx) {
     });
 }
 
-fn press_message(view: &Entity<Workspace>, cx: &mut Cx) {
+pub(in crate::workspace::projects) fn press_message(view: &Entity<Workspace>, cx: &mut Cx) {
     std::thread::sleep(trunkr_ui::GUARD);
     let id = cx.update(|_, cx| view.read(cx).last_message()).expect("a message");
     click(&format!("button:message-action-{id}"), cx);
 }
 
 /// The name, folder and tabs of the one project, and the folders of its checkouts.
-fn project(view: &Entity<Workspace>, cx: &mut Cx) -> (String, String, Vec<String>) {
+pub(in crate::workspace::projects) fn project(
+    view: &Entity<Workspace>,
+    cx: &mut Cx,
+) -> (String, String, Vec<String>) {
     cx.update(|_, cx| {
         let project = &view.read(cx).projects.built[0];
         let checkouts = project.checkouts.iter().map(|it| it.folder.clone());
@@ -196,7 +201,7 @@ fn project(view: &Entity<Workspace>, cx: &mut Cx) -> (String, String, Vec<String
     })
 }
 
-fn is_linked(shop: &Shop, name: &str) {
+pub(in crate::workspace::projects) fn is_linked(shop: &Shop, name: &str) {
     let fix = shop.at(&format!("{name}.worktrees/fix"));
     assert_eq!(plain(&fix, &["rev-parse", "--abbrev-ref", "HEAD"]), "fix");
     let listed = plain(&shop.at(name), &["worktree", "list", "--porcelain"]);
@@ -222,7 +227,7 @@ fn a_folder_gets_its_name_with_all_that_hangs_on_it(cx: &mut TestAppContext) {
     assert!(Path::new(&shop.at("shop")).is_dir(), "before the user said so");
     agree(&view, cx);
     is_over(&view, cx);
-    assert_eq!(said(&view, cx), ["Renamed to store: Folder, 1 worktree and 1 agent went along"]);
+    assert_eq!(said(&view, cx), ["Renamed to store: 1 worktree and 1 agent went along"]);
     assert!(!Path::new(&shop.at("shop")).exists());
     assert!(!Path::new(&shop.at("shop.worktrees")).exists());
     is_linked(&shop, "store");
@@ -549,7 +554,7 @@ fn the_question_says_what_restarts_and_what_ends() {
         folder: "/code/shop".into(),
         name: "store".into(),
         addresses: vec![renamed],
-        back: None,
+        ..Wish::default()
     };
     let costs = Costs {
         runs: Running { agents: 3, terminals: 1 },
@@ -571,7 +576,7 @@ fn the_question_says_what_restarts_and_what_ends() {
     assert!(costs.loses());
     // The way back, with an agent at work: it goes on, and nothing is lost.
     let costs = Costs { ends: Ends { working: 2, ..Ends::default() }, ..costs };
-    let back = Back { went: Vec::new(), addresses: Vec::new(), project: None };
+    let back = Back { went: Vec::new(), addresses: Vec::new() };
     let wish = Wish { back: Some(back), ..wish };
     let all = [
         with("Address", "github.com/jane/shop"),
@@ -581,4 +586,8 @@ fn the_question_says_what_restarts_and_what_ends() {
     ];
     assert_eq!(says(&wish, &costs), all);
     assert!(!costs.loses());
+    // Of a repository that gets the name there too its address is a part.
+    let there = There { repository: at("store"), name: "shop".into(), done: false };
+    let wish = Wish { there: Some(there), ..wish };
+    assert_eq!(says(&wish, &costs)[0], with("GitHub", "jane/shop"));
 }

@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use gpui::{Context, PathPromptOptions, Window};
+use gpui::{App, Context, PathPromptOptions, Window};
 use trunkr_core::folder_move::Moves;
 use trunkr_core::path_links::{is_network_path, remap_path};
 use trunkr_core::projects::{self, GitState, Kept, Place, Project, Trouble, checkout_name, names};
@@ -28,6 +28,16 @@ use crate::workspace::git::ask_trust;
 use crate::workspace::{Message, Workspace};
 
 pub(super) const REMOVED: &str = "This project was removed";
+
+/// Whether a project or saved tab (`noun`), the one with entry `id`, can be called so.
+pub(super) fn name_check(noun: &'static str, id: &str, cx: &App) -> CheckText {
+    let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+    let taken = config.map(|config| names(config, Some(id))).unwrap_or_default();
+    Rc::new(move |name: &str| {
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        workspaces::validate_unique_name(name, &taken, noun).map_or(Ok(()), |why| Err(why.into()))
+    })
+}
 
 /// A project that was taken off the list, for Undo.
 struct RemovedProject {
@@ -355,18 +365,6 @@ impl Workspace {
         self.projects.built.iter().any(|project| project.id == id)
     }
 
-    /// Asks for a new name of project `id`: its saved tabs keep theirs.
-    pub(in crate::workspace) fn ask_rename_project(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.project_of_entry(id) else { return };
-        let (id, name) = (project.id.clone(), project.name.clone());
-        self.ask_name(("Rename project", "project"), &id, name, Self::rename_project, window, cx);
-    }
-
     /// Asks for a new name of closed saved tab `id`: its project keeps its own.
     pub(in crate::workspace) fn ask_rename_saved(
         &mut self,
@@ -389,20 +387,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
-        let taken = config.map(|config| names(config, Some(id))).unwrap_or_default();
-        let validate: CheckText = Rc::new(move |name: &str| {
-            let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-            workspaces::validate_unique_name(name, &taken, noun)
-                .map_or(Ok(()), |why| Err(why.into()))
-        });
         let opts = PromptOptions {
             title: title.into(),
             initial: initial.into(),
             placeholder: "Name".into(),
             ok_label: "Rename".into(),
             cancel_label: "Cancel".into(),
-            validate: Some(validate),
+            validate: Some(name_check(noun, id, cx)),
         };
         let (this, id) = (cx.weak_entity(), id.to_owned());
         prompt(window, cx, opts, move |name, window, cx| {

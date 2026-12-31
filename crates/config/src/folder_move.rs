@@ -259,6 +259,7 @@ mod tests {
             renamed: false,
             picked: false,
             addresses: Vec::new(),
+            called: None,
             at_ms: 5,
         };
         write(&data, &journal).unwrap();

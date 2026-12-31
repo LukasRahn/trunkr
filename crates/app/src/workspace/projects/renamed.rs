@@ -72,7 +72,7 @@ impl Moved {
             folder: folder.to_string_lossy().into_owned(),
             name: to.to_owned(),
             addresses: self.all.clone(),
-            back: None,
+            ..Wish::default()
         })
     }
 }

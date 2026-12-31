@@ -217,6 +217,8 @@ pub struct Journal {
     /// The repository's remotes that get another address with it: the remote, and the names its
     /// repository had and has, never the address, which may hold a sign-in.
     pub addresses: Vec<(String, String, String)>,
+    /// The project that gets another name with it, by its id, and that name.
+    pub called: Option<(String, String)>,
     /// When it began, in milliseconds.
     pub at_ms: u64,
 }
@@ -273,6 +275,7 @@ impl Journal {
             "renamed": self.renamed,
             "picked": self.picked,
             "addresses": self.addresses,
+            "called": self.called,
             "at": self.at_ms,
         })
     }
@@ -282,15 +285,15 @@ impl Journal {
         if v["version"] != 1 {
             return None;
         }
-        let address = |it: &Value| {
-            let text = |at: usize| it[at].as_str().map(str::to_owned);
-            Some((text(0)?, text(1)?, text(2)?))
-        };
+        let text = |it: &Value, at: usize| it[at].as_str().map(str::to_owned);
+        let address = |it: &Value| Some((text(it, 0)?, text(it, 1)?, text(it, 2)?));
+        let called = text(&v["called"], 0).zip(text(&v["called"], 1));
         Some(Journal {
             moves: Moves::from_json(&v["moves"], windows)?,
             renamed: v["renamed"].as_bool()?,
             picked: v["picked"].as_bool().unwrap_or(false),
             addresses: v["addresses"].as_array()?.iter().filter_map(address).collect(),
+            called,
             at_ms: v["at"].as_u64()?,
         })
     }
@@ -526,6 +529,7 @@ mod tests {
             renamed,
             picked: false,
             addresses: Vec::new(),
+            called: Option::None,
             at_ms: 1,
         };
         let on = || Plan::Finish(shop(true));
@@ -587,10 +591,13 @@ mod tests {
             renamed: true,
             picked: true,
             addresses: vec![address],
+            called: Some(("w1".into(), "Store".into())),
             at_ms: 17,
         };
         let text = journal.to_json();
-        assert_eq!(Journal::from_json(&text, true), Some(journal));
+        assert_eq!(Journal::from_json(&text, true), Some(journal.clone()));
+        let unnamed = Journal { called: None, ..journal };
+        assert_eq!(Journal::from_json(&unnamed.to_json(), true), Some(unnamed));
         for (key, bad) in [
             ("version", json!(2)),
             ("moves", json!([])),

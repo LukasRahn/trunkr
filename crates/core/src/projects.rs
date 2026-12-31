@@ -1056,6 +1056,17 @@ pub fn relink(
     })
 }
 
+/// What the folder or the repository `now` of a project is called once that, `was` until then, is called
+/// `name`: written the way it is. "foyer-web" of "Foyer web" is "foyer-shop" for "Foyer shop"; one that has
+/// a name of its own gets `name` as it is.
+pub fn written_alike(now: &str, was: &str, name: &str) -> String {
+    let plain = |text: &str| {
+        let text = text.to_lowercase();
+        text.split_whitespace().collect::<Vec<_>>().join("-")
+    };
+    if now != was && now == plain(was) { plain(name) } else { name.to_owned() }
+}
+
 /// `name`, or with a number after it where one of `taken` has that name already, in any case.
 pub fn free_name(name: &str, taken: &[&str]) -> String {
     let free = |name: &str| !taken.iter().any(|t| t.trim().to_lowercase() == name.to_lowercase());
@@ -1237,6 +1248,13 @@ mod tests {
         let names = all[0].checkouts.iter().filter_map(|c| c.branch.as_deref());
         let want = ["main", "main-2", "step-1", "step-2", "step-10", "zoo"];
         assert_eq!(names.collect::<Vec<_>>(), want);
+    }
+
+    #[test]
+    fn a_folder_is_written_as_it_was() {
+        assert_eq!(written_alike("foyer-web", "Foyer web", "Foyer  Shop"), "foyer-shop");
+        assert_eq!(written_alike("shop", "shop", "My Shop"), "My Shop");
+        assert_eq!(written_alike("web-2", "Foyer web", "Foyer shop"), "Foyer shop");
     }
 
     #[test]
