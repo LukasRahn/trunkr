@@ -89,7 +89,11 @@ const scenarios = {
     () => ({ say: 'helper: removed' }),
   ],
   // OpenCode (`opencode run` in a pane): Trunkr's tools reach it, then its turn ends.
-  opencode: [() => ({ tool: 'get_context', input: {} }), () => ({ say: 'opencode: done' })],
+  opencode: [
+    () => ({ tool: 'get_context', input: {} }),
+    () => ({ tool: 'list_projects', input: {} }),
+    () => ({ say: 'opencode: done' }),
+  ],
   // Codex's TUI in a pane: one turn of text, its title's spinner while it runs.
   codex: [() => ({ say: 'codex: done' })],
   // The switch at a limit: the first account's plan ends after its first turn.

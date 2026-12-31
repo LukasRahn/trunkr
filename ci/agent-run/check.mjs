@@ -56,6 +56,10 @@ for (const [n, agent] of [[0, 'OpenCode'], [1, 'Codex']]) {
 }
 const openContext = of('opencode').find((e) => e.of === 'get_context' && 'result' in e)
 check(openContext && !openContext.error && /"kind"/.test(openContext.result), "Trunkr's tools reach OpenCode in its pane (get_context)", openContext)
+// None is saved here: its own tab, and the agents in it, are in no project.
+const openList = of('opencode').find((e) => e.of === 'list_projects' && 'result' in e)
+const running = openList && !openList.error ? parsed(openList) : {}
+check(running.this_tab_is_in_a_project === false && running.other_tabs?.agents?.length > 1, 'OpenCode reads what runs in which project (list_projects)', openList)
 check(of('opencode').some((e) => e.say === 'opencode: done'), 'OpenCode ran its scenario to the end')
 // `opencode run` quits after its turn: Trunkr's plugin says done, then idle as it ends, so a wait
 // hears either. A pane that reports nothing would be "No agent reports".
