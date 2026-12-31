@@ -51,10 +51,19 @@ const tabs = (box) => {
 const NONE = /^(|[-\u2013\u2014?]|n\/?a)$/i;
 const TIMES = { k: 1e3, K: 1e3, M: 1e6, B: 1e9, bn: 1e9, T: 1e12 };
 
+// Whether the dots in `texts` stand between thousands (1.240.000): always three digits behind one, and
+// something that is no decimal. A time has decimals.
+const grouped = (texts) => {
+  const dots = texts.filter((text) => /\d\.\d/.test(text));
+  if (!dots.length || !dots.every((text) => /(^|\D)[1-9]\d{0,2}(\.\d{3})+(?![.,]?\d)/.test(text))) return false;
+  if (texts.some((text) => /\d,\d/.test(text) || /\d\s?[mn\u00b5]?s\b/i.test(text))) return false;
+  return dots.length < texts.filter((text) => /\d/.test(text)).length || dots.some((text) => /\d{2}\.|\.\d{3}\.|[\u20ac$\u00a3]|EUR/.test(text));
+};
+
 // The numbers in `texts` with what stands around them, or nothing where one is none.
 const numbers = (texts) => {
   // Where a comma stands before the last digits, a dot stands between the thousands.
-  const comma = texts.some((text) => /\d,\d{1,2}(\D|$)/.test(text)) && !texts.some((t) => /,\d{3}\./.test(t));
+  const comma = texts.some((text) => /\d,\d{1,2}(\D|$)/.test(text)) && !texts.some((t) => /,\d{3}\./.test(t)) || grouped(texts);
   const read = texts.map((text) => {
     if (NONE.test(text)) return { value: null };
     const parts = /^([^\d.,\-\u2212+]*)([-\u2212+]?)\s*([^\d.,\-\u2212+]*)(\d[\d.,'\u2019\u00a0\u202f ]*|[.,]\d+)(.*)$/.exec(text);
@@ -74,6 +83,7 @@ const numbers = (texts) => {
     one.value *= TIMES[word];
     one.after = rest.length ? ` ${rest.join(" ")}` : "";
   }
+  read.comma = comma;
   return read;
 };
 
@@ -121,7 +131,7 @@ const read = (table) => {
   const values = series.flatMap((one) => one.all).filter((one) => one.value !== null);
   // An axis speaks of one thing: what stands around a number shows there where it is always the same.
   const same = (key) => (new Set(values.map((one) => one[key])).size === 1 ? values[0][key] : "");
-  return { labels: rows.map((row) => row[0]), series, values: values.map((one) => one.value), before: same("before"), after: same("after"), k: rows.flat().some((text) => /\dk/.test(text)) ? "k" : "K", title: words(table.caption) };
+  return { labels: rows.map((row) => row[0]), series, values: values.map((one) => one.value), before: same("before"), after: same("after"), k: rows.flat().some((text) => /\dk/.test(text)) ? "k" : "K", tongue: series.some((one) => one.all.comma) ? "de" : "en", title: words(table.caption) };
 };
 
 // Round numbers from `low` to `high`, about `n` of them.
@@ -137,9 +147,9 @@ const ticks = (low, high, n) => {
   }
   return out;
 };
-const short = (value, most, k) => {
+const short = (value, most, k, tongue) => {
   const [by, mark] = most >= 1e9 ? [1e9, "B"] : most >= 1e6 ? [1e6, "M"] : most >= 1e4 ? [1e3, k] : [1, ""];
-  return (value / by).toLocaleString("en", { maximumFractionDigits: 2 }).replace("-", "\u2212") + (value ? mark : "");
+  return (value / by).toLocaleString(tongue, { maximumFractionDigits: 2 }).replace("-", "\u2212") + (value ? mark : "");
 };
 
 // A box that is round at its end and square where it begins.
@@ -168,7 +178,7 @@ const draw = (table, kind) => {
   const canvas = svg("svg", { role: "img", "aria-label": it.title || it.series.map((one) => one.name).join(", ") });
   const label = (x, y, text, more) => svg("text", { x, y, text, ...more }, canvas);
   const rule = (x1, y1, x2, y2, colour = "var(--line)") => svg("line", { x1, y1, x2, y2, stroke: colour, "stroke-width": 1 }, canvas);
-  const said = (value, top) => it.before + short(value, top, it.k) + it.after;
+  const said = (value, top) => it.before + short(value, top, it.k, it.tongue) + it.after;
   let keys = many, high;
 
   const upright = () => {
