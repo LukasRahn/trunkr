@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use gpui::{App, AppContext as _, Context, Window};
-use trunkr_chat::model::{Chat, Task, TaskKind};
+use trunkr_chat::model::{Chat, Outcome, Task, TaskKind};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::agents::find;
 use trunkr_core::clock::epoch_now_ms;
@@ -908,6 +908,10 @@ impl Workspace {
                 (sub as usize, 0)
             }
         };
+        // What still runs beside it does not make it go on.
+        let stopped = |chat: &Chat| {
+            chat.thread.turns().last().is_some_and(|turn| turn.outcome == Some(Outcome::Stopped))
+        };
         let at = if self.failover_holds(id, cx) || pane.limit.is_met() {
             At::Limit
         } else if state == AgentState::NeedsYou || self.question_of(id).is_some() {
@@ -918,7 +922,8 @@ impl Workspace {
             At::Asks
         } else if state == AgentState::Working {
             At::Works
-        } else if agents > 0 || chat.is_some_and(waits_for_command) {
+        } else if !chat.is_some_and(stopped) && (agents > 0 || chat.is_some_and(waits_for_command))
+        {
             At::Runs
         } else {
             return None;

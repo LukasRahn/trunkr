@@ -410,6 +410,18 @@ const cases = {
     is(world.told('chat'), [], 'told')
   },
 
+  /** So does one beside which something of its own ran on. */
+  async 'stopped-beside'(world) {
+    world.start(`${field}${types('check the shop and work on the cart')}pause 2s\nkeys escape\npause 400ms\nkeys escape\npause 200s\n`)
+    await until('the turn', () => world.at()['pane-1'] === 'works')
+    await until('its end', () => !world.note().agents.length)
+    await nap(1000)
+    await world.cut()
+    world.start('wait "Message Claude Code" 60s\npause 12s\npicture stopped\n')
+    await world.done()
+    is(world.told('chat'), [], 'told')
+  },
+
   /** The window is closed while agents work: the chat goes on, and hears that it was a quit. */
   async quit(world) {
     const cross = windows ? '' : 'click 1256,18\n'

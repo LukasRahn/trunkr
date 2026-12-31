@@ -583,6 +583,35 @@ fn a_text_of_another_agent_starts_nobody_who_waits(cx: &mut TestAppContext) {
     });
 }
 
+/// WHEN a chat's turn is over and what it started runs on THEN it is at work, unless the user stopped
+/// that turn: after a restart it stays stopped.
+#[gpui::test]
+fn a_chat_the_user_stopped_is_not_at_work(cx: &mut TestAppContext) {
+    let (_root, data, folder) = shop();
+    let key = Arc::new(trunkr_secrets::SafeStorage::with_random_key());
+    let (view, chat, cx) = started(data.path(), &folder, &key, cx);
+    let mut turn = |ends: serde_json::Value| {
+        let calls = json!([{"type": "tool_use", "id": "t1", "name": "Agent", "input": {}}]);
+        let starts = json!({"type": "system", "subtype": "task_started", "task_id": "a1",
+            "tool_use_id": "t1", "task_type": "local_agent", "description": "Count files",
+            "is_backgrounded": true});
+        let says = json!({"type": "assistant", "message": {"id": "m1", "content": calls}});
+        change(&view, cx, |_, _, cx| {
+            chat.update(cx, |chat, cx| {
+                chat.stands(cx);
+                chat.hears_lines(&[says, starts, ends], cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| view.read(cx).at(1, cx))
+    };
+    let done = json!({"type": "result", "subtype": "success", "result": ""});
+    assert_eq!(turn(done), Some((At::Runs, 1, 0)));
+    let stopped = json!({"type": "result", "subtype": "error_during_execution",
+        "terminal_reason": "aborted_streaming", "is_error": true});
+    assert_eq!(turn(stopped), None);
+}
+
 /// WHEN a pane that waits for its turn, or for the user, closes THEN nothing starts for it and
 /// nobody asks about it.
 #[gpui::test]
