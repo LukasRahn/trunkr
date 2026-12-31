@@ -135,6 +135,32 @@ fn esc_goes_back(cx: &mut TestAppContext) {
     assert!(home(cx) && !on(&view, cx));
 }
 
+/// WHEN something that lies open has the keys, as the search in the pane or the card of the plans,
+/// THEN Esc closes that, and the round stays.
+#[gpui::test]
+fn esc_closes_what_lies_open_first(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    press(cx);
+    assert_eq!(at(&view, cx), 3);
+    cx.update(|window, cx| {
+        let pane = view.read(cx).panes[&3].view.clone();
+        pane.update(cx, |pane, cx| pane.open_find(&crate::pane::Find, window, cx));
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("find-bar").is_some());
+    cx.simulate_keystrokes("a escape");
+    draw(cx);
+    assert!(cx.debug_bounds("find-bar").is_none() && on(&view, cx));
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.toggle_plans(window, cx)));
+    draw(cx);
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(on(&view, cx), "it was the card's");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!on(&view, cx), "it is the round's again");
+}
+
 /// WHEN the user goes elsewhere themselves THEN the round is over and takes them nowhere; its × ends
 /// it where they are.
 #[gpui::test]

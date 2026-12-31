@@ -67,7 +67,7 @@ pub(super) struct Popup {
 }
 
 impl ChatView {
-    pub(super) fn at_composer(&self, window: &Window, cx: &Context<Self>) -> bool {
+    pub(super) fn at_composer(&self, window: &Window, cx: &gpui::App) -> bool {
         self.composer.focus_handle(cx).is_focused(window)
     }
 

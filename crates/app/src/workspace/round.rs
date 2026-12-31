@@ -303,6 +303,18 @@ impl Workspace {
         self.round_on(true, window, cx);
     }
 
+    /// Whether a key goes to the agent the round is at, or to its card.
+    fn keys_at_the_agent(&self, window: &Window, cx: &gpui::App) -> bool {
+        let Some(pane) = self.round.as_ref().and_then(|round| self.panes.get(&round.here.pane))
+        else {
+            return false;
+        };
+        let nowhere = window.focused(cx).is_none() || self.focus.is_focused(window);
+        nowhere
+            || self.card_with_keys(window).is_some()
+            || pane.view.read(cx).keys_at_agent(window, cx)
+    }
+
     /// A key while a round is under way: Esc goes back while nothing was typed here, and one right
     /// after somebody came into view by itself goes nowhere.
     pub(super) fn round_key(
@@ -313,9 +325,14 @@ impl Workspace {
     ) {
         let key = &e.keystroke;
         let now = cx.background_executor().now();
+        let at_the_agent = self.keys_at_the_agent(window, cx);
         let Some(round) = &mut self.round else { return };
         // The app's own shortcuts stay: the one that goes on is among them.
         if key.modifiers.control || key.modifiers.alt || key.modifiers.platform {
+            return;
+        }
+        // What lies open there, as a menu, a search or a name being typed, has keys of its own.
+        if !at_the_agent {
             return;
         }
         if key.key == "escape" && !key.modifiers.modified() && !round.here.typed {
