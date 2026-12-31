@@ -31,6 +31,9 @@ fn a_word_is_found_in_a_diff(cx: &mut TestAppContext) {
     let marked = |cx: &mut VisualTestContext| panel(&view, cx, |panel, cx| panel.diff_finds(cx));
     look_for("basket", cx);
     assert_eq!(marked(cx), Some((Some("basket".into()), 3)));
+    // The bar covers nothing there is to press.
+    let (bar, take) = (cx.debug_bounds("doc-find"), cx.debug_bounds("diff-hunk-0"));
+    assert!(bar.unwrap().bottom() <= take.unwrap().top());
     cx.simulate_keystrokes("enter");
     assert_eq!(marked(cx), Some((Some("Basket".into()), 3)));
     cx.simulate_keystrokes("shift-enter shift-enter");

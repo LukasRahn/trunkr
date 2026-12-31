@@ -202,6 +202,8 @@ pub struct TextInput {
     read_only: bool,
     /// Colours over parts of the text: byte ranges, in order, not overlapping.
     highlights: Vec<(Range<usize>, HighlightStyle)>,
+    /// Selected, this part has no ground of a selection ([`Self::set_found`]).
+    found: Option<Range<usize>>,
     scroll: Point<Pixels>,
     /// Scroll the caret into view on the next frame (it moved or the text changed).
     reveal: bool,
@@ -241,6 +243,7 @@ impl TextInput {
             wrap: false,
             read_only: false,
             highlights: Vec::new(),
+            found: None,
             scroll: Point::default(),
             reveal: true,
             reveal_unfocused: false,
@@ -398,6 +401,13 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         self.highlights = highlights;
+        cx.notify();
+    }
+
+    /// The part a search stands on, whose highlight says so: while exactly that is selected, it is no
+    /// selection that shows.
+    pub fn set_found(&mut self, found: Option<Range<usize>>, cx: &mut Context<Self>) {
+        self.found = found;
         cx.notify();
     }
 
@@ -1483,7 +1493,7 @@ impl Element for TextElement {
 
         let sel = input.buffer.selection();
         let mut selection = Vec::new();
-        if !sel.is_empty() {
+        if !sel.is_empty() && input.found.as_ref() != Some(&sel) {
             for (k, line) in lines.iter().enumerate() {
                 let r = &ranges[first + k];
                 if sel.end < r.start || sel.start > r.end {

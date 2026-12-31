@@ -41,12 +41,13 @@ use trunkr_ui::{
 use super::changes::{Group, box_state, split, why_not_open};
 use super::find::Looked;
 use super::history::Picked;
-use super::marked::{Marked, with_mark};
+use super::marked::Marked;
 use super::notes::{self, Noted};
 use super::pictures::{self, Found, Looks, Pictures};
 use super::{GitPanel, PATIENCE, middle, running};
 use crate::files_panel::doc::{HIGHLIGHT_MAX, token_style};
 use crate::finder::{self, Finder};
+use crate::found::{self, FoundLook};
 use crate::icons;
 use crate::workspace::onboarding::probe;
 use crate::workspace::{BUTTON, git_on, nav_button};
@@ -1026,6 +1027,7 @@ impl DiffDoc {
                 columns: this.columns(&sheet, window),
                 held: this.held(),
                 paper: crate::theme::paper(cx),
+                found: FoundLook::of(cx),
             };
             range.map(|at| this.render_line(&sheet, at, &look, cx)).collect()
         });
@@ -1157,22 +1159,16 @@ impl DiffDoc {
         });
         let marked = self.marked.and_then(|marked| marked.part(at, line.text.len()));
         let (part, over) = marked.map_or((None, false), |(part, over)| (Some(part), over));
-        let found = finder::found_ground(t);
-        // Of two grounds in one place either may win.
-        let is_marked = |hit: &Range<usize>| {
-            part.as_ref().is_some_and(|part| hit.start < part.end && part.start < hit.end)
+        // The match stepped to is marked, and has a look of its own.
+        let here = |hit: &Range<usize>| !over && part.as_ref() == Some(hit);
+        let hits = || self.looked.of_row(at).map(|hit| (here(&hit), hit));
+        let stands = hits().any(|(here, _)| here);
+        let ink = hsla(t.text);
+        let styles = look.found.over(styles.collect(), hits().map(|(here, hit)| (hit, here)), ink);
+        let styles = match part.filter(|_| !stands) {
+            Some(part) => found::selected(styles, part, hsla(t.selection())),
+            None => styles,
         };
-        let ground_of_mark =
-            match part.is_some() && self.looked.of_row(at).any(|hit| is_marked(&hit)) {
-                true => finder::layered(found, hsla(t.selection())),
-                false => hsla(t.selection()),
-            };
-        let styles = self
-            .looked
-            .of_row(at)
-            .filter(|hit| !is_marked(hit))
-            .fold(styles.collect(), |styles, hit| with_mark(styles, Some(hit), found));
-        let styles = with_mark(styles, part, ground_of_mark);
         let text = StyledText::new(line.text.clone()).with_highlights(styles);
         let held = look.held.as_ref().is_some_and(|lines| lines.hold(row));
         let ground = held.then(|| div().absolute().inset_0().bg(hsla(t.text).opacity(HELD)));
@@ -1246,7 +1242,7 @@ impl DiffDoc {
                                     .flex_none()
                                     .w(columns.sign / 2.0)
                                     .h(px(LINE))
-                                    .bg(ground_of_mark)
+                                    .bg(hsla(t.selection()))
                             }))
                             .children(line.ends_in_cr.then(|| {
                                 div().flex_none().text_color(hsla(t.text_faint)).child("\u{240d}")
@@ -1406,6 +1402,7 @@ struct Look {
     /// The lines a note is written on.
     held: Option<Lines>,
     paper: Palette,
+    found: FoundLook,
 }
 
 impl Render for DiffDoc {

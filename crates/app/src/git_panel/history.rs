@@ -1160,17 +1160,18 @@ impl History {
             }
             _ => None,
         });
+        // What a merge says is mostly git's own.
+        let ink = if row.merge { t.text_dim } else { t.text };
         let subject = div()
             .flex_1()
             .min_w(px(0.0))
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            // What a merge says is mostly git's own.
-            .text_color(hsla(if row.merge { t.text_dim } else { t.text }))
+            .text_color(hsla(ink))
             .map(|d| match words {
                 None => d.child(SharedString::from(subject(commit))),
-                Some(words) => d.child(filter::marked(subject(commit), words, t)),
+                Some(words) => d.child(filter::marked(subject(commit), words, ink, cx)),
             });
         let texts = div()
             .flex()
@@ -1190,7 +1191,7 @@ impl History {
                 .text_ellipsis()
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_faint))
-                .child(filter::marked(text, words, t))
+                .child(filter::marked(text, words, t.text_faint, cx))
         }));
         let this = cx.weak_entity();
         let tip = Tip::made(("git-commit-tip", at), texts, move |_, _, cx| {

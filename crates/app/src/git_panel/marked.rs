@@ -5,8 +5,7 @@
 use std::ops::Range;
 
 use gpui::{
-    ClipboardItem, Context, Font, HighlightStyle, Hsla, MouseDownEvent, Pixels, Point, TextRun,
-    Window, font, px,
+    ClipboardItem, Context, Font, Hsla, MouseDownEvent, Pixels, Point, TextRun, Window, font, px,
 };
 use trunkr_core::chrome::tokens;
 use trunkr_core::diff_lines::{DiffKind, DiffLine};
@@ -117,17 +116,6 @@ fn word_at(text: &str, at: usize) -> Range<usize> {
     let before: usize = text[..at].chars().rev().take_while(same).map(char::len_utf8).sum();
     let after: usize = text[at..].chars().take_while(same).map(char::len_utf8).sum();
     at - before..at + after
-}
-
-/// `styles` with the ground of what is marked laid under `part`.
-pub(super) fn with_mark(
-    styles: Vec<(Range<usize>, HighlightStyle)>,
-    part: Option<Range<usize>>,
-    ground: Hsla,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let Some(part) = part.filter(|part| !part.is_empty()) else { return styles };
-    let mark = HighlightStyle { background_color: Some(ground), ..HighlightStyle::default() };
-    gpui::combine_highlights(styles, [(part, mark)]).collect()
 }
 
 impl DiffDoc {

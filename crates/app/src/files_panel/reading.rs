@@ -28,6 +28,7 @@ use trunkr_ui::{
 use super::parent_dir;
 use crate::chat_pane::rich::{At, Paper, Span, Texts, To};
 use crate::doc_head::EDGE;
+use crate::found::FoundLook;
 use crate::icons;
 use crate::picture::{self, Picture, Zoom, is_picture, is_svg};
 
@@ -622,7 +623,8 @@ impl Reading {
         let parts = self.parts.clone();
         let Some(part) = parts.get(ix) else { return div().into_any_element() };
         let t = crate::theme::paper(cx).chrome;
-        let find = (!self.query.is_empty()).then(|| self.query.to_lowercase().into());
+        let find =
+            (!self.query.is_empty()).then(|| (self.query.to_lowercase().into(), FoundLook::of(cx)));
         let paper = Paper::of_file(&t, TEXT, self.texts.clone(), ix, self.span(), find);
         let before = ix.checked_sub(1).map(|ix| &parts[ix].block);
         let wide = f32::from(self.wide.get()) - 2.0 * EDGE;

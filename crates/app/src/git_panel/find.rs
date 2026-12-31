@@ -1,5 +1,5 @@
-//! Find in a diff ([`crate::finder`]): each match has a light ground, the one stepped to is marked as
-//! text is, to be copied. A match far to the right brings the text along.
+//! Find in a diff ([`crate::finder`]): what is found shows as in every document ([`crate::found`]), and
+//! the match stepped to is marked, to be copied. One far to the right brings the text along.
 
 use std::ops::Range;
 
@@ -41,6 +41,9 @@ fn hits(sheet: &Sheet, query: &str) -> Vec<(usize, Range<usize>)> {
 const WHERE: ScrollStrategy = ScrollStrategy::Center;
 
 impl Finds for DiffDoc {
+    /// "Leave out", of the first change.
+    const TOP_IS_TAKEN: bool = true;
+
     fn finder(&mut self) -> &mut Option<Finder> {
         &mut self.finder
     }

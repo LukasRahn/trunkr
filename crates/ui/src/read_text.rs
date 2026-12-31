@@ -3,8 +3,8 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, HighlightStyle, Hsla, Pixels, Point,
-    Window, canvas, div, prelude::*, px,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, HighlightStyle, Pixels, Point, Window,
+    canvas, div, prelude::*, px,
 };
 
 use crate::text_input::TextInput;
@@ -29,11 +29,18 @@ impl ReadText {
         self.input.read(cx).content()
     }
 
-    /// Lays `ground` under `found`, in the text's order.
-    pub fn show_found(&mut self, found: &[Range<usize>], ground: Hsla, cx: &mut Context<Self>) {
-        let style = HighlightStyle { background_color: Some(ground), ..HighlightStyle::default() };
-        let found = found.iter().map(|part| (part.clone(), style)).collect();
-        self.input.update(cx, |input, cx| input.set_highlights(found, cx));
+    /// Draws what was `found` in its styles, in the text's order. `here`: the part that is stepped to,
+    /// which is marked too.
+    pub fn show_found(
+        &mut self,
+        found: Vec<(Range<usize>, HighlightStyle)>,
+        here: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |input, cx| {
+            input.set_highlights(found, cx);
+            input.set_found(here, cx);
+        });
     }
 
     /// Marks `part` as a drag over it does; an empty one marks nothing.

@@ -18,6 +18,7 @@ mod files_panel;
 mod find_bar;
 mod finder;
 mod folder_move;
+mod found;
 mod gallery;
 mod git_panel;
 mod global_key;

@@ -8,7 +8,7 @@ use trunkr_core::find_text;
 use trunkr_ui::{FieldLook, IconButton, IconKind, TextField, TextFieldEvent, TextFieldOptions};
 
 use super::*;
-use crate::finder::found_ground;
+use crate::found::FoundLook;
 
 /// The narrowest the field gets beside the scope.
 const FIELD: f32 = 220.0;
@@ -320,14 +320,16 @@ fn last_line(read: &Read, t: &ChromeTheme) -> AnyElement {
         .into_any_element()
 }
 
-/// A commit's subject with the words that were looked for marked in it.
-pub(super) fn marked(subject: String, words: &[String], t: &ChromeTheme) -> gpui::StyledText {
-    let ground = gpui::HighlightStyle {
-        background_color: Some(found_ground(t)),
-        ..gpui::HighlightStyle::default()
-    };
-    let marks: Vec<_> = marks(words, &subject).into_iter().map(|range| (range, ground)).collect();
-    gpui::StyledText::new(subject).with_highlights(marks)
+/// `text`, of colour `ink`, with the words that were looked for marked in it.
+pub(super) fn marked(
+    text: String,
+    words: &[String],
+    ink: trunkr_core::chrome::Rgba,
+    cx: &gpui::App,
+) -> gpui::StyledText {
+    let hits = marks(words, &text).into_iter().map(|range| (range, false));
+    let styles = FoundLook::of(cx).over(Vec::new(), hits, hsla(ink));
+    gpui::StyledText::new(text).with_highlights(styles)
 }
 
 #[cfg(test)]

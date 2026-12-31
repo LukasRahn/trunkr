@@ -25,6 +25,7 @@ use trunkr_ui::{IconButton, IconKind, LinkTip, Pressed, Tip, hsla, mono_font, ui
 
 use super::ChatView;
 use super::pictures::{Tile, gallery};
+use crate::found::{FoundLook, layered};
 use crate::icons;
 
 /// A row's key, and the piece of text in it.
@@ -137,8 +138,8 @@ pub(crate) struct Paper<'a> {
     pub(super) row: (u8, u64),
     pub(super) index: usize,
     pub(super) span: Option<Span>,
-    /// The words looked for, lower case.
-    pub(super) find: Option<SharedString>,
+    /// The words looked for, lower case, and how they show.
+    pub(super) find: Option<(SharedString, FoundLook)>,
     /// The pieces of text so far.
     pub(super) part: Cell<usize>,
     /// Nothing may lie beside what shows: long lines of code wrap.
@@ -175,7 +176,7 @@ impl<'a> Paper<'a> {
         texts: Rc<RefCell<Texts>>,
         index: usize,
         span: Option<Span>,
-        find: Option<SharedString>,
+        find: Option<(SharedString, FoundLook)>,
     ) -> Paper<'a> {
         Paper {
             t,
@@ -234,17 +235,15 @@ impl Paper<'_> {
         let part = self.part.get();
         self.part.set(part + 1);
         let at: At = (self.row, part);
-        let mut marks: Vec<(Range<usize>, gpui::Hsla)> = Vec::new();
-        if let Some(find) = &self.find {
-            let tint = crate::finder::found_ground(self.t);
+        let mut found: Vec<Range<usize>> = Vec::new();
+        if let Some((find, _)) = &self.find {
             // Only where lower case keeps the bytes in place.
             let lower = text.to_lowercase();
             if lower.len() == text.len() {
-                marks.extend(
-                    lower.match_indices(find.as_ref()).map(|(i, m)| (i..i + m.len(), tint)),
-                );
+                found.extend(lower.match_indices(find.as_ref()).map(|(i, m)| i..i + m.len()));
             }
         }
+        let mut chosen = None;
         if let Some((from, to)) = self.span {
             let here = (self.index, part);
             let start = if (from.0, from.1) < here { Some(0) } else { None };
@@ -253,12 +252,26 @@ impl Paper<'_> {
             let end = end.or(((to.0, to.1) == here).then_some(to.2.min(text.len())));
             if let Some((start, end)) = start.zip(end) {
                 self.texts.borrow_mut().passed.insert(at, text.clone());
-                if start < end {
-                    marks.push((start..end, hsla(self.t.selection())));
-                }
+                chosen = Some(start..end).filter(|part| !part.is_empty());
             }
         }
-        let runs = marks.into_iter().fold(runs, |runs, (range, tint)| paint(runs, &range, tint));
+        let look = self.find.as_ref().map(|(_, look)| *look);
+        let runs = found.iter().zip(look.iter().cycle()).fold(runs, |runs, (part, look)| {
+            let here = chosen.as_ref() == Some(part);
+            paint(runs, part, |run| {
+                let (ground, ink) = look.on(here, run.color);
+                (run.color, run.background_color) = (ink, Some(ground));
+            })
+        });
+        // The one stepped to is chosen too, and has its own look.
+        let chosen = chosen.filter(|part| !found.contains(part));
+        let runs = match (chosen, hsla(self.t.selection())) {
+            (None, _) => runs,
+            (Some(part), ground) => paint(runs, &part, |run| {
+                let under = run.background_color;
+                run.background_color = Some(under.map_or(ground, |under| layered(under, ground)));
+            }),
+        };
         let styled = StyledText::new(text).with_runs(runs);
         let layout = styled.layout().clone();
         let (texts, here) = (self.texts.clone(), links.clone());
@@ -626,20 +639,21 @@ impl Paper<'_> {
     }
 }
 
-/// `runs` with `tint` behind `range`.
-fn paint(runs: Vec<TextRun>, range: &Range<usize>, tint: gpui::Hsla) -> Vec<TextRun> {
+/// `runs` with what is in `range` drawn as `look` makes it.
+fn paint(runs: Vec<TextRun>, range: &Range<usize>, look: impl Fn(&mut TextRun)) -> Vec<TextRun> {
     let mut out = Vec::with_capacity(runs.len() + 2);
     let mut at = 0;
     for run in runs {
         let (from, to) = (at, at + run.len);
         at = to;
         let (a, b) = (range.start.clamp(from, to), range.end.clamp(from, to));
-        for (len, tinted) in [(a - from, false), (b - a, true), (to - b, false)] {
+        for (len, looks) in [(a - from, false), (b - a, true), (to - b, false)] {
             if len > 0 {
-                let over = |under| crate::finder::layered(under, tint);
-                let tinted = tinted.then(|| run.background_color.map_or(tint, over));
-                let background = tinted.or(run.background_color);
-                out.push(TextRun { len, background_color: background, ..run.clone() });
+                let mut run = TextRun { len, ..run.clone() };
+                if looks {
+                    look(&mut run);
+                }
+                out.push(run);
             }
         }
     }
@@ -678,7 +692,8 @@ mod tests {
             underline: None,
             strikethrough: None,
         };
-        let out = paint(vec![run(4), run(4)], &(2..6), gpui::red());
+        let red = |run: &mut TextRun| run.background_color = Some(gpui::red());
+        let out = paint(vec![run(4), run(4)], &(2..6), red);
         let got: Vec<_> = out.iter().map(|r| (r.len, r.background_color.is_some())).collect();
         assert_eq!(got, [(2, false), (2, true), (2, true), (2, false)]);
     }

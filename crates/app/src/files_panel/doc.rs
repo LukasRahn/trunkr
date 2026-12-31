@@ -40,8 +40,9 @@ use crate::chat_pane::rich::To;
 use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use crate::editor_dialogs::{CHANGED_SINCE, Conflict, GONE_SINCE, ask_over, gone, unmark};
 use crate::find_bar::{FindPress, Over, find_bar};
-use crate::finder::{Placed, found_ground, placed};
+use crate::finder::{Placed, placed};
 use crate::folder_move::is_under_way;
+use crate::found::FoundLook;
 use crate::icons;
 use crate::picture::is_svg;
 use crate::theme::ActiveTheme;
@@ -649,19 +650,22 @@ impl FileDoc {
         let lang = self.open.as_ref().map_or(Lang::Plain, |o| o.lang);
         let text = self.input.read(cx).content();
         let mut styles = highlights(text, lang, cx);
+        let mut here = None;
         if let Some(bar) = self.find.as_mut().filter(|_| !self.reading) {
             bar.matches = find_text::matches(text, &bar.query);
             bar.count = bar.matches.len();
             bar.current = bar.current.filter(|at| *at < bar.count);
-            let ground = found_ground(&crate::theme::paper(cx).chrome);
-            let ground = HighlightStyle { background_color: Some(ground), ..Default::default() };
-            let found = bar.matches.iter().map(|found| (found.clone(), ground));
-            // A letter that stands everywhere marks nothing.
-            if bar.count <= MARKED_MAX {
-                styles = gpui::combine_highlights(styles, found).collect();
-            }
+            here = bar.current.map(|at| bar.matches[at].clone());
+            // A letter that stands everywhere marks nothing but the one stepped to.
+            let few = bar.count <= MARKED_MAX;
+            let hits = bar.matches.iter().map(|hit| (hit.clone(), here.as_ref() == Some(hit)));
+            let ink = hsla(crate::theme::paper(cx).chrome.text);
+            styles = FoundLook::of(cx).over(styles, hits.filter(|(_, here)| few || *here), ink);
         }
-        self.input.update(cx, |input, cx| input.set_highlights(styles, cx));
+        self.input.update(cx, |input, cx| {
+            input.set_highlights(styles, cx);
+            input.set_found(here, cx);
+        });
         cx.notify();
     }
 
@@ -938,11 +942,11 @@ impl FileDoc {
             return self.show_match(cx);
         }
         let from = self.input.read(cx).selection().start;
+        let text = self.input.read(cx).text();
         let Some(bar) = &mut self.find else { return };
         bar.query = query;
+        bar.current = find_text::first_from(&find_text::matches(&text, &bar.query), from);
         self.colour(cx);
-        let Some(bar) = &mut self.find else { return };
-        bar.current = find_text::first_from(&bar.matches, from);
         self.show_match(cx);
     }
 
@@ -957,6 +961,9 @@ impl FileDoc {
         }
         bar.count = read.unwrap_or(bar.matches.len());
         bar.current = find_text::step(bar.count, bar.current, forward);
+        if read.is_none() {
+            self.colour(cx);
+        }
         self.show_match(cx);
     }
 

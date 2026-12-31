@@ -85,6 +85,7 @@ use trunkr_pulse::{Agent, PulseInfo};
 use trunkr_ui::text_input_actions as text;
 
 use crate::folder_move;
+use crate::found::FoundLook;
 use crate::pane::{ChatAsks, Face};
 use trunkr_ui::{MenuItem, TextArea, TextFieldEvent, chrome, hsla, ui_font};
 
@@ -1059,7 +1060,7 @@ impl ChatView {
             row: row.key(),
             index,
             span: self.span(),
-            find: self.looks_for(cx).map(SharedString::from),
+            find: self.looks_for(cx).map(|words| (words.into(), FoundLook::of(cx))),
             part: Cell::new(0),
             whole: false,
             pictures: self.named_pictures(&row, cx),

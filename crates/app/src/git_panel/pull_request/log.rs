@@ -8,6 +8,7 @@ use trunkr_git::checks::failures;
 
 use super::*;
 use crate::finder::{self, Finder, Finds};
+use crate::found::FoundLook;
 
 actions!(git_log, [CloseLog, LineUp, LineDown, PageUp, PageDown, ToStart, ToEnd]);
 
@@ -359,6 +360,22 @@ impl Render for LogDoc {
     }
 }
 
+impl LogDoc {
+    /// Shows what was found in the step `at`. `here`: the one of all that is stepped to.
+    fn lay(&self, at: usize, here: Option<usize>, cx: &mut Context<Self>) {
+        let Some((_, text)) = self.read.as_ref().and_then(|read| read.steps.get(at)) else {
+            return;
+        };
+        let from = self.hits.partition_point(|(step, _)| *step < at);
+        let hits = self.hits[from..].iter().take_while(|(step, _)| *step == at);
+        let hits = hits.zip(from..).map(|((_, part), n)| (part.clone(), here == Some(n)));
+        let ink = hsla(crate::theme::paper(cx).chrome.text_dim);
+        let found = FoundLook::of(cx).over(Vec::new(), hits, ink);
+        let here = here.and_then(|n| self.hits.get(n)).map(|(_, part)| part.clone());
+        text.update(cx, |text, cx| text.show_found(found, here, cx));
+    }
+}
+
 impl Finds for LogDoc {
     fn finder(&mut self) -> &mut Option<Finder> {
         &mut self.finder
@@ -371,17 +388,15 @@ impl Finds for LogDoc {
     fn look_for(&mut self, query: &str, cx: &mut Context<Self>) -> usize {
         let Some(read) = &self.read else { return 0 };
         self.hits.clear();
-        let ground = finder::found_ground(&crate::theme::paper(cx).chrome);
         for (at, (_, text)) in read.steps.iter().enumerate() {
-            let found = text.update(cx, |text, cx| {
-                let found = find_text::matches(text.content(cx), query);
-                text.show_found(&found, ground, cx);
-                found
-            });
+            let found = find_text::matches(text.read(cx).content(cx), query);
             self.hits.extend(found.into_iter().map(|part| (at, part)));
         }
         if query.is_empty() {
             self.hit = None;
+        }
+        for at in 0..read.steps.len() {
+            self.lay(at, None, cx);
         }
         cx.notify();
         self.hits.len()
@@ -416,8 +431,12 @@ impl Finds for LogDoc {
         };
         self.hit = Some(n);
         for (at, (_, text)) in read.steps.iter().enumerate() {
-            let part = if at == step { part.clone() } else { 0..0 };
-            text.update(cx, |text, cx| text.mark(part, cx));
+            let here = at == step;
+            let had = !text.read(cx).marked(cx).is_empty();
+            text.update(cx, |text, cx| text.mark(if here { part.clone() } else { 0..0 }, cx));
+            if here || had {
+                self.lay(at, here.then_some(n), cx);
+            }
         }
         self.to_end = 0;
         let Some(y) = read.steps[step].1.read(cx).row_top(part.start, window, cx) else { return };

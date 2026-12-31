@@ -4,12 +4,12 @@
 //! leaves the match marked.
 
 use gpui::{
-    Action, App, Context, Div, Entity, FocusHandle, Focusable as _, Hsla, KeyBinding, Pixels, Rgba,
-    Stateful, Subscription, Window, actions, div, prelude::*, px,
+    Action, App, Context, Div, Entity, FocusHandle, Focusable as _, KeyBinding, Pixels, Stateful,
+    Subscription, Window, actions, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::find_text;
-use trunkr_ui::{FieldLook, Size, TextField, TextFieldEvent, TextFieldOptions, hsla};
+use trunkr_ui::{FieldLook, Size, TextField, TextFieldEvent, TextFieldOptions};
 
 use crate::find_bar::{FindPress, Over, find_bar};
 
@@ -22,22 +22,6 @@ const CONTEXT: &str = "DocFind";
 pub(crate) fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
     vec![KeyBinding::new("escape", Close, c), KeyBinding::new("shift-enter", Previous, c)]
-}
-
-/// The ground under what was found. The one that is stepped to is marked as text is.
-pub(crate) fn found_ground(t: &ChromeTheme) -> Hsla {
-    hsla(t.warning.with_alpha(0.35))
-}
-
-/// `top` laid over `under`, in one: the one stepped to stands out among those that were found.
-pub(crate) fn layered(under: Hsla, top: Hsla) -> Hsla {
-    let (u, t) = (Rgba::from(under), Rgba::from(top));
-    let a = t.a + u.a * (1.0 - t.a);
-    if a <= 0.0 {
-        return top;
-    }
-    let mix = |u_part: f32, t_part: f32| (t_part * t.a + u_part * u.a * (1.0 - t.a)) / a;
-    Rgba { r: mix(u.r, t.r), g: mix(u.g, t.g), b: mix(u.b, t.b), a }.into()
 }
 
 /// The bar while it is open.
@@ -64,6 +48,8 @@ pub(crate) trait Finds: Sized + 'static {
     fn own_focus(&self) -> FocusHandle;
     /// How wide it was drawn last.
     fn wide(&self) -> Pixels;
+    /// Whether something to press stands at the end of its first line, which the bar must not cover.
+    const TOP_IS_TAKEN: bool = false;
 }
 
 /// In a document narrower than this the bar would lie over its first lines.
@@ -80,8 +66,7 @@ pub(crate) struct Placed {
 pub(crate) fn placed(bar: Stateful<Div>, wide: Pixels) -> Placed {
     let end = div().flex().justify_end();
     if wide > px(0.0) && wide < px(NARROW) {
-        let line = end.flex_none().w_full().px(px(tokens::SPACE_SM)).py(px(tokens::SPACE_XS));
-        return Placed { line: Some(line.child(bar.shadow(Vec::new()))), over: None };
+        return in_line(bar);
     }
     // The room it has: never past the document's left edge.
     let over = end
@@ -90,6 +75,13 @@ pub(crate) fn placed(bar: Stateful<Div>, wide: Pixels) -> Placed {
         .left(px(tokens::SPACE_SM))
         .right(px(tokens::SPACE_LG));
     Placed { line: None, over: Some(over.child(bar)) }
+}
+
+/// `bar` in a line of its own.
+fn in_line(bar: Stateful<Div>) -> Placed {
+    let line = div().flex().justify_end().flex_none().w_full();
+    let line = line.px(px(tokens::SPACE_SM)).py(px(tokens::SPACE_XS));
+    Placed { line: Some(line.child(bar.shadow(Vec::new()))), over: None }
 }
 
 /// Opens the bar, or goes back to it with its words selected.
@@ -196,22 +188,6 @@ pub(crate) fn render<V: Finds>(view: &mut V, t: &ChromeTheme, cx: &mut Context<V
     };
     let count = (bar.current, bar.count);
     let bar = find_bar(Over::Document, bar.field.clone(), &bar.query, count, true, t, press);
-    placed(bar.debug_selector(|| "doc-find".into()).key_context(CONTEXT), wide)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_ground_lies_over_another() {
-        let colour = |r, a| Hsla::from(Rgba { r, g: 0.0, b: 0.0, a });
-        let red = |under, top| {
-            let both = Rgba::from(layered(under, top));
-            ((both.r * 100.0).round(), (both.a * 100.0).round())
-        };
-        assert_eq!(red(colour(1.0, 1.0), colour(0.0, 0.5)), (50.0, 100.0));
-        assert_eq!(red(colour(1.0, 0.5), colour(1.0, 0.5)), (100.0, 75.0));
-        assert_eq!(red(colour(1.0, 0.0), colour(0.5, 0.0)).1, 0.0);
-    }
+    let bar = bar.debug_selector(|| "doc-find".into()).key_context(CONTEXT);
+    if V::TOP_IS_TAKEN { in_line(bar) } else { placed(bar, wide) }
 }
