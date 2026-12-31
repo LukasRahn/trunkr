@@ -140,8 +140,10 @@ pub enum Why {
     Command,
     /// Its agent did not start.
     Start,
-    /// It went on, and its turn broke off with an error: no connection, for one.
+    /// It went on, and its turn broke off with an error.
     Failed,
+    /// The same, as nothing at the other end could be reached.
+    Offline,
     /// It was told to go on and does nothing.
     Silent,
     /// Its terminal ran on after the app was gone and has ended since: it may have got done.
@@ -152,7 +154,7 @@ pub enum Why {
 
 impl Why {
     /// Every one with its name in the note, and what the user reads of it.
-    pub const ALL: [(Why, &'static str, &'static str); 12] = [
+    pub const ALL: [(Why, &'static str, &'static str); 13] = [
         (Why::Twice, "twice", "Trunkr stopped hard twice within half an hour"),
         (Why::Setting, "setting", "Waits for your go"),
         (Why::Limit, "limit", "Its plan is used up"),
@@ -162,6 +164,7 @@ impl Why {
         (Why::Command, "command", "Its start command waits for your yes"),
         (Why::Start, "start", "It did not start"),
         (Why::Failed, "failed", "It broke off with an error"),
+        (Why::Offline, "offline", "No connection"),
         (Why::Silent, "silent", "It has not gone on yet"),
         (Why::Unseen, "unseen", "It may have got done meanwhile"),
         (Why::Asked, "asked", "It waited for you when Trunkr stopped"),
@@ -184,10 +187,63 @@ impl Why {
         self.row().2
     }
 
+    /// What there is to say of it besides.
+    pub fn about(self) -> Option<&'static str> {
+        Some(match self {
+            Why::Twice => "What agents do may be what stops it, so none goes on by itself",
+            Why::Setting => "Settings \u{203a} Agents says to ask first",
+            Why::Limit => "It has not gone on since",
+            Why::Offline => "Its service could not be reached",
+            Why::Silent => "It was told what happened and has done nothing since",
+            Why::Unseen => "Its terminal ran on without Trunkr and has ended since",
+            _ => return None,
+        })
+    }
+
     /// Whether only the user lets it go on: the others are looked at anew by each start.
     pub fn stands(self) -> bool {
         matches!(self, Why::Twice | Why::Setting | Why::Unseen | Why::Asked)
     }
+
+    /// Whether it had begun to go on, and that turn broke off: what its record says of the turn's end
+    /// is that, not that it got done.
+    pub fn broke_off(self) -> bool {
+        matches!(self, Why::Failed | Why::Offline | Why::SignedOut)
+    }
+}
+
+/// Why a turn broke off whose error the agent calls `kind` and puts as `words`; `None`: with an error
+/// like any other. Only what the user reads goes by it.
+pub fn why_broke_off(kind: &str, words: &str) -> Option<Why> {
+    // The kind alone also stands for somebody's leave that is missing.
+    if kind == "authentication_failed" && words.contains("/login") {
+        return Some(Why::SignedOut);
+    }
+    no_connection(words).then_some(Why::Offline)
+}
+
+/// Whether `error`, an agent's words on why its turn broke off, says that nobody could be reached.
+pub fn no_connection(error: &str) -> bool {
+    let error = error.to_lowercase();
+    let known = [
+        "unable to connect",
+        "connection error",
+        "connection refused",
+        "connectionrefused",
+        "error sending request",
+        "stream disconnected",
+        "failed to connect",
+        "could not connect",
+        "getaddrinfo",
+        "enotfound",
+        "econnrefused",
+        "econnreset",
+        "enetunreach",
+        "etimedout",
+        "dns error",
+        "no internet",
+    ];
+    known.iter().any(|words| error.contains(words))
 }
 
 /// The user's "Go on after a restart".
@@ -203,6 +259,10 @@ pub enum GoOn {
 pub const GO_ON_KEY: &str = "goOnAfterRestart";
 
 impl GoOn {
+    /// As the user picks from them, with what each is called.
+    pub const ALL: [(GoOn, &'static str); 3] =
+        [(GoOn::Itself, "By itself"), (GoOn::Ask, "Ask"), (GoOn::Never, "Never")];
+
     pub fn id(self) -> &'static str {
         match self {
             GoOn::Itself => "itself",
@@ -259,7 +319,9 @@ pub fn fate(
     go_on: GoOn,
     twice: bool,
 ) -> Fate {
-    let over = (record.said == Said::Over).then_some(record.at);
+    // Where it broke off, that is the end it speaks of: the agent has yet to get done.
+    let broke = entry.waits.is_some_and(Why::broke_off);
+    let over = (record.said == Said::Over && !broke).then_some(record.at);
     let done = match entry.at {
         At::Runs if entry.kept => over.is_some_and(|at| at > ended.at.max(entry.since)),
         // What it waited for ended with the app, and so did it.
@@ -428,6 +490,41 @@ mod tests {
         // What only stood in its way is looked at anew.
         let folder = Entry { waits: Some(Why::Folder), ..still };
         assert_eq!(fate(&folder, crash(), nothing(), GoOn::Itself, false), Fate::GoesOn);
+    }
+
+    /// WHEN the turn it went on with broke off and the app ends THEN it goes on at the next start: that
+    /// its record ends there does not make it done.
+    #[test]
+    fn one_that_broke_off_is_not_done() {
+        let over = Record { said: Said::Over, at: 105 * MIN };
+        let of =
+            |waits| fate(&Entry { waits, ..entry(At::Works) }, crash(), over, GoOn::Itself, false);
+        assert_eq!(of(None), Fate::Idle);
+        for why in [Why::Failed, Why::Offline, Why::SignedOut] {
+            assert_eq!(of(Some(why)), Fate::GoesOn);
+        }
+    }
+
+    /// WHEN an agent says that it could not reach anybody THEN that is no connection, and no other
+    /// error is.
+    #[test]
+    fn no_connection_is_told_from_other_errors() {
+        for error in [
+            "API Error: Unable to connect to API (ConnectionRefused)",
+            "API Error: Connection error.",
+            "stream disconnected before completion: error sending request for url (http://x)",
+            "getaddrinfo ENOTFOUND api.example.com",
+        ] {
+            assert!(no_connection(error), "{error}");
+        }
+        for error in ["API Error: 529 Overloaded", "The turn failed", ""] {
+            assert!(!no_connection(error), "{error}");
+        }
+        let login = "Not logged in \u{b7} Please run /login";
+        assert_eq!(why_broke_off("authentication_failed", login), Some(Why::SignedOut));
+        let error = "API Error: 403 Forbidden";
+        assert_eq!(why_broke_off("authentication_failed", error), None);
+        assert_eq!(why_broke_off("unknown", "API Error: Connection error."), Some(Why::Offline));
     }
 
     #[test]

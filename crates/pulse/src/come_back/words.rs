@@ -2,7 +2,7 @@
 //! own stopped with that, and how to go on: look first, do nothing twice, ask only what is open.
 //! One line of plain letters and marks, as a terminal's agent gets it on its start line, where a
 //! shell reads it in double quotes. It begins with a mark that tells it from the user's words
-//! ([`is_told`]).
+//! ([`is_told`]); what the user reads of it is [`seen`].
 
 use chrono::TimeZone;
 use trunkr_core::agents::AgentDef;
@@ -20,6 +20,52 @@ pub fn is_told(text: &str) -> bool {
 /// What it says behind the mark.
 pub fn behind_mark(text: &str) -> Option<&str> {
     Some(text.trim_start().strip_prefix(MARK)?.trim_start())
+}
+
+/// The end of what happened, and the begin of how to go on.
+const FIRST_LOOK: &str = " First look at what is done";
+const PUT_AGAIN: &str = " Put it to them again";
+
+/// Whether that word has the agent put its question again.
+pub fn asks_again(text: &str) -> bool {
+    is_told(text) && text.contains(PUT_AGAIN)
+}
+
+/// What such a word says of the restart, for the user: a line each, the times of today without the
+/// day. It stands in the conversation as the agent got it, so it may be another version's.
+pub fn seen(text: &str, now: u64) -> Option<String> {
+    let all = behind_mark(text)?;
+    let ends = [FIRST_LOOK, PUT_AGAIN].iter().filter_map(|end| all.find(end)).min();
+    let mut said: String = all[..ends.unwrap_or(all.len())].chars().take(600).collect();
+    for (told, for_user) in [
+        ("Your turn was cut off there.", "Its turn was cut off."),
+        ("Your turn was over there, and what you had started still ran.", ITS_TURN_WAS_OVER),
+        ("Commands and subagents you had in", "Its commands and subagents in"),
+        (" of yours stopped too.", " of its own stopped too."),
+        (
+            "You were waiting for the user there, for an answer or for their leave,",
+            "It waited for you,",
+        ),
+        (" that you started ", " that it started "),
+        (". ", "\n"),
+    ] {
+        said = said.replace(told, for_user);
+    }
+    Some(short_days(said.trim_end_matches('.'), &when(now)))
+}
+
+const ITS_TURN_WAS_OVER: &str = "Its turn was over, and what it had started still ran.";
+
+/// `text` with its times ([`when`]) as one reads them at `now`, which is such a time too: the hour
+/// alone on the same day, else the day as `30 Dec`.
+fn short_days(text: &str, now: &str) -> String {
+    let today = now.split(' ').next().unwrap_or_default();
+    let short = |word: &str| {
+        let day = chrono::NaiveDate::parse_from_str(word, "%Y-%m-%d").ok()?;
+        Some(if word == today { String::new() } else { day.format("%-d %b ").to_string() })
+    };
+    let words = text.split_inclusive(' ');
+    words.map(|w| short(w.trim_end()).unwrap_or_else(|| w.to_owned())).collect()
 }
 
 /// Where a pane is that the agent started.
@@ -90,8 +136,8 @@ impl Told<'_> {
         let happened = happened(self.ended, self.now);
         format!(
             "{MARK} {happened} You were waiting for the user there, for an answer or for their leave, \
-             and that question is gone. Put it to them again in the same way, and do nothing else \
-             before they have answered."
+             and that question is gone.{PUT_AGAIN} in the same way, and do nothing else before they \
+             have answered."
         )
     }
 
@@ -113,8 +159,9 @@ impl Told<'_> {
             };
             line += &format!(" The pane {name} that you started {now}.");
         }
-        line + " First look at what is done already and what still runs, and do nothing twice. Then go \
-                 on with your task. Ask the user again only what is still open."
+        line + FIRST_LOOK
+            + " already and what still runs, and do nothing twice. Then go on with your task. Ask the \
+               user again only what is still open."
     }
 }
 
@@ -182,6 +229,44 @@ mod tests {
             .into();
         let different: std::collections::HashSet<&String> = said.iter().collect();
         assert_eq!(different.len(), 5);
+    }
+
+    /// WHEN the user reads of a restart THEN it is what happened, to the agent and not to them, and
+    /// nothing of how that is to go on.
+    #[test]
+    fn the_user_reads_what_happened() {
+        let with = entry(1, 2);
+        let mut told = told(How::Crash, &with);
+        told.helpers = vec![("Tests".into(), Now::GoesOn)];
+        let (at, back) = (when(told.ended.at), when(told.now));
+        let hour = |time: &str| time[11..].to_owned();
+        let said = seen(&told.line(), told.now).unwrap();
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                &*format!(
+                    "Trunkr stopped without a warning at about {} and is back since {}",
+                    hour(&at),
+                    hour(&back)
+                ),
+                "Its turn was cut off",
+                "2 background commands and 1 subagent of its own stopped too",
+                "The pane Tests that it started goes on by itself too",
+            ]
+        );
+        let later = seen(&told.line(), told.now + 86_400_000 * 2).unwrap();
+        let day = chrono::NaiveDate::parse_from_str(&at[..10], "%Y-%m-%d").unwrap();
+        assert!(
+            later.contains(&format!("at about {} {}", day.format("%-d %b"), hour(&at))),
+            "{later}"
+        );
+        let again = told.asks_again();
+        assert!(asks_again(&again) && !asks_again(&told.line()));
+        let said = seen(&again, told.now).unwrap();
+        assert!(said.ends_with("It waited for you, and that question is gone"), "{said}");
+        assert_eq!(seen("[Trunkr restarted] Else", 0).as_deref(), Some("Else"));
+        assert_eq!(seen("restarted", 0), None);
     }
 
     /// WHEN a pane it started has a name THEN the line says where that is, but no name goes to a
