@@ -687,9 +687,10 @@ impl Workspace {
         });
         let marks = usize::from(pull.is_some()) + usize::from(clash.is_some());
         let taken = taken + MARK_W * marks as f32;
-        // What is behind the icon, less what the name keeps of it.
+        // What is behind the icon, less what the name keeps of it. Under the pointer the menu's button
+        // stands beside the name, not on it.
         let room = rail.room(inset) - wide - GAP - AROUND_WORD - taken;
-        let keeps = label.width.min(NAME_MIN);
+        let keeps = (label.width + GAP + BUTTON).min(NAME_MIN);
         let chips = self.row_chips(&is, line.panes, room - keeps, ground, rail, cx);
         let (chips, width) = chips.map_or((None, 0.0), |Chips { row, width }| (Some(row), width));
         let slot = match line.folds {
@@ -1274,12 +1275,9 @@ mod tests {
                 assert!(ws.tabs.split_beside(2, Dir::Row, pane, &beside));
             }
         });
-        assert_eq!(
-            listed(cx),
-            ["row", "chip", "", "chip", "chip", "chip"],
-            "the last of its tab is not"
-        );
-        click("more-panes-3", cx);
+        // The name keeps room for the menu's button, which comes up beside it under the pointer.
+        assert_eq!(listed(cx), ["row", "chip", "", "", "", "chip"], "the last of its tab are not");
+        click("more-panes-5", cx);
         assert_eq!(listed(cx), ["row"; 6]);
     }
 
