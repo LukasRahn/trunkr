@@ -432,6 +432,59 @@ mod tests {
         assert_eq!((t.field().as_str(), t.said().as_deref()), (both, Some(CLOSED)));
     }
 
+    /// WHEN the user compares THEN the version before lies over the one that shows, up to a line that the
+    /// arrows and the mouse move, Tab takes an older one, and "Go on" writes that into the field; Esc
+    /// ends it.
+    #[gpui::test]
+    fn two_versions_lie_over_each_other(cx: &mut TestAppContext) {
+        let mut t = beside(cx);
+        t.cx.update(|_, cx| {
+            cx.set_global(crate::browser_pane::shot::tests::Fake {
+                high: 900.0,
+                ..Default::default()
+            });
+        });
+        t.writes("<h1>Pay</h1> louder", 6);
+        let (_, pane) = t.opens();
+        let press = |t: &mut Beside, what: &'static str| {
+            let at = t.cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}"));
+            t.cx.simulate_click(at.center(), gpui::Modifiers::none());
+            t.draws();
+        };
+        let line = |t: &mut Beside| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            t.draws();
+            let (all, line) =
+                (t.cx.debug_bounds("own-compare"), t.cx.debug_bounds("own-compare-line"));
+            let (all, line) = (all.expect("nothing over the page"), line.expect("no line"));
+            ((line.center().x - all.left()) / all.size.width * 100.0).round()
+        };
+        press(&mut t, "own-before-button");
+        assert_eq!(line(&mut t), 50.0);
+        assert_eq!(t.cx.update(|_, cx| pane.read(cx).compared()), Some([2, 3]));
+        t.cx.simulate_keystrokes("left left shift-right");
+        assert_eq!(line(&mut t), 41.0);
+        t.cx.simulate_keystrokes("tab");
+        t.draws();
+        assert_eq!(t.cx.update(|_, cx| pane.read(cx).compared()), Some([1, 3]));
+        let all = t.cx.debug_bounds("own-compare").unwrap();
+        let at = |part: f32| all.origin + gpui::point(all.size.width * part, px(100.0));
+        let none = gpui::Modifiers::none();
+        t.cx.simulate_mouse_down(at(0.4), gpui::MouseButton::Left, none);
+        t.cx.simulate_mouse_move(at(0.8), Some(gpui::MouseButton::Left), none);
+        t.cx.simulate_mouse_up(at(0.8), gpui::MouseButton::Left, none);
+        t.cx.simulate_mouse_move(at(0.2), None, none);
+        assert_eq!(line(&mut t), 80.0, "it is let go");
+        press(&mut t, "button:own-compare-on");
+        assert_eq!(t.field(), "Go on from version 1 of the page \"Checkout\".");
+        t.nothing_is_sent();
+        assert!(t.cx.debug_bounds("own-compare").is_none());
+        press(&mut t, "own-before-button");
+        t.cx.simulate_keystrokes("escape");
+        t.draws();
+        assert!(t.cx.debug_bounds("own-compare").is_none(), "Esc ends it");
+    }
+
     /// WHEN the user sets notes on a page THEN each gets a field at its place, they wait on the page,
     /// and "Add to message" puts them over the field as one card, unsent.
     #[gpui::test]
@@ -471,7 +524,7 @@ mod tests {
         t.writes("<h1>Pay</h1> louder", 6);
         assert_eq!(t.shown(&pane).1, Some(((2, 3), true)));
         t.nothing_is_sent();
-        let add = t.cx.debug_bounds("own-notes-add").expect("no way into the message");
+        let add = t.cx.debug_bounds("button:own-notes-add").expect("no way into the message");
         t.cx.simulate_click(add.center(), gpui::Modifiers::none());
         t.draws();
         let chat = t.chat.clone();

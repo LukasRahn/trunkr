@@ -274,11 +274,15 @@ impl BrowserPane {
         if let Some(notes) = self.notes() {
             notes.open = Some(Open { id, field, at: None, placed: false, _typed: typed });
         }
-        self.keys_to_page.set(false);
-        self.release_keys();
-        window.focus(&keys, cx);
+        self.keys_to_note(&keys, window, cx);
         self.draw_pins(show.then_some(id), window, cx);
         cx.notify();
+    }
+
+    fn keys_to_note(&self, note: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        self.keys_to_page.set(false);
+        self.release_keys();
+        window.focus(note, cx);
     }
 
     fn note_typed(&mut self, field: &Entity<TextField>, cx: &mut Context<Self>) {
@@ -346,9 +350,10 @@ impl BrowserPane {
             let said = said.await.and_then(|said| pins(&said));
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(notes) = this.notes() else { return };
-                if let Some(open) = &mut notes.open {
+                let new = notes.open.as_mut().filter(|open| !open.placed).map(|open| {
                     open.placed = true;
-                }
+                    open.field.clone()
+                });
                 for said in said.into_iter().flatten() {
                     if let Some(note) = notes.list.iter_mut().find(|note| note.id == said.id) {
                         note.lost = !said.here;
@@ -360,6 +365,12 @@ impl BrowserPane {
                 }
                 this.keep_notes(cx);
                 this.follow_note(window, cx);
+                // The page may have said late that the click gave it the keyboard.
+                let keys = new.map(|field| field.focus_handle(cx));
+                let keys = keys.filter(|_| this.focus.contains_focused(window, cx));
+                if let Some(keys) = keys.filter(|keys| !keys.is_focused(window)) {
+                    this.keys_to_note(&keys, window, cx);
+                }
                 cx.notify();
             });
         })
