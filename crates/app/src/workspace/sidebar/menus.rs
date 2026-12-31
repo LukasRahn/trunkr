@@ -479,6 +479,7 @@ impl Workspace {
             items.extend(self.pull_items((at, 0), cx));
         }
         items.extend(self.earlier_item(Some(&id), cx));
+        items.extend(there.is_none().then(|| self.pages_item(&id, cx)));
         if trouble == Some(Trouble::Untrusted) {
             let trust = item("Trust\u{2026}", on(Workspace::ask_project_trust), cx);
             items.push(trust.icon(icons::LOCK));

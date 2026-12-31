@@ -134,6 +134,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(way, PageWay::Keep(_) | PageWay::All) {
+            return self.do_with_page(id, file, way, window, cx);
+        }
         let file = file.to_path_buf();
         let own = crate::config::data_dir(cx).map(|data| data.join(PAGES));
         let own = own.is_some_and(|own| file.parent() == Some(&own));
@@ -145,6 +148,7 @@ impl Workspace {
                 PageWay::Folder => show_in_folder::show(&file, cx).detach(),
                 PageWay::Browser => show_in_folder::browse(&file, cx),
                 PageWay::Beside => ws.page_beside(id, &file, window, cx),
+                PageWay::Keep(_) | PageWay::All => {}
             });
         })
         .detach();

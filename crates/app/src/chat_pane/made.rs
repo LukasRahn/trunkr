@@ -74,13 +74,15 @@ impl ChatView {
 
     /// Brings the last answer with the page in `file` into view. `false`: it is not in what there is
     /// of the conversation.
-    #[allow(dead_code, reason = "for the list of all pages")]
     pub(crate) fn reveal_page(&mut self, file: &str, cx: &mut Context<Self>) -> bool {
         let Some(entry) = entry_with(&self.chat().thread, file) else { return false };
         if self.place.is_some() {
             self.go_to(None, cx);
         }
         let there = self.reveal(entry).is_some();
+        if there {
+            self.light(entry, cx);
+        }
         cx.notify();
         there
     }

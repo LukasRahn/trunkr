@@ -237,8 +237,9 @@ pub fn search(chat: &Chat, stops: &[Stop], find: &str) -> Vec<Hit> {
     all
 }
 
-/// The first `find` (lower case) in `text`, with the words around it on one line.
-fn around(text: &str, find: &str) -> Option<(String, std::ops::Range<usize>)> {
+/// The first `find` (lower case) in `text`, with the words around it on one line, and where in them
+/// it is.
+pub fn around(text: &str, find: &str) -> Option<(String, std::ops::Range<usize>)> {
     // A letter whose lower case is longer would move what follows: then letter by letter.
     let lower = text.to_lowercase();
     let from = if lower.len() == text.len() {

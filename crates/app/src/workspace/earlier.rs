@@ -6,7 +6,7 @@
 //! A conversation whose folder is gone goes on in its project's own. Claude Code looks for one by the
 //! folder it is asked in, so its files are laid there first ([`Move::into_folder`]); the old ones stay.
 
-mod list;
+pub(super) mod list;
 
 use std::path::{Path, PathBuf};
 
@@ -36,7 +36,7 @@ use super::sidebar::menus::item;
 use crate::icons;
 
 /// The agents whose conversations can be read here.
-const READABLE: [Agent; 2] = [Agent::Claude, Agent::Codex];
+pub(super) const READABLE: [Agent; 2] = [Agent::Claude, Agent::Codex];
 pub(super) const NAME: &str = "Earlier conversations\u{2026}";
 
 /// The list of earlier conversations: of the project saved entry `project` leads, else of the one the
@@ -64,7 +64,7 @@ pub(super) struct Of {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Where {
     /// The project's id and name.
-    project: Option<(String, String)>,
+    pub(super) project: Option<(String, String)>,
     /// The checkout, where that is not the project's own folder.
     checkout: Option<String>,
     /// Its folder is gone.
@@ -91,6 +91,7 @@ impl Workspace {
         if let Some(back) = picker.or(prompts).flatten() {
             window.focus(&back, cx);
         }
+        self.leave_pages(window, cx);
         let of_pane = action.pane.and_then(|pane| {
             let place = self.tabs.place(self.tab_index_of_pane(pane)?)?;
             self.project_of_place(place).map(str::to_owned)
@@ -128,7 +129,7 @@ impl Workspace {
     }
 
     /// Every folder on this computer an account of an agent's keeps its conversations in.
-    fn conversation_homes(&self) -> Vec<Home> {
+    pub(super) fn conversation_homes(&self) -> Vec<Home> {
         let of = |agent: Agent| {
             let own = std::iter::once(None);
             let accounts = self.launcher.accounts(agent.name()).into_iter().map(|(id, _)| Some(id));
@@ -141,7 +142,7 @@ impl Workspace {
     }
 
     /// Where a conversation that was in `folder` belongs. `there`: that folder is on the disk.
-    fn where_is(&self, folder: &str, there: bool) -> Where {
+    pub(super) fn where_is(&self, folder: &str, there: bool) -> Where {
         if let Some(spot) = self.spot_of_folder(folder) {
             let project = &self.projects.built[spot.0];
             let checkout = &project.checkouts[spot.1];
@@ -210,7 +211,7 @@ impl Workspace {
 
     /// Conversation `talk`, which was `at` that place, goes on: in `pane`, if that is an empty chat of
     /// the same agent's in the same folder, else in a new tab.
-    fn goes_on_with(
+    pub(super) fn goes_on_with(
         &mut self,
         talk: &Talk,
         at: &Where,
@@ -273,7 +274,7 @@ impl Workspace {
 
     /// Pane `pane` has the conversation that was picked. One in which it only waits starts its agent
     /// again, unless something else runs there by now.
-    fn go_to_talk(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_talk(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.show_pane_of(&leaf_id(pane), window, cx);
         let Some(p) = self.panes.get(&pane).filter(|p| p.agent.remembered.is_none()) else {
             return;

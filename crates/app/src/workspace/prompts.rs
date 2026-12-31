@@ -192,6 +192,7 @@ impl Workspace {
         {
             window.focus(&back, cx);
         }
+        self.leave_pages(window, cx);
         let dir = library_dir(&data_dir);
         let auto: HashMap<String, String> = [CLIPBOARD, SELECTION]
             .into_iter()

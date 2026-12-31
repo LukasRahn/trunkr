@@ -665,6 +665,12 @@ pub const EARLIER: &[u8] = line_icon!(
     r#"<path d="M4 4v4.5h4.5"/><path d="M4.4 8.5A8.2 8.2 0 1 1 3.8 13"/>"#,
     r#"<path d="M12 8v4.5l3 1.8"/>"#
 );
+/// A sheet with a heading and a chart: a page an agent wrote.
+pub const PAGES: &[u8] = line_icon!(
+    r#"<rect x="4" y="3" width="16" height="18" rx="2"/>"#,
+    r#"<path d="M8 7.5h8"/>"#,
+    r#"<path d="M8 17v-2.5M12 17v-5M16 17v-3.5"/>"#
+);
 /// An arrow down to a line: brought here.
 pub const FETCH: &[u8] =
     line_icon!(r#"<path d="M12 4v11M7 10.5l5 5 5-5"/>"#, r#"<path d="M5 20h14"/>"#);

@@ -529,7 +529,7 @@ impl ChatView {
             })
         };
         let rows = page_rows::of(&file, cx).into_iter();
-        rows.map(|row| goes(row.label, row.icon, row.way)).collect()
+        rows.map(|row| row.said(goes(row.label, row.icon, row.way))).collect()
     }
 }
 

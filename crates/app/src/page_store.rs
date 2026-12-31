@@ -20,7 +20,6 @@ const SWEEPS: usize = 64;
 const SHOWN: u64 = 24 * 60 * 60 * 1000;
 
 /// What became of the pages.
-#[allow(dead_code, reason = "for the page beside and the list of all pages")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PageEvent {
     /// The page with this id has another newest version, or is new.
@@ -60,6 +59,11 @@ pub(crate) fn store(cx: &mut App) -> Entity<PageStore> {
     cx.global::<Shared>().0.clone()
 }
 
+/// It, once somebody asked for it.
+pub(crate) fn known(cx: &App) -> Option<&PageStore> {
+    Some(cx.try_global::<Shared>()?.0.read(cx))
+}
+
 impl PageStore {
     fn new(data: Option<PathBuf>, cx: &mut Context<Self>) -> PageStore {
         let (jobs, todo) = async_channel::unbounded();
@@ -78,7 +82,6 @@ impl PageStore {
     }
 }
 
-#[allow(dead_code, reason = "for the page beside and the list of all pages")]
 impl PageStore {
     pub fn pages(&self) -> &Pages {
         &self.pages
@@ -202,10 +205,16 @@ async fn tidy(this: &gpui::WeakEntity<PageStore>, cx: &mut gpui::AsyncApp) -> Op
             cx.emit(PageEvent::Changed);
             cx.notify();
         }
-        goes
+        (goes, this.data.clone().map(|data| (data, this.pages.clone())))
     });
-    let goes = goes.ok()?;
-    cx.background_spawn(async move { delete(&folder, &goes) }).await;
+    let (goes, stay) = goes.ok()?;
+    let clear = async move {
+        delete(&folder, &goes);
+        if let Some((data, pages)) = stay {
+            crate::page_tiles::sweep(&data, &pages);
+        }
+    };
+    cx.background_spawn(clear).await;
     Some(())
 }
 
@@ -278,6 +287,7 @@ fn load(data: &Path) -> (Pages, bool) {
     }
     let (goes, changed) = sweep(&mut pages, &files);
     delete(&folder, &goes);
+    crate::page_tiles::sweep(data, &pages);
     (pages, changed || !whole && !files.is_empty())
 }
 
@@ -325,9 +335,16 @@ pub(crate) fn write_page(
     Ok(file)
 }
 
+/// [`dress`] for a small picture of it, which is no look at it: the page is as old as it was. Writes
+/// the disk.
+pub(crate) fn dress_unseen(file: &Path, css: &str) -> std::io::Result<()> {
+    let was = std::fs::metadata(file)?.modified()?;
+    dress(file, css)?;
+    std::fs::File::options().write(true).open(file)?.set_modified(was)
+}
+
 /// Gives the page in `file` the look `css`, for one that shows without its conversation. Writes the
 /// disk.
-#[allow(dead_code, reason = "for the page beside and the list of all pages")]
 pub(crate) fn dress(file: &Path, css: &str) -> std::io::Result<()> {
     let text = std::fs::read_to_string(file)?;
     let none = || std::io::Error::from(std::io::ErrorKind::InvalidData);

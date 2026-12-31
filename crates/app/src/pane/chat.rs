@@ -55,6 +55,10 @@ pub enum PageWay {
     Browser,
     /// In its folder.
     Folder,
+    /// Kept for good, or not any more.
+    Keep(bool),
+    /// The list of all of them.
+    All,
 }
 
 /// What a chat asks its workspace for.

@@ -20,6 +20,7 @@ mod foot;
 mod glance;
 mod keys;
 mod library;
+mod lit;
 mod look;
 mod made;
 mod marks;
@@ -241,6 +242,7 @@ pub(crate) struct ChatView {
     shelf: pictures::Shelf,
     stills: stills::Stills,
     made: made::Made,
+    lit: Option<lit::Lit>,
     /// How many pictures came since the start.
     came: u64,
     rail: rail::Rail,
@@ -378,6 +380,7 @@ impl ChatView {
             shelf: pictures::Shelf::default(),
             stills: stills::Stills::default(),
             made: made::Made::default(),
+            lit: None,
             came: 0,
             rail: rail::Rail::default(),
             card: None,
@@ -1075,6 +1078,7 @@ impl ChatView {
             about: self.about.clone(),
         };
         let body = self.render_row(&row, &paper, cx);
+        let light = self.light_of(&row, &t, cx);
         let key = row.key();
         let above = if index == 0 { tokens::SPACE_LG } else { entry::gap(&row) };
         let below = if index + 1 == self.shown.len() { tokens::SPACE_LG } else { 0.0 };
@@ -1095,7 +1099,15 @@ impl ChatView {
                     cx.notify();
                 }
             }))
-            .child(div().w_full().max_w(px(COLUMN)).min_w(px(0.0)).child(body))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .max_w(px(COLUMN))
+                    .min_w(px(0.0))
+                    .children(light)
+                    .child(body),
+            )
             .into_any_element()
     }
 
