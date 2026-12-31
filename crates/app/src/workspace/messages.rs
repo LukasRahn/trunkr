@@ -710,11 +710,15 @@ impl Workspace {
     }
 
     /// Whether no message shows for now: the start's screen lies over the window, or the bell's
-    /// list is open, which says the same.
+    /// list is open, which says the same, or a list lies under what needs nothing from the user.
     fn messages_wait(&mut self, cx: &App) -> bool {
         let open = self.overlay.read(cx).open_menu_id();
         self.messages.list = self.messages.list.filter(|list| open == Some(*list));
-        self.boot == super::Boot::Showing || self.messages.list.is_some()
+        let visible = self.messages.stack.visible();
+        let small = visible.iter().all(|card| card.brief && card.action.is_none() && !card.asks);
+        self.boot == super::Boot::Showing
+            || self.messages.list.is_some()
+            || (self.open.list() && small && !visible.is_empty())
     }
 
     /// No message's time passes unseen: it stands while the window is behind another, or while none
@@ -2265,6 +2269,22 @@ pub(super) mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(lines(&view, cx), ["Closed", "Switched to home"], "its Undo is nowhere else");
         assert!(at("message-1", cx).is_some());
+    }
+
+    /// WHEN a list lies over the window THEN what happened by itself and needs nothing waits until it is
+    /// closed, and does not lie on its rows; what has a button shows.
+    #[gpui::test]
+    fn small_news_waits_for_an_open_list(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        cx.update(|_, cx| crate::bind_all_keys(cx));
+        cx.dispatch_action(crate::workspace::OpenPicker { query: String::new() });
+        tell(&view, Message::news("3 agents kept running", "").brief(), cx);
+        assert!(at("message-0", cx).is_none(), "it lies on the list");
+        cx.simulate_keystrokes("escape");
+        assert!(at("message-0", cx).is_some(), "it is lost");
+        cx.dispatch_action(crate::workspace::OpenPicker { query: String::new() });
+        tell(&view, Message::news("login", "Closed").action("Undo", |_, _, _| {}), cx);
+        assert!(at("message-1", cx).is_some(), "its Undo is nowhere");
     }
 
     #[gpui::test]
