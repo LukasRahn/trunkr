@@ -22,6 +22,7 @@ mod chat_unsent;
 pub(crate) mod chat_ways;
 mod chord_hud;
 mod close_many;
+pub(crate) mod come_back;
 mod context;
 mod conversation;
 mod failover;
@@ -110,7 +111,7 @@ use trunkr_config::repair::Config;
 use trunkr_config::store::Saver;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::dialog::{Ends, Running, close_question, quit_question};
+use trunkr_core::dialog::{Ends, Running, close_question, quit_question_with};
 use trunkr_core::doc_tabs::DocKind;
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
@@ -213,7 +214,8 @@ actions!(
         RemoveWorktree,
         RenameTab,
         RenamePane,
-        StartAgain
+        StartAgain,
+        WaitingGoOn
     ]
 );
 
@@ -455,6 +457,8 @@ pub struct Workspace {
     chats: HashMap<PaneId, Entity<crate::chat_pane::ChatView>>,
     unsent: chat_unsent::Unsents,
     picks: chat_picks::ChatPicks,
+    /// Who was at work when the last run ended, and what this one writes down of that.
+    comes_back: come_back::ComeBack,
     /// The folders the user said an agent may work in, for this run.
     trusted: HashSet<std::path::PathBuf>,
     /// Panes living in their own OS window.
@@ -940,6 +944,7 @@ impl Workspace {
             chats: HashMap::new(),
             unsent: chat_unsent::Unsents::default(),
             picks: chat_picks::ChatPicks::default(),
+            comes_back: come_back::ComeBack::default(),
             trusted: HashSet::new(),
             detached: tearoff::Detached::default(),
             main_window: window.window_handle(),
@@ -1356,7 +1361,8 @@ impl Workspace {
             return false;
         }
         let ending = if end { busy } else { busy.without(busy_kept) };
-        let body = self.with_pending(quit_question(ending, &unsaved), cx);
+        let on = self.goes_on_after(end, cx);
+        let body = self.with_pending(quit_question_with(ending, on, &unsaved), cx);
         let Some(body) = body.filter(|_| !self.quit.under_way) else {
             self.quit_now(end, cx);
             return true;
@@ -1465,6 +1471,7 @@ impl Workspace {
                 cx.background_executor().timer(AUTOSAVE_EVERY).await;
                 let left = this.update(cx, |this, cx| {
                     this.settle_left(cx);
+                    this.note_work(cx);
                     (this.persist(cx), this.unsaved_drafts(cx))
                 });
                 let Ok((job, drafts)) = left else { break };
@@ -1501,6 +1508,7 @@ impl Workspace {
 
     /// Writes the session now, on this thread: the app is about to end.
     fn flush(&mut self, cx: &mut Context<Self>) {
+        self.note_end(false, cx);
         self.settle_left(cx);
         self.finish_starts();
         self.end_chats(cx);
@@ -1790,6 +1798,7 @@ impl Workspace {
             PaneEvent::MayHaveStarted => this.look_for_start(id, cx),
             PaneEvent::Typed => {
                 this.typed_at_limit(id, window, cx);
+                this.typed_on_the_way(id, cx);
                 this.typed_in_started(id, cx);
                 this.typed_at_taken(id, cx);
                 this.pulse_seen(id, cx)
@@ -1812,6 +1821,7 @@ impl Workspace {
             }
             PaneEvent::Status(info) => {
                 this.on_pane_status(id, info, window, cx);
+                this.come_back_heard(id, info, window, cx);
                 this.feed_chat(id, cx);
                 if this.chat_takes(id, cx) == Some(true) {
                     this.tell_ground(id, cx);
@@ -1974,6 +1984,7 @@ impl Workspace {
             self.ended_seen(cx);
         }
         self.activated.touch(id);
+        self.goes_first(id, window, cx);
         let handle = match &view {
             Some(view) => view.read(cx).focus_handle().clone(),
             None => self.browser_focus(id, cx),
@@ -2345,6 +2356,7 @@ impl Workspace {
             None => waits,
         };
         let again = on.is_none();
+        self.comes_along(id, waited.as_ref().filter(|_| again), cx);
         // Whatever starts here, no other start is waited for any more.
         if on.is_some() {
             self.failover.remove(&id);
@@ -2357,7 +2369,9 @@ impl Workspace {
             let once = &pane.agent.place.runs_once;
             pane.refusal.is_some() && once.is_some() && *once == launch.start_command
         });
-        if to_run || rests.is_some() || on.as_ref().is_some_and(|on| on.by_itself) {
+        let goes_on = self.says_something(id);
+        let by_itself = on.as_ref().is_some_and(|on| on.by_itself);
+        if to_run || goes_on || rests.is_some() || by_itself {
             self.forget_session(id);
         } else {
             self.forget_started(id);
@@ -2392,6 +2406,7 @@ impl Workspace {
                 None => Some(waited),
             };
         }
+        self.says_at_start(id, &mut launched, thread.as_ref(), cx);
         // Two programs in one conversation would tear it apart.
         self.rest_chat(id, cx);
         if let Ok(started) = &mut launched {
@@ -2572,6 +2587,7 @@ impl Workspace {
         self.note_draft(id, cx);
         self.panes.remove(&id);
         self.chats.remove(&id);
+        self.gone_for_good(id, cx);
         self.drags.pane_bounds.remove(&id);
         self.drop_queue(id);
         self.forget_ask(id);
@@ -3041,6 +3057,7 @@ impl Workspace {
                 && ended.is_none()
                 && self.panes.get(&self.active).is_some_and(|pane| pane.view.read(cx).clears()),
             makes_project: has_tab && self.folder_to_make(self.active).is_some(),
+            agents_rest: self.any_rests(),
         };
         let panes = self.open_panes(cx);
         let projects = &self.projects.built;
@@ -3585,6 +3602,7 @@ impl Workspace {
             .on_action(
                 cx.listener(|ws, _: &StartAgain, window, cx| ws.start_again(ws.active, window, cx)),
             )
+            .on_action(cx.listener(|ws, _: &WaitingGoOn, window, cx| ws.go_on_all(window, cx)))
             .on_action(cx.listener(Self::go_to_projects))
             .on_action(cx.listener(Self::go_to_panel))
             .on_action(cx.listener(Self::open_messages))

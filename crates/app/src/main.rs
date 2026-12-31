@@ -9,6 +9,7 @@ mod agent_tools;
 mod agents;
 mod browser_pane;
 mod chat_pane;
+mod come_back;
 mod config;
 mod doc_head;
 mod editor_dialogs;
@@ -103,6 +104,7 @@ use trunkr_discord::{
     discord_paths, presence_enabled, resolve_client_id, service, show_tokens, show_workspace,
 };
 use workspace::Workspace;
+use workspace::come_back::{Later, in_the_way};
 use workspace::start::{Starting, first_sizes};
 
 /// Command-line options, for the measurements in `bench/`.
@@ -764,18 +766,28 @@ fn main() {
             .flatten()
             .map(|p| trunkr_core::ssh::with_device_key(p, settings))
             .collect();
-        let resumes = saved.as_ref().and_then(|s| {
+        // Who was at work when the last run ended, for the run that owns the folder alone.
+        let owns = data_dir.as_deref().filter(|_| own_session && instance.is_some());
+        let came = owns.map(|dir| come_back::CameBack::begin(dir, &config.config));
+        if let (Some(came), Some(saved)) = (&came, &mut saved) {
+            came.told_of(&mut saved.sessions);
+        }
+        let mut resumes = saved.as_ref().and_then(|s| {
             resume::Resumes::plan(&config.config, s.sessions.clone(), left.unwrap_or_default())
         });
+        if let (Some(came), Some(resumes)) = (&came, &mut resumes) {
+            resumes.go_on = came.going_on();
+        }
         let runs = |leaf: &str| runs_on.as_ref().is_none_or(|on| on.runs(leaf));
         let start =
             (&launcher, profiles.as_slice(), resumes.as_ref(), &config.config, &runs as &RunsOn);
         // The user's own window opens on Home where there is nothing to come back to; a run that
         // measures or tests has panes to look at.
         let fresh = if own_session { 0 } else { options.panes as PaneId };
-        (start_panes(saved, fresh, &own, start, palette), runs_on)
+        (start_panes(saved, fresh, &own, start, palette), (runs_on, came))
     });
-    let (start, runs_on) = start.unzip();
+    let (start, left) = start.unzip();
+    let (runs_on, came) = left.unzip();
     if launcher.holders().is_none() {
         launcher.leave_running(runs_on.flatten().unwrap_or_default());
     }
@@ -884,7 +896,7 @@ fn main() {
                 .expect("could not open a window")
                 .into()
         } else {
-            let FirstPanes { tabs, shells, starts, chats } =
+            let FirstPanes { tabs, shells, starts, chats, later } =
                 start.expect("not the gallery, so the panes were started");
             let workspace = cx
                 .open_window(window, |window, cx| {
@@ -894,6 +906,9 @@ fn main() {
                             Workspace::new(tabs, shells, launcher, own_session, window, cx);
                         for (id, starting) in starts {
                             ws.follow_start(id, starting, cx);
+                        }
+                        if let Some(came) = came.flatten() {
+                            ws.come_back(came, later, window, cx);
                         }
                         if !chats.is_empty() {
                             ws.begin_chats(chats, window, cx);
@@ -1031,6 +1046,8 @@ struct FirstPanes {
     starts: Vec<(PaneId, Starting)>,
     /// The panes whose agent shows as a chat: they start once the window is there.
     chats: Vec<(PaneId, launch::Launch, workspace::chat::ChatStart)>,
+    /// The terminals whose agent goes on by itself: one after the other, once the window is there.
+    later: Vec<(PaneId, Later)>,
 }
 
 impl FirstPanes {
@@ -1057,8 +1074,8 @@ fn start_panes(
         return start_shells(restored, start, theme);
     }
     if count == 0 {
-        let (shells, starts, chats) = (Vec::new(), Vec::new(), Vec::new());
-        return FirstPanes { tabs: Tabs::empty(), shells, starts, chats };
+        let (shells, starts, chats, later) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        return FirstPanes { tabs: Tabs::empty(), shells, starts, chats, later };
     }
     let picks: Vec<(PaneId, PaneLaunch)> = (1..=count).map(|id| (id, own.clone())).collect();
     // Fresh panes resume nothing.
@@ -1094,6 +1111,7 @@ fn start_shells(
         });
     let mut left = trunkr_pulse::agent_session::left_states(config.get("lastLayout"));
     let (mut shells, mut starts, mut chats) = (Vec::new(), Vec::new(), Vec::new());
+    let mut later = Vec::new();
     for id in ids {
         let mut launch = tabs.leaf(id).map(PaneLaunch::of_leaf).unwrap_or_default();
         if let Some(session) = launch::give_ssh_session(&mut launch) {
@@ -1135,6 +1153,7 @@ fn start_shells(
             (Err(_), Some(resumes)) => resumes.session(id),
             _ => None,
         };
+        let goes_on = resumed.is_some() && resumes.is_some_and(|resumes| resumes.goes_on(id));
         let label = launcher.ssh_label(&launch, profiles);
         let pending = pane::Shell::pending(&launched, label.clone(), theme);
         shells.push((id, launch.clone(), pending.named(&launch).resumed(resumed)));
@@ -1144,10 +1163,25 @@ fn start_shells(
             chats.extend(launched.ok().map(|launch| (id, launch, chat)));
             continue;
         }
+        if goes_on {
+            match (in_the_way(&launched), launched) {
+                (None, Ok(launch)) => {
+                    later.push((id, Later::Starts(Box::new(launch), label)));
+                    continue;
+                }
+                (why, back) => {
+                    later.push((
+                        id,
+                        Later::Cannot(why.unwrap_or(trunkr_pulse::come_back::Why::Start)),
+                    ));
+                    launched = back;
+                }
+            }
+        }
         let start = pane::Shell::start_pane;
         starts.push((id, Starting::begin(id, launched, label, theme, None, start)));
     }
-    FirstPanes { tabs, shells, starts, chats }
+    FirstPanes { tabs, shells, starts, chats, later }
 }
 
 /// `--actions`, then `--keys`, into `handle`'s window.

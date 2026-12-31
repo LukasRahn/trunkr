@@ -738,6 +738,9 @@ impl Workspace {
     /// A tab is shown: the page over the panes goes (Home, the wizard).
     pub(super) fn leave_page(&mut self) {
         self.open.wizard = None;
+        if self.on_home() {
+            self.read_who_went(None);
+        }
         self.page = None;
     }
 

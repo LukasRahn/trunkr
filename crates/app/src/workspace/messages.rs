@@ -120,6 +120,11 @@ impl Message {
         Self::new(Kind::NeedsYou, title, line).pane(id)
     }
 
+    /// Agents need the user: the bell lists them one by one, not this.
+    pub(super) fn of_who_waits(self) -> Self {
+        Message { kind: Kind::NeedsYou, ..self }
+    }
+
     /// Its title and its line.
     pub(super) fn words(&self) -> (String, String) {
         (self.title.clone(), self.line.clone())
@@ -1399,7 +1404,8 @@ impl Workspace {
             let kind = self.pulse_of(id, cx).and_then(|info| wait_kind_of(Some(&info)));
             let line = || kind.map_or(AgentState::NeedsYou.word(), |kind| kind.text()).to_owned();
             let asks = self.question_of(id).map(|(asks, _)| asks);
-            let line = asks.or_else(|| self.limit_line(id)).unwrap_or_else(line);
+            let waits = || self.waits_words(id).map(|(line, _)| line.to_owned());
+            let line = asks.or_else(waits).or_else(|| self.limit_line(id)).unwrap_or_else(line);
             let said = (self.pane_label(id, cx).to_string(), line, self.place_label(id, cx));
             let target = Target::Pane(layout::leaf_id(id));
             let held = self.held_ms(id, now).unwrap_or(0);

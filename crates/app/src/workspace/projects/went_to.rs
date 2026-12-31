@@ -165,7 +165,7 @@ impl Workspace {
 
     /// Whether what hangs on `project` is on its way to where that is now: the panes that did not start
     /// without its folder do after that.
-    pub(in crate::workspace) fn comes_along(&self, project: usize) -> bool {
+    pub(in crate::workspace) fn is_on_its_way(&self, project: usize) -> bool {
         let there = !self.trouble((project, 0)).is_some_and(Trouble::has_no_folder);
         self.projects.coming > 0 && there
     }

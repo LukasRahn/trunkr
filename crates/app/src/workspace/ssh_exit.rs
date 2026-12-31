@@ -536,7 +536,7 @@ impl Workspace {
         let Some(project) = self.project_without_folder(id) else { return look };
         let (message, buttons) = match self.went_says(project) {
             Some(says) => (says, vec![(Press::Follow, "Follow")]),
-            None if self.comes_along(project) => ("Starting\u{2026}".to_owned(), Vec::new()),
+            None if self.is_on_its_way(project) => ("Starting\u{2026}".to_owned(), Vec::new()),
             None => return look,
         };
         EndedLook { message, buttons, ..look }

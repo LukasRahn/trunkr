@@ -23,6 +23,7 @@ use trunkr_core::sidebar::{
 use trunkr_core::theme_file::Palette;
 use trunkr_core::tree::{self, Node};
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_to_range};
+use trunkr_pulse::come_back::Why;
 use trunkr_term::WindowSize;
 
 use super::sidebar::NARROW_WINDOW;
@@ -298,6 +299,8 @@ impl Workspace {
                 let Some(pane) = self.panes.get_mut(&id) else { return };
                 pane.refusal = Some("Could not start".into());
                 pane.agent.not_started();
+                self.cannot_go_on(id, Why::Start, window, cx);
+                let Some(pane) = self.panes.get(&id) else { return };
                 return match pane.launch.ssh {
                     Some(_) => self.ssh_exited(id, cx),
                     None => self.shell_exited(id, cx),
@@ -321,6 +324,7 @@ impl Workspace {
         }
         let goes_back = shell.goes_back;
         pane.view.update(cx, |terminal, cx| terminal.started(shell, window, cx));
+        self.came_up(id, window, cx);
         cx.notify();
         if goes_back {
             self.start_back(id, window, cx);

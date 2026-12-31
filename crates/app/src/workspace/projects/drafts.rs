@@ -241,7 +241,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.go_on(folder, false, window, cx);
+        self.go_on_in(folder, false, window, cx);
     }
 
     /// The same, and the name of the project it becomes is asked for.
@@ -251,10 +251,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.go_on(folder, true, window, cx);
+        self.go_on_in(folder, true, window, cx);
     }
 
-    fn go_on(&mut self, folder: &str, make: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn go_on_in(&mut self, folder: &str, make: bool, window: &mut Window, cx: &mut Context<Self>) {
         let there = |index: &usize| {
             self.draft_of_tab(*index).is_some_and(|d| same_path(&d.folder, folder, WINDOWS))
         };

@@ -50,7 +50,8 @@ use crate::workspace::{
     CloseOthers, ConnectServer, FindInPane, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush,
     HideProject, NewAgent, NewSavedTab, OpenFolder, OpenSsh, OpenWorkspace, ProjectNote, ROW,
     RemoveWorktree, RenamePane, RenameProject, RenameTab, SelectTerminal, ShowPane, ShowSetting,
-    ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh, WriteCommit, row_button,
+    ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh, WaitingGoOn, WriteCommit,
+    row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -614,6 +615,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "clean-up-worktrees" => Box::new(CleanUpWorktrees),
         "update-worktrees" => Box::new(UpdateWorktrees),
         "restart" | "reconnect" => Box::new(StartAgain),
+        "go-on" => Box::new(WaitingGoOn),
         "rename-tab" => Box::new(RenameTab),
         "rename-pane" => Box::new(RenamePane),
         // Its shortcut is the terminal's alone.
@@ -653,6 +655,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
     Some(match id {
         "restart" | "reconnect" => icons::RELOAD,
         "just-start" => icons::BOLT,
+        "go-on" => icons::PLAY,
         "new-tab" | "just-start-terminal" => icons::SHELL,
         "new-worktree" | "clone-repository" | "git" | "git-switch" | "next-worktree"
         | "prev-worktree" => icons::BRANCH,
@@ -826,6 +829,7 @@ mod tests {
             clears: true,
             terminal: true,
             makes_project: true,
+            agents_rest: true,
         };
         let offered: Vec<&str> = available_actions(&state).iter().map(|a| a.id).collect();
         assert!(offered.contains(&"sftp"), "{offered:?}");

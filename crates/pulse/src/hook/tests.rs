@@ -229,6 +229,10 @@ fn a_turn_that_ends_on_an_error_is_done_and_a_queued_prompt_waits_for_a_real_sto
     assert_eq!((&failed.state["failed"], &failed.state["limit"]), (&json!(true), &json!(true)));
     let other = pane.state("stop-failure", json!({"error": "server_error"}));
     assert_eq!((&other["failed"], other.get("limit")), (&json!(true), None));
+    assert_eq!(other.get("broke"), None);
+    let words = "API Error: Unable to connect to API (ConnectionRefused)";
+    let failure = json!({"error": "unknown", "last_assistant_message": words});
+    assert_eq!(pane.state("stop-failure", failure)["broke"], "offline");
     assert_eq!(pane.queued(), 1);
     // What a subagent's calls repeat of the main agent's line says nothing of how its turn ended.
     pane.event("subagent-start", agent("a1"));

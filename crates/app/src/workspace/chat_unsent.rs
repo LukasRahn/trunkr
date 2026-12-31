@@ -74,6 +74,11 @@ pub(super) struct Unwritten {
 }
 
 impl Unsents {
+    /// What the last run left is still on its way.
+    pub(super) fn reads(&self) -> bool {
+        matches!(self.way, Way::Reads(_))
+    }
+
     /// Takes out what belongs to the chat of `agent` in `pane`, or to conversation `talk`.
     fn take(&mut self, pane: &str, agent: &str, talk: Option<&str>) -> Option<Unsent> {
         let at = self.loose.iter().position(|kept| kept.is_of(pane, agent, talk))?;
@@ -252,6 +257,7 @@ impl Workspace {
         for pane in panes {
             self.give_back(pane, None, cx);
         }
+        self.may_go_on(cx);
     }
 
     /// The chat of pane `pane` has again what was not sent in it, or in conversation `talk`.

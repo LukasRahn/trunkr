@@ -512,6 +512,11 @@ pub fn used_after(home: &Path, turn: &Turn) -> Option<plan::Used> {
 
 /// The last rows of conversation `id`.
 fn end_of_thread(home: &Path, id: &str) -> Option<Vec<u8>> {
+    limits::end_of(&file_of(home, id)?)
+}
+
+/// The file conversation `id` goes on in. Touches the disk.
+pub(crate) fn file_of(home: &Path, id: &str) -> Option<PathBuf> {
     let mut newest = None;
     let _ = rollouts(&home.join(SESSIONS), DATE_FOLDERS, &mut |file, of| {
         if of != id || file.extension().is_none_or(|ext| ext != "jsonl") {
@@ -520,7 +525,7 @@ fn end_of_thread(home: &Path, id: &str) -> Option<Vec<u8>> {
         newest = Some(file.to_path_buf());
         ControlFlow::Break(())
     });
-    limits::end_of(&newest?)
+    newest
 }
 
 /// Of the two windows in `limits` the one that is used up, or nearly; of two such the one that

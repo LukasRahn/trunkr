@@ -58,6 +58,7 @@ use crate::launch::is_there;
 use crate::pane::{LIST_AGE, lately};
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::bell::{Kind, Target};
+use trunkr_pulse::come_back::Why;
 use trunkr_pulse::{Agent, Key, PulseInfo};
 
 mod keys;
@@ -312,6 +313,9 @@ enum Card {
     /// The pane started without this command: it is not confirmed on this device (#500), so it
     /// came through Settings Sync.
     Held(String),
+    /// The pane's agent waited for the user as the last run of the app ended, with what the lines
+    /// say; its yes has it asked again ([`super::come_back`]).
+    Asked(Vec<String>),
     /// `line` for the agent in pane `target` (`name`), which the asking agent did not start
     /// (#761); the call stops waiting at `until`.
     SendToPane {
@@ -736,6 +740,7 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         | Card::RenamePane(_)
         | Card::ReplaceAbout { .. }
         | Card::Held(_)
+        | Card::Asked(_)
         | Card::SendToPane { .. } => return None,
     })
 }
@@ -851,6 +856,7 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
         | Card::RenamePane(_)
         | Card::ReplaceAbout { .. }
         | Card::Held(_)
+        | Card::Asked(_)
         | Card::SendToPane { .. }
         | Card::WindowPicture => Some(Vec::new()),
     }
@@ -1277,6 +1283,11 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             let lines = start_command_lines(Some(command.as_str()));
             let shown = lines.iter().map(|l| Line::command(visible_name(l))).collect();
             ("Run this command?".to_owned(), shown, "Run")
+        }
+        // It repeats what the agent said and lets it do nothing: that asks for itself again.
+        Card::Asked(lines) => {
+            let shown = lines.iter().map(|l| visible_name(l)).collect();
+            (Why::Asked.line().to_owned(), plain(shown), "Ask again")
         }
         // The message whole, as it is typed: `agent_line` left no control or bidi character.
         Card::SendToPane { name, line, place, .. } => {
@@ -1735,6 +1746,22 @@ impl Workspace {
         }
     }
 
+    /// What pane `id`'s agent waited for the user with before the restart, on a card of its own.
+    pub(super) fn put_asked(&mut self, id: PaneId, lines: Vec<String>, cx: &mut Context<Self>) {
+        self.put_card(id, Card::Asked(lines), None, cx);
+    }
+
+    /// The agent asks for itself, or the user wrote to it: that card is no question any more.
+    pub(super) fn drop_asked(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let ours = |a: &AgentAsk| a.pane == id && matches!(a.card, Card::Asked(_));
+        if let Some(at) = self.asks.iter().position(ours) {
+            self.asks.remove(at);
+            self.asks_moved();
+            self.raise_held_cards(cx);
+            cx.notify();
+        }
+    }
+
     /// The panes that started without `command` and still wait for it, by their ids.
     fn held_by(&self, command: &str) -> Vec<PaneId> {
         let print = fingerprint(command);
@@ -2023,7 +2050,10 @@ impl Workspace {
     /// Each question whose pane is not on screen stands among the messages, until it is answered or
     /// the pane is there. A notice has its Cancel there.
     fn tell_questions(&mut self, cx: &mut Context<Self>) {
-        let told = |a: &&AgentAsk| a.away && !a.hushed && !a.auto;
+        // Home lists those that waited for the user before a restart.
+        let home = self.on_home();
+        let listed = |a: &AgentAsk| home && matches!(a.card, Card::Asked(_));
+        let told = |a: &&AgentAsk| a.away && !a.hushed && !a.auto && !listed(a);
         let keys: HashSet<String> =
             self.asks.iter().filter(told).map(|a| question_key(a.pane)).collect();
         let now = trunkr_ui::mono_ms();
@@ -2331,6 +2361,12 @@ impl Workspace {
                 }
             }
             return;
+        }
+        if matches!(ask.card, Card::Asked(_)) {
+            return match yes {
+                true => self.go_on(pane, window, cx),
+                false => self.stays_put(pane, window, cx),
+            };
         }
         if !yes {
             drop_brief(&ask.card);
@@ -2799,7 +2835,7 @@ impl Workspace {
             // Answered before, too: made in the background.
             Card::CreateProject { .. } | Card::CreateWorktree { .. } => Ok(String::new()),
             // Answered in `answer`, with the other panes that hold the same command.
-            Card::Held(_) => Ok(String::new()),
+            Card::Held(_) | Card::Asked(_) => Ok(String::new()),
             // Answered in `answer`: what came of it is the send's, heard once it went.
             Card::SendToPane { .. } => Ok(String::new()),
             // Answered in `answer`: the call hears the picture once it is written, the page once it

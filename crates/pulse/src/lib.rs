@@ -25,6 +25,7 @@ pub mod asking;
 pub mod bell;
 pub mod carry;
 pub mod codex;
+pub mod come_back;
 pub mod commit_message;
 pub mod context;
 pub mod display;
@@ -213,6 +214,8 @@ pub struct PulseInfo {
     pub moves: bool,
     /// The turn broke off with an error.
     pub failed: bool,
+    /// Why, where the app has more to say of it ([`come_back::why_broke_off`]).
+    pub broke: Option<come_back::Why>,
     /// Nobody said this: the program was seen to be gone ([`program::gone`]).
     pub unsaid: bool,
     /// It may be at a limit of its plan. A hint, no more: any program in the pane can print the
@@ -284,6 +287,8 @@ pub fn parse_pulse_osc(data: &str) -> Option<PulseInfo> {
     info.wk = clamp_pct(&p["wk"]);
     info.s5 = clamp_pct(&p["s5"]);
     info.failed = p["failed"] == true;
+    let broke = p["broke"].as_str().and_then(come_back::Why::from_name);
+    info.broke = broke.filter(|why| info.failed && why.broke_off());
     info.limit = p["limit"] == true;
     if info.limit {
         let time = p["until"].as_f64().filter(|at| (1.0..=MAX_TIME).contains(at));
@@ -898,6 +903,7 @@ mod tests {
             cwd: Some("/code/app".into()),
             moves: true,
             failed: true,
+            broke: None,
             unsaid: false,
             limit: true,
             until: Some(1),

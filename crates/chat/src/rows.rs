@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use trunkr_core::diff_lines::DiffKind;
+use trunkr_pulse::come_back::words::is_told;
 
 use crate::model::{Chat, Entry, Kind, Level, Outcome, Thread, ToolKind, ToolStatus};
 use crate::page;
@@ -33,6 +34,8 @@ pub enum Row {
     /// Another day than the one before begins with this entry.
     Day(u64),
     User(u64),
+    /// The agent was told of a restart, and goes on ([`trunkr_pulse::come_back::words`]).
+    Back(u64),
     /// A turn's bar. `folds`: there is something to open or close.
     Bar {
         turn: u64,
@@ -77,6 +80,7 @@ impl Row {
             Row::Compacted(id) => (7, *id),
             Row::End { turn, .. } => (8, *turn),
             Row::Since(id) => (10, *id),
+            Row::Back(id) => (11, *id),
         }
     }
 }
@@ -155,6 +159,7 @@ fn turn_rows(
         }
         flush(&mut run, folds, out);
         match &e.kind {
+            Kind::User { text, .. } if is_told(text) => out.push(Row::Back(e.id)),
             Kind::User { .. } => out.push(Row::User(e.id)),
             Kind::Text { text, .. } if text.trim().is_empty() => {}
             Kind::Text { .. } => out.push(Row::Text(e.id)),
@@ -344,6 +349,8 @@ pub fn matches(thread: &Thread, find: &str) -> Vec<u64> {
     let has = |text: &str| text.to_lowercase().contains(&find);
     let hit = |e: &&Entry| match &e.kind {
         Kind::Text { text, .. } => has(&page::without(text)),
+        // Its words do not show.
+        Kind::User { text, .. } if is_told(text) => false,
         Kind::User { text, .. } | Kind::Thought { text, .. } | Kind::Notice { text, .. } => {
             has(text)
         }
@@ -362,6 +369,7 @@ pub fn tail(chat: &Chat, lines: usize) -> String {
     let mut out: Vec<String> = Vec::new();
     for e in chat.thread.entries().iter().rev() {
         let text = match &e.kind {
+            Kind::User { text, .. } if is_told(text) => text.clone(),
             Kind::User { text, .. } => format!("> {text}"),
             Kind::Text { text, .. } | Kind::Notice { text, .. } => page::without(text).into_owned(),
             Kind::Tool(t) => format!("[{} {}]", verb(t, false), t.title),
@@ -435,6 +443,23 @@ mod tests {
         assert!(rows.contains(&Row::Step { id: 4, inside: true }));
         assert_eq!(rows.last(), Some(&end(true)));
         assert_eq!(commands(&Chat { thread: t, ..Chat::default() }, 1)[0].title, "c");
+    }
+
+    /// WHEN the agent goes on after a restart THEN a line of its own stands where the user's message
+    /// would, with the turn under it.
+    #[test]
+    fn a_restart_is_a_line_of_its_own() {
+        let mut t = Thread::default();
+        t.begin(Some(1));
+        let text = "[Trunkr restarted] Trunkr was quit".into();
+        t.push(None, "", Kind::User { text, images: Vec::new(), sent: Sent::Read });
+        t.push(None, "", tool("a", ToolKind::Read, ToolStatus::Running));
+        let bar = Row::Bar { turn: 1, folds: false, open: true };
+        let step = Row::Step { id: 2, inside: false };
+        assert_eq!(rows(&t, &Folds::default(), true), [Row::Back(1), bar, step]);
+        assert!(matches(&t, "restarted").is_empty());
+        let chat = Chat { thread: t, ..Chat::default() };
+        assert!(tail(&chat, 9).starts_with("[Trunkr restarted] "));
     }
 
     #[test]

@@ -117,6 +117,36 @@ fn a_conversation_from_before_shows_again() {
     assert_eq!(chat.running(), (0, 0), "nothing of it runs any more");
 }
 
+/// WHEN a conversation goes on that had Full access in the run before THEN it asks first again,
+/// before anything is said to it; one whose user set that for good or turned it on now keeps it.
+#[test]
+fn full_access_does_not_come_back_by_itself() {
+    let back = |mode: Option<&str>, own: Value| {
+        let mut c = Codex::new("C:/demo/work", Some("t"), None, mode);
+        let out = c.take_out();
+        reply(&mut c, &out, "initialize", json!({}));
+        let out = c.take_out();
+        reply(&mut c, &out, "config/read", json!({"config": own}));
+        let out = c.take_out();
+        let thread = json!({"thread": {"id": "t", "turns": []}, "cwd": "C:/demo/work",
+            "approvalPolicy": "never", "sandbox": {"type": "dangerFullAccess"}});
+        reply(&mut c, &out, "thread/resume", thread);
+        let said = c.take_out().join("\n");
+        let mode = c.chat().mode.clone().unwrap();
+        assert_eq!(said.contains("thread/settings/update"), mode == "ask", "{said}");
+        mode
+    };
+    let set = |asks: &str, sandbox: &str| json!({"approval_policy": asks, "sandbox_mode": sandbox});
+    assert_eq!(back(None, json!({})), "ask");
+    assert_eq!(back(None, set("on-request", "workspace-write")), "ask");
+    assert_eq!(back(None, set("never", "workspace-write")), "ask");
+    assert_eq!(back(Some("full"), json!({})), "full");
+    assert_eq!(back(None, set("never", "danger-full-access")), "full");
+    let profile = json!({"profile": "all", "approval_policy": "on-request",
+        "profiles": {"all": set("never", "danger-full-access")}});
+    assert_eq!(back(None, profile), "full");
+}
+
 /// WHEN a conversation begins THEN the agent hears of pages, and what the user's own settings tell
 /// it stays; one that cannot say what they are is told nothing.
 #[test]

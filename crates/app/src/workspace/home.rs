@@ -46,6 +46,7 @@ use crate::icons::{self, icon};
 use trunkr_core::clock::epoch_now_ms;
 
 mod calendar;
+mod came_back;
 
 pub(super) use calendar::worked_folders;
 
@@ -155,6 +156,7 @@ pub(super) struct Home {
     project_scroll: ScrollHandle,
     folder_scroll: ScrollHandle,
     actions_scroll: ScrollHandle,
+    back_scroll: ScrollHandle,
     /// The running probe; a newer one replaces (and so cancels) it.
     _probe: Task<()>,
     _search: Subscription,
@@ -214,6 +216,7 @@ impl Home {
             project_scroll: ScrollHandle::new(),
             folder_scroll: ScrollHandle::new(),
             actions_scroll: ScrollHandle::new(),
+            back_scroll: ScrollHandle::new(),
             _probe: Task::ready(()),
             _search: events,
             _activity: activity,
@@ -654,6 +657,7 @@ impl Workspace {
         let starting = starting(self, cx);
         self.home.update(cx, |home, cx| home.show(starting, window, cx));
         self.page = Some(self.home.clone().into());
+        self.home_says_who_waits(cx);
         cx.notify();
     }
 
@@ -731,6 +735,7 @@ impl Render for Home {
         let short = f32::from(window.viewport_size().height) < CALENDAR_MIN_HEIGHT;
         let width = self.width.min(PAGE_MAX);
         let main_width = width - self.actions_width() - MAIN_LEFT - MAIN_RIGHT;
+        let came_back = if shown.searching { None } else { self.render_came_back(&t, cx) };
         // The calendar steps aside for a search's results.
         let calendar = (!shown.searching && !short)
             .then(|| self.render_calendar(main_width, &t, cx))
@@ -745,6 +750,7 @@ impl Render for Home {
             .pr(px(MAIN_RIGHT))
             .pl(px(MAIN_LEFT))
             .child(self.render_search(window, &t, cx))
+            .children(came_back)
             .children(calendar)
             .child(self.render_columns(&shown, main_width, window, &t, cx));
         let columns = div().flex().w_full().max_w(px(PAGE_MAX)).min_h(px(0.0));

@@ -163,6 +163,11 @@ pub trait Engine: Send {
     fn interrupt(&mut self);
     /// Answers question `number` while it is still open; an answer it does not offer does nothing.
     fn answer(&mut self, number: u64, answer: Answer);
+    /// The question that stood open when its last program ended: nobody waits for an answer to it,
+    /// so that goes out as a message.
+    fn asked_before(&self) -> Option<u64> {
+        None
+    }
     fn set_model(&mut self, id: &str);
     fn set_effort(&mut self, _effort: &str) {}
     fn set_mode(&mut self, id: &str);

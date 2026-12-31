@@ -8,6 +8,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde_json::Value;
+use trunkr_pulse::context::SYNTHETIC_MODEL;
 
 use crate::claude::Claude;
 use crate::model::id_ok;
@@ -94,7 +95,23 @@ impl Claude {
             }
         }
         self.replayed(past.cut);
+        if let Some(input) = open_question(&past.rows) {
+            self.still_asks(input);
+        }
     }
+}
+
+/// The questions the conversation ends with: nobody answered or dismissed them, and nothing was said
+/// after them.
+fn open_question(rows: &[Value]) -> Option<&Value> {
+    let blocks = |row: &&Value| row.pointer("/message/content").is_some();
+    let last = line_of_talk(rows).into_iter().rev().find(blocks)?;
+    let mut blocks = last.pointer("/message/content")?.as_array()?.iter();
+    let asks = |b: &&Value| {
+        tool::text(b, "type") == Some("tool_use")
+            && tool::text(b, "name") == Some("AskUserQuestion")
+    };
+    blocks.find(asks)?.get("input")
 }
 
 /// The last `max` bytes of `file` from the start of a line, and whether that is not all.
@@ -121,8 +138,18 @@ fn rows_of(text: &str) -> Vec<Value> {
     text.lines().filter(shows).filter_map(row).map(slim).collect()
 }
 
+/// Whether the program filled in for an answer that never came, as it does where a turn was cut off:
+/// nobody said that. An error of the service has the same model, and is something.
+fn filled_in(row: &Value) -> bool {
+    row.pointer("/message/model").and_then(Value::as_str) == Some(SYNTHETIC_MODEL)
+        && row.get("isApiErrorMessage") != Some(&Value::Bool(true))
+}
+
 /// A row's own id and its place are all that counts of what is not shown.
 fn slim(mut row: Value) -> Value {
+    if filled_in(&row) {
+        (row["type"], row["message"]) = (Value::Null, Value::Null);
+    }
     if tool::text(&row, "type") == Some("attachment")
         && row.pointer("/attachment/type").and_then(Value::as_str) != Some("queued_command")
     {
@@ -234,7 +261,9 @@ pub(crate) fn millis(time: &str) -> Option<u64> {
 mod tests {
     use super::*;
     use crate::engine::Engine;
-    use crate::model::{Kind, ToolStatus};
+    use crate::model::{Answer, AskKind, Kind, ToolStatus};
+    use crate::talk::Talk;
+    use serde_json::json;
 
     fn claude(file: &str) -> Claude {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/claude");
@@ -269,6 +298,71 @@ mod tests {
         assert_eq!(said_by_user("[Request interrupted by user]"), None);
         let quoted = "what is <command-name>x</command-name>?";
         assert_eq!(said_by_user(quoted).as_deref(), Some(quoted));
+    }
+
+    /// A conversation whose last turn asks the user something, as the file has it after a program
+    /// went on with it once and ended again.
+    fn asked() -> Vec<Value> {
+        let row = |id: &str, of: &str, kind: &str, message: Value| {
+            json!({"type": kind, "uuid": id, "parentUuid": of, "message": message,
+                "timestamp": "2026-12-31T04:30:00.000Z"})
+        };
+        let options = json!([{"label": "Euro", "description": "As now"}, {"label": "Both"}]);
+        let questions = json!([{"header": "Currency", "question": "Which currency?",
+            "multiSelect": false, "options": options}]);
+        let call = json!({"type": "tool_use", "id": "toolu_1", "name": "AskUserQuestion",
+            "input": {"questions": questions}});
+        let filled = json!({"id": "m2", "role": "assistant", "model": "<synthetic>",
+            "stop_reason": "stop_sequence",
+            "content": [{"type": "text", "text": "No response requested."}]});
+        vec![
+            row("a", "", "user", json!({"role": "user", "content": "Add a shop"})),
+            row(
+                "b",
+                "a",
+                "assistant",
+                json!({"id": "m1", "role": "assistant",
+                "model": "claude-opus-5-6", "content": [call]}),
+            ),
+            row("c", "b", "assistant", filled),
+        ]
+    }
+
+    fn past(rows: &[Value]) -> Past {
+        let text: Vec<String> = rows.iter().map(Value::to_string).collect();
+        Past { rows: rows_of(&text.join("\n")), ..Past::default() }
+    }
+
+    /// WHEN the program ended with a question open THEN the chat asks it again, with its choices; the
+    /// answer goes out as the user's words, and nothing the program filled in shows.
+    #[test]
+    fn a_question_from_before_can_still_be_answered() {
+        let mut c = Claude::new(None, true);
+        c.remember(&past(&asked()));
+        let texts =
+            c.chat().thread.entries().iter().filter(|e| matches!(e.kind, Kind::Text { .. }));
+        assert_eq!(texts.count(), 0, "an answer nobody gave");
+        let number = c.chat().asks[0].number;
+        let AskKind::Questions(all) = &c.chat().asks[0].kind else { panic!("no question") };
+        assert_eq!((all[0].text.as_str(), all[0].options.len()), ("Which currency?", 2));
+        let mut talk = Talk::new(Box::new(c));
+        talk.answer(number, Answer::Questions(vec![vec!["Euro".into()]]), 5);
+        assert!(talk.chat().asks.is_empty());
+        let [says] = talk.queue() else { panic!("no answer") };
+        let says = &says.message.text;
+        assert!(says.contains("Which currency?") && says.contains("My answer: Euro"), "{says}");
+    }
+
+    /// WHEN the user had answered, or went on without it THEN nothing is asked again.
+    #[test]
+    fn a_question_that_was_answered_is_none() {
+        let mut rows = asked();
+        let result = json!({"type": "tool_result", "tool_use_id": "toolu_1", "content": "Euro"});
+        rows[2] = json!({"type": "user", "uuid": "c", "parentUuid": "b",
+            "message": {"role": "user", "content": [result]}});
+        let mut c = Claude::new(None, true);
+        c.remember(&past(&rows));
+        assert!(c.chat().asks.is_empty());
     }
 
     #[test]

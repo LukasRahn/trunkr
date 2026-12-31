@@ -377,6 +377,17 @@ pub const ROWS: &[Row] = &[
         Some("At start, each pane goes on where its agent was."),
         Some("Claude Code, Codex and OpenCode, in local panes. Needs agent status."),
     ),
+    row(
+        "Agents",
+        NEEDS_YOU,
+        "set-go-on",
+        "Go on after a restart",
+        Some("Agents that were at work when Trunkr stopped."),
+        Some(
+            "Each hears what happened, and looks at what is done first. When Trunkr stops hard \
+              twice within half an hour, they wait for your go.",
+        ),
+    ),
     // Agent tools
     row(
         "Agent tools",
@@ -655,6 +666,7 @@ const WORDS: &[(&str, &str)] = &[
     ("set-account-add-opencode", "login log in sign in"),
     ("set-pulse-1", "popup notify"),
     ("set-sounds", "noise chime mute volume"),
+    ("set-go-on", "crash continue come back update reboot power"),
     ("set-ssh-add", "host ssh login key password"),
     ("set-account-signedout", "login log in sign in register"),
     ("set-account-methods", "login log in"),
@@ -680,7 +692,7 @@ pub fn row_of(id: &str) -> &'static Row {
 }
 
 /// The settings by their name in the config, each with the row that shows it.
-const SETTING_ROWS: [(&str, &str); 25] = [
+const SETTING_ROWS: [(&str, &str); 26] = [
     ("fontSize", "set-font-size"),
     ("zoomScope", "set-zoom"),
     ("fullscreenWheel", "set-wheel"),
@@ -702,6 +714,7 @@ const SETTING_ROWS: [(&str, &str); 25] = [
     ("agentTools", "set-agent-tools"),
     (crate::sound::KEY, "set-sounds"),
     ("resumeAgentSessions", "set-resume-sessions"),
+    ("goOnAfterRestart", "set-go-on"),
     ("restorePortForwards", "set-pf-restore"),
     ("discordPresence", "set-discord-presence"),
     ("discordShowWorkspace", "set-discord-workspace"),

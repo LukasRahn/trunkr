@@ -75,6 +75,8 @@ pub struct Codex {
     resume: Option<String>,
     /// Model and mode it was started with.
     asked: (Option<String>, Option<String>),
+    /// The user's own settings give it Full access.
+    full: bool,
     /// The turn that runs in each thread.
     turns: HashMap<String, String>,
     /// Our messages by the id we gave them: the entry each is.
@@ -97,6 +99,14 @@ pub struct Codex {
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Whether the user's settings `config` let it run everything and never ask.
+fn is_full(config: &Value) -> bool {
+    let picked = config.get("profiles").and_then(|p| p.get(str_of(config, "profile")));
+    let set = |key| picked.and_then(|p| tool::text(p, key)).or_else(|| tool::text(config, key));
+    let free = |sandbox: &str| sandbox == "danger-full-access";
+    set("approval_policy") == Some("never") && set("sandbox_mode").is_none_or(free)
 }
 
 fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
@@ -133,6 +143,7 @@ impl Codex {
             folder: folder.to_owned(),
             resume: resume.map(str::to_owned),
             asked: (model.map(str::to_owned), mode.map(str::to_owned)),
+            full: false,
             turns: HashMap::new(),
             sent: HashMap::new(),
             processes: HashMap::new(),
@@ -682,6 +693,12 @@ impl Codex {
             self.chat.cwd = Some(cwd.to_owned());
         }
         self.settings(v, "sandbox", "reasoningEffort");
+        // Turned on in the run before, it ended with that.
+        let full = |mode: &Option<String>| mode.as_deref() == Some(FULL);
+        let given = self.full || full(&self.asked.1);
+        if self.resume.is_some() && full(&self.chat.mode) && !given {
+            self.set_mode(ASK);
+        }
         for turn in list(thread, "turns") {
             self.replay(turn);
         }
@@ -916,6 +933,7 @@ impl Codex {
         match call {
             Call::Initialize => self.initialized(),
             Call::Config => {
+                self.full = is_full(v.get("config").unwrap_or(&Value::Null));
                 let own = v.pointer("/config/developer_instructions").and_then(Value::as_str);
                 let own = own.map(str::trim).filter(|own| !own.is_empty());
                 let note = page::NOTE;

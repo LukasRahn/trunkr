@@ -50,7 +50,7 @@ an installed one takes them (`crates/config/src/rename.rs`).
 
 ## Scripted runs (Linux)
 
-Four scripts play the whole app in a virtual display and check what came of it:
+Five scripts play the whole app in a virtual display and check what came of it:
 
 ```sh
 cargo build --workspace --features trunkr/webkit   # a debug build
@@ -59,6 +59,7 @@ play scenarios      # the window: tabs, projects, worktrees, Git, search, Librar
 play agent-run      # Claude Code, Codex and OpenCode in panes: status, tools, a hand-off, a limit
 play account-run    # an account from sign-up to deletion, and two devices that sync
 play library-run    # a skill and a plugin installed, and Claude Code has them
+play restart        # killed hard while agents work, and started again: who goes on, who waits
 ```
 
 Play them in a container or a virtual machine, not in your own session. No run uses a real login:
@@ -71,7 +72,7 @@ A run ends with exit code 1 when a check failed. Its lines, pictures and logs ar
 name where it was started, and the top of its `run.sh` says what is played. A scenario is a text
 file of steps (`ci/scenarios/projects.txt`): `ci/scenarios/run.sh <app> <file>` plays that one alone.
 Beside it may lie its config (`.json`) or a script that makes its home (`.sh`), and more words for the
-app (`.args`).
+app (`.args`). `node ci/restart/run.mjs <app> <case>` plays one end alone, on Windows too.
 
 ## The UI gallery
 

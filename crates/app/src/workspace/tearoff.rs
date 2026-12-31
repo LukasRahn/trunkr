@@ -301,12 +301,11 @@ impl Workspace {
             name: self.pane_label(pane, cx),
             notes: self.header_notes(pane, t, cx),
             mark: self.render_mark(pane, &frame, t, cx),
-            under: self
-                .asks_bar(pane, t)
-                .into_iter()
-                .chain(self.taken_bar(pane, t, cx))
-                .chain(self.limit_bar(pane, t, cx))
-                .collect(),
+            under: {
+                let line = self.limit_bar(pane, t, cx).or_else(|| self.come_back_bar(pane, t, cx));
+                let taken = self.taken_bar(pane, t, cx);
+                self.asks_bar(pane, t).into_iter().chain(taken).chain(line).collect()
+            },
         })
     }
 

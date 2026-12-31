@@ -43,6 +43,7 @@ use trunkr_core::js::{js_space, js_truthy};
 use trunkr_core::names;
 
 use crate::accounts::read_json;
+use crate::come_back::why_broke_off;
 use crate::{Key, hooks, queue};
 
 pub use usage::{HEADERS as USAGE_HEADERS, URL as USAGE_URL};
@@ -262,6 +263,10 @@ impl Hook {
             if payload.text("error") == "rate_limit" {
                 state.insert("limit".into(), json!(true));
             }
+            let words = payload.text("last_assistant_message");
+            if let Some(why) = why_broke_off(&payload.text("error"), &words) {
+                state.insert("broke".into(), json!(why.name()));
+            }
         }
         // shortcut: a session killed before its end leaves this file (a few hundred bytes), like its
         // turn's; clear them by age if that ever matters.
@@ -467,7 +472,7 @@ impl Files<'_> {
     /// answer to its question.
     fn keep_main(&self, state: &State, asks: bool) {
         let mut kept = state.clone();
-        for field in ["sub", "failed", "limit", "moves"] {
+        for field in ["sub", "failed", "broke", "limit", "moves"] {
             kept.shift_remove(field);
         }
         if asks {

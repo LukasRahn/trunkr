@@ -205,7 +205,8 @@ impl Workspace {
     /// count: it needs them while a question of its waits for their click, while it waits at its
     /// plan's limit or on its way to another account, else what its status says.
     pub(super) fn pane_state(&self, id: PaneId, cx: &App) -> Option<AgentState> {
-        if self.failover_holds(id) || self.question_of(id).is_some() {
+        let waits = self.waits_words(id).is_some();
+        if waits || self.failover_holds(id) || self.question_of(id).is_some() {
             return Some(AgentState::NeedsYou);
         }
         let pane = self.panes.get(&id)?;
@@ -251,10 +252,14 @@ impl Workspace {
         if let Some((asks, _)) = self.question_of(id) {
             return Some(asks);
         }
-        match self.limit_line(id) {
-            Some(line) => Some(line[..1].to_lowercase() + &line[1..]),
-            None => self.pulse_of(id, cx).and_then(|info| state::doing(&info)),
+        if let Some((line, _)) = self.waits_words(id) {
+            let name = line.starts_with("Trunkr");
+            return Some(if name { line.into() } else { line[..1].to_lowercase() + &line[1..] });
         }
+        if let Some(line) = self.limit_line(id) {
+            return Some(line[..1].to_lowercase() + &line[1..]);
+        }
+        self.pulse_of(id, cx).and_then(|info| state::doing(&info))
     }
 
     /// Asks again every [`SWEEP`] whether a pane has been blocked on the user for too long.
@@ -460,6 +465,12 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        // One that went on after a restart and broke off did not get done.
+        let broke = self.broke_off(id, cx).filter(|_| notice.kind == Kind::Done);
+        let notice = match broke {
+            Some(why) => display::Notice { kind: Kind::NeedsYou, line: why.line().into() },
+            None => notice,
+        };
         let (pulse, kind) = (settings(cx), notice.kind);
         let (active, watched) = (window.is_window_active(), self.is_watched(id));
         let asks = kind == Kind::NeedsYou;
@@ -472,6 +483,8 @@ impl Workspace {
         let channel = notify_channel(&pulse.0, active, watched);
         let last = &mut pane.pulse.last_shown;
         let channel = channel.filter(|_| display::notice_due(last, kind, mono_ms()));
+        // One line here is about all of those.
+        let channel = channel.filter(|channel| broke.is_none() || *channel == Channel::Os);
         self.raise(id, notice, channel, watched && active, cx);
         // A pane that came to need the user rings the bell (#687).
         self.bell_rings += usize::from(asks);
@@ -598,7 +611,8 @@ impl Workspace {
         let pulse = &self.panes.get(&id)?.pulse;
         let since = pulse.wait.map(|w| w.since);
         let asked = self.question_of(id).map(|(_, asked)| asked as i64);
-        let since = since.or(asked).or(pulse.since.map(|(_, since)| since))?;
+        let waits = self.waits_words(id).map(|(_, since)| since as i64);
+        let since = since.or(asked).or(waits).or(pulse.since.map(|(_, since)| since))?;
         Some((now as i64).saturating_sub(since).max(0) as u64)
     }
 
@@ -713,11 +727,15 @@ impl Workspace {
 
     /// Whether a frame blinks: a pane on screen needs the user.
     fn blinking(&self, cx: &App) -> bool {
-        self.on_screen.iter().any(|&id| self.pane_state(id, cx) == Some(AgentState::NeedsYou))
+        self.on_screen.iter().any(|&id| self.blink_color_of(id, cx).is_some())
     }
 
-    /// The colour pane `id`'s frame blinks in, if it does: it needs the user.
+    /// The colour pane `id`'s frame blinks in, if it does: it needs the user. Not for all that wait
+    /// since a restart, side by side: a line under each says so.
     pub(super) fn blink_color_of(&self, id: PaneId, cx: &App) -> Option<Rgba> {
+        if self.waits_since_restart(id).is_some() {
+            return None;
+        }
         let state = self.pane_state(id, cx).filter(|&s| s == AgentState::NeedsYou)?;
         Some(crate::theme::state(state.color(), cx))
     }
@@ -732,6 +750,7 @@ impl Workspace {
     /// [`Self::pulse_seen`]; `came`: the user was elsewhere before.
     pub(super) fn pane_seen(&mut self, id: PaneId, came: bool, cx: &mut Context<Self>) {
         self.messages_seen(id, came, cx);
+        self.read_who_went(Some(id));
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let done = shown_state(pane.pulse.last.as_ref(), false) == Some(AgentState::Done);
         if done && !pane.pulse.seen {
