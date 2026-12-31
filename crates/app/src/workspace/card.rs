@@ -767,6 +767,12 @@ impl Workspace {
             items.push(MenuItem::Tiles(tiles));
         }
         items.push(MenuItem::Separator);
+        // What holds its agent up.
+        let quiet = self.quiet_items(pane, cx);
+        if !quiet.is_empty() {
+            items.extend(quiet);
+            items.push(MenuItem::Separator);
+        }
         // What it waits for, while it has ended.
         if let Some(label) = self.starts_again(pane) {
             let again = on(|ws, pane, _, window, cx| ws.start_again(pane, window, cx));
@@ -817,7 +823,6 @@ impl Workspace {
             }
         }
         // Its agent.
-        items.extend(self.quiet_items(pane, cx));
         items.extend(self.later_items(pane, cx));
         items.extend(self.view_item(pane, cx));
         items.extend(self.model_item(pane, cx));

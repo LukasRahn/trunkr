@@ -53,23 +53,30 @@ fn rows(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<String> {
     items.iter().filter_map(label).filter(|label| ours.contains(&label.as_str())).collect()
 }
 
-/// WHEN nothing of the command an agent waits for has moved for 8 minutes THEN its pane says so, with
+/// WHEN nothing of the command an agent waits for has moved for 5 minutes THEN its pane says so, with
 /// the ways on in its menu; the least work of it, or the agent's next step, ends that.
 #[gpui::test]
 fn a_quiet_command_shows_with_its_ways_on(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, 2);
     let began = runs(&view, "npm test", cx);
     look(&view, began, AFTER_MS, 5, cx);
-    assert_eq!(quiet(&view, cx).as_deref(), Some("quiet for 8 min: npm test"));
+    assert_eq!(quiet(&view, cx).as_deref(), Some("quiet for 5 min: npm test"));
     look(&view, began, 0, 5, cx);
-    assert_eq!(quiet(&view, cx).as_deref(), Some("quiet for 8 min: npm test"));
+    assert_eq!(quiet(&view, cx).as_deref(), Some("quiet for 5 min: npm test"));
     assert_eq!(rows(&view, cx), ["End the command", "Stop and go on"]);
     let row = cx.debug_bounds("pane-row-1").expect("no row").center();
     cx.simulate_mouse_move(row, None, gpui::Modifiers::none());
     draw(cx);
     assert!(cx.debug_bounds("pane-row-quiet-1").is_some(), "its row has no button for them");
     let tip = cx.update(|_, cx| view.read(cx).pane_doing(1, cx));
-    assert_eq!(tip.as_deref(), Some("quiet for 8 min: npm test"));
+    assert_eq!(tip.as_deref(), Some("quiet for 5 min: npm test"));
+    // No mark says it, so the name makes room.
+    let narrowest = trunkr_core::sidebar::SIDEBAR_MIN_WIDTH;
+    cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.dragged = Some(narrowest)));
+    cx.simulate_mouse_move(point(px(0.0), px(0.0)), None, gpui::Modifiers::none());
+    draw(cx);
+    let [row, age] = ["pane-row-1", "pane-row-age-1"].map(|what| cx.debug_bounds(what).unwrap());
+    assert!(age.top() < row.bottom() && age.right() < row.right(), "{row:?} {age:?}");
     look(&view, began, 0, 9, cx);
     assert_eq!(quiet(&view, cx), None, "it works again");
     look(&view, began, AFTER_MS, 5, cx);

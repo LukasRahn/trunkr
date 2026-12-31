@@ -9,8 +9,9 @@
 
 use std::collections::BTreeMap;
 
-/// How long nothing may have moved before it is said.
-pub const AFTER_MS: u64 = 8 * 60_000;
+/// How long nothing may have moved before it is said: soon enough to be of use where the agent itself
+/// ends a command after ten minutes.
+pub const AFTER_MS: u64 = 5 * 60_000;
 
 /// One program of the command, as a look saw it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,12 +174,12 @@ mod tests {
     #[test]
     fn a_command_is_quiet_once_nothing_of_it_moved_for_long() {
         let mut quiet = Quiet::default();
-        for minute in 0..8 {
+        for minute in 0..5 {
             quiet.look(minute * MIN, Some(&own(&[seen(1, 40), seen(2, 9)])));
             assert_eq!(quiet.since(minute * MIN), None, "minute {minute}");
         }
-        quiet.look(8 * MIN, Some(&own(&[seen(2, 9), seen(1, 40)])));
-        assert_eq!(quiet.since(8 * MIN), Some(0));
+        quiet.look(5 * MIN, Some(&own(&[seen(2, 9), seen(1, 40)])));
+        assert_eq!(quiet.since(5 * MIN), Some(0));
         assert_eq!(quiet.programs(), [(1, 7), (2, 7)]);
     }
 
@@ -226,8 +227,8 @@ mod tests {
         quiet.look(9 * MIN, Some(&with(40, &[seen(5, 7), seen(6, 9)])));
         assert_eq!(quiet.since(9 * MIN), None, "the one that was there worked");
         quiet.look(10 * MIN, Some(&with(40, &[seen(6, 10)])));
-        assert_eq!(quiet.since(17 * MIN), None, "it ended");
-        assert_eq!(quiet.since(18 * MIN), Some(10 * MIN));
+        assert_eq!(quiet.since(14 * MIN), None, "it ended");
+        assert_eq!(quiet.since(15 * MIN), Some(10 * MIN));
         // The command moves: whatever is there now may be its.
         quiet.look(19 * MIN, Some(&with(44, &[seen(6, 11)])));
         quiet.look(27 * MIN, Some(&with(44, &[seen(6, 15)])));

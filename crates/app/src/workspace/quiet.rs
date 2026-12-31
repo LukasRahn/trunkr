@@ -122,14 +122,14 @@ impl Workspace {
 
     /// The ways on from a quiet command, for the menu of pane `id`.
     pub(super) fn quiet_items(&self, id: PaneId, cx: &Context<Self>) -> Vec<MenuItem> {
-        let Some((_, command)) = self.quiet_of(id, cx) else { return Vec::new() };
+        let Some((ms, command)) = self.quiet_of(id, cx) else { return Vec::new() };
         let end = {
             let this = cx.weak_entity();
             MenuItem::item("End the command", move |window, cx| {
                 let _ = this.update(cx, |ws, cx| ws.end_command(id, window, cx));
             })
         };
-        let end = end.icon(icons::STOP).tip(format!(
+        let end = end.icon(icons::STOP).right(quiet::short(ms)).tip(format!(
             "{command}\nOnly this command ends. The agent hears that it failed and goes on"
         ));
         // An Esc stops these two at once; another agent has its own way.
