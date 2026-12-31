@@ -42,9 +42,10 @@ impl Workspace {
             let at = p.git.works_in(&p.cwd).to_string_lossy().into_owned();
             let begun_in = p.cwd.to_string_lossy();
             // A `cd` around in the folder the tab was opened in, or out of it, is no other work.
-            let around = inside(&begun_in, &at, WINDOWS)
-                || inside(&at, &begun_in, WINDOWS) && !begins_here(Path::new(&at));
-            (!around && self.can_be_project(&at)).then_some(at)
+            let elsewhere = !inside(&begun_in, &at, WINDOWS)
+                && self.can_be_project(&at)
+                && (!inside(&at, &begun_in, WINDOWS) || begins_here(Path::new(&at)));
+            elsewhere.then_some(at)
         });
         went.or(own)
     }

@@ -62,8 +62,12 @@ fn an_agent_without_a_project_hears_that_it_can_offer_one(cx: &mut TestAppContex
     let loose = start(1);
     assert!(loose.contains("in no Trunkr project") && loose.contains("once only"), "{loose}");
     assert!(start(2).contains("\"Shop\""));
+    // In a folder of the user's own, too, of which nothing is kept.
     change(&view, cx, |ws, _, cx| {
+        ws.offer_no_more(1, cx);
+        assert!(ws.project_declined(0));
         ws.projects.kept.drafts.begin(draft, cfg!(windows));
+        assert!(!ws.project_declined(0), "a draft has a no of its own");
         ws.offer_no_more(1, cx);
     });
     let heard = asked(&view, |reply| ToolRequest::AboutStart { pane: 1, reply }, cx);

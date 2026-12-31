@@ -701,11 +701,11 @@ fn good_theme(id: &str, cx: &App) -> Option<trunkr_core::theme_file::Palette> {
 /// The tool card `card` asks for, where a setting can let it through without a click (#621).
 /// None for what always asks: `ssh_run`, which logs in over SSH with what Trunkr keeps (#510),
 /// a new port forward, which lasts, syncs to the user's other devices and logs in (#690), a new
-/// SSH profile, which lasts and syncs (#706), a repository cloned from an address the agent wrote, a site of the web, whose address the agent wrote, and
-/// a pane the agent did not start or the user typed into since (#627). What lasts with nothing on
-/// screen to show it, logs in, ends a tab, or shows the agent the whole window (#1025) or a page
-/// goes through on its tool's own sealed Allow only ([`needs_seal`]). Every card is named, no
-/// `_`: a new one says here whether a setting may let it through (#865).
+/// SSH profile, which lasts and syncs (#706), a repository cloned from or a site of the web at an
+/// address the agent wrote, and a pane the agent did not start or the user typed into since (#627).
+/// What lasts with nothing on screen to show it, logs in, ends a tab, or shows the agent the whole
+/// window (#1025) or a page goes through on its tool's own sealed Allow only ([`needs_seal`]). Every
+/// card is named, no `_`: a new one says here whether a setting may let it through (#865).
 fn allowable_tool(card: &Card) -> Option<&'static str> {
     Some(match card {
         Card::OpenFolder(_) => OPEN_FOLDER,
