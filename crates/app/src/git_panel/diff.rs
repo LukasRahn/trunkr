@@ -250,12 +250,25 @@ pub(super) struct Sheet {
     digits: (usize, usize),
 }
 
-pub(super) struct Line {
-    pub(super) text: SharedString,
+/// A row as it is drawn.
+pub(crate) struct Line {
+    pub(crate) text: SharedString,
     /// In bytes of `text`.
-    tokens: Vec<Token>,
+    pub(crate) tokens: Vec<Token>,
     /// It ends in a carriage return, and that is a part of the change.
-    ends_in_cr: bool,
+    pub(crate) ends_in_cr: bool,
+}
+
+/// `rows` as they are drawn, in the colours of `lang`. Off the UI thread: there may be many.
+pub(crate) fn drawn(rows: &[DiffLine], lang: Lang) -> Vec<Line> {
+    let texts: Vec<String> = rows.iter().map(row_text).collect();
+    let colours = colours(rows, &texts, lang);
+    let line = |((row, text), tokens): ((&DiffLine, String), Vec<Token>)| Line {
+        text: text.into(),
+        tokens,
+        ends_in_cr: is_change(row.kind) && row.text.ends_with('\r'),
+    };
+    rows.iter().zip(texts).zip(colours).map(line).collect()
 }
 
 impl Sheet {
@@ -265,32 +278,22 @@ impl Sheet {
     }
 
     fn new(diff: FileDiff, lang: Lang) -> Sheet {
-        let texts: Vec<String> = diff.rows.iter().map(row_text).collect();
-        let colours = colours(&diff.rows, &texts, lang);
+        let lines = drawn(&diff.rows, lang);
         let count = |kind| diff.rows.iter().filter(|row| row.kind == kind).count();
         let digits = |numbers: &dyn Fn(&DiffLine) -> Option<u32>| {
             diff.rows.iter().filter_map(numbers).max().map_or(0, |n| n.to_string().len())
         };
         // A sign of an east Asian script takes the room of two others.
-        let columns = |text: &String| text.chars().map(|c| 1 + usize::from(c >= '\u{1100}')).sum();
+        let columns =
+            |line: &Line| line.text.chars().map(|c| 1 + usize::from(c >= '\u{1100}')).sum();
         let begins = |(at, row): (usize, &DiffLine)| (row.kind == DiffKind::Hunk).then_some(at);
         Sheet {
             hunks: diff.rows.iter().enumerate().filter_map(begins).collect(),
             added: count(DiffKind::Add),
             removed: count(DiffKind::Del),
-            widest: texts.iter().map(columns).max().unwrap_or(0),
+            widest: lines.iter().map(columns).max().unwrap_or(0),
             digits: (digits(&|row| row.old_line), digits(&|row| row.new_line)),
-            lines: diff
-                .rows
-                .iter()
-                .zip(texts)
-                .zip(colours)
-                .map(|((row, text), tokens)| Line {
-                    text: text.into(),
-                    tokens,
-                    ends_in_cr: is_change(row.kind) && row.text.ends_with('\r'),
-                })
-                .collect(),
+            lines,
             diff,
         }
     }

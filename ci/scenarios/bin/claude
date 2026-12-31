@@ -60,7 +60,122 @@ async function call(name, input, output, more, of) { const tool = start(name, in
 const system = (subtype, m) => say({ type: 'system', subtype, ...m })
 const end = () => say({ type: 'result', subtype: 'success', is_error: false, result: '' })
 
+// The project is made up too, so these scenes really change its files, and tell it as the program does.
+const fs = require('fs')
+const at = (path) => `${process.cwd()}/${path}`
+const put = (path, text) => { fs.mkdirSync(require('path').dirname(at(path)), { recursive: true }); fs.writeFileSync(at(path), text) }
+async function edit(path, from, to, of) {
+  const was = fs.readFileSync(at(path), 'utf8')
+  const now = was.replace(from, () => to)
+  const [a, b] = [was, now].map((text) => text.replace(/\n$/, '').split('\n'))
+  let head = 0, tail = 0
+  while (head < a.length && a[head] === b[head]) head++
+  while (tail < Math.min(a.length, b.length) - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
+  const top = Math.max(0, head - 3)
+  const end = (all) => Math.min(all.length, all.length - tail + 3)
+  const lines = [...a.slice(top, head).map((l) => ` ${l}`), ...a.slice(head, a.length - tail).map((l) => `-${l}`),
+    ...b.slice(head, b.length - tail).map((l) => `+${l}`), ...b.slice(b.length - tail, end(b)).map((l) => ` ${l}`)]
+  fs.writeFileSync(at(path), now)
+  return call('Edit', { file_path: at(path), old_string: from, new_string: to }, 'The file was updated.', {
+    tool_use_result: { filePath: at(path), oldString: from, newString: to, originalFile: was, structuredPatch: [{ oldStart: top + 1, oldLines: end(a) - top, newStart: top + 1, newLines: end(b) - top, lines }] } }, of)
+}
+async function make(path, text, of) {
+  put(path, text)
+  return call('Write', { file_path: at(path), content: text }, 'File created', { tool_use_result: { type: 'create', filePath: at(path), content: text, structuredPatch: [], originalFile: null } }, of)
+}
+const SHOP = {
+  'src/cart.js': `import { round } from './money.js'
+
+export class Cart {
+  constructor(items = []) {
+    this.items = items
+    this.coupon = null
+  }
+
+  add(item) {
+    this.items.push(item)
+    return this
+  }
+
+  remove(id) {
+    this.items = this.items.filter((item) => item.id !== id)
+  }
+
+  total() {
+    const sum = this.items.reduce((all, item) => all + item.price * item.count, 0)
+    return round(sum)
+  }
+
+  isEmpty() {
+    return this.items.length === 0
+  }
+}
+
+export function load(session) {
+  const saved = session.get('cart')
+  return new Cart(saved?.items)
+}
+`,
+  'src/mail/send.js': `import { render } from './render.js'
+
+export async function sendReceipt(order, to) {
+  const html = await render('receipt', { order })
+  return post({ to, subject: 'Your order', html })
+}
+`,
+}
+
 const scenes = {
+  async 'notes on the changes'() {
+    await edit('src/refund.js', '/** Gives back what an order cost, all of it or some of its items. */', '/** Gives back what an order cost: all of it, or the items that are named. */')
+    await write('Done, all of your notes are in.')
+    end()
+  },
+  // Several files, one of them twice, a helper with its own, a test that is not the last word.
+  async refund() {
+    for (const [path, text] of Object.entries(SHOP)) put(path, text)
+    await write("I'll start with the cart, then the mail that goes out.")
+    await call('Read', { file_path: at('src/cart.js') }, SHOP['src/cart.js'])
+    await edit('src/cart.js', "    this.coupon = null\n", "    this.coupon = null\n    this.refunds = []\n")
+    await edit('src/cart.js', "  total() {\n", "  refund(id, count) {\n    const item = this.items.find((item) => item.id === id)\n    this.refunds.push({ id, count, amount: item.price * count })\n  }\n\n  total() {\n")
+    await edit('src/cart.js', "    return round(sum)\n", "    const back = this.refunds.reduce((all, refund) => all + refund.amount, 0)\n    return round(sum - back)\n")
+    await make('src/refund.js', "import { Cart } from './cart.js'\n\n/** Gives back what an order cost, all of it or some of its items. */\nexport function refund(order, items = order.items) {\n  const cart = new Cart(order.items)\n  for (const { id, count } of items) cart.refund(id, count)\n  return { order: order.id, left: cart.total() }\n}\n")
+    const tool = start('Agent', { description: 'Write the mail', subagent_type: 'general-purpose', prompt: 'Write the mail a customer gets with a refund.' })
+    const of = { parent_tool_use_id: tool, agent_id: 'm1' }
+    system('task_started', { task_id: 'm1', tool_use_id: tool, task_type: 'local_agent', description: 'Write the mail', subagent_type: 'general-purpose' })
+    say({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Write the mail a customer gets with a refund.' }] }, ...of })
+    await make('src/mail/templates/refund.html', '<h1>Your money is on its way</h1>\n<p>We sent back {{ amount }} for order {{ order }}.</p>\n<p>It takes two or three days until it is on your account.</p>\n', of)
+    await edit('src/mail/send.js', "  return post({ to, subject: 'Your order', html })\n}\n", "  return post({ to, subject: 'Your order', html })\n}\n\nexport async function sendRefund(refund, to) {\n  const html = await render('refund', refund)\n  return post({ to, subject: 'Your refund', html })\n}\n", of)
+    system('task_notification', { task_id: 'm1', tool_use_id: tool, status: 'completed', summary: 'The mail is written.' })
+    done(tool, 'The mail is written.')
+    await call('Bash', { command: 'node scripts/update-prices.mjs', description: 'Bring the prices up to date' }, 'Done')
+    await call('Bash', { command: 'npm test', description: 'Run all tests' }, '\n Test Files  9 passed (9)\n      Tests  48 passed (48)\n   Duration  1.92s')
+    await edit('src/cart.js', "    const item = this.items.find((item) => item.id === id)\n", "    const item = this.items.find((item) => item.id === id)\n    if (!item) throw new Error(`Nothing to refund: ${id} is not in the cart`)\n")
+    await write('An order can be refunded now, all of it or item by item, and the customer gets a mail.\n\nAt the end I made `refund` refuse an item that is not in the cart.')
+    end()
+  },
+  async 'run it again'() {
+    await call('Bash', { command: 'npm test', description: 'Run all tests' }, '\n Test Files  9 passed (9)\n      Tests  49 passed (49)\n   Duration  1.88s')
+    await write('All 49 tests pass, the new check included.')
+    end()
+  },
+  // Many files, and a test that fails.
+  async everywhere() {
+    const parts = ['account', 'admin', 'basket', 'billing', 'catalog', 'checkout', 'delivery', 'discounts', 'help', 'home', 'invoice', 'login', 'mail', 'orders', 'payment', 'profile', 'search', 'stock', 'tax', 'wishlist']
+    for (const part of parts) put(`src/pages/${part}/index.js`, `import { euro } from '../../money.js'\n\nexport function price(item) {\n  return euro(item.price)\n}\n`)
+    await write('The price goes through one function now, so I change every page that writes it itself.')
+    for (const part of parts) await edit(`src/pages/${part}/index.js`, 'return euro(item.price)', `return format(item.price, item.currency)`)
+    await call('Bash', { command: 'cargo test --workspace', description: 'Run all tests' }, 'running 31 tests\n\ntest result: FAILED. 29 passed; 2 failed; 0 ignored; 0 measured', { failed: true })
+    await write('Every page uses `format` now. Two tests still expect the old text.')
+    end()
+  },
+  // One file with everything that is long: its name, its lines, and how many there are.
+  async endless() {
+    const line = (n) => `  { id: ${n}, name: 'Row ${n}, seat ${n * 7 % 40}', price: ${n * 125}, note: '${n % 9 ? '' : 'Behind a pillar. '.repeat(16)}' },`
+    await make('src/components/checkout/summary/seats/OrderSummaryWithVouchersRefundsAndEveryOtherThing.test.tsx', `export const seats = [\n${Array.from({ length: 900 }, (_, n) => line(n + 1)).join('\n')}\n]\n`)
+    await write('The list of the seats is in.')
+    end()
+  },
   async cart() {
     think('The total ignores the coupon. I should look at the cart first.')
     await write("I'll look at how the cart adds up its total.")

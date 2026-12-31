@@ -66,11 +66,15 @@ use crate::workspace::{Message, Workspace, git_on, say};
 use branch_list::BranchList;
 use changes::{Group, Later, Row};
 use diff::{DiffDoc, DiffOut, Place, Subject};
+pub(crate) use diff::{Line as DrawnLine, drawn as drawn_lines};
 use drafts::DraftFile;
 use history::{Here, History, HistoryOut, Picked};
 use next::{Until, Word};
 use notes::Strip;
-pub(crate) use notes::{Unsaved, forget_notes};
+pub(crate) use notes::{
+    Unsaved, all as all_notes, change as change_notes, follow as follow_notes, forget_notes,
+    save_notes,
+};
 use pull_request::log::{LogDoc, LogOut};
 #[cfg(test)]
 pub(crate) use pull_request::use_gh;

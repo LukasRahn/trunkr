@@ -36,12 +36,12 @@ impl ChatView {
 
     /// Whether a key in the empty field is the chat's.
     fn takes_empty(&self, window: &Window, cx: &Context<Self>) -> bool {
-        let over = self.card.is_some() || self.viewer.is_some() || self.popup.is_some();
+        let over = self.covered(cx) || self.popup.is_some();
         self.at_composer(window, cx) && !over && self.field_is_empty(cx)
     }
 
     /// Whether there is something to stop: its turn, or that it goes on after a restart.
-    pub(super) fn goes(&self) -> bool {
+    pub(super) fn can_stop(&self) -> bool {
         self.chat().working() || self.coming.is_some()
     }
 
@@ -63,7 +63,7 @@ impl ChatView {
 
     /// Over the stop, while the next Esc would press it.
     pub(super) fn render_esc(&self, t: &ChromeTheme, cx: &App) -> Option<AnyElement> {
-        let esc = self.esc.as_ref().filter(|_| self.goes())?;
+        let esc = self.esc.as_ref().filter(|_| self.can_stop())?;
         let words = div()
             .debug_selector(|| "chat-esc-again".into())
             .px(px(10.0))

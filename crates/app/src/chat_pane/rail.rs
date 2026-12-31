@@ -408,7 +408,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.place.is_some() || self.card.is_some() || self.viewer.is_some() {
+        if self.place.is_some() || self.covered(cx) {
             return;
         }
         self.tell_reel(window);
@@ -479,8 +479,8 @@ impl ChatView {
     }
 
     /// Something lies over the chat, or another page shows: it is in the way.
-    pub(super) fn rail_in_the_way(&self) -> bool {
-        let over = self.card.is_some() || self.viewer.is_some() || self.place.is_some();
+    pub(super) fn rail_in_the_way(&self, cx: &gpui::App) -> bool {
+        let over = self.covered(cx) || self.place.is_some();
         self.rail.reel.open && over
     }
 
@@ -787,8 +787,7 @@ impl ChatView {
     fn busy(&self, cx: &Context<Self>) -> bool {
         self.rail.typed.is_some_and(|at| at.elapsed() < TYPES)
             || self.composer.read(cx).is_composing(cx)
-            || self.card.is_some()
-            || self.viewer.is_some()
+            || self.covered(cx)
             || self.place.is_some()
     }
 

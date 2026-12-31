@@ -23,6 +23,7 @@ mod look;
 mod marks;
 pub(crate) mod menus;
 mod offers;
+mod own;
 mod pasted;
 mod picker;
 mod picks;
@@ -31,6 +32,7 @@ mod pins;
 mod popup;
 mod rail;
 mod reel;
+mod review;
 mod rich;
 mod said;
 mod sign_in;
@@ -39,6 +41,7 @@ mod stage;
 mod standing;
 pub(crate) mod stills;
 mod tasks;
+mod turns;
 mod unsent;
 mod viewer;
 
@@ -75,6 +78,7 @@ use trunkr_ui::text_input_actions as text;
 use crate::pane::{ChatAsks, Face};
 use trunkr_ui::{MenuItem, TextArea, TextFieldEvent, chrome, hsla, ui_font};
 
+pub(crate) use review::bindings;
 use rich::{At, Paper, Span, Texts};
 
 /// The most a line of the conversation is wide: longer ones are hard to read.
@@ -135,6 +139,8 @@ pub(crate) struct Accounts {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Checkout {
+    /// What tells it from every other one: its notes are kept under that.
+    pub root: String,
     /// The branch, or the commit where there is none.
     pub branch: String,
     pub worktree: bool,
@@ -226,6 +232,7 @@ pub(crate) struct ChatView {
     /// What the open menu speaks of.
     about: Option<menus::About>,
     pins: pins::Pins,
+    turns: turns::Turns,
     away: end::Away,
     /// The turn under the pointer.
     over_turn: Option<u64>,
@@ -271,7 +278,7 @@ impl EventEmitter<ChatEvent> for ChatView {}
 
 impl Focusable for ChatView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.composer.focus_handle(cx)
+        self.review_focus(cx).unwrap_or_else(|| self.composer.focus_handle(cx))
     }
 }
 
@@ -291,6 +298,10 @@ impl ChatView {
         });
         let typed = cx.subscribe(&composer, |this, _, _: &TextFieldEvent, cx| this.typed(cx));
         cx.on_release(|this, cx| this.stills.clear(cx)).detach();
+        crate::git_panel::follow_notes(cx, |this: &mut ChatView, cx| {
+            this.count_notes(cx);
+            cx.notify();
+        });
         let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
         list.set_follow_mode(FollowMode::Tail);
         let this = cx.weak_entity();
@@ -352,6 +363,7 @@ impl ChatView {
             over: cx.focus_handle(),
             about: None,
             pins: pins::Pins::default(),
+            turns: turns::Turns::default(),
             away: end::Away::default(),
             over_turn: None,
             asked: None,
@@ -446,6 +458,7 @@ impl ChatView {
     pub(crate) fn stands_on(&mut self, ground: Ground, cx: &mut Context<Self>) {
         if self.ground != ground {
             self.ground = ground;
+            self.count_notes(cx);
             cx.notify();
         }
     }
@@ -493,6 +506,7 @@ impl ChatView {
         self.asked = None;
         self.rail.down.anew();
         self.picks.anew();
+        self.turns_anew();
         if let Some(choice) = self.choice.take() {
             self.talk.begin_with(choice);
         }
@@ -576,6 +590,7 @@ impl ChatView {
         let folder = crate::config::data_dir(cx);
         self.pins.follow(self.talk.chat().session.as_deref(), folder.as_deref());
         self.lay_out();
+        self.follow_turns(cx);
         let info = trunkr_chat::status::pulse(self.chat(), self.kind);
         if self.last.as_ref() != Some(&info) {
             self.last = Some(info.clone());
@@ -757,6 +772,7 @@ impl ChatView {
     pub(crate) fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
         self.size = 14.0 + (size - trunkr_core::zoom::DEFAULT_FONT_SIZE as f32);
         self.list.remeasure();
+        self.size_review(cx);
         cx.notify();
     }
 
@@ -845,7 +861,8 @@ impl ChatView {
 
     fn copy(&mut self, _: &text::Copy, _: &mut Window, cx: &mut Context<Self>) {
         let own = !self.composer.read(cx).input().read(cx).selection().is_empty()
-            || matches!(self.card, Some(Card::Pasted(_)));
+            || matches!(self.card, Some(Card::Pasted(_)))
+            || self.reviews(cx);
         if let Some(text) = self.picked().filter(|_| !own) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             cx.emit(ChatEvent::Copied);
@@ -1070,11 +1087,13 @@ impl Render for ChatView {
             self.close_card(window, cx);
             self.chip.leaves = None;
             self.close_viewer(window, cx);
+            self.close_review(cx);
             self.close_rail(window, cx);
             (self.tasks_open, self.todos_open) = (false, false);
             self.above.set_offset(gpui::Point::default());
         }
-        if self.rail_in_the_way() {
+        self.takes_keys_back(window, cx);
+        if self.rail_in_the_way(cx) {
             self.close_rail(window, cx);
         }
         self.asked = asked.max(self.asked);
@@ -1091,6 +1110,7 @@ impl Render for ChatView {
         let body = self.render_body(&t, window, cx);
         let dock = self.render_dock(window, &t, cx);
         let viewer = self.render_viewer(&t, cx);
+        let review = self.render_review();
         let picker = self.render_picker(window, &t, cx);
         let card = match &self.card {
             Some(Card::Way(way)) => Some(self.render_way(way, &t, cx)),
@@ -1155,6 +1175,7 @@ impl Render for ChatView {
                     // what is in it, and pushes the field out of the pane.
                     .child(div().absolute().inset_0().flex().flex_col().child(body).child(dock))
                     .child(canvas(look, |_, _, _, _| {}).absolute().inset_0())
+                    .children(review)
                     .children(viewer),
             )
             .children(card)

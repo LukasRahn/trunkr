@@ -222,20 +222,37 @@ impl Workspace {
         };
         self.unsent.keystore = Some(keystore.clone());
         self.unsent.way = Way::Reads(dir.clone());
+        let open = self.shown_panes();
         let read = cx.background_spawn(async move { left(&dir, &keystore) });
         cx.spawn(async move |this, cx| {
             let left = read.await;
-            let _ = this.update(cx, |ws, cx| ws.unsent_read(left, cx));
+            let _ = this.update(cx, |ws, cx| ws.unsent_read(left, &open, cx));
         })
         .detach();
     }
 
-    fn unsent_read(&mut self, left: Option<Vec<Kept>>, cx: &mut Context<Self>) {
+    fn shown_panes(&self) -> HashSet<String> {
+        self.panes.keys().map(|&pane| leaf_id(pane)).collect()
+    }
+
+    /// `open`: the panes the last run left open.
+    fn unsent_read(
+        &mut self,
+        left: Option<Vec<Kept>>,
+        open: &HashSet<String>,
+        cx: &mut Context<Self>,
+    ) {
         let way = std::mem::take(&mut self.unsent.way);
         let (Some(left), Way::Reads(dir)) = (left, way) else { return };
         self.unsent.way = Way::Open(dir);
         self.unsent.given = plain(&left);
-        self.unsent.loose.extend(left);
+        // The name of a pane that closed may be a new one's by now: that is another chat.
+        self.unsent.loose.extend(left.into_iter().map(|mut kept| {
+            if !open.contains(&kept.pane) {
+                kept.pane.clear();
+            }
+            kept
+        }));
         let panes: Vec<PaneId> = self.chats.keys().copied().collect();
         for pane in panes {
             self.give_back(pane, None, cx);
@@ -305,7 +322,7 @@ impl Workspace {
         let mut all: Vec<Kept> = self.chats.keys().filter_map(|&p| self.unsent_in(p, cx)).collect();
         all.sort_by(|a, b| a.pane.cmp(&b.pane));
         all.extend(self.unsent.loose.iter().cloned());
-        let open = self.panes.keys().map(|&pane| leaf_id(pane)).collect();
+        let open = self.shown_panes();
         self.unsent.unwritten(all, &open, cx)
     }
 }
@@ -428,6 +445,31 @@ pub(super) mod tests {
             let ws = view.read(cx);
             let back = ws.chats.values().next().expect("no chat came back").read(cx);
             assert_eq!(back.unsent(cx).draft.text, "not yet sent");
+        });
+    }
+
+    /// WHEN a pane closed with a draft and the app starts again THEN a new pane that gets its name does
+    /// not get the draft: that waits for its conversation.
+    #[gpui::test]
+    fn a_new_pane_gets_no_draft_of_a_closed_one(cx: &mut TestAppContext) {
+        let (_root, data, folder) = shop();
+        let key = Arc::new(SafeStorage::with_random_key());
+        let kept = Kept {
+            pane: leaf_id(7),
+            agent: "claude".into(),
+            talk: Some("t-7".into()),
+            at: epoch_now_ms(),
+            what: Unsent { draft: Message::says("not yet sent"), ..Unsent::default() },
+        };
+        let sealed = key.encrypt_string(&to_json(&[kept])).unwrap();
+        std::fs::write(data.path().join(FILE), sealed).unwrap();
+        let (view, _, cx) = started(data.path(), &folder, &key, cx);
+        change(&view, cx, |ws, _, cx| {
+            // It is written so, too: the next start knows no better.
+            ws.unwritten_chats(cx).expect("nothing to write").save();
+            assert_eq!(ws.unsent.take(&leaf_id(7), "claude", None), None);
+            let back = ws.unsent.take(&leaf_id(7), "claude", Some("t-7"));
+            assert_eq!(back.expect("it is gone").draft.text, "not yet sent");
         });
     }
 

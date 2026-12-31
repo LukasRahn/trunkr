@@ -66,7 +66,7 @@ impl Workspace {
             let lines = sides.copied().flatten().fold((0, 0), |(a, r), (added, removed)| {
                 (a + u64::from(added), r + u64::from(removed))
             });
-            Some(Checkout { branch, worktree, files, lines })
+            Some(Checkout { root: at.key(), branch, worktree, files, lines })
         });
         cx.spawn(async move |this, cx| {
             let checkout = look.await;

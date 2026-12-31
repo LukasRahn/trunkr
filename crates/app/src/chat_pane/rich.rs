@@ -157,7 +157,7 @@ pub(super) enum To {
 }
 
 impl Paper<'_> {
-    fn run(&self, len: usize, colour: gpui::Hsla) -> TextRun {
+    pub(super) fn run(&self, len: usize, colour: gpui::Hsla) -> TextRun {
         TextRun {
             len,
             font: gpui::font(ui_font()),
@@ -173,7 +173,7 @@ impl Paper<'_> {
     }
 
     /// A piece of text that can be selected, `runs` covering it.
-    fn text(
+    pub(super) fn text(
         &self,
         text: SharedString,
         runs: Vec<TextRun>,
@@ -490,7 +490,7 @@ impl Paper<'_> {
     }
 
     /// `block`: the whole of a block of code.
-    fn highlighted(&self, text: &str, lang: Lang, block: bool, cx: &App) -> AnyElement {
+    pub(super) fn highlighted(&self, text: &str, lang: Lang, block: bool, cx: &App) -> AnyElement {
         let t = self.t;
         let mut runs = Vec::new();
         let mut from = 0;

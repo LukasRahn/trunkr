@@ -119,8 +119,14 @@ impl Picker {
             true => (key.1 + 4.0, 1.0),
             false => (top - 1.0, 1.0 - self.memory.warm * 3.0),
         };
-        let words = text("Effort", (left, y), (12.0, 16.0), p.faint.a(1.0));
-        sheet.text(words.fade(seen));
+        // The knob at the first level would stand in the word: that is beside it then.
+        let long = wide("Effort", 12.0, false, s.window);
+        let aside = if plan.narrow { 0.0 } else { 1.0 - part((knob - first - 2.0) / 12.0) };
+        let clear = if plan.narrow { 1.0 } else { part((knob - left - long + 4.0) / 8.0) };
+        for (x, fade) in [(left, clear * (1.0 - aside)), (knob + 10.0, aside)] {
+            let words = text("Effort", (x, y), (12.0, 16.0), p.faint.a(1.0));
+            sheet.text(words.fade(seen * fade));
+        }
         self.draw_ultracode(sheet, s, key, knob);
     }
 

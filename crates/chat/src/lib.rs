@@ -6,6 +6,8 @@
 //! (a duration, a line number) stays out.
 
 pub mod acp;
+pub mod changes;
+pub mod checked;
 pub mod claude;
 pub mod codex;
 pub mod command;
@@ -13,12 +15,16 @@ pub mod engine;
 pub mod families;
 pub mod flow;
 pub mod history;
+pub mod joined;
 pub mod model;
 pub mod offer;
 pub mod page;
 pub mod picks;
 pub mod picture;
+pub mod placed;
+pub mod quotes;
 pub mod rows;
+pub mod shell;
 pub mod status;
 pub mod talk;
 pub mod text;

@@ -154,13 +154,13 @@ fn load(cx: &mut App) {
 }
 
 /// The notes. Asking for them tells no observer.
-fn all(cx: &mut App) -> &Notes {
+pub(crate) fn all(cx: &mut App) -> &Notes {
     load(cx);
     &cx.global::<Store>().notes
 }
 
 /// Changes the notes with `edit`, and saves them a moment later, off the UI thread.
-fn change<R>(cx: &mut App, edit: impl FnOnce(&mut Notes) -> R) -> R {
+pub(crate) fn change<R>(cx: &mut App, edit: impl FnOnce(&mut Notes) -> R) -> R {
     load(cx);
     let done = edit(&mut cx.global_mut::<Store>().notes);
     let saving = cx.spawn(async move |cx| {
@@ -174,6 +174,22 @@ fn change<R>(cx: &mut App, edit: impl FnOnce(&mut Notes) -> R) -> R {
     store.changes += 1;
     store.saving = saving;
     done
+}
+
+/// Writes what is not written yet: the app ends.
+pub(crate) fn save_notes(cx: &mut App) {
+    load(cx);
+    if let Some(unsaved) = cx.global_mut::<Store>().unsaved() {
+        unsaved.save();
+    }
+}
+
+/// Another view that shows notes: `does` hears of every change of the list.
+pub(crate) fn follow<V: 'static>(
+    cx: &mut Context<V>,
+    does: impl FnMut(&mut V, &mut Context<V>) + 'static,
+) {
+    cx.observe_global::<Store>(does).detach();
 }
 
 /// The document follows the list, whoever changes it.
