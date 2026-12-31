@@ -185,11 +185,15 @@ fn the_search_follows_the_folder(cx: &mut TestAppContext) {
     let (view, cx) = projects(&[shop, docs], cx);
     search(&view, "hold", cx);
     shows(&["2 in 2 files", "the hold"], cx);
-    from_menu("a.txt", "Delete\u{2026}", cx);
-    press("Delete", MouseButton::Left, cx);
+    let bin = tempfile::tempdir().unwrap();
+    crate::recycle::TEST_BIN.set(Some(bin.path().to_owned()));
+    from_menu("a.txt", "Delete", cx);
     look(cx);
     shows(&["1 in 1 file", "a hold"], cx);
     hides(&["the hold"], cx);
+    press("Undo", MouseButton::Left, cx);
+    look(cx);
+    shows(&["2 in 2 files", "the hold"], cx);
     change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
     look(cx);
     shows(&["No hold here"], cx);

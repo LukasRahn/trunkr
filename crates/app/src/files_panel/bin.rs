@@ -89,7 +89,7 @@ impl FilesPanel {
                     Ok(gone) => this.went(Undo { gone, root, path, open: None }, window, cx),
                     Err(Why::Gone) if here => {
                         this.close_under(&path, cx);
-                        this.refresh(cx);
+                        this.changed(cx);
                     }
                     Err(Why::NoBin) if here => {
                         let why = format!("It cannot go to the {NAME}.");
@@ -119,7 +119,7 @@ impl FilesPanel {
             let open = self.doc.read(cx).path().map(str::to_owned);
             undo.open = open.filter(|open| is_under(open, &undo.path));
             self.close_under(&undo.path, cx);
-            self.refresh(cx);
+            self.changed(cx);
         }
         self.may_come_back(undo.clone());
         let this = cx.weak_entity();
@@ -182,7 +182,7 @@ impl FilesPanel {
                     }
                     Ok(()) if here => {
                         this.keys.mark(undo.path);
-                        this.refresh(cx);
+                        this.changed(cx);
                         // Nothing the user opened since gives way to it.
                         if let Some(open) = undo.open
                             && !this.doc.read(cx).is_open()
@@ -244,7 +244,7 @@ impl FilesPanel {
         self.run(asked, window, cx, op, move |this, _, cx| {
             // An open file was it, or inside it.
             this.close_under(&path, cx);
-            this.refresh(cx);
+            this.changed(cx);
             cx.notify();
         });
     }
