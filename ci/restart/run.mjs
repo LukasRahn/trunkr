@@ -373,7 +373,7 @@ const cases = {
     await until('its place in the note', () => world.note().agents.some((a) => a.waits === 'asked'))
     for (const picture of ['once', 'again']) {
       await world.crash()
-      world.start(`wait "1 agent waits" 60s\nwait "It waited for you" 60s\npause 35s\npicture ${picture}\npause 200s\n`)
+      world.start(`wait "Trunkr stopped hard twice" 60s\nwait "It waited for you" 60s\npause 35s\npicture ${picture}\npause 200s\n`)
       await until('both to wait', () => new RegExp(`^ok .*picture ${picture}`, 'm').test(read(path.join(world.last, 'script.txt'))), 120_000)
       is(world.note().agents.map((a) => a.waits), ['twice', 'asked'], 'who waits')
       is([world.told('chat').length, world.told('terminal').length], [1, 0], 'told')
