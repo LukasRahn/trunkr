@@ -476,6 +476,7 @@ impl Workspace {
         match say {
             Say::Nothing => self.say_stays(pane, to, why, cx),
             Say::Continue => {
+                self.promise_queue(pane, cx);
                 let title = self.pane_label(pane, cx).to_string();
                 let failed = Message::failed(title, could_not(to, why)).pane(pane);
                 self.tell_limit(pane, failed, window, cx);

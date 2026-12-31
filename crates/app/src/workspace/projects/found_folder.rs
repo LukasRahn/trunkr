@@ -165,6 +165,9 @@ impl Workspace {
         });
         let start = self.follow_idle(&moves, cx);
         let names = Arc::new(new_names(&moves, &carried.buckets));
+        if before.is_some() {
+            self.projects.went_there_instead(&moves);
+        }
         let texts = self.move_folders(&moves, &names, window, cx);
         let saved = matches!(saved, Ok(true)) || !cx.has_global::<AppConfig>();
         let (own, left) = (moves.clone(), carried.left);
@@ -428,6 +431,9 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             let past = crate::folder_move::past(cx);
             assert_eq!(past.now(&gone.old, 0), gone.new, "an old path leads to the right one");
+            // So does an Undo of before: nothing is written into the wrong one.
+            let projects = &view.read(cx).projects;
+            assert_eq!(projects.called_now(&gone.old, 0), gone.new);
         });
     }
 

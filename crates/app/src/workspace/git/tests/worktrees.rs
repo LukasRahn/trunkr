@@ -9,6 +9,7 @@ use trunkr_pulse::{Key, PulseInfo};
 
 use super::pulls::{Hub, at_github, check, in_front, pull, seen};
 use super::*;
+use crate::workspace::projects::Wish;
 use crate::workspace::projects::tests::shown;
 
 /// The project "shop" on its branch `main`, with a worktree beside it on each of `names`. Each has one
@@ -272,7 +273,63 @@ fn the_project_s_own_folder_goes_back_to_main(cx: &mut TestAppContext) {
     assert!(has("notes.txt"));
 }
 
-/// An agent went on there after "Finish": its files stay as they are under it.
+/// WHEN the project's folder got another name after "Finish" or an update THEN Undo finds it there.
+#[gpui::test]
+fn what_happened_before_a_rename_can_be_undone_after_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let hub = at_github(all, cx);
+    let [shop, _, other] = all;
+    git(shop, &["push", "-q", "-u", "origin", "login"]);
+    let tip = head(shop);
+    let world = Shop { shop: shop.clone(), other: other.clone(), beside: Vec::new(), hub };
+    world.take_in("login");
+    world.pull("login", &tip, "MERGED", None);
+    let (view, cx) = in_front(shop, cx);
+    change(&view, cx, |ws, window, cx| ws.git_pull_request(&GitPullRequest, window, cx));
+    seen(&view, cx);
+    click("button:pull-done", cx);
+    until(&view, cx, |ws, _| ws.messages().iter().any(|(title, _)| title == "Finished #5"));
+
+    let store = Path::new(shop).with_file_name("store").to_string_lossy().into_owned();
+    rename(&view, shop, "store", cx);
+    press_on(&view, true, cx);
+    until(&view, cx, |_, _| git(&store, &["branch", "--show-current"]) == "login");
+    assert_eq!(head(&store), tip);
+    assert!(!Path::new(shop).exists());
+
+    // A worktree beside it that followed `main`.
+    let fix = Path::new(shop).with_file_name("store.worktrees").join("fix");
+    let fix = fix.to_string_lossy().into_owned();
+    git(&store, &["worktree", "add", "-q", "-b", "fix", &fix, "main"]);
+    let before = head(&fix);
+    world.main_gets(|other| commit(other, "a.txt", "theirs\n", "Theirs"));
+    change(&view, cx, |ws, _, cx| ws.project_changed(&store, cx));
+    until(&view, cx, |ws, _| ws.projects.built[0].checkouts.len() == 2);
+    change(&view, cx, |ws, window, cx| ws.update_checkout(&fix, window, cx));
+    until(&view, cx, |ws, _| ws.messages().iter().any(|(title, _)| title == "fix"));
+    assert_ne!(head(&fix), before, "{:?}", messages(&view, cx));
+    rename(&view, &store, "shop", cx);
+    press_on(&view, true, cx);
+    let back = Path::new(shop).with_file_name("shop.worktrees").join("fix");
+    until(&view, cx, |_, _| head(&back.to_string_lossy()) == before);
+}
+
+/// The folder of the project on `folder` gets the name `name`. What was said before is the last message
+/// again.
+fn rename(view: &Entity<Workspace>, folder: &str, name: &str, cx: &mut VisualTestContext) {
+    let wish = Wish { folder: folder.to_owned(), name: name.to_owned(), ..Wish::default() };
+    change(view, cx, |ws, window, cx| ws.rename_folder(wish, None, window, cx));
+    let asks = |ws: &Workspace, cx: &App| ws.overlay.read(cx).dialog_count() > 0;
+    until(view, cx, asks);
+    cx.simulate_keystrokes("enter");
+    let renamed = format!("Renamed to {name}");
+    until(view, cx, |ws, _| ws.messages().iter().any(|(title, _)| *title == renamed));
+    change(view, cx, |ws, _, cx| ws.take_message(ws.last_message().unwrap(), cx));
+}
+
+/// An agent went on there after "Finish": its files stay as they are under it, and once it is done
+/// another try brings the branch back.
 #[gpui::test]
 fn undoing_a_finish_leaves_an_agent_at_work_alone(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -293,6 +350,9 @@ fn undoing_a_finish_leaves_an_agent_at_work_alone(cx: &mut TestAppContext) {
     press_on(&view, true, cx);
     until(&view, cx, |ws, _| ws.messages().iter().any(|(title, _)| title == "Not undone"));
     assert_eq!(git(shop, &["branch", "--show-current"]), "main");
+    set_status(&view, pane, Status::Idle, cx);
+    press_on(&view, true, cx);
+    until(&view, cx, |_, _| git(shop, &["branch", "--show-current"]) == "login");
 }
 
 /// "main has new commits" and "Conflicts with main" lead on: what is new comes in and goes out with it,

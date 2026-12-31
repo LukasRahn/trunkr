@@ -625,6 +625,7 @@ pub struct Workspace {
     briefs: Vec<send::Brief>,
     /// The panes whose handoff (#290) waits for its brief.
     handoffs: HashMap<PaneId, handoff::Handoff>,
+    handoff_offers: Vec<handoff::Offer>,
     /// The computer kept awake while agents work.
     awake: awake::KeepAwake,
     /// Esc twice leaves a maximized pane.
@@ -1056,6 +1057,7 @@ impl Workspace {
             cat: Default::default(),
             briefs: Vec::new(),
             handoffs: HashMap::new(),
+            handoff_offers: Vec::new(),
             awake: awake::KeepAwake::default(),
             esc: EscPair::default(),
             ssh_panes: HashMap::new(),
@@ -1140,6 +1142,7 @@ impl Workspace {
             this.tell_kept_running(window, cx);
             // The switches the last run announced: once the window is up.
             cx.defer_in(window, Self::resume_switches);
+            cx.defer_in(window, Self::resume_handoffs);
             this.tend_drafts(cx);
             this.offer_unsaved(cx);
         }
@@ -2656,7 +2659,7 @@ impl Workspace {
         self.former_names.remove(&id);
         self.activated.forget(id);
         self.maximized.remove(&id);
-        self.handoffs.remove(&id);
+        self.forget_handoff(id, cx);
         self.forget_messages(id);
         self.tend_drafts(cx);
     }

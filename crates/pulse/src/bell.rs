@@ -201,6 +201,9 @@ pub struct Card<A> {
     pub or: Vec<(String, A)>,
     /// Shows until [`Stack::drop_key`] or its ×: what it says still holds.
     pub key: Option<String>,
+    /// It asks for the user's word on something that is under way in its pane: nobody is done with it by
+    /// a look at that, or at the bell. Only its button, its × and its key end it.
+    pub asks: bool,
     /// The icon of what it is about, if it has one of its own.
     pub sign: Option<&'static [u8]>,
     /// Its row in the bell.
@@ -228,6 +231,7 @@ impl<A> Card<A> {
             action,
             or,
             key,
+            asks: false,
             sign: None,
             entry,
             at: 0,
@@ -402,16 +406,17 @@ impl<A> Stack<A> {
     fn drop_of_pane(&mut self, leaf: &str, failed: bool, now: u64) -> bool {
         let before = self.cards.len();
         let goes = |c: &Card<A>| is_pane(&c.target, leaf) && (failed || c.kind != Kind::Failed);
-        self.cards.retain(|c| !goes(c));
+        self.cards.retain(|c| c.asks || !goes(c));
         self.settle(now);
         self.cards.len() != before
     }
 
     /// The bell's list opened: what it shows (a row of its own, who needs the user) was seen there
-    /// and does not come back. What only a card has (Undo) stays. Whether a card went.
+    /// and does not come back. What only a card has (Undo) stays, and what asks for the user's word.
+    /// Whether a card went.
     pub fn listed(&mut self, now: u64) -> bool {
         let before = self.cards.len();
-        self.cards.retain(|c| c.entry.is_none() && !c.gives_way());
+        self.cards.retain(|c| c.asks || c.entry.is_none() && !c.gives_way());
         self.settle(now);
         self.cards.len() != before
     }
@@ -988,6 +993,21 @@ mod tests {
         stack.show(card(Kind::Failed, "b"), 2);
         assert!(stack.forget_pane("a", 3) && stack.forget_pane("b", 3));
         assert!(stack.visible().is_empty());
+    }
+
+    /// It has the only button there is for what it asks about: it stands until that, its × or its key.
+    #[test]
+    fn what_asks_for_a_word_waits_for_it() {
+        let mut stack: Stack<()> = Stack::default();
+        let mut asks = Card::new(Kind::News, pane("a"), "a", "Has not taken over yet");
+        (asks.key, asks.entry, asks.asks) = (Some("offer".into()), Some(1), true);
+        let id = stack.show(asks, 0);
+        stack.show(card(Kind::Done, "a"), 0);
+        assert!(stack.seen_pane("a", true, 1), "the other one is seen");
+        assert!(!stack.forget_pane("a", 2) && !stack.listed(3));
+        assert!(stack.expire(1_000_000).is_empty());
+        assert_eq!(stack.visible()[0].id, id);
+        assert!(stack.drop_key("offer", 4).is_some() && stack.visible().is_empty());
     }
 
     #[test]

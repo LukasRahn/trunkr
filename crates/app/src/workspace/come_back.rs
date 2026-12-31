@@ -416,6 +416,24 @@ impl Workspace {
         matches!(step, Some(Step::InLine | Step::Asked | Step::Waits(_)))
     }
 
+    /// The agent of pane `id` was at work in `thread` as the last run ended, and waits since.
+    #[cfg(test)]
+    pub(super) fn waits_since(&mut self, id: PaneId, thread: Thread, why: Why) {
+        use trunkr_pulse::come_back::{Ended, How};
+        let (pane, since) = (leaf_id(id), epoch_now_ms());
+        let (at, waits) = (At::Works, None);
+        let entry = Entry { pane, thread, at, since, agents: 0, commands: 0, kept: false, waits };
+        let ended = Ended { how: How::Crash, at: since };
+        let back = Back { entry, fate: Fate::Waits(why), ended, asked: None };
+        self.comes_back.who.insert(id, Comes::new(back, Step::Waits(why)));
+    }
+
+    /// Whether the agent of pane `id` was at work and is about to go on without the user.
+    pub(super) fn comes_back_soon(&self, id: PaneId) -> bool {
+        let step = self.comes_back.who.get(&id).map(|comes| comes.step);
+        matches!(step, Some(Step::InLine | Step::Told(_)))
+    }
+
     // ---- one after the other -------------------------------------------------------------------
 
     /// The next one goes on, if its turn has come: the pane in front before all, then those in view.

@@ -12,7 +12,6 @@ use std::collections::HashSet;
 use crate::folder_move::Moves;
 use crate::pane_names::{clamp_pane_name, free_pane_name, is_first_name, name_note};
 use crate::projects::Place;
-use crate::rename::follow_in;
 use crate::sftp::visible_name;
 use crate::shell::PaneLaunch;
 use crate::tree::{self, Edge, Ids, Node};
@@ -346,6 +345,26 @@ impl Closed {
 
     fn had(&self) -> (TabKey, Vec<PaneId>) {
         (self.key, panes(&self.tab.tree))
+    }
+
+    /// [`Tabs::move_folders`] in one that was taken out ([`Tabs::take_closed`]).
+    pub fn move_folders(&mut self, moves: &Moves) {
+        if let Some((_, was, rest)) = &mut self.out_of {
+            moves.follow_tree(was);
+            moves.follow_tree(rest);
+        }
+        tab_follows(&mut self.tab, moves);
+    }
+}
+
+/// `tab` names the folders of `moves` as they are called after them.
+fn tab_follows(tab: &mut Tab, moves: &Moves) {
+    moves.follow_tree(&mut tab.tree);
+    let place = tab.place.as_mut().map(|Place { project, folder, from }| {
+        [Some(project), Some(folder), from.as_mut()].into_iter().flatten()
+    });
+    for folder in place.into_iter().flatten().chain(&mut tab.open_root) {
+        *folder = moves.now(folder);
     }
 }
 
@@ -1211,24 +1230,8 @@ impl Tabs {
 
     /// [`Self::move_folders`] in those of the open tabs that `which` takes.
     pub fn move_folders_of(&mut self, moves: &Moves, which: impl Fn(&Tab) -> bool) {
-        let now = |folder: &str| moves.now(folder);
-        let follow = |tree: &mut Node| {
-            follow_in(tree, &now);
-        };
-        for (_, was, rest) in self.closed.iter_mut().filter_map(|closed| closed.out_of.as_mut()) {
-            follow(was);
-            follow(rest);
-        }
-        let open = self.tabs.iter_mut().filter(|tab| which(tab));
-        for tab in open.chain(self.closed.iter_mut().map(|closed| &mut closed.tab)) {
-            follow(&mut tab.tree);
-            let place = tab.place.as_mut().map(|Place { project, folder, from }| {
-                [Some(project), Some(folder), from.as_mut()].into_iter().flatten()
-            });
-            for folder in place.into_iter().flatten().chain(&mut tab.open_root) {
-                *folder = now(folder);
-            }
-        }
+        self.closed.iter_mut().for_each(|closed| closed.move_folders(moves));
+        self.tabs.iter_mut().filter(|tab| which(tab)).for_each(|tab| tab_follows(tab, moves));
     }
 
     /// Opens the tab closed last again, active, with its title and layout (names, folders and sizes

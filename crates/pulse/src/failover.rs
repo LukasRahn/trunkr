@@ -7,7 +7,8 @@
 //! back and forth between two full ones: a hit marks the account it was met on, and a marked one is
 //! not chosen. A switch that is announced is kept too ([`Pending`]), so it is announced anew when the
 //! app comes back before it was through. So is what the user promised an agent that waits: to go on
-//! once the limit is over ([`Promise`]).
+//! once the limit is over ([`Promise`]), and that another agent goes on where one still writes the
+//! summary for it ([`HandOver`]).
 //!
 //! It is kept on this device alone, in a small file of the data folder. One that does not read is an
 //! empty one.
@@ -24,6 +25,7 @@ use trunkr_config::format::to_pretty;
 use crate::account_card::time_label;
 use crate::accounts::{Limit, Usage};
 use crate::agent_session::Thread;
+use crate::handoff::HandOver;
 use crate::limits::Hit;
 use crate::usage::date_parse;
 use crate::usage::plan::plan_reading_fresh;
@@ -35,8 +37,9 @@ const VERSION: u64 = 1;
 const FILE_MOST: u64 = 1024 * 1024;
 
 const MINUTE: u64 = 60_000;
-/// A mark lasts this long at least: a time that has passed was misread, or a clock is wrong.
-const LEAST: u64 = 10 * MINUTE;
+/// How long an account counts as full whose reset has passed already: that was misread, or a clock is
+/// wrong.
+const MISREAD: u64 = 10 * MINUTE;
 /// How long an account counts as full when nobody says until when.
 const UNKNOWN: u64 = 60 * MINUTE;
 /// No limit resets later than a week from now.
@@ -80,8 +83,10 @@ impl Marks {
 
     /// Account `key` met `hit` at `now`.
     fn hit(&mut self, key: &str, hit: &Hit, now: u64) {
+        // A reset that is near counts to the minute: whoever waits for it goes on then.
         let until = match hit.until {
-            Some(until) => until.clamp(now + LEAST, now + MOST),
+            Some(until) if until > now => until.min(now + MOST),
+            Some(_) => now + MISREAD,
             None => now + UNKNOWN,
         };
         let (meter, guess) = (hit.meter.clone(), hit.until.is_none_or(|until| until <= now));
@@ -321,8 +326,11 @@ pub struct Promise {
     pub waits: Pending,
     /// When (ms) there is room again: on its own account, or on the first of the others.
     pub at: u64,
-    /// What waits in its chat goes out then, and nothing else is said.
+    /// What waits in its chat goes out then.
     pub queue: bool,
+    /// It hears a word where nothing waits there: the user said that it goes on, not only that this
+    /// goes out. An older file does not say: then it is whichever of the two `queue` is not.
+    pub word: bool,
 }
 
 /// What the app remembers of the limits its panes met.
@@ -335,6 +343,8 @@ pub struct Memory {
     pending: Vec<Pending>,
     /// The conversations that go on by themselves later, each once.
     promises: Vec<Promise>,
+    /// The conversations on their way to another agent, each once.
+    hand_overs: Vec<HandOver>,
 }
 
 impl Memory {
@@ -391,6 +401,25 @@ impl Memory {
         self.promises.len() != before
     }
 
+    pub fn hand_overs(&self) -> &[HandOver] {
+        &self.hand_overs
+    }
+
+    /// `it` is under way, in place of an earlier one of its conversation.
+    pub fn hand_over(&mut self, it: HandOver) {
+        self.handed_over(&it.thread);
+        self.hand_overs.push(it);
+        let old = self.hand_overs.len().saturating_sub(PENDING);
+        self.hand_overs.drain(..old);
+    }
+
+    /// Whoever goes on where `thread` was is about to, or nobody does: whether it was under way.
+    pub fn handed_over(&mut self, thread: &Thread) -> bool {
+        let before = self.hand_overs.len();
+        self.hand_overs.retain(|it| it.thread != *thread);
+        self.hand_overs.len() != before
+    }
+
     /// An agent on account `key` finished a turn that began at `began`, without an error: whether
     /// that ended a mark.
     pub fn worked(&mut self, key: &str, began: u64) -> bool {
@@ -432,10 +461,13 @@ impl Memory {
             let at = entry["at"].as_u64()?.min(now + MOST);
             let holds = at + STALE > now;
             let queue = entry["queue"] == true;
-            holds.then_some(Promise { waits: Pending::parse(entry)?, at, queue })
+            let word = !queue || entry["word"] == true;
+            holds.then_some(Promise { waits: Pending::parse(entry)?, at, queue, word })
         };
         let promises = file["promises"].as_array().into_iter().flatten();
         promises.filter_map(promise).for_each(|promise| memory.promise(promise));
+        let ways = file["handOvers"].as_array().into_iter().flatten();
+        ways.filter_map(|it| HandOver::parse(it, now)).for_each(|it| memory.hand_over(it));
         Some(memory)
     }
 
@@ -453,18 +485,22 @@ impl Memory {
         });
         let marks: Map<String, Value> = marks.collect();
         let pending: Vec<Value> = self.pending.iter().map(Pending::json).collect();
-        let promises = self.promises.iter().map(|Promise { waits, at, queue }| {
+        let promises = self.promises.iter().map(|Promise { waits, at, queue, word }| {
             let mut entry = waits.json();
             entry["at"] = json!(at);
             if *queue {
                 entry["queue"] = json!(true);
+                if *word {
+                    entry["word"] = json!(true);
+                }
             }
             entry
         });
         let promises: Vec<Value> = promises.collect();
+        let hand_overs: Vec<Value> = self.hand_overs.iter().map(HandOver::json).collect();
         let text = to_pretty(&json!({
             "v": VERSION, "marks": marks, "handled": self.handled, "pending": pending,
-            "promises": promises
+            "promises": promises, "handOvers": hand_overs
         }));
         write_atomic(file, text.as_bytes())
     }
@@ -525,6 +561,7 @@ mod tests {
         };
         let after = |until: Option<u64>| (mark(until).until - NOW, mark(until).guess);
         assert_eq!(after(Some(NOW + 3 * HOUR)), (3 * HOUR, false));
+        assert_eq!(after(Some(NOW + 3 * MINUTE)), (3 * MINUTE, false), "a reset that is near");
         assert_eq!(after(Some(NOW - HOUR)), (10 * MINUTE, true), "a time that has passed");
         assert_eq!(after(Some(NOW + 400 * 24 * HOUR)), (8 * 24 * HOUR, false));
         assert_eq!(after(None), (HOUR, true));
@@ -819,7 +856,7 @@ mod tests {
             let thread = Thread::new(Agent::Claude, id).unwrap();
             let (from, event) = (SYSTEM.to_owned(), format!("claude:{id}"));
             let waits = Pending { thread, from, event, provider: None };
-            Promise { waits, at, queue: id == "s-2" }
+            Promise { waits, at, queue: id != "s-1", word: id != "s-2" }
         };
         let (one, two) = (promise("s-1", NOW + HOUR), promise("s-2", NOW + 2 * HOUR));
         let mut memory = Memory::default();
@@ -833,7 +870,26 @@ mod tests {
         assert_eq!(Memory::read(&file, NOW + 20 * HOUR).promises(), memory.promises());
         assert_eq!(Memory::read(&file, NOW + 25 * HOUR + 1).promises(), std::slice::from_ref(&two));
         assert!(memory.unpromise(&two.waits.thread) && !memory.unpromise(&two.waits.thread));
-        assert_eq!(memory.promises(), [one]);
+        assert_eq!(memory.promises(), std::slice::from_ref(&one));
+        // What waits goes out, and the word is for where nothing does.
+        let both = promise("s-3", NOW + HOUR);
+        memory.promise(both.clone());
+        memory.write(&file).unwrap();
+        assert_eq!(Memory::read(&file, NOW).promises(), [one, both]);
+        // The last version wrote one of the two alone.
+        let old = |sid: &str, queue: bool| {
+            let mut entry =
+                json!({"agent": "claude", "sid": sid, "from": "a", "event": "e", "at": NOW});
+            if queue {
+                entry["queue"] = json!(true);
+            }
+            entry
+        };
+        let entries = [old("s-1", false), old("s-2", true)];
+        fs::write(&file, json!({"v": 1, "promises": entries}).to_string()).unwrap();
+        let read = Memory::read(&file, NOW);
+        let kinds: Vec<_> = read.promises().iter().map(|it| (it.queue, it.word)).collect();
+        assert_eq!(kinds, [(false, true), (true, false)]);
 
         let bad = json!({"v": 1, "promises": [
             {"agent": "claude", "sid": "x; rm", "from": "a", "event": "e", "at": NOW},
@@ -841,6 +897,39 @@ mod tests {
         ]});
         fs::write(&file, bad.to_string()).unwrap();
         assert_eq!(Memory::read(&file, NOW), Memory::default());
+    }
+
+    #[test]
+    fn a_hand_over_outlives_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let to = |id: &str, account: Option<&str>| HandOver {
+            thread: Thread::recorded("claude", id).unwrap(),
+            brief: "0a1b2c3d.md".into(),
+            queued: account.map(|_| "1-a.md".into()),
+            to: "codex".into(),
+            account: account.map(str::to_owned),
+            at: NOW,
+        };
+        let (one, two) = (to("s-1", None), to("s-2", Some("work")));
+        let mut memory = Memory::default();
+        memory.hand_over(to("s-1", Some("work")));
+        memory.hand_over(two.clone());
+        memory.hand_over(one.clone());
+        assert_eq!(memory.hand_overs(), [two.clone(), one.clone()], "one per conversation");
+        memory.write(&file).unwrap();
+        assert_eq!(Memory::read(&file, NOW + HOUR).hand_overs(), memory.hand_overs());
+        assert!(one.is_new(NOW + 23 * HOUR) && !one.is_new(NOW + 24 * HOUR));
+        assert_eq!(Memory::read(&file, NOW + 7 * 24 * HOUR).hand_overs(), [], "a week later");
+        assert!(memory.handed_over(&two.thread) && !memory.handed_over(&two.thread));
+
+        // Only a brief of ours is ever read out to an agent.
+        for name in ["../../key.md", "a.md", "0a1b2c3d", "0a1b2c3d-end.md", "0a1b/c3d.md"] {
+            let entry =
+                json!({"agent": "claude", "sid": "s-1", "brief": name, "to": "codex", "at": NOW});
+            fs::write(&file, json!({"v": 1, "handOvers": [entry]}).to_string()).unwrap();
+            assert_eq!(Memory::read(&file, NOW).hand_overs(), [], "{name}");
+        }
     }
 
     #[test]

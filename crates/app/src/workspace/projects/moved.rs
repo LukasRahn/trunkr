@@ -4,6 +4,7 @@
 
 use gpui::{Context, Window};
 use trunkr_core::folder_move::Moves;
+use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::listing_key;
 use trunkr_pulse::carry::folder::Bucket;
@@ -52,6 +53,28 @@ impl Projects {
         self.watch.move_folders(moves);
         self.pictures.move_folders(moves);
         self.names.move_folders(moves);
+        self.went.push(moves.clone());
+    }
+
+    /// The folder of `moves` was said to be somewhere else before, by mistake: that never happened, for
+    /// whoever asks where it went. The later moves keep their place in the list.
+    pub(super) fn went_there_instead(&mut self, moves: &Moves) {
+        let from = |it: &Moves| it.folders().next().map(|(from, _)| from);
+        let Some(own) = from(moves) else { return };
+        let its = |it: &Moves| from(it).is_some_and(|from| same_path(&from, &own, WINDOWS));
+        if let Some(wrong) = self.went.iter_mut().rfind(|it| its(it)) {
+            *wrong = Moves::default();
+        }
+    }
+
+    /// Where folders went after there had been `went` such moves.
+    pub(super) fn since(&self, went: usize) -> &[Moves] {
+        self.went.get(went..).unwrap_or_default()
+    }
+
+    /// What `folder` is called now, as it was called after `went` moves.
+    pub(super) fn called_now(&self, folder: &str, went: usize) -> String {
+        self.since(went).iter().fold(folder.to_owned(), |folder, moves| moves.now(&folder))
     }
 }
 
