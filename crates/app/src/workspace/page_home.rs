@@ -4,8 +4,9 @@
 
 use gpui::{Context, Window};
 use trunkr_chat::pages::Page;
-use trunkr_core::layout::{self, PaneId, rects};
+use trunkr_core::layout::{self, Dir, PaneId, rects};
 use trunkr_core::sftp::visible_name;
+use trunkr_core::shell::PaneLaunch;
 
 use super::Workspace;
 use super::send::Put;
@@ -74,16 +75,39 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let area = self.side.panes_at.get();
-        let Some(tab) = self.tabs.tab_of(new).and_then(|tab| self.tabs.tab(tab)) else { return };
-        let area =
-            layout::Rect { x: 0.0, y: 0.0, w: area.size.width.into(), h: area.size.height.into() };
-        let its = rects(&tab.tree, area).into_iter().find(|(id, _)| *id == new);
-        if area.w > 0.0 && its.is_some_and(|(_, its)| its.w < NARROW) {
+        if self.width_in_tab(new).is_some_and(|wide| wide < NARROW) {
             self.maximized.insert(new);
             self.browsers.whole.insert(new, from);
             self.activate(new, window, cx);
         }
+    }
+
+    /// How wide pane `id` is among those of its tab; `None` until the window was drawn.
+    fn width_in_tab(&self, id: PaneId) -> Option<f32> {
+        let area = self.side.panes_at.get().size;
+        let area = layout::Rect { x: 0.0, y: 0.0, w: area.width.into(), h: area.height.into() };
+        let tab = self.tabs.tab(self.tabs.tab_of(id)?).filter(|_| area.w > 0.0)?;
+        rects(&tab.tree, area).into_iter().find(|(its, _)| *its == id).map(|(_, its)| its.w)
+    }
+
+    /// The conversation the page in pane `page` is from goes on in the new pane `id`: on the left of
+    /// the page, as where that was opened from it, if both have room there and it belongs to that
+    /// tab's checkout. Whether it does.
+    pub(super) fn opens_beside_page(
+        &mut self,
+        page: PaneId,
+        id: PaneId,
+        launch: &PaneLaunch,
+    ) -> bool {
+        let elsewhere = launch.cwd.as_ref().is_some_and(|its| self.elsewhere(page, its).is_some());
+        let shows = self.tabs.tab_of(page) == Some(self.tabs.active_index());
+        let roomy = self.width_in_tab(page).is_some_and(|wide| wide >= 2.0 * NARROW);
+        if elsewhere || !shows || !roomy || !self.tabs.split_beside(page, Dir::Row, id, launch) {
+            return false;
+        }
+        self.tabs.swap(page, id);
+        self.unmaximize_tab_of(page);
+        true
     }
 
     /// From a page with the whole tab back to where it was opened. `keep`: something of the user's is
@@ -176,7 +200,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.back_to_chat(id, keep, window, cx);
-        self.go_to_answer(page, window, cx);
+        self.go_to_answer(page, Some(id), window, cx);
     }
 
     /// The page with this id, as the list has it now.
@@ -192,6 +216,7 @@ mod tests {
     use trunkr_core::page_files::url_of;
 
     use super::super::all_pages::tests::{page, window};
+    use super::super::earlier::tests::claude as conversation;
     use super::super::failover::tests::{Cx, SID, Two, until};
     use super::super::pulse::tests::draw;
     use super::*;
@@ -435,6 +460,47 @@ mod tests {
         t.draws();
         t.hears(&pane, &say("Take D", true));
         assert_eq!((t.field().as_str(), t.said().as_deref()), (both, Some(CLOSED)));
+    }
+
+    /// WHEN the chat of a page is closed and the user opens it from there THEN it goes on on the left of
+    /// the page, as before; in a tab of its own where the two have no room.
+    #[gpui::test]
+    fn a_closed_chat_opens_beside_its_page(cx: &mut TestAppContext) {
+        let mut t = beside(cx);
+        let folder = t._two.work.to_string_lossy().into_owned();
+        t.cx.update(|_, cx| {
+            let claude = trunkr_core::agents::find("claude").unwrap();
+            let found = vec![(claude, claude.commands[0])];
+            cx.set_global(crate::agents::Agents { found, looked_at: Some(trunkr_ui::mono_ms()) });
+        });
+        t.with(|ws, _, _| conversation(ws, None, &folder, SID, "Fix the checkout", 100));
+        let (id, _) = t.opens();
+        let page = page("Checkout", t.cx).unwrap().id;
+        let opens = |t: &mut Beside| {
+            let had = t.with(|ws, window, cx| {
+                let its = ws.panes.keys().copied().filter(|pane| *pane != id).collect::<Vec<_>>();
+                its.into_iter().for_each(|pane| ws.close_pane(pane, window, cx));
+                ws.panes.len()
+            });
+            t.draws();
+            t.with(|ws, window, cx| ws.answer_of_page(id, &page, false, window, cx));
+            let (view, starts) = (t.view.clone(), t._two.starts.clone());
+            until(t.cx, "the chat", |cx| {
+                let there = cx.update(|_, cx| view.read(cx).panes.len()) > had;
+                there && !starts.lock().unwrap().is_empty()
+            });
+            t.draws();
+            let line = starts.lock().unwrap().remove(0).lines.pop().unwrap();
+            assert!(line.contains(&format!("--resume {SID}")), "{line}");
+        };
+        opens(&mut t);
+        let chat = t.with(|ws, _, _| ws.active);
+        assert_eq!(t.with(|ws, _, _| (ws.tabs.count(), ws.panes_in_tab(0))), (1, vec![chat, id]));
+        t.cx.simulate_resize(size(px(1000.0), px(700.0)));
+        t.draws();
+        opens(&mut t);
+        let there = t.with(|ws, _, _| (ws.tabs.count(), ws.panes_in_tab(0)));
+        assert_eq!(there, (2, vec![id]), "they have no room");
     }
 
     /// WHEN the user compares THEN the version before lies over the one that shows, up to a line that the
