@@ -561,7 +561,8 @@ impl ChatView {
             if !self.stills.off && worth_a_page(&self.page(id, text)) {
                 let text = text.clone();
                 let row = self.entry(AS_PAGE, icons::PAGES, cx, move |this, window, cx| {
-                    this.quote_and(&text, "Show this as a page.", window, cx);
+                    // So much that one sees which answer is meant.
+                    this.quote_and(&text, 3, "Show this as a page.", window, cx);
                 });
                 items.push(row.tip("Puts the question into your message"));
             }
@@ -829,8 +830,8 @@ mod tests {
         cx.update(|window, cx| asks(window, cx));
         settle(cx);
         let field = cx.update(|_, cx| view.read(cx).unsent(cx).draft.text);
-        assert!(field.starts_with("> Three ways in:\n> \n> - The door"), "{field}");
-        assert!(field.ends_with("\n> All of them.\n\nShow this as a page."), "{field}");
+        let begins = "> Three ways in:\n> \n> - The door\n> \u{2026}\n\nShow this as a page.";
+        assert_eq!(field, begins);
         cx.update(|_, cx| {
             let of = |md: &str| worth_a_page(&trunkr_chat::text::parse(md));
             assert!(of(long) && of(&"So many words. ".repeat(60)));
