@@ -145,6 +145,7 @@ fn a_tool_is_named_with_what_it_works_on() {
         ("Bash", json!({"command": long}), "shell", format!("{}…", "x".repeat(159))),
         ("Bash", json!({"command": emoji}), "shell", format!("{}…", "x".repeat(158))),
         ("Bash", json!({"command": "\u{feff} a \u{a0}\n b\t"}), "shell", "a b".into()),
+        ("PowerShell", json!({"command": "npm test"}), "shell", "npm test".into()),
         ("Edit", json!({"file_path": r"C:\code\main.rs"}), "editing", "main.rs".into()),
         ("NotebookEdit", json!({"notebook_path": "/n/a.ipynb"}), "editing", "a.ipynb".into()),
         ("Read", json!({"file_path": "/code/"}), "reading", String::new()),
