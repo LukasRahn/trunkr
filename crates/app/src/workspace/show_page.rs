@@ -342,7 +342,7 @@ mod tests {
             let ws = view.read(cx);
             let panes = trunkr_core::layout::panes(ws.tabs.active()).into_iter();
             let page = |id| page_at(ws.browser_view_of(id)?.read(cx).url(), cx);
-            panes.filter_map(|id| Some((id, page(id).unwrap_or_default()))).collect::<Vec<_>>()
+            panes.map(|id| (id, page(id).unwrap_or_default())).collect::<Vec<_>>()
         })
         .into_iter()
         .filter(|(id, _)| *id != 1)

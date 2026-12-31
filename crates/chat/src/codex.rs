@@ -947,7 +947,7 @@ impl Codex {
                 let own = own.map(str::trim).filter(|own| !own.is_empty());
                 let note = page::NOTE;
                 let told = own.map_or_else(|| note.into(), |own| format!("{own}\n\n{note}"));
-                self.begin(Some(told).filter(|_| self.pages));
+                self.begin(self.pages.then_some(told));
             }
             Call::Account => {
                 self.chat.signed_out = v.get("account").is_some_and(Value::is_null)
