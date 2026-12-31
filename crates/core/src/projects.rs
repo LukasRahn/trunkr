@@ -648,13 +648,13 @@ impl Kept {
     /// Without what no longer exists: projects that are gone and, once git has said what there is
     /// for every one of `projects`, the folders none of them has. Before that a folder may just not
     /// be listed yet, and those on a server stay while a project there may be away.
-    pub fn prune(&mut self, projects: &[Project], answered: bool, windows: bool) {
+    pub fn prune(&mut self, projects: &[Project], answered: bool, home: &str, windows: bool) {
         let there = |id: &String| projects.iter().any(|p| p.entries.contains(id));
         self.order.retain(there);
         self.folded.retain(there);
         self.pictures.retain(|(id, _)| there(id));
         self.setups.retain(|(id, _)| there(id));
-        self.drafts.prune(projects, windows);
+        self.drafts.prune(projects, home, windows);
         if answered {
             let away: Vec<ServerPlace> = projects.iter().filter_map(Project::may_be_away).collect();
             let there = |folder: &str| {
@@ -680,6 +680,12 @@ fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 /// entries (most SSH workspaces sit there): each stays a project of its own.
 fn groups(folder: &str, home: &str, windows: bool) -> bool {
     !folder.is_empty() && (home.is_empty() || !same_path(folder, home, windows))
+}
+
+/// Whether what lies in `checkout` is of its project. Not where the home folder is that or in it:
+/// nearly every folder would be the project's.
+pub fn takes_what_is_in(checkout: &str, home: &str, windows: bool) -> bool {
+    !checkout.is_empty() && !inside(home, checkout, windows)
 }
 
 /// Whether a pane of `leaf` runs in a folder of this computer: no server's, page's or block's.
@@ -909,8 +915,8 @@ pub fn place_at(projects: &[Project], at: (usize, usize), windows: bool) -> Opti
 
 /// Which project and which of its checkouts a tab belongs to; `None`: a loose tab. By the entry it
 /// shows, by its place, by its place's folder where that is another project's now, and without a
-/// place by the folder it runs in: the deepest checkout around it, never one on the home folder,
-/// which would take every plain terminal.
+/// place by the folder it runs in: the deepest checkout around it, never one the home folder is in
+/// ([`takes_what_is_in`]).
 pub fn place_of(
     tab: &TabFacts,
     projects: &[Project],
@@ -939,8 +945,10 @@ pub fn place_of(
         return there.min_by_key(|((_, c), _)| *c != 0).map(|(at, _)| at);
     }
     let folder = tab.folder?;
-    let around = checkouts()
-        .filter(|(_, c)| groups(&c.folder, home, windows) && inside(folder, &c.folder, windows));
+    let takes = |c: &Checkout| {
+        takes_what_is_in(&c.folder, home, windows) && inside(folder, &c.folder, windows)
+    };
+    let around = checkouts().filter(|(_, c)| takes(c));
     // The first of the deepest ones.
     around
         .min_by_key(|((_, c), at)| {
@@ -1417,7 +1425,7 @@ mod tests {
         kept.set_name("ssh:p2:/srv/old", "Old", false);
         let before = kept.clone();
         let away = with(&c, &kept, Listing { state: GitState::Folder, ..repo(Vec::new()) });
-        kept.prune(&away, true, false);
+        kept.prune(&away, true, HOME, false);
         assert!(!kept.note_hosts(&away, false));
         // Another server's is gone.
         assert_eq!(kept.names.len(), 1);
@@ -1425,7 +1433,7 @@ mod tests {
         assert!(kept.lists_panes(fix, false, false));
         // A listing without it says that it is gone.
         let gone = with(&workspaces(vec![api]), &kept, repo(rows[..1].to_vec()));
-        kept.prune(&gone, true, false);
+        kept.prune(&gone, true, HOME, false);
         assert!(kept.names.is_empty() && kept.topics.is_empty());
         assert_eq!(kept.lists, Folds::default());
     }
@@ -1620,9 +1628,9 @@ mod tests {
         kept.fold(&all[0], false);
         assert!(kept.folded.is_empty());
         // A folder goes only once git said what there is.
-        kept.prune(&all, false, false);
+        kept.prune(&all, false, HOME, false);
         assert_eq!((kept.order.len(), kept.names.len()), (1, 2));
-        kept.prune(&all, true, false);
+        kept.prune(&all, true, HOME, false);
         assert_eq!(kept.names, [("/code/shop.worktrees/fix/".to_owned(), "Header".to_owned())]);
         let unfolded = vec!["/code/shop.worktrees/fix".to_owned()];
         assert!(kept.lists_panes("/code/shop.worktrees/fix/", false, false));
@@ -1798,7 +1806,7 @@ mod tests {
             kept.claim(new, &of("a"), nobody, false) && kept.claim(new, &of("b"), nobody, false)
         );
         assert!(kept.name_by(&of("b"), "Cart", false) && !kept.name_by(&of("a"), "Old", false));
-        kept.prune(&built(&c, &HashMap::new()), true, false);
+        kept.prune(&built(&c, &HashMap::new()), true, HOME, false);
         assert!(kept.topics.is_empty(), "the worktree is gone");
     }
 

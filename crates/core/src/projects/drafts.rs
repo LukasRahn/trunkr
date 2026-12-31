@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Config, Project, free_folder, own_git, parent_of_newest, text, usual_folder};
+use super::{
+    Config, Project, free_folder, own_git, parent_of_newest, takes_what_is_in, text, usual_folder,
+};
 use crate::home::{inside, same_path};
 use crate::path_links::is_network_path;
 use crate::session::Conversation;
@@ -152,11 +154,12 @@ impl Drafts {
 
     /// One that became a project, or a part of one, is no draft any more; nor is one that a project was
     /// made in.
-    pub(super) fn prune(&mut self, projects: &[Project], windows: bool) {
+    pub(super) fn prune(&mut self, projects: &[Project], home: &str, windows: bool) {
         let checkouts: Vec<&str> =
             projects.iter().flat_map(|p| &p.checkouts).map(|c| c.folder.as_str()).collect();
         let of = |draft: &Draft, at: &str| {
-            inside(&draft.folder, at, windows) || inside(at, &draft.folder, windows)
+            takes_what_is_in(at, home, windows) && inside(&draft.folder, at, windows)
+                || inside(at, &draft.folder, windows)
         };
         self.0.retain(|draft| !checkouts.iter().any(|at| of(draft, at)));
     }
@@ -165,8 +168,8 @@ impl Drafts {
 /// The folders a new draft can go into, the best first, for the next where nothing can be made in
 /// one: beside the project added last, where projects usually are, a folder for them of its own.
 /// Never the home folder itself nor one it is in, nor what a program keeps its own things in, nor a
-/// project, nor a repository of any kind: the draft would be a part of it. It reads the disk, so off
-/// the UI thread.
+/// project (one on the home folder takes nothing), nor a repository of any kind: the draft would be
+/// a part of it. It reads the disk, so off the UI thread.
 pub fn drafts_folders(
     config: &Config,
     projects: &[Project],
@@ -179,7 +182,9 @@ pub fn drafts_folders(
     let first = || Path::new(home).join(FIRST_FOLDER).to_string_lossy().into_owned();
     let of_project = |folder: &str| {
         let mut checkouts = projects.iter().flat_map(|p| &p.checkouts);
-        checkouts.any(|c| inside(folder, &c.folder, windows))
+        checkouts.any(|c| {
+            takes_what_is_in(&c.folder, home, windows) && inside(folder, &c.folder, windows)
+        })
     };
     // There macOS asks the user whether the app may be in it.
     let asks = |folder: &str| cfg!(target_os = "macos") && Path::new(folder).ends_with("Documents");
@@ -408,11 +413,16 @@ mod tests {
         assert_eq!(drafts.of("/code/draft-2/src", false).unwrap().folder, "/code/draft-2");
         assert_eq!(drafts.of("/code/draft-22", false), None);
         // One that became a project is none any more.
-        drafts.prune(&[project(Path::new("/code/draft-1"))], false);
+        drafts.prune(&[project(Path::new("/code/draft-1"))], "/home/me", false);
         assert_eq!(names(&drafts), ["draft-2"]);
         drafts.begin("/code/draft-3", false);
-        drafts.prune(&[project(Path::new("/code/draft-3/app"))], false);
+        drafts.prune(&[project(Path::new("/code/draft-3/app"))], "/home/me", false);
         assert_eq!(names(&drafts), ["draft-2"], "it was made in it");
+        // A project on the home folder has not every folder in it.
+        for home in ["/code", "/code/me"] {
+            drafts.prune(&[project(Path::new("/code"))], home, false);
+            assert_eq!(names(&drafts), ["draft-2"]);
+        }
         drafts.forget("/code/draft-2", false);
         assert!(drafts.is_empty());
         let elsewhere = json!({ "folder": "//server/share" });
@@ -457,6 +467,12 @@ mod tests {
         let other = dir.path().join("other");
         std::fs::create_dir(&other).unwrap();
         assert_eq!(place(&config(&other), &[project(&other)]), documents);
+        // A project on the home folder, or around it, is in the way of none.
+        for whole in [&home, dir.path()] {
+            assert_eq!(place(&config(whole), &[project(whole)]), documents);
+            let both = [Project { id: "all".into(), ..project(whole) }, project(&work)];
+            assert_eq!(place(&config(&work), &both), home.join("work"));
+        }
         // Where nothing can be made in the first, there is another.
         let all = drafts_folders(&config(&work), &[project(&work)], &at(&home), WINDOWS);
         assert_eq!(all[..2], [home.join("work"), documents.clone()]);

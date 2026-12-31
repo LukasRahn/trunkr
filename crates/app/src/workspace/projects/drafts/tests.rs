@@ -161,6 +161,38 @@ fn it_becomes_a_project_and_nothing_restarts(cx: &mut TestAppContext) {
     });
 }
 
+/// WHEN a project is on the home folder itself THEN "Just start" opens a draft all the same, which is
+/// no part of that project and can become one of its own.
+#[gpui::test]
+fn a_project_on_the_home_folder_is_not_in_its_way(cx: &mut TestAppContext) {
+    let entry = json!([{"id": "all", "name": "All", "rootCwd": home()}]);
+    let (view, cx) = window(entry, vec![tab(1, "Tab 1", &home(), None)], cx);
+    let (pane, folder) = start(&view, cx);
+    assert!(inside(&folder, &home(), WINDOWS), "{folder}");
+    let name = folder_name(&folder);
+    let _gone = Emptied(PathBuf::from(&folder));
+    change(&view, cx, |ws, window, cx| {
+        assert!(ws.in_other_tabs());
+        assert_eq!(ws.folder_to_make(pane).as_deref(), Some(folder.as_str()));
+        ws.make_project_of(pane, "", window, cx);
+    });
+    cx.run_until_parked();
+    change(&view, cx, |ws, _, _| {
+        let names: Vec<&str> = ws.projects.built.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["All", name.as_str()]);
+        assert_eq!(ws.spot_of_tab(ws.tabs.active_index()), Some((1, 0)));
+    });
+}
+
+/// The folder of a test in the tests' shared home goes with it.
+struct Emptied(PathBuf);
+
+impl Drop for Emptied {
+    fn drop(&mut self) {
+        clear_draft(&self.0);
+    }
+}
+
 /// Nothing is made of a tab whose field was left, and a blank name is the one that was suggested.
 #[gpui::test]
 fn only_enter_makes_it_one(cx: &mut TestAppContext) {

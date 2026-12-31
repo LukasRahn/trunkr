@@ -324,7 +324,7 @@ impl Workspace {
         self.refresh_servers(cx);
         let projects = &mut self.projects;
         let answered = watch::all_answered(&projects.built, &projects.listings);
-        projects.kept.prune(&projects.built, answered, WINDOWS);
+        projects.kept.prune(&projects.built, answered, &projects.home, WINDOWS);
         projects.keeps |= projects.kept.note_hosts(&projects.built, WINDOWS);
         self.keep_chosen();
         for index in 0..self.tabs.count() {

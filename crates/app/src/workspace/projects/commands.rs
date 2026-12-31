@@ -5,7 +5,7 @@ use gpui::{Action, Context, Window};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use trunkr_core::home::{inside, same_path};
-use trunkr_core::projects::{Place, Project};
+use trunkr_core::projects::{Place, Project, takes_what_is_in};
 use trunkr_ui::flash_refused;
 
 use super::WINDOWS;
@@ -113,8 +113,9 @@ impl Workspace {
     /// nothing: nearly every folder is in it.
     pub(in crate::workspace) fn in_a_project(&self, folder: &str) -> bool {
         let mut roots = self.projects.built.iter().flat_map(|p| &p.checkouts).map(|c| &c.folder);
-        let holds = |folder: &str, root: &str| inside(folder, root, WINDOWS);
-        roots.any(|root| holds(folder, root) && !holds(&self.projects.home, root))
+        roots.any(|root| {
+            takes_what_is_in(root, &self.projects.home, WINDOWS) && inside(folder, root, WINDOWS)
+        })
     }
 
     /// The id of the project the user is in.

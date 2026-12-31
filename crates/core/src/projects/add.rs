@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{Config, GitState, Project, text};
+use super::{Config, GitState, Project, takes_what_is_in, text};
 use crate::home::{inside, path_key, same_path, short_path};
 use crate::path_links::{
     commit_tree_cwds, effective_path, is_network_path, set_path_link, ws_link_key,
@@ -60,9 +60,10 @@ pub fn folder_candidates(
 ) -> Vec<Candidate> {
     let mut seen = HashSet::from([path_key(home, windows)]);
     seen.extend(projects.iter().map(|p| path_key(&p.folder, windows)));
-    let checkouts: Vec<&str> =
+    let mut checkouts: Vec<&str> =
         projects.iter().flat_map(|p| &p.checkouts).map(|c| c.folder.as_str()).collect();
     seen.extend(checkouts.iter().map(|folder| path_key(folder, windows)));
+    checkouts.retain(|checkout| takes_what_is_in(checkout, home, windows));
     let mut found = Vec::new();
     for folder in known.iter().filter(|f| !f.is_empty() && !is_network_path(f)) {
         let path = Path::new(folder);

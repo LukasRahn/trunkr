@@ -9,7 +9,7 @@ use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::{PaneId, TabKey};
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::{
-    self, Place, begins_here, folder_name, folder_name_problem, suggested_name,
+    self, Place, begins_here, folder_name, folder_name_problem, suggested_name, takes_what_is_in,
 };
 use trunkr_core::sftp::visible_name;
 use trunkr_ui::{PromptOptions, prompt_saying};
@@ -52,11 +52,15 @@ impl Workspace {
 
     /// Whether `folder` is there and neither holds projects or the home folder nor is a part of one.
     fn can_be_project(&self, folder: &str) -> bool {
+        let holds = |checkout: &str| {
+            inside(checkout, folder, WINDOWS)
+                || inside(folder, checkout, WINDOWS)
+                    && takes_what_is_in(checkout, &self.projects.home, WINDOWS)
+        };
         let mut checkouts = self.projects.built.iter().flat_map(|p| &p.checkouts);
         !is_network_path(folder)
             && !inside(&self.projects.home, folder, WINDOWS)
-            && !checkouts
-                .any(|c| inside(folder, &c.folder, WINDOWS) || inside(&c.folder, folder, WINDOWS))
+            && !checkouts.any(|c| holds(&c.folder))
             && Path::new(folder).is_dir()
     }
 
