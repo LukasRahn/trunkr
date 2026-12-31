@@ -20,6 +20,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use trunkr_config::format::parse;
 
+use crate::context::SYNTHETIC_MODEL;
 use crate::earlier::{self, Home, Log, Talk};
 use crate::handoff::takes_over;
 use crate::usage::date_parse;
@@ -215,11 +216,17 @@ impl Rows {
             return Some(());
         }
         if kind == "assistant" {
-            self.works(at, id);
             let message = parse(message).ok()?;
+            let error = is(&fields, "isApiErrorMessage");
+            // What the program fills in as it goes on with a turn that was cut off: until then nobody
+            // worked, and that can be a night.
+            if !error && message["model"] == SYNTHETIC_MODEL {
+                return None;
+            }
+            self.works(at, id);
             for part in message["content"].as_array().into_iter().flatten() {
                 match part["type"].as_str() {
-                    Some("text") if !is(&fields, "isApiErrorMessage") => {
+                    Some("text") if !error => {
                         self.says(at, part["text"].as_str().unwrap_or_default())
                     }
                     Some("tool_use")
@@ -233,7 +240,7 @@ impl Rows {
                     _ => {}
                 }
             }
-            if message["stop_reason"] == "end_turn" || is(&fields, "isApiErrorMessage") {
+            if message["stop_reason"] == "end_turn" || error {
                 self.ends(at);
             }
             return Some(());

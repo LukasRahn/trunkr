@@ -133,6 +133,30 @@ fn only_work_is_a_turn() {
     );
 }
 
+/// WHEN an agent was cut off in its turn and goes on hours later THEN it did not work in between.
+#[test]
+fn a_turn_that_was_cut_off_ends_there() {
+    let root = tempfile::tempdir().unwrap();
+    let filled = json!({"message": {"model": "<synthetic>", "stop_reason": "stop_sequence",
+        "content": [{"type": "text", "text": "No response requested."}]}});
+    let rows = [
+        asks("09:00:00", "Fix the login"),
+        uses("09:05:00", "Bash", "t1"),
+        claude("17:00:00", "user", json!({"isMeta": true, "message": {"content": "Go on."}})),
+        claude("17:00:00", "assistant", filled),
+        asks("17:00:02", "Where were we?"),
+        says("17:01:00", "At the login.", Some("end_turn")),
+    ];
+    let lanes = read(&home(root.path(), &[(ONE, &rows)]), day());
+    assert_eq!(
+        turns(&lanes[0]),
+        [
+            (span("09:00:00", "09:05:00"), Some("Fix the login")),
+            (span("17:00:02", "17:01:00"), Some("Where were we?")),
+        ]
+    );
+}
+
 #[test]
 fn a_question_is_a_wait_until_it_is_answered() {
     let root = tempfile::tempdir().unwrap();
