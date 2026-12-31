@@ -925,6 +925,8 @@ pub fn branch_name(checkout: &Checkout) -> Option<String> {
 pub enum Trouble {
     /// The project's folder is not on this device.
     Missing,
+    /// It is, under another name or elsewhere than it was.
+    Moved,
     /// This device has no SSH profile for the project's server.
     NoServer,
     /// The project's folder is not on its server.
@@ -975,15 +977,28 @@ impl Trouble {
     /// Whether there is no folder to work in, as far as this device can tell.
     pub fn has_no_folder(self) -> bool {
         match self {
-            Trouble::Missing | Trouble::NoServer | Trouble::NotThere | Trouble::Gone => true,
+            Trouble::Missing
+            | Trouble::Moved
+            | Trouble::NoServer
+            | Trouble::NotThere
+            | Trouble::Gone => true,
             Trouble::Untrusted | Trouble::Unsafe => false,
         }
     }
 
-    /// Said where the branch stands otherwise; one that ends in "…" can be clicked.
+    /// Whether [`Self::text`] is something to do, and can be clicked.
+    pub fn can_be_clicked(self) -> bool {
+        match self {
+            Trouble::Missing | Trouble::Moved | Trouble::NoServer | Trouble::Untrusted => true,
+            Trouble::NotThere | Trouble::Unsafe | Trouble::Gone => false,
+        }
+    }
+
+    /// Said where the branch stands otherwise.
     pub fn text(self) -> &'static str {
         match self {
             Trouble::Missing => "Find folder\u{2026}",
+            Trouble::Moved => "Follow",
             Trouble::NoServer => "Pick a server\u{2026}",
             Trouble::NotThere => "Folder not found",
             Trouble::Untrusted => "Trust\u{2026}",
@@ -992,10 +1007,11 @@ impl Trouble {
         }
     }
 
-    /// Why, for the tooltip. `tabs`: the row still has open ones.
+    /// Why, for the tooltip; `folder` is where one that moved is now. `tabs`: the row still has open ones.
     pub fn tip(self, folder: &str, tabs: bool) -> String {
         match self {
             Trouble::Missing => format!("{folder} is not on {}", crate::here!()),
+            Trouble::Moved => format!("Now in {folder}"),
             Trouble::NoServer => NO_SERVER.into(),
             Trouble::NotThere => format!("{folder} is not on the server"),
             Trouble::Untrusted => TRUST_WHY.into(),

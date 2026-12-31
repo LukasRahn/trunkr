@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui::{AppContext as _, Context, Window};
+use gpui::{AppContext as _, Context, Task, Window};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::folder_move::{Journal, Moves, Past};
 use trunkr_core::home::same_path;
@@ -60,6 +60,7 @@ impl Workspace {
                 renamed: true,
                 picked: true,
                 addresses: Vec::new(),
+                called: None,
                 at_ms: epoch_now_ms(),
             },
             undo: Vec::new(),
@@ -79,6 +80,7 @@ impl Workspace {
         entries: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        self.projects.coming += 1;
         let work = cx.background_spawn(async move {
             let done = rename.come_along();
             if done.is_none() {
@@ -89,11 +91,21 @@ impl Workspace {
         let main = self.main_window;
         cx.spawn(async move |this, cx| {
             let (rename, done) = work.await;
-            let _ = main.update(cx, |_, window, cx| {
+            let rest = main.update(cx, |_, window, cx| {
                 this.update(cx, |ws, cx| match done {
                     Some(done) => ws.came_along(rename, done, entries, window, cx),
-                    None => ws.offer_restart(&entries, window, cx),
+                    None => {
+                        ws.offer_restart(&entries, window, cx);
+                        Task::ready(())
+                    }
                 })
+            });
+            if let Ok(Ok(rest)) = rest {
+                rest.await;
+            }
+            let _ = this.update(cx, |ws, cx| {
+                ws.projects.coming -= 1;
+                cx.notify();
             });
         })
         .detach();
@@ -106,7 +118,7 @@ impl Workspace {
         entries: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Task<()> {
         let Done { moves, carried, .. } = done;
         let at_ms = rename.journal.at_ms;
         let saved = config::update_saved(cx, |config| {
@@ -151,7 +163,6 @@ impl Workspace {
                 })
             });
         })
-        .detach();
     }
 
     /// The open tabs follow, and what Alt+T brings back. Not one of a saved entry that something still
@@ -184,7 +195,7 @@ fn is_away(pane: &crate::workspace::Pane) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
@@ -207,27 +218,29 @@ mod tests {
 
     /// A project "shop" whose folder went to "store" while the app was closed, with a saved tab, a loose
     /// one and one elsewhere, a conversation and a memory note.
-    struct Gone {
-        dir: tempfile::TempDir,
-        old: String,
-        new: String,
+    pub(in crate::workspace::projects) struct Gone {
+        pub(in crate::workspace::projects) dir: tempfile::TempDir,
+        pub(in crate::workspace::projects) old: String,
+        pub(in crate::workspace::projects) new: String,
         claude: PathBuf,
         starts: std::sync::Arc<Mutex<Vec<Start>>>,
     }
 
     impl Gone {
-        fn of(&self, folder: &str) -> PathBuf {
+        pub(in crate::workspace::projects) fn of(&self, folder: &str) -> PathBuf {
             self.claude.join(mangle_project_dir(folder))
         }
 
-        fn started(&self) -> Vec<PathBuf> {
+        pub(in crate::workspace::projects) fn started(&self) -> Vec<PathBuf> {
             let mut all: Vec<_> = self.starts.lock().unwrap().drain(..).map(|it| it.cwd).collect();
             all.sort();
             all
         }
     }
 
-    fn open(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext, Gone) {
+    pub(in crate::workspace::projects) fn open(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, &mut VisualTestContext, Gone) {
         let dir = tempfile::tempdir().unwrap();
         let [code, data, home, other] = folders(&dir, ["code", "data", "home", "other"]);
         let at = |name: &str| PathBuf::from(&code).join(name).to_string_lossy().into_owned();

@@ -449,6 +449,11 @@ impl Workspace {
             .icon(if hidden { icons::EYE } else { icons::HIDE }),
         ]);
         let mut of_agents = Vec::new();
+        if trouble == Some(Trouble::Moved) {
+            let to = self.went_to(at).and_then(|to| to.rsplit(['/', '\\']).next());
+            let follow = item("Follow", on(Workspace::follow_project), cx).icon(icons::FOLDER);
+            items.push(follow.right(visible_name(to.unwrap_or_default())));
+        }
         if there.is_none() {
             items.push(item(find, on(Workspace::pick_project_folder), cx).icon(icons::FOLDER));
         }

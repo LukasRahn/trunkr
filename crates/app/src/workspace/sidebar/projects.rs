@@ -21,10 +21,6 @@ use crate::workspace::{AddProject, onboarding};
 /// What a row says while another step on the same server holds up its own; its tooltip says which.
 const WAITS: &str = "Waiting\u{2026}";
 
-fn can_be_clicked(trouble: Trouble) -> bool {
-    trouble.text().ends_with('\u{2026}')
-}
-
 /// The panes open in each checkout, by its spot, in the tabs' order.
 type Open = HashMap<(usize, usize), Vec<PaneId>>;
 
@@ -463,7 +459,7 @@ impl Workspace {
         // Nothing else counts while its folder gets another name.
         let (trouble, text) = match self.projects.rename_says(&project.folder) {
             Some(says) => (None, Some(says.into())),
-            None => (trouble, text),
+            None => (trouble, text.or_else(|| self.went_says_shortly(at).map(Into::into))),
         };
         let end = End { trouble, text, server: there.is_some(), cut: Cut::default() };
         let cut = Cut::default();
@@ -575,7 +571,7 @@ impl Workspace {
         let filled = line.probed && self.page.is_none();
         let fill = filled.then(|| tab_fill(true, t, cx)).flatten();
         let ground = fill.map_or(t.bg, |fill| fill.over(t.bg));
-        let act = end.trouble.filter(|trouble| can_be_clicked(*trouble));
+        let act = end.trouble.filter(|trouble| trouble.can_be_clicked());
         let word = act.map(|act| self.trouble_word(spot, act, &key, t, cx));
         let taken = act.map_or(0.0, |act| {
             let word = text_width(act.text(), tokens::UI_FONT_SM, FontWeight::NORMAL, cx);
@@ -815,6 +811,7 @@ impl Workspace {
                 match act {
                     Trouble::Untrusted => this.ask_project_trust(&project, window, cx),
                     Trouble::NoServer => this.pick_project_server(&project, window, cx),
+                    Trouble::Moved => this.follow_project(&project, window, cx),
                     _ => this.pick_project_folder(&project, window, cx),
                 }
             }))
@@ -849,6 +846,9 @@ impl Workspace {
         };
         let tabs = || (0..self.tabs.count()).any(|index| self.spot_of_tab(index) == Some(spot));
         let plain = self.shown_folder(folder);
+        if let Some(now) = self.went_says(spot.0).filter(|_| spot.1 == 0) {
+            return vec![Said::always(now), Said::always(format!("Was {plain}"))];
+        }
         let trouble_says = trouble.map(|trouble| trouble.tip(&plain, tabs()));
         // One that is missing names the folder itself.
         let folder = (trouble != Some(Trouble::Missing)).then_some(shown);

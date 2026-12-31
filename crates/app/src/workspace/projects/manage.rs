@@ -233,7 +233,8 @@ impl Workspace {
             return self.put_and_offer(&project, path, window, cx);
         };
         let at = self.projects.built.iter().position(|p| p.id == project.id);
-        if at.and_then(|at| self.trouble((at, 0))) != Some(Trouble::Missing) {
+        let trouble = at.and_then(|at| self.trouble((at, 0)));
+        if !matches!(trouble, Some(Trouble::Missing | Trouble::Moved)) {
             let line = format!("That folder is in \u{201c}{name}\u{201d} already");
             return flash_refused(window, cx, line);
         }

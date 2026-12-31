@@ -253,7 +253,8 @@ mod tests {
     fn a_number_reads_as_it_was_written() {
         let id = FolderId { drive: 0x1a2b, folder: u128::MAX - 1 };
         assert_eq!(FolderId::from_text(&id.to_text()), Some(id));
-        for other in ["", "-", "1a", "x-1", "1-", "+1-1", "1--1", &format!("{}-1", "f".repeat(17))] {
+        for other in ["", "-", "1a", "x-1", "1-", "+1-1", "1--1", &format!("{}-1", "f".repeat(17))]
+        {
             assert_eq!(FolderId::from_text(other), None, "{other}");
         }
     }
@@ -277,7 +278,11 @@ mod tests {
         fs::create_dir(&shop).unwrap();
         assert_ne!(FolderId::of(&shop), Some(id));
         assert_eq!(id.find(&shop), Some(store.clone()));
-        assert_eq!(id.find(Path::new(r"Q:\shop")), Some(store.clone()), "its drive had another letter");
+        assert_eq!(
+            id.find(Path::new(r"Q:\shop")),
+            Some(store.clone()),
+            "its drive had another letter"
+        );
         fs::write(real.join("a.txt"), "a").unwrap();
         assert_eq!(FolderId::of(&real.join("a.txt")), None, "a file is no folder");
         fs::remove_dir(&store).unwrap();

@@ -52,6 +52,7 @@ mod renamed;
 mod there;
 mod topics;
 mod watch;
+mod went_to;
 
 pub(crate) use add::{bindings, subfolders};
 pub(crate) use commands::{ShowProject, ShowWorktree};
@@ -104,6 +105,10 @@ pub(super) struct Projects {
     /// The folder a project had, by its id, where what hangs on it did not come along yet, as the
     /// one the user picked was not it ([`found_folder`]).
     left_behind: HashMap<String, String>,
+    /// How many are on their way to a folder that was found.
+    coming: usize,
+    /// Where the folders are that went elsewhere without the app.
+    whereabouts: went_to::Whereabouts,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.
@@ -226,6 +231,7 @@ impl Projects {
             keeps,
             keeps_worktrees: !listings.is_empty(),
             listings,
+            whereabouts: went_to::Whereabouts::load(cx),
             ..Projects::default()
         }
     }
@@ -402,7 +408,10 @@ impl Workspace {
             Some(there) => there.name.is_none(),
             None => self.saved.missing.contains(&ws_link_key(&project.id)),
         };
-        let trouble = Trouble::of(project, spot.1, missing)?;
+        let mut trouble = Trouble::of(project, spot.1, missing)?;
+        if trouble == Trouble::Missing && self.projects.whereabouts.knows(project) {
+            trouble = Trouble::Moved;
+        }
         // What git found on a server has to wait until that is connected.
         let waits = there.is_some_and(|there| !there.is_on()) && trouble != Trouble::NoServer;
         (!waits).then_some(trouble)
@@ -425,6 +434,7 @@ impl Workspace {
             _ if is_under_way(&place.folder, cx) => rename_folder::RENAMING,
             Some(Trouble::Gone) => "The folder is gone",
             Some(Trouble::Missing) => NOT_HERE,
+            Some(Trouble::Moved) => "Its folder went elsewhere. Follow it first",
             Some(Trouble::NoServer) => trunkr_core::projects::NO_SERVER,
             Some(Trouble::NotThere) => "The folder is not on the server",
             None | Some(Trouble::Untrusted | Trouble::Unsafe) => return true,
