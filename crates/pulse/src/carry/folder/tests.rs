@@ -252,6 +252,8 @@ fn what_the_user_allowed_in_a_folder_goes_along() {
     }});
     assert_eq!(read(), want);
     let written = fs::metadata(&file).unwrap().modified().unwrap();
+    // An agent that was ended while it wrote the file has left its lock.
+    fs::create_dir(tmp.path().join(".claude.json.lock")).unwrap();
     move_project_entry(&file, &moves("shop", "store")).expect("again: nothing left to move");
     assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), written);
     move_project_entry(&file, &moves("shop", "store").back()).unwrap();

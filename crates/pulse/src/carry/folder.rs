@@ -21,7 +21,10 @@ use trunkr_config::atomic::write_atomic;
 use trunkr_core::folder_move::{Moves, Past};
 use trunkr_core::workspace_files::same_file;
 
-use super::{HEAD, PATIENCE, TRUSTED, begin_alike, change_config, entries, patient, with_end};
+use super::{
+    HEAD, LEFT, LOCK, PATIENCE, TRUSTED, begin_alike, change_config_within, entries, patient,
+    with_end,
+};
 use crate::accounts::read_json;
 use crate::memory::{MEMORY_INDEX, extract_cwd, mangle_project_dir, remove_index_entry};
 
@@ -354,7 +357,8 @@ pub fn move_project_entry(file: &Path, moves: &Moves) -> io::Result<()> {
         return Ok(());
     }
     // A link (into a dotfiles repo) stays a link: the file it points at is written.
-    change_config(&fs::canonicalize(file)?, |config| {
+    // The agents that were ended for the move may have left their lock.
+    change_config_within(LEFT + LOCK, &fs::canonicalize(file)?, |config| {
         if let Some(Value::Object(projects)) = config.get_mut("projects") {
             *projects = moved_entries(std::mem::take(projects), moves);
         }
