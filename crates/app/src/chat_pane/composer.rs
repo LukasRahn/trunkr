@@ -575,6 +575,11 @@ impl ChatView {
     /// What waits goes out now: after a stop, or to try whether a limit still holds.
     pub(crate) fn let_go(&mut self, cx: &mut Context<Self>) {
         cx.emit(ChatEvent::Typed);
+        self.goes_out(cx);
+    }
+
+    /// The same by nobody's hand, once a limit is over.
+    pub(crate) fn goes_out(&mut self, cx: &mut Context<Self>) {
         self.talk.go_on(epoch_now_ms());
         self.changed(cx);
     }

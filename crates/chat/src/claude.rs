@@ -413,7 +413,8 @@ impl Claude {
         if m.get("error").and_then(Value::as_str) == Some("rate_limit")
             && let Some(until) = self.refused
         {
-            self.chat.limit = Some(Limit { until });
+            // Refused past its own reset it is not over: nobody knows when it is.
+            self.chat.limit = Some(Limit { until: until.filter(|at| *at > self.now) });
         }
         self.chat.notice(at, words, Level::Error);
     }

@@ -241,7 +241,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let over = hsla(t.ring());
-        card.on_mouse_down(
+        // A field in the pane (a chat's, an address) keeps the press to itself: the pane is the
+        // active one before the field takes the keys.
+        card.capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+            let chat = |p: &super::Pane| p.view.read(cx).chat().is_some();
+            let fields = this.panes.get(&id).is_some_and(chat) || this.is_browser(id);
+            if fields && e.button == MouseButton::Left && id != this.active {
+                this.activate(id, window, cx);
+            }
+        }))
+        .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                 this.pulse_seen(id, cx);
@@ -1407,6 +1416,38 @@ mod tests {
             window.refresh();
             window.draw(cx).clear(cx);
         });
+    }
+
+    /// WHEN the user clicks into the field of a chat beside the active pane THEN that chat's pane is
+    /// the active one, and what they type goes into that field.
+    #[gpui::test]
+    fn a_click_into_another_chats_field_makes_its_pane_the_active_one(cx: &mut TestAppContext) {
+        let (view, cx) = two_panes(cx);
+        let folder = tempfile::tempdir().unwrap();
+        let claude = trunkr_core::agents::find("claude").unwrap();
+        let chats = [1, 2].map(|id| {
+            cx.update(|_, cx| {
+                let cwd = folder.path().to_path_buf();
+                let chat =
+                    cx.new(|cx| crate::chat_pane::ChatView::new(claude, cwd, None, 13.0, cx));
+                let pane = view.read(cx).panes[&id].view.clone();
+                pane.update(cx, |pane, cx| pane.show_chat(chat.clone(), cx));
+                chat
+            })
+        });
+        change_active(&view, 1, cx);
+        draw(cx);
+        // The last one drawn is the right pane's.
+        let send = cx.debug_bounds("chat-send").expect("no field");
+        let right = bounds("pane-title", 2, cx).left();
+        assert!(send.left() > right, "it is the left pane's");
+        let field = gpui::point((right + send.left()) / 2.0, send.top() - px(16.0));
+        cx.simulate_click(field, NONE);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| view.read(cx).active), 2);
+        cx.simulate_input("here");
+        let typed = chats.map(|chat| cx.update(|_, cx| chat.read(cx).unsent(cx).draft.text));
+        assert_eq!(typed, ["", "here"]);
     }
 
     /// Where `<what>-<pane>` was last drawn.

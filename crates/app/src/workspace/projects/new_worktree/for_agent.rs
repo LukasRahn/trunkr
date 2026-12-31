@@ -348,7 +348,7 @@ mod tests {
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
-    use trunkr_core::agent_tools::{HandOff, HandOffTo};
+    use trunkr_core::agent_tools::{ALLOW_ALL, ALLOWED, HAND_OFF, HandOff, HandOffTo};
     use trunkr_core::agents;
 
     use super::super::beside;
@@ -427,6 +427,11 @@ mod tests {
         change(&view, cx, |ws, _, cx| {
             let project = ws.projects.built[0].clone();
             ws.keep_setup(&project, setup, cx);
+        });
+        // Leave to hand off, and for most tools, is none for a new worktree.
+        cx.update(|_, cx| {
+            config::set_setting(cx, ALLOW_ALL, true.into());
+            config::set_setting(cx, ALLOWED, json!({HAND_OFF: true}));
         });
         let heard = hand_off(&view, "fix/login", cx);
         until(&view, cx, |ws| ws.asks.len() == 1);

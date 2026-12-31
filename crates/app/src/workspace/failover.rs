@@ -27,6 +27,7 @@ pub(super) use trunkr_pulse::agent_session::Say;
 use trunkr_pulse::agent_session::{Thread, move_lines, starts_agent};
 use trunkr_pulse::carry::{Move, Refused, Side};
 use trunkr_pulse::codex::folder::resume_here;
+use trunkr_pulse::come_back::Entry;
 use trunkr_pulse::program;
 
 use super::{Message, Workspace};
@@ -56,6 +57,8 @@ pub(super) enum Phase {
     Resting {
         /// Where its shell was, if that is not where it started.
         folder: Option<PathBuf>,
+        /// What its agent was at, for the next start if the app ends before it goes on.
+        work: Option<Entry>,
     },
 }
 

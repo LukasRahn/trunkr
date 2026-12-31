@@ -321,6 +321,8 @@ pub struct Promise {
     pub waits: Pending,
     /// When (ms) there is room again: on its own account, or on the first of the others.
     pub at: u64,
+    /// What waits in its chat goes out then, and nothing else is said.
+    pub queue: bool,
 }
 
 /// What the app remembers of the limits its panes met.
@@ -429,7 +431,8 @@ impl Memory {
         let promise = |entry: &Value| {
             let at = entry["at"].as_u64()?.min(now + MOST);
             let holds = at + STALE > now;
-            holds.then_some(Promise { waits: Pending::parse(entry)?, at })
+            let queue = entry["queue"] == true;
+            holds.then_some(Promise { waits: Pending::parse(entry)?, at, queue })
         };
         let promises = file["promises"].as_array().into_iter().flatten();
         promises.filter_map(promise).for_each(|promise| memory.promise(promise));
@@ -450,9 +453,12 @@ impl Memory {
         });
         let marks: Map<String, Value> = marks.collect();
         let pending: Vec<Value> = self.pending.iter().map(Pending::json).collect();
-        let promises = self.promises.iter().map(|Promise { waits, at }| {
+        let promises = self.promises.iter().map(|Promise { waits, at, queue }| {
             let mut entry = waits.json();
             entry["at"] = json!(at);
+            if *queue {
+                entry["queue"] = json!(true);
+            }
             entry
         });
         let promises: Vec<Value> = promises.collect();
@@ -812,7 +818,8 @@ mod tests {
         let promise = |id: &str, at| {
             let thread = Thread::new(Agent::Claude, id).unwrap();
             let (from, event) = (SYSTEM.to_owned(), format!("claude:{id}"));
-            Promise { waits: Pending { thread, from, event, provider: None }, at }
+            let waits = Pending { thread, from, event, provider: None };
+            Promise { waits, at, queue: id == "s-2" }
         };
         let (one, two) = (promise("s-1", NOW + HOUR), promise("s-2", NOW + 2 * HOUR));
         let mut memory = Memory::default();
