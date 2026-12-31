@@ -171,9 +171,24 @@ impl Wall {
                 _events: events,
                 _again: again,
             };
+            wall.lay_out(window);
+            wall.begin_in_front(window);
             wall.mark_chosen(cx);
             wall
         })
+    }
+
+    /// Where not all of it is in view it begins with those that need the user: the ring is at the
+    /// first of them then, unless the pane the user comes from is in view beside them.
+    fn begin_in_front(&mut self, window: &Window) {
+        let panes = self.panes();
+        let waits = self.sections.first().is_some_and(|section| section.what == What::Needs);
+        let own = self.chosen.and_then(|pane| panes.iter().position(|p| *p == pane));
+        let own = own.and_then(|at| self.laid.tiles.get(at));
+        let below = own.is_some_and(|at| at.y + at.h > room_of(window).1);
+        if waits && below {
+            self.chosen = panes.first().copied();
+        }
     }
 
     /// Where the tiles are, as drawn last.
@@ -398,7 +413,7 @@ impl Wall {
     }
 
     /// The next one in their order, or the one before, round and round.
-    fn step(&mut self, back: bool, cx: &mut Context<Self>) {
+    pub(super) fn step(&mut self, back: bool, cx: &mut Context<Self>) {
         let panes = self.panes();
         if panes.is_empty() {
             return;
@@ -463,11 +478,7 @@ impl Wall {
     /// Where the tiles stand in the room of this window.
     fn lay_out(&mut self, window: &Window) {
         let groups: Vec<Group> = self.sections.iter().map(Section::group).collect();
-        let view = window.viewport_size();
-        let room = (
-            (f32::from(view.width) - 2.0 * SIDE).max(0.0),
-            (f32::from(view.height) - TITLE_BAR_HEIGHT - OVER - UNDER).max(0.0),
-        );
+        let room = room_of(window);
         if self.laid_for.1 != room {
             // Another size of the window: all of it is there at once.
             self.ring = None;
@@ -502,10 +513,10 @@ impl Wall {
     fn render_field(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let typed = !self.field.read(cx).text().trim().is_empty();
         let found = self.panes().len();
-        let says = typed.then(|| match (found, self.by_screen) {
-            (0, _) => "None".to_owned(),
-            (_, true) => format!("{found} by what they show"),
-            _ => format!("{found} of {}", self.all),
+        // Of none the middle of the wall says so.
+        let says = (typed && found > 0).then(|| {
+            let how = if self.by_screen { " by content" } else { "" };
+            format!("{found} of {}{how}", self.all)
         });
         let says = says.map(|says| {
             let says = div().flex_none().text_size(px(tokens::UI_FONT_XS)).child(says);
@@ -576,6 +587,14 @@ impl Wall {
             .child(div().min_w(px(0.0)).child(cut_text(("overview-head", head.group), name)));
         Some(row.when(head.again, |row| row.opacity(0.5)))
     }
+}
+
+/// The room the tiles have in this window, with none of them cut off.
+fn room_of(window: &Window) -> (f32, f32) {
+    let view = window.viewport_size();
+    let wide = f32::from(view.width) - 2.0 * SIDE;
+    let high = f32::from(view.height) - TITLE_BAR_HEIGHT - OVER - UNDER;
+    (wide.max(0.0), high.max(0.0))
 }
 
 impl Section {
@@ -671,7 +690,8 @@ impl Render for Wall {
                     .top(px(at.y))
                     .w(px(at.w))
                     .h(px(at.h))
-                    .occlude()
+                    // The wheel goes on to the wall.
+                    .block_mouse_except_scroll()
                     .cursor_pointer()
                     .rounded(trunkr_ui::rpx(CARD_RADIUS))
                     .shadow_sm()

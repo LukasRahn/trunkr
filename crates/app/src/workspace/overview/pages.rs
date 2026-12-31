@@ -32,7 +32,7 @@ struct Kept {
 #[derive(Default)]
 pub(in crate::workspace) struct Pictures {
     kept: HashMap<PaneId, Kept>,
-    /// With the address of the page, and since when.
+    /// The page each was last asked of: one that gives none is not asked again and again.
     asked: HashMap<PaneId, (String, Task<()>)>,
 }
 
@@ -65,18 +65,19 @@ impl Workspace {
         let pictures = &self.overview.pictures;
         let known = pictures.kept.get(&pane).is_some_and(|kept| kept.url == url)
             || pictures.asked.get(&pane).is_some_and(|(asked, _)| *asked == url);
-        let there = self.browser_view_of(pane).and_then(|view| view.read(cx).picture_now());
-        if url.is_empty() || known || there.is_none() {
+        let there = || self.browser_view_of(pane).is_some_and(|view| view.read(cx).is_to_see());
+        if url.is_empty() || known || !there() {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAINTED).await;
-            let taken = this.update(cx, |ws, cx| {
-                ws.overview.pictures.asked.remove(&pane);
-                ws.take_page(pane, cx)
-            });
-            if let Ok(Some(taken)) = taken {
-                taken.await;
+            match this.update(cx, |ws, cx| ws.take_page(pane, cx)) {
+                Ok(Some(taken)) => taken.await,
+                // It is not on screen any more: it is asked once it is there again.
+                Ok(None) => {
+                    let _ = this.update(cx, |ws, _| ws.overview.pictures.asked.remove(&pane));
+                }
+                Err(_) => {}
             }
         });
         self.overview.pictures.asked.insert(pane, (url, task));
@@ -115,14 +116,13 @@ impl Workspace {
         pages.collect::<Vec<_>>().into_iter().filter_map(|pane| self.take_page(pane, cx)).collect()
     }
 
-    /// Those of panes that are closed go.
-    pub(super) fn prune_pages(&mut self, cx: &mut Context<Self>) {
-        let gone: Vec<PaneId> = {
-            let pictures = &self.overview.pictures;
-            let there = |pane: &&PaneId| self.is_browser(**pane);
-            pictures.kept.keys().filter(|pane| !there(pane)).copied().collect()
-        };
+    /// Those of panes that are closed go. Asked with every frame.
+    pub(in crate::workspace) fn prune_pages(&mut self, cx: &mut Context<Self>) {
+        let Pictures { kept, asked } = &self.overview.pictures;
+        let gone = |pane: &&PaneId| !self.is_browser(**pane);
+        let gone: Vec<PaneId> = kept.keys().chain(asked.keys()).filter(gone).copied().collect();
         for pane in gone {
+            self.overview.pictures.asked.remove(&pane);
             let_go(self.overview.pictures.kept.remove(&pane), cx);
         }
     }

@@ -10,11 +10,12 @@ use std::rc::Rc;
 
 use gpui::{
     AnyView, App, Context, Entity, Focusable as _, FutureExt as _, Task, WeakFocusHandle, Window,
+    point, px,
 };
 use trunkr_core::doc_tabs::DocKind;
 use trunkr_core::flight::{FLIGHT_MS, Turn};
 use trunkr_core::layout::{PaneId, Toward};
-use trunkr_core::overview::Words;
+use trunkr_core::overview::{TILE_HEAD, Words};
 use trunkr_ui::{chrome, hsla, motion};
 
 use super::Workspace;
@@ -101,19 +102,39 @@ impl Workspace {
         wall.inspect(|wall| wall.update(cx, |wall, cx| wall.arrow(toward, cx))).is_some()
     }
 
+    /// The same of those to the next one and the one before.
+    pub(super) fn overview_step(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        let wall = self.wall();
+        wall.inspect(|wall| wall.update(cx, |wall, cx| wall.step(back, cx))).is_some()
+    }
+
     /// The pane the keyboard is on there, if it shows.
     pub(super) fn overview_chosen(&self, cx: &App) -> Option<PaneId> {
         self.wall()?.read(cx).chosen.filter(|pane| self.leaf(*pane).is_some())
     }
 
-    /// The key, and the button: to the wall, and from it back to where the user was.
+    /// The menu of the pane the keyboard is on there, under its tile's head. `false`: there is none.
+    pub(super) fn overview_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((wall, pane)) = self.wall().zip(self.overview_chosen(cx)) else { return false };
+        let spots = wall.read(cx).spots();
+        let at = spots.borrow().iter().find(|(key, _)| *key == key_of(pane)).map(|(_, at)| *at);
+        let Some(at) = at.map(|at| at.origin + point(px(TILE_HEAD), px(TILE_HEAD))) else {
+            return false;
+        };
+        let items = self.row_menu_items(pane, at, cx);
+        trunkr_ui::open_menu(window, cx, trunkr_ui::MenuFamily::Context, at, items);
+        true
+    }
+
+    /// The key, and its rows in the menus: to the wall, and from it back to where the user was.
     pub(super) fn toggle_overview(
         &mut self,
         _: &ShowOverview,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overview.opening.is_some() {
+        // Pressed twice: the step back is not begun.
+        if self.overview.opening.take().is_some() {
             return;
         }
         if self.on_overview() && self.open.settings.is_none() {
@@ -131,7 +152,6 @@ impl Workspace {
         if self.on_overview() {
             return cx.notify();
         }
-        self.prune_pages(cx);
         // A page lies under the window: what it shows can only go along as a picture.
         let takes = self.take_pages(cx);
         if takes.is_empty() {
@@ -174,7 +194,7 @@ impl Workspace {
 
     /// Back to where the user was: the page, the document, the panes, with the keyboard where it
     /// was.
-    fn leave_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(wall) = self.wall() else { return };
         let Some(Origin { page, doc, keys }) = wall.update(cx, |wall, _| wall.from.take()) else {
             return;
@@ -258,7 +278,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let look = if self.on_overview() {
+        let look = if let Some(wall) = self.wall() {
+            // A round led away from it, and back.
+            self.overview.wall = Some(wall);
             Look::Wall
         } else if self.page.is_none() && !panes.is_empty() {
             Look::Panes(panes.to_vec())

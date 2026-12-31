@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use gpui::{App, ClipboardItem, Context, Window};
+use gpui::{App, AppContext as _, ClipboardItem, Context, Window};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::file_stamp::FileStamp;
 use trunkr_core::folder_move::{Moves, Past};
@@ -251,6 +251,21 @@ impl Workspace {
             (self.look_at_unsaved(cx) || self.left.failed).then(|| self.next_write(cx))??;
         // Without a keystore the last try is as the app ends.
         (write.keystore.is_some() || write.texts.is_empty()).then_some(write)
+    }
+
+    /// A document says it has nothing unsaved, or closed. Its text goes from the file at once: a
+    /// kill a moment later offers nothing that is settled.
+    pub(super) fn keep_settled(&mut self, cx: &mut Context<Self>) {
+        if self.left.typed.is_empty() {
+            return;
+        }
+        let Some(write) = self.keep_typed(cx) else { return };
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = cx.background_spawn(async move { write.run() }).await {
+                let _ = this.update(cx, |this, _| this.typed_not_kept(&e));
+            }
+        })
+        .detach();
     }
 
     /// The file did not take what [`Workspace::keep_typed`] had for it: another try comes with the
@@ -751,12 +766,15 @@ mod tests {
             let (view, cx) = started(data.path(), &shop, Some(&key), cx);
             assert_eq!(offered(&view, cx), ["a.txt"], "{end}");
             answer(&view, "Open", cx);
+            // It is kept as it stands in its editor before it is settled there.
+            a_while(cx);
+            assert_eq!(kept_now(data.path(), &key).len(), 1, "{end}");
             match end {
                 "saved" => save(&view, cx),
                 _ => doc(&view, cx).update(cx, |doc, cx| doc.drop_changes(cx)),
             }
-            a_while(cx);
-            assert_eq!(kept_now(data.path(), &key), [], "{end}");
+            cx.run_until_parked();
+            assert_eq!(kept_now(data.path(), &key), [], "{end}, and killed at once");
             typed(&view, "a.txt", "again ", cx);
             a_while(cx);
         }
@@ -818,10 +836,7 @@ mod tests {
                 "dropped" => doc.update(cx, |doc, cx| doc.drop_changes(cx)),
                 _ => change(&view, cx, |ws, _, cx| ws.quit_now(false, cx)),
             }
-            if end != "quit" {
-                assert!(kept.exists());
-                a_while(cx);
-            }
+            cx.run_until_parked();
             assert!(!kept.exists(), "{end}: it would be offered once more");
         }
     }

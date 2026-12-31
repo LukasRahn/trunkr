@@ -2904,7 +2904,7 @@ impl Workspace {
     }
 
     fn cycle_pane(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.on_empty_place() {
+        if self.overview_step(step < 0, cx) || self.on_empty_place() {
             return;
         }
         let panes = layout::panes(self.tabs.active());
@@ -3027,6 +3027,10 @@ impl Workspace {
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        // It is not to see there, whatever the key did.
+        if self.on_overview() {
+            return;
+        }
         self.sidebar.visible = !self.sidebar.visible;
         cx.notify();
     }

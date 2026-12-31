@@ -156,6 +156,12 @@ fn a_pane_is_closed_from_the_wall(cx: &mut TestAppContext) {
     assert!(cx.update(|_, cx| view.read(cx).overlay.read(cx).menu_open()), "no menu");
     keys("escape", cx);
     assert!(at(&view, cx).0, "the menu's Escape led back");
+    // The same by the keyboard.
+    cx.dispatch_action(crate::workspace::OpenPaneMenu);
+    draw(cx);
+    assert!(cx.update(|_, cx| view.read(cx).overlay.read(cx).menu_open()), "no menu by its key");
+    assert!(at(&view, cx).0);
+    keys("escape", cx);
     cx.dispatch_action(crate::workspace::ClosePane);
     draw(cx);
     // Its question.
@@ -265,4 +271,136 @@ fn it_goes_there_as_if_a_camera_did(cx: &mut TestAppContext) {
     });
     cx.dispatch_action(ShowOverview);
     assert!(!step(cx) && at(&view, cx).0);
+}
+
+/// WHEN there are more panes than the wall has room for THEN it begins with those that need the
+/// user, the wheel moves it wherever the pointer is, and the keys lead to what is out of view.
+#[gpui::test]
+fn a_long_wall_begins_with_those_that_wait(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, 30);
+    cx.simulate_resize(size(px(1000.0), px(700.0)));
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(30, window, cx)));
+    let top = |cx: &mut Cx| {
+        draw(cx);
+        cx.debug_bounds("overview-tile-1").unwrap().top()
+    };
+    // Nobody waits: the user finds themselves.
+    press(cx);
+    assert_eq!(chosen(&view, cx), Some(30));
+    let there = cx.debug_bounds("overview-tile-30").expect("out of view");
+    assert!(there.bottom() <= px(700.0), "{there:?}");
+    press(cx);
+
+    ask_approval(&view, 7, cx);
+    press(cx);
+    assert_eq!((tiles(&view, cx)[0], chosen(&view, cx)), (7, Some(7)));
+    let first = cx.debug_bounds("overview-tile-7").expect("out of view");
+    assert!(first.top() > px(TITLE_BAR_HEIGHT), "{first:?}");
+    let before = top(cx);
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: first.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-120.0))),
+        ..Default::default()
+    });
+    assert_eq!(top(cx), before - px(120.0), "the wheel over a tile");
+    keys("shift-tab", cx);
+    let last = chosen(&view, cx).unwrap();
+    let there = cx.debug_bounds(format!("overview-tile-{last}").leak()).expect("out of view");
+    assert!(there.bottom() <= px(700.0), "{there:?}");
+}
+
+/// WHEN a key for something beside the panes is pressed there THEN nothing changes unseen, and the
+/// one that goes into the projects leads back first.
+#[gpui::test]
+fn the_other_keys_change_nothing_unseen(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let beside = |cx: &mut Cx| {
+        cx.update(|_, cx| (view.read(cx).sidebar.visible, view.read(cx).side.shown_width()))
+    };
+    let before = beside(cx);
+    press(cx);
+    cx.dispatch_action(crate::workspace::ToggleSidebar);
+    cx.dispatch_action(crate::workspace::ToggleSidePanel);
+    cx.dispatch_action(crate::workspace::NextPane);
+    draw(cx);
+    assert_eq!((at(&view, cx), chosen(&view, cx)), ((true, 1), Some(4)));
+    cx.dispatch_action(crate::workspace::PrevPane);
+    assert_eq!(chosen(&view, cx), Some(1));
+    press(cx);
+    assert_eq!((at(&view, cx).0, beside(cx)), (false, before));
+    press(cx);
+    cx.dispatch_action(crate::workspace::GoToProjects);
+    draw(cx);
+    let keys = cx.update(|window, cx| view.read(cx).list_has_keys(window).is_some());
+    assert!(!at(&view, cx).0 && keys, "the projects have no keyboard");
+}
+
+/// WHEN a pane is on the wall THEN its program keeps the size it has.
+#[gpui::test]
+fn no_program_hears_of_another_size(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let sizes = |cx: &mut Cx| {
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            [1, 2, 3, 4].map(|pane| ws.panes[&pane].view.read(cx).drawn_size())
+        })
+    };
+    let before = sizes(cx);
+    press(cx);
+    assert_eq!(sizes(cx), before);
+    keys("escape", cx);
+    assert_eq!(sizes(cx), before, "on the way back");
+    draw(cx);
+    assert_eq!(sizes(cx), before);
+}
+
+/// WHEN a web page has loaded THEN its picture is there for its tile, also once it is out of sight,
+/// and goes with its pane; WHEN the key is pressed twice before the wall is there THEN it stays away.
+#[cfg(page)]
+#[gpui::test]
+fn a_page_has_its_picture_as_long_as_its_pane(cx: &mut TestAppContext) {
+    use trunkr_core::layout::Dir;
+    let (view, cx) = window(cx);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(40, 30).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            assert!(ws.tabs.split(1, Dir::Row, 5, &Default::default()));
+            ws.tabs.set_browser(5, serde_json::json!({"url": ""}));
+            ws.activate(5, window, cx);
+        })
+    });
+    draw(cx);
+    let url = "http://localhost:5173/";
+    let page = view.update(cx, |ws, _| ws.browser_view_of(5).unwrap());
+    page.update(cx, |page, cx| {
+        page.on_test_page(url, (&[], Some(&png)), cx);
+        cx.notify();
+    });
+    draw(cx);
+    let kept = |cx: &mut Cx| {
+        draw(cx);
+        cx.update(|_, cx| view.read(cx).overview.pictures.of(5, url).is_some())
+    };
+    assert!(!kept(cx), "taken before it is painted");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    assert!(kept(cx));
+    for _ in 0..5 {
+        page.update(cx, |_, cx| cx.notify());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        draw(cx);
+    }
+    assert_eq!(page.update(cx, |page, _| page.shots()), 1, "a picture for every change");
+
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.dispatch_action(ShowOverview);
+    cx.dispatch_action(ShowOverview);
+    draw(cx);
+    assert!(!at(&view, cx).0, "the second press came to nothing");
+    press(cx);
+    assert!(at(&view, cx).0);
+    assert!(cx.debug_bounds("tile-page").is_some());
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(5, window, cx)));
+    assert!(!kept(cx), "the picture outlives its pane");
 }

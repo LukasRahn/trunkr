@@ -460,6 +460,9 @@ impl Workspace {
                     DocEvent::ToList => return this.keys_to_list(kind, window, cx),
                 };
                 this.doc_effects(kind, doc, window, cx);
+                if !matches!(event, DocEvent::Open { unsaved: true, .. }) {
+                    this.keep_settled(cx);
+                }
             });
         let at = DrawnAt::default();
         view.update(cx, |view, cx| view.set_doc_at(at.clone(), cx));
@@ -492,6 +495,10 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // As the sidebar.
+        if self.on_overview() {
+            return;
+        }
         self.side.visible = !self.side.visible;
         self.side.asked = self.side.visible;
         self.side.held &= self.side.visible;

@@ -630,6 +630,9 @@ impl Workspace {
         let beside = self.open.settings.is_some()
             || self.list_has_keys(window).is_some()
             || self.side.has_keys(window, cx);
+        if !beside && self.overview_menu(window, cx) {
+            return;
+        }
         if beside || !self.panes_in_front() || !self.on_screen.contains(&self.active) {
             return cx.propagate();
         }
@@ -816,8 +819,11 @@ impl Workspace {
             let this = this.clone();
             let in_its_row = move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = this.update(cx, |ws, cx| {
-                    // The overview has no row to type a name into: its header does.
-                    if ws.on_overview() {
+                    // The overview has no row to type a name into: its header does, or, of one out
+                    // in a window of its own, the row beside the panes.
+                    if ws.on_overview() && ws.detached.panes.contains_key(&pane) {
+                        ws.leave_overview(window, cx);
+                    } else if ws.on_overview() {
                         ws.pick_pane_row(pane, false, window, cx);
                         return ws.begin_rename(pane, window, cx);
                     }
