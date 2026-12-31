@@ -377,7 +377,7 @@ impl Paper<'_> {
                     let room = self.room - f32::from(inset(*depth));
                     let quiet = |words: String| div().text_color(hsla(t.text_dim)).child(words);
                     let page = match (self.stills.get(&i), what) {
-                        (Some(still), _) => super::stills::sheet(i, title, still, room, self),
+                        (Some(still), _) => super::page_foot::sheet(i, title, still, room, self),
                         // Where it is not drawn it is what it is made of: a yes to a plan is one to
                         // all that stands there.
                         (None, Source::Html(html)) => div()

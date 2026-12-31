@@ -145,6 +145,7 @@ fn name_and_place(path: &str) -> (&str, &str) {
 impl ChatView {
     /// The text changed: whether a `/` or an `@` is being typed at the caret.
     pub(super) fn typed(&mut self, cx: &mut Context<Self>) {
+        self.leave_page(cx);
         let was = self.popup.take();
         let (all, caret) = {
             let input = self.composer.read(cx).input().read(cx);

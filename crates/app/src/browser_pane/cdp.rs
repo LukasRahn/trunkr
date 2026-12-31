@@ -275,6 +275,7 @@ mod tests {
     use crate::browser_pane::guard::{Loads, PageEvent};
     use crate::browser_pane::page::{Emptier, Page};
     use crate::browser_pane::{pick, shot};
+    use trunkr_chat::page::wrong::Wrong;
     use trunkr_core::browser_pane::{Store, Zone};
     use trunkr_core::page_pick::{Pick, label, parse};
 
@@ -624,7 +625,7 @@ mod tests {
         // 760 CSS pixels high, drawn at 1.25: a part of it only at its whole width, without a
         // scroll bar.
         let (wide, high) = picture.dimensions();
-        assert!(!shot.cut && (shot.high - 950.0).abs() <= 2.0, "{}", shot.high);
+        assert!(!shot.around.below && (shot.high - 950.0).abs() <= 2.0, "{}", shot.high);
         assert_eq!(wide, 500);
         assert!(high.abs_diff(950) <= 2, "{high}");
         assert_eq!(picture.get_pixel(250, 100).0, [0, 0, 255]);
@@ -633,6 +634,80 @@ mod tests {
         assert!(web.accept().is_err(), "it reached another computer");
         assert!(udp.recv_from(&mut [0; 64]).is_err(), "WebRTC did");
         assert!(near.accept().is_err(), "it reached a program on this one");
+    }
+
+    /// The picture of a page an agent wrote as `html`, 500 wide, as a chat takes it.
+    fn picture_of(html: &str) -> shot::Shot {
+        let folder = tempfile::tempdir().expect("a folder");
+        let theme = trunkr_core::chrome::ChromeTheme::GRAPHITE;
+        let look = trunkr_chat::page::look(&theme, "Segoe UI", "Consolas");
+        let html = trunkr_chat::page::document("T", &look, html);
+        std::fs::write(folder.path().join("a.html"), html).unwrap();
+        let site = shot::Site::of(&folder.path().join("a.html")).expect("a site");
+        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        let (class, ex, title) = (w!("STATIC"), WINDOW_EX_STYLE::default(), w!("page"));
+        let window = unsafe {
+            CreateWindowExW(ex, class, title, style, 0, 0, 900, 700, None, None, None, None)
+        };
+        let window = Window(window.expect("a window"));
+        let own = tempfile::tempdir().expect("a folder");
+        let (known, chords) = Default::default();
+        let (tx, events) = async_channel::unbounded();
+        let loads = Loads::new().0;
+        let page = Page::open(window.0, own.path(), Store::Shut, known, &loads, chords, tx);
+        let page = page.expect("a page");
+        finish(shot::started(&events)).expect("an engine");
+        let steps = shot::steps(&page, &events, &site, (500.0, 1.0, 1.0));
+        let mut shot = finish(steps).expect("a picture");
+        shot.around.wrong = finish(shot::failed(&page)).or(shot.around.wrong);
+        shot
+    }
+
+    /// WHEN a page scrolls itself, draws late, is too wide, is empty or fails THEN its picture is
+    /// of its top as it stands in the end, and the app hears what is not in it.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn a_picture_is_of_the_page_as_it_stands_and_says_what_is_wrong() {
+        assert_ne!(desktop(), "Default", "it opens a window: give it a desktop of its own");
+        let pixel = |shot: &shot::Shot, x: u32, y: u32| {
+            image::load_from_memory(&shot.png).expect("a png").into_rgb8().get_pixel(x, y).0
+        };
+        let red =
+            "<div style='position:absolute;inset:0 0 auto;height:40px;background:#f00'></div>";
+        let rows = "<p>A row of the hall</p>".repeat(60);
+        let shot = picture_of(&format!(
+            "{red}{rows}<input autofocus><script>document.querySelector('input').focus(); \
+             scrollTo(0, 9999)</script>"
+        ));
+        assert_eq!(pixel(&shot, 250, 20), [255, 0, 0], "it begins at its top");
+        assert!(shot.high > 1500.0 && shot.around.wrong.is_none(), "{:?}", shot.around);
+
+        let shot = picture_of(
+            "<div id=a></div><script>let n = 0; const all = setInterval(() => { \
+             a.style.cssText = `height:${++n * 50}px;background:#0f0`; \
+             if (n === 8) clearInterval(all) }, 100)</script>",
+        );
+        assert!((shot.high - 432.0).abs() < 40.0, "{}", shot.high);
+        assert_eq!(pixel(&shot, 250, 390), [0, 255, 0], "all of what it draws is there");
+
+        let cells = |tag: &str| format!("<{tag}>A word or two</{tag}>").repeat(12);
+        let (head, row) = (cells("th"), cells("td"));
+        let shot = picture_of(&format!("<table><tr>{head}</tr><tr>{row}</tr></table>"));
+        let right = shot.around.right.expect("it goes on to the right");
+        assert!((3..12).contains(&right), "{right}");
+
+        let chart = "<script src='https://cdn.example.test/chart.js'></script>\
+            <h2>Sales</h2><script>new Chart(1)</script>";
+        let shot = picture_of(chart);
+        assert!(matches!(&shot.around.wrong, Some(Wrong::Load(_))), "{:?}", shot.around.wrong);
+        let shot = picture_of("<h2>Sales</h2><script>const all = total + 1</script>");
+        let wrong = shot.around.wrong;
+        assert!(
+            matches!(&wrong, Some(Wrong::Script(said)) if said.contains("total is not defined")),
+            "{wrong:?}"
+        );
+        let shot = picture_of("<div></div><script>const a = 1</script>");
+        assert!(shot.around.empty && shot.around.wrong == Some(Wrong::Empty), "{:?}", shot.around);
     }
 
     #[test]

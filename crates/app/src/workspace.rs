@@ -52,6 +52,7 @@ mod own_windows;
 mod page_pick;
 mod page_tools;
 mod page_ways;
+mod pages_beside;
 mod pane_agent;
 mod parts;
 mod plans;
@@ -3798,6 +3799,7 @@ impl Render for Workspace {
         self.put_on_screen(&drawn, window, cx);
         self.drop_stray_question(window, cx);
         self.prepare_browsers(&drawn, window, cx);
+        self.tell_pages_beside(&drawn, cx);
         self.prepare_block_panes(&drawn);
         self.retain_parts();
         self.set_flash_home(&drawn, cx);

@@ -59,7 +59,7 @@ impl ChatView {
             return;
         }
         cx.stop_propagation();
-        if !self.enter_takes(window, cx) {
+        if !self.enter_opens(cx) && !self.enter_takes(window, cx) {
             self.submit(false, window, cx);
         }
     }
@@ -279,6 +279,7 @@ impl ChatView {
                 }
                 if self.popup.take().is_some() {
                     window.focus(&self.composer.focus_handle(cx), cx);
+                } else if self.leave_page(cx) {
                 } else if here && self.recalled.is_some() {
                     self.recall(None, cx);
                 } else if self.tasks_open || self.todos_open {
@@ -317,7 +318,7 @@ impl ChatView {
             }
             "up" | "down" if held.alt != held.control && held.shift && !held.platform => {
                 cx.stop_propagation();
-                self.jump_pin(key == "up", cx);
+                self.jump_mark(key == "up", cx);
             }
             "end" if here && !held.modified() => self.end_key(window, cx),
             "pageup" | "pagedown" if !held.modified() => self.scroll_page(key, cx),

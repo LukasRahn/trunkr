@@ -42,6 +42,8 @@ const TYPES: Duration = Duration::from_millis(1500);
 const MARKED: Duration = Duration::from_secs(5);
 /// Over a message that was come to.
 const HEAD: f32 = 24.0;
+/// How far down the chat something in a long message stands once it was gone to.
+const SEEN: f32 = 0.3;
 /// How high a line of an answer is.
 const LINE: f32 = 22.0;
 
@@ -315,27 +317,6 @@ impl ChatView {
         row + f32::from(top.offset_in_item)
     }
 
-    /// From pin to pin, by the first row in view.
-    pub(super) fn jump_pin(&mut self, back: bool, cx: &mut Context<Self>) {
-        let top = self.list.logical_scroll_top().item_ix;
-        let place = |id: &u64| {
-            self.shown
-                .iter()
-                .position(|(row, _)| matches!(row, Row::User(e) | Row::Text(e) if e == id))
-        };
-        let all: Vec<usize> = self.pins.entries(self.chat()).iter().filter_map(place).collect();
-        let to = match back {
-            true => all.iter().rfind(|i| **i < top),
-            false => all.iter().find(|i| **i > top),
-        };
-        if let Some(index) = to.copied() {
-            self.scrolled_by_hand();
-            self.list.pause_following_tail();
-            self.list.scroll_to(ListOffset { item_ix: index, offset_in_item: px(0.0) });
-            cx.notify();
-        }
-    }
-
     /// Which message the reader is at; `None`: the one that was gone to.
     fn reads(&mut self, tops: &[f32]) -> Option<usize> {
         let top = self.list.logical_scroll_top();
@@ -582,9 +563,14 @@ impl ChatView {
             return;
         };
         let find = if self.rail.reel.open { self.looks_for(cx) } else { None };
+        let page = find.as_deref().and_then(|find| self.page_with(entry, find));
         let down = find.as_deref().map_or(0.0, |find| self.spot(entry, find));
         self.rail.bubbles.borrow_mut().goal = None;
-        let short = self.travel((entry, down), cx);
+        self.leave_page(cx);
+        let short = match page {
+            Some(page) => self.find_page(page, cx),
+            None => self.travel((entry, down), cx),
+        };
         let first = matches!(self.shown.first(), Some((Row::User(id), _)) if *id == entry);
         let top = short + if first { tokens::SPACE_LG } else { HEAD };
         let left = f32::from(self.rail.lane.get().left());
@@ -619,11 +605,24 @@ impl ChatView {
         let (text, pages) = page::without_at(text);
         let low = text.to_lowercase();
         let Some(at) = low.find(find) else { return 0.0 };
+        let above = pages.partition_point(|page| *page <= at);
+        self.part_at(id, (&low, at), above, pages.len())
+    }
+
+    /// How far down entry `id`, which says `text`, the `nth` page written in it begins.
+    pub(super) fn page_part(&self, id: u64, text: &str, nth: usize) -> f32 {
+        let (words, pages) = page::without_at(text);
+        let at = pages.get(nth).copied().unwrap_or_default();
+        self.part_at(id, (&words, at), nth, pages.len())
+    }
+
+    /// How far down entry `id` byte `at` of its `words` is, with `above` of its `pages` before it.
+    fn part_at(&self, id: u64, (words, at): (&str, usize), above: usize, pages: usize) -> f32 {
         let letters = letters(f32::from(self.list.viewport_bounds().size.width).min(COLUMN));
         let high = |text: &str| takes(text, letters) as f32 / letters * LINE;
         let page = self.stills.about_high(id);
-        let above = pages.partition_point(|page| *page <= at) as f32 * page;
-        (high(&low[..at]) + above) / (high(&low) + pages.len() as f32 * page)
+        let all = high(words) + pages as f32 * page;
+        (high(words.get(..at).unwrap_or_default()) + above as f32 * page) / all.max(1.0)
     }
 
     /// The list stands at entry `to`, and in a long one near the place that far down it.
@@ -632,14 +631,20 @@ impl ChatView {
         let high = self.list.viewport_bounds().size.height;
         let long = self.list.bounds_for_item(row).map_or(px(0.0), |b| b.size.height);
         if long > high * 0.6 {
-            let offset = (long * down - high * 0.3).max(px(0.0));
+            let offset = (long * down - high * SEEN).max(px(0.0));
             self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: offset });
         }
     }
 
+    /// The place in a row `long` for [`Self::travel`] that ends with `over` of the row out of sight.
+    pub(super) fn down_for(&self, over: f32, long: f32) -> f32 {
+        let high = f32::from(self.list.viewport_bounds().size.height);
+        (over + high * SEEN) / long.max(1.0)
+    }
+
     /// Scrolls to `to`: all of a short way, of a long one its last bit. How much too low it will
     /// stand, as the conversation ends before.
-    fn travel(&mut self, to: (u64, f32), cx: &Context<Self>) -> f32 {
+    pub(super) fn travel(&mut self, to: (u64, f32), cx: &Context<Self>) -> f32 {
         let room = f32::from(self.list.viewport_bounds().size.height);
         let (was, rows) = (self.list.logical_scroll_top(), self.shown.len());
         let before = self.row_tops();
@@ -702,8 +707,12 @@ impl ChatView {
         cx.notify();
     }
 
+    /// The message read is the one that shows, and no more the one that was gone to.
+    pub(super) fn rail_reads_on(&mut self) {
+        self.rail.stays = None;
+    }
+
     /// Whether the list is on its way anywhere.
-    #[cfg(test)]
     pub(super) fn moves(&self) -> bool {
         self.rail.glide.is_some() || self.rail.dip.is_some()
     }

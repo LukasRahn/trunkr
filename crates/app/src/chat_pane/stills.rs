@@ -4,33 +4,27 @@
 //! names. The picture is taken out of sight ([`crate::browser_pane::shot`]) once its row shows, and
 //! again as the chat gets another width, size or theme.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::prelude::FluentBuilder;
-use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, InteractiveElement, IntoElement,
-    MouseButton, ObjectFit, ParentElement, Pixels, RenderImage, StatefulInteractiveElement, Styled,
-    StyledImage, Task, Window, div, img, linear_color_stop, linear_gradient, px,
-};
+use gpui::{App, AppContext as _, Bounds, Context, Pixels, RenderImage, Task, Window, px};
 use trunkr_chat::model::Kind;
 use trunkr_chat::page;
+use trunkr_chat::page::wrong::{Around, Way as Does, Wrong};
 use trunkr_chat::rows::Row;
 use trunkr_chat::text::{Block, Source};
-use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::flags::Flags;
-use trunkr_core::page_files::{Way, way_to};
-use trunkr_ui::{Button, ButtonVariant, Tip, cut_text, hsla};
+use trunkr_chat::versions::{Version, Versions};
+use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_core::page_files::{Way, url_of, way_to};
 
-use super::menus::About;
-use super::rich::Paper;
+use super::stage::{Beat, MORPH, SOFT, Spring};
 use super::{ChatEvent, ChatView};
 use crate::browser_pane::shot;
 use crate::page_rows;
 use crate::page_store::{FOLDER, write_page};
-use crate::pane::{ChatAsks, PageWay};
+use crate::pane::ChatAsks;
 
 /// How long the chat keeps its width before a page is drawn anew for it.
 const STEADY: Duration = Duration::from_millis(400);
@@ -46,29 +40,59 @@ const AGAIN: Duration = Duration::from_secs(20);
 const PLAIN: f32 = 14.0;
 /// How high a page's place is before its picture comes.
 const WAITS: f32 = 160.0;
+/// How high its foot is, and the frame around both.
+pub(super) const FOOT: f32 = 34.0;
+const FRAME: f32 = 2.0;
+/// The most of the chat's height a page takes, and what it has at least however low that is.
+const MOST: f32 = 0.9;
+const LEAST: f32 = 120.0;
 /// About how high one is that was not drawn yet: with its picture, or its title alone.
 pub(super) const ABOUT_HIGH: f32 = if shot::TAKES { 420.0 } else { 36.0 };
 
 /// Which page: the `n`th block of an entry.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Key {
-    place: Option<String>,
-    entry: u64,
-    n: usize,
+    pub place: Option<String>,
+    pub entry: u64,
+    pub n: usize,
 }
 
 /// A page as a row shows it.
 #[derive(Clone)]
 pub(super) enum Still {
-    /// The agent is still at it: so many bytes.
-    Writes(usize),
-    There {
-        key: Key,
-        file: Option<PathBuf>,
-        shown: Shown,
-        /// The file the agent named, for the user to know what opens.
-        from: Option<String>,
-    },
+    /// The agent is still at it, in a place so high.
+    Writes(f32),
+    There(Box<There>),
+}
+
+#[derive(Clone)]
+pub(super) struct There {
+    pub key: Key,
+    pub file: Option<PathBuf>,
+    pub shown: Shown,
+    /// The file the agent named, for the user to know what opens.
+    pub from: Option<String>,
+    /// How high what stands over its foot is now, and how clear a picture that just came.
+    pub high: f32,
+    pub clear: f32,
+    /// Its picture is higher than that will ever be.
+    pub cut: bool,
+    /// Which version it is, of how many.
+    pub version: Option<[usize; 2]>,
+    /// An older version than the newest, folded to a line or opened by the user.
+    pub older: Option<Older>,
+    /// It is one of so many that only a line of it shows.
+    pub line: bool,
+    /// It is open beside the chat.
+    pub beside: bool,
+    /// The keys are at it.
+    pub at: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Older {
+    Folded,
+    Open,
 }
 
 #[derive(Clone)]
@@ -76,8 +100,8 @@ pub(super) enum Shown {
     /// Its picture is on its way; the width and the height of the one it had.
     Waits(Option<[f32; 2]>),
     Here(Picture),
-    /// No picture, but the page is there.
-    Bare,
+    /// No picture, but the page is there: why, where one was to come.
+    Bare(Option<Wrong>),
     /// The file is not there.
     Gone,
     /// It is not to be looked at, as a link leads to it, or it could not be written.
@@ -86,11 +110,11 @@ pub(super) enum Shown {
 
 #[derive(Clone)]
 pub(super) struct Picture {
-    image: Arc<RenderImage>,
+    pub image: Arc<RenderImage>,
     /// As it is drawn at the width it was taken for.
     wide: f32,
     high: f32,
-    cut: bool,
+    pub around: Around,
     /// What its file was then.
     stamp: Stamp,
 }
@@ -103,6 +127,8 @@ struct Want {
     /// How many of the screen's own pixels one of the window's is.
     scale: f32,
     look: usize,
+    /// It is to be seen: of a page that is one line only its file is made.
+    whole: bool,
 }
 
 type Stamp = Option<(SystemTime, u64)>;
@@ -132,6 +158,29 @@ impl Kept {
     }
 }
 
+/// The place over a page's foot: as high as its picture, or on its way there.
+struct Stand {
+    high: Spring,
+    clear: Spring,
+    /// How far it is moved in, and the width and the most of a height it was measured for.
+    inset: f32,
+    fits: [f32; 2],
+    /// One of too many of an answer.
+    line: bool,
+    /// Its page is one line now, being an older version.
+    folded: bool,
+    writes: bool,
+    /// The last frame it was drawn in.
+    drawn: u64,
+}
+
+impl Stand {
+    /// How high it is drawn.
+    fn now(&self) -> f32 {
+        self.high.now.round().max(0.0)
+    }
+}
+
 /// The pages of a chat.
 #[derive(Default)]
 pub(super) struct Stills {
@@ -149,8 +198,27 @@ pub(super) struct Stills {
     /// The width and the height of each picture there was: a page keeps its place without it, or
     /// what the user reads would move.
     sizes: HashMap<Key, [f32; 2]>,
+    stands: HashMap<Key, Stand>,
+    /// Which version each page is, by the place in the chat it stands in.
+    versions: HashMap<Option<String>, Versions>,
+    /// The older versions the user has opened.
+    pub opened: HashSet<Key>,
+    beat: Beat,
+    /// Whether a place was on its way in the last frame.
+    moves: bool,
+    frame: u64,
+    /// The height of the chat, and the most its list had of it: the page does not follow the field,
+    /// which grows with what is typed.
+    room: [f32; 2],
     /// By how much the pages of an entry above what is read have grown since the last frame.
     grown: Option<(u64, f32)>,
+    /// The addresses the panes beside the chat show.
+    beside: Vec<String>,
+    /// The page the keys are at, or else the pin; and the page the chat is on its way to, with how
+    /// many frames that may take.
+    pub at: Option<Key>,
+    pub pin: Option<u64>,
+    pub goes: Option<(Key, u8)>,
     /// Rows get another height in the next frame. What is drawn beside them goes by the frame
     /// before, and takes one more.
     pub moved: bool,
@@ -161,12 +229,16 @@ pub(super) struct Stills {
 impl Stills {
     /// Nothing of it is needed any more. How high the pages were stays a good guess.
     pub fn clear(&mut self, cx: &mut App) {
+        self.stands.clear();
+        self.opened.clear();
+        self.versions.clear();
         free(self.all.drain().filter_map(|(_, kept)| kept.shown.image()).collect(), cx);
     }
 
     /// The next frame is being drawn.
     pub fn begin_frame(&mut self) {
         self.places.clear();
+        self.frame += 1;
         self.frames = [self.clock, self.frames[0]];
     }
 
@@ -178,9 +250,9 @@ impl Stills {
 
     /// About how high a page of `entry` is, by those that were drawn.
     pub fn about_high(&self, entry: u64) -> f32 {
-        let of = self.sizes.iter().filter(|(key, _)| key.entry == entry);
-        let (n, sum) = of.fold((0.0, 0.0), |(n, sum), (_, [_, high])| (n + 1.0, sum + high));
-        if n > 0.0 { sum / n } else { ABOUT_HIGH }
+        let of = self.stands.iter().filter(|(key, _)| key.entry == entry);
+        let (n, sum) = of.fold((0.0, 0.0), |(n, sum), (_, at)| (n + 1.0, sum + at.high.to));
+        if n > 0.0 { sum / n + FOOT } else { ABOUT_HIGH }
     }
 
     /// Takes away what was drawn longest ago while there is too much, but nothing of the last frame
@@ -225,22 +297,151 @@ impl Stills {
 
     /// What shows of a page whose picture is still to come.
     fn waits(&self, key: &Key) -> Shown {
-        if shot::TAKES { Shown::Waits(self.sizes.get(key).copied()) } else { Shown::Bare }
+        if shot::TAKES { Shown::Waits(self.sizes.get(key).copied()) } else { Shown::Bare(None) }
+    }
+}
+
+impl Stills {
+    /// Whether only a line of the page of `key` shows, which opens it in its place.
+    pub fn is_folded(&self, key: &Key) -> bool {
+        self.stands.get(key).is_some_and(|stand| stand.folded)
+    }
+
+    pub fn file(&self, key: &Key) -> Option<PathBuf> {
+        self.all.get(key)?.file.clone()
+    }
+
+    /// Which version the page of `key` is, once it is written.
+    pub fn version(&self, key: &Key) -> Option<Version> {
+        self.versions.get(&key.place)?.at(key.entry, key.n)
+    }
+
+    /// Whether the page of `key` is folded to a line: there is a newer one. One that stands there
+    /// whole stays until that has its picture.
+    fn folds(&self, key: &Key, version: Option<&Version>) -> bool {
+        let Some((entry, n)) = version.and_then(|version| version.newest) else { return false };
+        if self.opened.contains(key) {
+            return false;
+        }
+        let newest = self.all.get(&Key { place: key.place.clone(), entry, n });
+        let comes = newest.is_none_or(|kept| matches!(kept.shown, Shown::Waits(_)));
+        let whole = self.stands.get(key).is_some_and(|stand| !stand.folded && !stand.writes);
+        let seen = self.all.get(key).is_some_and(|kept| matches!(kept.shown, Shown::Here(_)));
+        !(comes && whole && seen)
+    }
+
+    /// The place of a page that is drawn now: how high it is, and how clear its picture. One that was
+    /// not in the last frame is where it goes at once.
+    fn stand(
+        &mut self,
+        key: &Key,
+        inset: f32,
+        fits: [f32; 2],
+        [line, folded, writes]: [bool; 3],
+        shown: &Shown,
+    ) -> &Stand {
+        let frame = self.frame;
+        let stand = self.stands.entry(key.clone()).or_insert_with(|| Stand {
+            high: Spring::new(0.0, MORPH),
+            clear: Spring::new(0.0, SOFT),
+            inset,
+            fits,
+            line,
+            folded,
+            writes,
+            drawn: 0,
+        });
+        let seen = stand.drawn + 1 >= frame;
+        (stand.inset, stand.line, stand.writes, stand.drawn) = (inset, line, writes, frame);
+        if !seen {
+            stand.folded = folded;
+            stand.aim(shown, fits, true);
+        }
+        stand
+    }
+}
+
+impl Stand {
+    /// Where it goes with `shown` in it, `fits` wide and high at the most; at once where `now`.
+    fn aim(&mut self, shown: &Shown, fits: [f32; 2], now: bool) {
+        self.fits = fits;
+        let high = match self.line || self.folded {
+            true => 0.0,
+            false if self.writes => WAITS,
+            false => shown.high(fits[0]).min(fits[1]),
+        };
+        let clear = f32::from(u8::from(matches!(shown, Shown::Here(_))));
+        (self.high.to, self.clear.to) = (high, clear);
+        if now {
+            self.high.set(high);
+        }
+        // What is gone does not fade: there is nothing left of it.
+        if now || clear == 0.0 {
+            self.clear.set(clear);
+        }
+    }
+}
+
+/// Whether one of the addresses `urls` is the page in `file`. One of the app's own is known by its
+/// name: that is another one for each page, and its folder may be spelled in several ways.
+fn shows(urls: &[String], file: &Path) -> bool {
+    if urls.is_empty() {
+        return false;
+    }
+    let name = file.file_name().and_then(|name| name.to_str());
+    let own = name.filter(|name| page::is_file_name(name));
+    let at = if own.is_none() { url_of(file) } else { None };
+    let is = |url: &String| match own {
+        Some(name) => url.starts_with("file:") && url.rsplit('/').next() == Some(name),
+        None => at.as_ref() == Some(url),
+    };
+    urls.iter().any(is)
+}
+
+/// How wide the picture of a page is that is moved in so far in a row with `room`.
+fn wide_in(room: f32, inset: f32) -> f32 {
+    (room - inset - FRAME).floor().max(100.0)
+}
+
+/// The most of a picture that shows in a list so high; nothing is known of that before its first
+/// frame.
+fn most(list: f32) -> f32 {
+    if list <= 0.0 { f32::INFINITY } else { (list * MOST - FOOT - FRAME).max(LEAST).floor() }
+}
+
+impl Picture {
+    /// The ground of the page where it is cut, `part` of it from the top: at its left edge.
+    pub fn ground_at(&self, part: f32) -> Option<Rgba> {
+        let size = self.image.size(0);
+        let (wide, high) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
+        let row = ((part * high as f32) as usize).min(high.checked_sub(1)?);
+        let at = (row * wide + 1.min(wide)) * 4;
+        let &[b, g, r, _] = self.image.as_bytes(0)?.get(at..at + 4)? else { return None };
+        Some(Rgba { r, g, b, a: 1.0 })
     }
 }
 
 impl Shown {
     /// How high the place of its picture is, `wide`.
-    fn high(&self, wide: f32) -> f32 {
+    pub fn high(&self, wide: f32) -> f32 {
         let [was, high] = match self {
             Shown::Here(picture) => [picture.wide, picture.high],
             Shown::Waits(Some(size)) => *size,
             Shown::Waits(None) => return WAITS,
-            Shown::Bare | Shown::Gone | Shown::Held => return 0.0,
+            Shown::Bare(_) | Shown::Gone | Shown::Held => return 0.0,
         };
         // One for another width stands in until its own is there.
         let by = if (was - wide).abs() < 1.5 { 1.0 } else { wide / was };
         (high * by).round().max(1.0)
+    }
+
+    /// What is wrong with the page.
+    pub fn wrong(&self) -> Option<&Wrong> {
+        match self {
+            Shown::Here(picture) => picture.around.wrong.as_ref(),
+            Shown::Bare(wrong) => wrong.as_ref(),
+            Shown::Waits(_) | Shown::Gone | Shown::Held => None,
+        }
     }
 
     /// What its picture takes.
@@ -310,26 +511,34 @@ impl ChatView {
             return HashMap::new();
         }
         let (blocks, writes) = (self.page(*id, text), *open);
+        let pages = blocks.iter().enumerate().filter_map(|(n, block)| match block {
+            Block::Page { depth, title, what, open } => Some((n, *depth, title, what, *open)),
+            _ => None,
+        });
         let mut all = HashMap::new();
-        for (n, block) in blocks.iter().enumerate() {
-            let Block::Page { depth, title, what, open } = block else { continue };
-            if let Source::Html(html) = what
-                && *open
-                && writes
-            {
-                all.insert(n, Still::Writes(html.len()));
-                continue;
-            }
+        for (nth, (n, depth, title, what, open)) in pages.enumerate() {
             let key = Key { place: self.place.clone(), entry: *id, n };
-            // Within its border.
-            let wide = (room - super::rich::inset(*depth) - 2.0).floor().max(100.0);
-            if f32::from(self.body.get().size.width) <= 0.0 {
-                // How wide the chat is comes with its first frame.
-                let shown = self.stills.waits(&key);
-                all.insert(n, Still::There { key, file: None, shown, from: None });
+            let version = self.stills.version(&key);
+            let folded = self.stills.folds(&key, version.as_ref());
+            let line = nth >= page::MAX;
+            let is_written = open && writes && matches!(what, Source::Html(_));
+            let inset = super::rich::inset(depth);
+            // How wide the chat is comes with its first frame.
+            let known = f32::from(self.body.get().size.width) > 0.0;
+            let wide = wide_in(room, inset);
+            let (file, shown) = if is_written || !known {
+                (None, self.stills.waits(&key))
+            } else {
+                self.still(&key, title, what, (wide, !line && !folded), window, cx)
+            };
+            let fits = [wide, most(self.stills.room[1])];
+            let stand = self.stills.stand(&key, inset, fits, [line, folded, is_written], &shown);
+            let (high, clear) = (stand.now(), stand.clear.now);
+            let cut = shown.high(wide) > stand.high.to + 1.0;
+            if is_written {
+                all.insert(n, Still::Writes(high));
                 continue;
             }
-            let (file, shown) = self.still(&key, title, what, wide, window, cx);
             if matches!((what, &shown), (Source::Html(_), Shown::Held)) {
                 // It could not be written: its code says what it is.
                 continue;
@@ -337,9 +546,138 @@ impl ChatView {
             let from = file.as_ref().filter(|_| matches!(what, Source::File(_)));
             let from = from.map(|file| file.strip_prefix(&self.folder).unwrap_or(file));
             let from = from.map(|file| file.display().to_string());
-            all.insert(n, Still::There { key, file, shown, from });
+            let older = version.as_ref().is_some_and(|version| version.newest.is_some());
+            let older = older.then_some(if folded { Older::Folded } else { Older::Open });
+            let version = version.and_then(|version| self.number_of(&version, cx));
+            let at = self.stills.at.as_ref() == Some(&key);
+            let beside = file.as_deref().is_some_and(|file| shows(&self.stills.beside, file));
+            let there = There {
+                key,
+                file,
+                shown,
+                from,
+                high,
+                clear,
+                cut,
+                version,
+                older,
+                line,
+                beside,
+                at,
+            };
+            all.insert(n, Still::There(Box::new(there)));
         }
         all
+    }
+
+    /// Which version it is, of how many: the list of all pages knows of those before what there is of
+    /// the conversation here.
+    fn number_of(&self, version: &Version, cx: &mut App) -> Option<[usize; 2]> {
+        let listed = crate::page_store::store(cx).read(cx).pages();
+        let page = listed.with_file(&version.file, self.talk_id());
+        let listed =
+            page.and_then(|page| Some([page.number_of(&version.file)?, page.versions().len()]));
+        let listed = listed.filter(|[_, all]| *all > version.all);
+        Some(listed.unwrap_or([version.number, version.all])).filter(|[_, all]| *all > 1)
+    }
+
+    /// Before the rows are laid out: each page that shows is as high as it is to be, or a step
+    /// further on its way.
+    pub(super) fn move_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_versions();
+        let area = f32::from(self.body.get().size.height);
+        let list = f32::from(self.list.viewport_bounds().size.height);
+        let had = if self.stills.room[0] == area { self.stills.room[1] } else { 0.0 };
+        self.stills.room = [area, had.max(list)];
+        let room = self.row_room();
+        let secs = self.stills.beat.passed(self.stills.moves);
+        let still = !trunkr_ui::motion::moving(cx);
+        self.stills.moves = false;
+        let mut again = false;
+        let drawn: HashSet<Key> = self.stills.places.iter().map(|(_, key)| key.clone()).collect();
+        for key in drawn {
+            let version = self.stills.version(&key);
+            let folded = self.stills.folds(&key, version.as_ref());
+            let below = self.reads_below(&key);
+            let shown = self.stills.all.get(&key).map(|kept| &kept.shown);
+            let shown = shown.cloned().unwrap_or(Shown::Waits(None));
+            let Some(stand) = self.stills.stands.get_mut(&key) else { continue };
+            stand.folded = folded;
+            let fits = [wide_in(room, stand.inset), most(self.stills.room[1])];
+            let was = stand.now();
+            stand.aim(&shown, fits, still || stand.fits != fits);
+            stand.high.run(secs);
+            stand.clear.run(secs);
+            again |= !stand.high.rests() || !stand.clear.rests();
+            let more = stand.now() - was;
+            if more != 0.0 {
+                self.stills.moved = true;
+                if below {
+                    let was = self.stills.grown.filter(|(entry, _)| *entry == key.entry);
+                    self.stills.grown = Some((key.entry, was.map_or(0.0, |(_, more)| more) + more));
+                }
+            }
+        }
+        self.stills.moves = again;
+        if again {
+            window.request_animation_frame();
+        }
+        self.follow_goal(window, cx);
+    }
+
+    /// Learns which pages have ended since the last time. The rows of what was the newest version of
+    /// one are measured anew.
+    fn follow_versions(&mut self) {
+        let Some(thread) = self.talk.chat().thread_of(self.place.as_deref()) else { return };
+        let versions = self.stills.versions.entry(self.place.clone()).or_default();
+        let before = versions.follow(thread);
+        if !before.is_empty() {
+            before.into_iter().for_each(|entry| *self.stills.came.entry(entry).or_default() += 1);
+            self.lay_out();
+        }
+    }
+
+    /// The panes beside the chat show `urls`.
+    pub(crate) fn hear_beside(&mut self, urls: &[String], cx: &mut Context<Self>) {
+        if self.stills.beside != urls {
+            self.stills.beside = urls.to_vec();
+            cx.notify();
+        }
+    }
+
+    /// Opens an older version in its place, or folds it again.
+    pub(super) fn fold_page(&mut self, key: &Key, cx: &mut Context<Self>) {
+        if !self.stills.opened.remove(key) {
+            self.stills.opened.insert(key.clone());
+        }
+        cx.notify();
+    }
+
+    /// Takes the picture of a page once more.
+    pub(super) fn page_again(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let clock = cx.background_executor().now();
+        let waits = self.stills.waits(key);
+        if let Some(kept) = self.stills.all.get_mut(key) {
+            (kept.had, kept.failed, kept.shown) = (None, (0, clock), waits);
+            kept.since = clock.checked_sub(STEADY).unwrap_or(clock);
+            cx.notify();
+        }
+    }
+
+    /// Writes what is wrong with the page of `key` into the message field, for the user to send.
+    pub(super) fn tell_of_page(
+        &mut self,
+        key: &Key,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wrong = self.stills.all.get(key).and_then(|kept| kept.shown.wrong());
+        if let Some(wrong) = wrong.filter(|wrong| wrong.way() == Does::Tell) {
+            let line = wrong.told(title);
+            self.insert(&line, cx);
+            window.focus(&gpui::Focusable::focus_handle(self, cx), cx);
+        }
     }
 
     /// One page; what of it is not there yet, or not as it should be now, is on its way.
@@ -348,12 +686,13 @@ impl ChatView {
         key: &Key,
         title: &str,
         what: &Source,
-        wide: f32,
+        (wide, whole): (f32, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Option<PathBuf>, Shown) {
         let look = self.stills.dress(trunkr_ui::chrome(cx));
-        let want = Want { wide, zoom: self.size / PLAIN, scale: window.scale_factor(), look };
+        let scale = window.scale_factor();
+        let want = Want { wide, zoom: self.size / PLAIN, scale, look, whole };
         let clock = cx.background_executor().now();
         let old = self.stills.all.get(key).map(|kept| kept.what == *what);
         if old != Some(true) {
@@ -380,10 +719,17 @@ impl ChatView {
         }
         self.stills.clock += 1;
         let now = self.stills.clock;
+        let waits = self.stills.waits(key);
         let kept = self.stills.all.get_mut(key).expect("it was put there");
         kept.at = now;
-        if kept.want != want {
-            (kept.want, kept.since) = (want, clock);
+        let was = std::mem::replace(&mut kept.want, want);
+        if was != want {
+            // Only one that is drawn wider or larger may go on with that.
+            let grows = Want { whole, ..was } != want;
+            kept.since = if grows { clock } else { clock.checked_sub(STEADY).unwrap_or(clock) };
+            if whole && !was.whole && matches!(kept.shown, Shown::Bare(_)) {
+                kept.shown = waits;
+            }
         }
         let old = matches!(what, Source::File(_)) && clock.duration_since(kept.looked) > LOOKS;
         if kept.work.is_none() && (kept.had != Some(want) || old || kept.again(clock)) {
@@ -412,12 +758,12 @@ impl ChatView {
         lies.is_some_and(|at| at.top() < self.list.viewport_bounds().bottom())
     }
 
-    /// What became of a page: its file, and its picture where a new one was to be taken.
+    /// What became of a page: its file, and its picture where a new one was to be taken or why it has none.
     fn still_is(
         &mut self,
         key: &Key,
         found: Found,
-        taken: Option<(Want, Option<Picture>)>,
+        taken: Option<(Want, Result<Picture, Option<Wrong>>)>,
         cx: &mut Context<Self>,
     ) {
         self.stills.clock += 1;
@@ -450,35 +796,36 @@ impl ChatView {
                 kept.had = Some(want);
                 lost
             }
-            (Some((want, Some(picture))), None) => {
+            (Some((want, Ok(picture))), None) => {
                 (kept.had, kept.failed.0) = (Some(want), 0);
                 Shown::Here(picture)
             }
-            (Some((want, None)), None) => {
+            (Some((want, Err(wrong))), None) => {
                 kept.had = Some(want);
-                kept.failed = (kept.failed.0.saturating_add(1), cx.background_executor().now());
-                if matches!(&kept.shown, Shown::Here(was) if was.stamp == kept.stamp) {
+                let tries = wrong.as_ref().is_some_and(|wrong| wrong.way() == Does::Again);
+                let failed = if tries { kept.failed.0.saturating_add(1) } else { 0 };
+                kept.failed = (failed, cx.background_executor().now());
+                if tries && matches!(&kept.shown, Shown::Here(was) if was.stamp == kept.stamp) {
                     // Better one for another width than none.
                     return cx.notify();
                 }
-                Shown::Bare
+                Shown::Bare(wrong)
             }
         };
-        let wide = kept.want.wide;
-        let more = now.high(wide) - kept.shown.high(wide);
         let old = std::mem::replace(&mut kept.shown, now);
         if let Shown::Here(picture) = &kept.shown {
             self.stills.sizes.insert(key.clone(), [picture.wide, picture.high]);
         }
         free(old.image().into_iter().collect(), cx);
         self.stills.sweep(cx);
-        if self.reads_below(key) {
-            let was = self.stills.grown.filter(|(entry, _)| *entry == key.entry);
-            self.stills.grown = Some((key.entry, was.map_or(0.0, |(_, more)| more) + more));
-        }
         // Its row may be another height now, and only that is measured again: rows out of sight
-        // would be drawn for it, and have their pictures taken again where there are too many.
-        *self.stills.came.entry(key.entry).or_default() += 1;
+        // would be drawn for it, and have their pictures taken again where there are too many. And
+        // those of the versions before it, which are a line from now on.
+        let versions = self.stills.versions.get(&key.place);
+        let before = versions.map(|all| all.before(key.entry, key.n)).unwrap_or_default();
+        for entry in before.into_iter().chain([key.entry]) {
+            *self.stills.came.entry(entry).or_default() += 1;
+        }
         self.stills.moved = true;
         self.lay_out();
         cx.notify();
@@ -582,7 +929,7 @@ async fn make(
                 let kept = v.stills.all.get_mut(key)?;
                 kept.looked = cx.background_executor().now();
                 let want = kept.want;
-                v.still_is(key, found, Some((want, None)), cx);
+                v.still_is(key, found, Some((want, Err(None))), cx);
                 Some(())
             })
             .ok()??;
@@ -603,13 +950,17 @@ async fn make(
     if known.ok()?? {
         return Some(false);
     }
-    if !shot::TAKES {
+    let whole = this.read_with(cx, |v, _| Some(v.stills.all.get(key)?.want.whole)).ok()??;
+    if !shot::TAKES || !whole {
         // Its file is all there is to it here.
         let done = this.update(cx, |v, _| {
             let kept = v.stills.all.get_mut(key)?;
-            let other = kept.want.look != look;
+            let other = kept.want.look != look || shot::TAKES && kept.want.whole;
             kept.had = (!other).then_some(kept.want);
-            // Written again where the theme is another one since.
+            if !other && matches!(kept.shown, Shown::Waits(_)) {
+                kept.shown = Shown::Bare(None);
+            }
+            // Made again where the theme is another one since, or it is to be seen after all.
             Some(other)
         });
         return done.ok()?;
@@ -621,18 +972,21 @@ async fn make(
         Some(kept.want)
     });
     let want = want.ok()??;
-    if want.look != look {
+    if want.look != look || !want.whole {
         // The theme is another one since: the file has the look of the one before.
         return Some(true);
     }
     let shot = shot::take(turn, file, want.wide, want.zoom, cx).await;
     let picture = match shot {
-        Some(shot) => {
-            let (high, cut) = (shot.high, shot.cut);
+        // Nothing shows on it, so nothing is shown of it.
+        Ok(shot) if shot.around.empty => Err(shot.around.wrong.or(Some(Wrong::Empty))),
+        Ok(shot) => {
+            let (high, around) = (shot.high, shot.around);
             let image = cx.background_spawn(async move { drawn(&shot.png) }).await;
-            image.map(|image| Picture { image, wide: want.wide, high, cut, stamp })
+            let picture = |image| Picture { image, wide: want.wide, high, around, stamp };
+            image.map(picture).ok_or(Some(Wrong::NoPicture))
         }
-        None => None,
+        Err(wrong) => Err(Some(wrong)),
     };
     this.update(cx, |v, cx| {
         v.still_is(key, found, Some((want, picture)), cx);
@@ -641,146 +995,8 @@ async fn make(
     .ok()?
 }
 
-/// The place of page `n` of a text, `room` wide: its picture, and under it its title and the ways
-/// to it.
-pub(super) fn sheet(n: usize, title: &str, still: &Still, room: f32, p: &Paper<'_>) -> AnyElement {
-    let t = p.t;
-    let quiet = |words: String| {
-        div()
-            .px(px(tokens::SPACE_MD))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_faint))
-            .child(words)
-    };
-    let marked = |key: &Key| p.about.as_ref() == Some(&About::Page(key.clone()));
-    let about = matches!(still, Still::There { key, .. } if marked(key));
-    let frame = div()
-        .id(("page", n))
-        .debug_selector(|| "chat-page".into())
-        .relative()
-        .w_full()
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-        .border_1()
-        .border_color(hsla(if about { t.text } else { t.border }))
-        .overflow_hidden();
-    let (key, file, shown, from) = match still {
-        Still::There { key, file, shown, from } => (key, file, shown, from),
-        Still::Writes(bytes) => {
-            let size = trunkr_core::sftp::format_size(*bytes as f64);
-            let words = format!("Writing a page\u{2026} {size}");
-            return frame.child(quiet(words).h(px(64.0))).into_any_element();
-        }
-    };
-    let beside = Flags::this_build().browser_pane;
-    let go = |way: PageWay| {
-        let (view, file) = (p.view.clone(), file.clone());
-        move |cx: &mut App| {
-            let Some(file) = file.clone() else { return };
-            let _ = view.update(cx, |_, cx| {
-                cx.emit(ChatEvent::Asks(ChatAsks::Page(file, way)));
-            });
-        }
-    };
-    let (seen, its) = (p.view.clone(), key.clone());
-    let place = gpui::canvas(
-        move |bounds, _, cx| {
-            let _ = seen.update(cx, |v, _| v.stills.places.push((bounds, its)));
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .inset_0();
-    let wide = (room - 2.0).max(1.0);
-    let high = shown.high(wide);
-    let picture = match shown {
-        Shown::Here(picture) => {
-            let open = go(if beside { PageWay::Beside } else { PageWay::Browser });
-            let clear = hsla(t.bg.with_alpha(0.0));
-            let over = div()
-                .id(("page-picture", n))
-                .debug_selector(|| "chat-page-picture".into())
-                .relative()
-                .w_full()
-                .h(px(high))
-                .cursor_pointer()
-                // The press would begin a selection.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| open(cx))
-                .child(
-                    img(picture.image.clone())
-                        .debug_selector(|| "chat-page-image".into())
-                        .size_full()
-                        // Else it takes its own and leaves its place.
-                        .aspect_ratio(wide / high)
-                        .object_fit(ObjectFit::Fill),
-                )
-                .when(picture.cut, |d| {
-                    let down = linear_gradient(
-                        180.0,
-                        linear_color_stop(clear, 0.0),
-                        linear_color_stop(hsla(t.bg), 1.0),
-                    );
-                    d.child(div().absolute().bottom_0().left_0().w_full().h(px(72.0)).bg(down))
-                });
-            let opens = from.as_deref().unwrap_or("the page");
-            Some(Tip::new(("page-tip", n), format!("Open {opens}"), over).into_any_element())
-        }
-        Shown::Waits(_) => {
-            Some(quiet("Drawing the page\u{2026}".into()).h(px(high)).into_any_element())
-        }
-        Shown::Bare | Shown::Gone | Shown::Held => None,
-    };
-    let way = |id: &'static str, label: &'static str, way: PageWay| -> AnyElement {
-        let go = go(way);
-        let button = Button::new((id, n), label).variant(ButtonVariant::Text);
-        let button = button.on_press(move |_, _, cx| go(cx));
-        // The title is the agent's word; what opens is this.
-        match from {
-            Some(from) => Tip::new((label, n), format!("Open {from}"), button).into_any_element(),
-            None => button.into_any_element(),
-        }
-    };
-    let word = match shown {
-        Shown::Gone => Some("Not there"),
-        Shown::Held => Some("Cannot be shown"),
-        Shown::Bare if shot::TAKES => Some("No picture"),
-        _ => None,
-    };
-    let narrow = room < 380.0;
-    let foot = div()
-        .w_full()
-        .h(px(34.0))
-        .pl(px(tokens::SPACE_MD))
-        .pr(px(tokens::SPACE_XS))
-        .flex()
-        .items_center()
-        .gap(px(tokens::SPACE_XS))
-        .when(picture.is_some(), |d| d.border_t_1().border_color(hsla(t.border)))
-        .child(
-            div().flex_1().min_w(px(0.0)).child(
-                cut_text(("page-title", n), title.to_owned())
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.text_dim)),
-            ),
-        )
-        .children(word.map(|word| quiet(word.into()).flex_none()))
-        .when(file.is_some(), |d| {
-            let [open, browser] =
-                if narrow { ["Open", "Browser"] } else { ["Open beside", "Open in browser"] };
-            d.children(beside.then(|| way("page-beside", open, PageWay::Beside))).child(way(
-                "page-browser",
-                browser,
-                PageWay::Browser,
-            ))
-        });
-    frame.children(picture).child(foot).child(place).into_any_element()
-}
-
 #[cfg(all(test, page))]
-mod tests {
+pub(super) mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -788,8 +1004,11 @@ mod tests {
     use trunkr_chat::engine::{Engine, Starting};
     use trunkr_chat::model::{Ask, AskKind, Outcome};
 
+    use trunkr_core::flags::Flags;
+
     use super::*;
     use crate::browser_pane::shot::tests::Fake;
+    use crate::pane::PageWay;
 
     /// An agent that has said `text`; `open`: it is still at it.
     fn said(text: &str, open: bool) -> Box<Starting> {
@@ -803,10 +1022,10 @@ mod tests {
         agent
     }
 
-    type Asked = Rc<RefCell<Vec<(PathBuf, PageWay)>>>;
+    pub type Asked = Rc<RefCell<Vec<(PathBuf, PageWay)>>>;
 
     /// A folder that goes with the test, and the way to it without a link: macOS has one there.
-    fn temp() -> (tempfile::TempDir, PathBuf) {
+    pub fn temp() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().canonicalize().unwrap();
         // Windows' `\\?\` is the spelling of a device.
@@ -815,7 +1034,7 @@ mod tests {
     }
 
     /// A chat in which `text` was said, with a data folder of its own and pages `high`.
-    fn chat<'a>(
+    pub fn chat<'a>(
         text: &str,
         open: bool,
         high: f32,
@@ -830,6 +1049,8 @@ mod tests {
             trunkr_ui::init(cx);
             cx.set_global(crate::config::AppConfig(config));
             cx.set_global(Fake { high, ..Fake::default() });
+            // All stands at once where it goes.
+            cx.set_reduce_motion(true);
         });
         cx.executor().allow_parking();
         let claude = trunkr_core::agents::AGENTS.iter().find(|a| a.id == "claude").unwrap();
@@ -855,7 +1076,7 @@ mod tests {
     }
 
     /// Lets the disk and the clock do their part.
-    fn settle(cx: &mut VisualTestContext) {
+    pub fn settle(cx: &mut VisualTestContext) {
         for _ in 0..4 {
             cx.run_until_parked();
             cx.executor().advance_clock(STEADY);
@@ -893,10 +1114,7 @@ mod tests {
             assert!(text.contains(has), "{has}");
         }
         assert!(file.starts_with(data.join(FOLDER)));
-        for (button, way, there) in [
-            ("button:page-beside-1", PageWay::Beside, beside),
-            ("button:page-browser-1", PageWay::Browser, true),
-        ] {
+        for (button, way, there) in [("button:page-beside-1", PageWay::Beside, beside)] {
             let at = cx.debug_bounds(button);
             assert_eq!(at.is_some(), there, "{button}");
             if let Some(at) = at {
@@ -986,7 +1204,7 @@ mod tests {
             let all = &view.read(cx).stills.all;
             let of = |bare: bool| {
                 all.values().any(|kept| match kept.shown {
-                    Shown::Bare => bare && kept.file.is_some(),
+                    Shown::Bare(_) => bare && kept.file.is_some(),
                     Shown::Gone => !bare && kept.file.is_none(),
                     _ => false,
                 })
@@ -1001,7 +1219,7 @@ mod tests {
                     assert_eq!(view.has_page(&key), !view.page_menu(&key, cx).is_empty());
                     assert_eq!(
                         view.has_page(&key),
-                        matches!(view.stills.all[&key].shown, Shown::Bare)
+                        matches!(view.stills.all[&key].shown, Shown::Bare(_))
                     );
                 }
             })
@@ -1057,7 +1275,7 @@ mod tests {
                 let wide = view.stills.all.values().next().unwrap().want.wide;
                 let stills = view.stills_of(&row, wide + 2.0, window, cx);
                 let from = stills.into_values().filter_map(|still| match still {
-                    Still::There { from, .. } => from,
+                    Still::There(there) => there.from,
                     Still::Writes(_) => None,
                 });
                 let mut from: Vec<String> = from.collect();
@@ -1112,7 +1330,7 @@ mod tests {
                     what: Source::File(String::new()),
                     file: None,
                     shown: Shown::Waits(None),
-                    want: Want { wide: 1.0, zoom: 1.0, scale: 1.0, look: 1 },
+                    want: Want { wide: 1.0, zoom: 1.0, scale: 1.0, look: 1, whole: true },
                     since: Instant::now(),
                     had: None,
                     failed: (0, Instant::now()),
@@ -1172,7 +1390,7 @@ mod tests {
                 view.stills.clock += 1;
                 view.stills.frames = [view.stills.clock; 2];
                 let came = view.stills.came(&text_row(view));
-                view.still_is(&key, Ok((file, None)), Some((want, None)), cx);
+                view.still_is(&key, Ok((file, None)), Some((want, Err(None))), cx);
                 assert!(view.stills.all.contains_key(&key), "it was taken for nothing");
                 assert!(view.stills.all.len() <= KEPT);
                 assert_eq!((view.stills.came(&text_row(view)), view.came), (came + 1, 0));
@@ -1309,25 +1527,241 @@ mod tests {
         assert_eq!(clock(cx), rests, "it is drawn again and again");
     }
 
-    /// WHEN a page fills all that shows of the chat THEN another height of it moves nothing.
+    /// WHEN a page is higher than the chat THEN it takes nine tenths of that and says that it goes
+    /// on, and what is read under it stays where it is as it gets lower.
     #[gpui::test]
-    fn a_page_that_is_read_stays_where_it_is(cx: &mut TestAppContext) {
+    fn a_long_page_leaves_room_for_the_chat(cx: &mut TestAppContext) {
         let (_dir, data) = temp();
         let text = format!("{PAGE}\n{}", "A line.\n\n".repeat(200));
         let (view, _, cx) = chat(&text, false, 1500.0, data.as_path(), cx);
         cx.simulate_resize(gpui::size(px(900.0), px(700.0)));
+        scroll(&view, |_| px(0.0), cx);
+        let picture = |cx: &mut VisualTestContext| {
+            f32::from(cx.debug_bounds("chat-page-picture").unwrap().size.height)
+        };
+        let room = cx.update(|_, cx| f32::from(view.read(cx).list.viewport_bounds().size.height));
+        let high = picture(cx);
+        assert!(high + FOOT <= room * 0.9 && high + FOOT > room * 0.85, "{high} of {room}");
+        assert!(painted(&view, cx).iter().any(|words| words == "Goes on"));
+        assert_eq!(asked(cx), 1, "it is cut as it is drawn");
+
         scroll(&view, |_| px(300.0), cx);
         cx.update(|_, cx| {
-            cx.global_mut::<Fake>().high = 1200.0;
+            cx.global_mut::<Fake>().high = 200.0;
             view.update(cx, |view, cx| {
                 view.stills.all.values_mut().for_each(|kept| kept.had = None);
                 cx.notify();
             })
         });
         settle(cx);
-        assert_eq!(cx.debug_bounds("chat-page-picture").unwrap().size.height, px(1200.0));
+        assert_eq!(picture(cx), 200.0);
         let top = cx.update(|_, cx| view.read(cx).list.logical_scroll_top());
-        assert_eq!(top.offset_in_item, px(300.0));
+        assert_eq!(top.offset_in_item, px(300.0 - (high - 200.0)));
+        assert!(!painted(&view, cx).iter().any(|words| words == "Goes on"));
+    }
+
+    /// What of the chat was painted, in words.
+    fn painted(view: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|window, _| window.record_painted_text(true));
+        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        let all = |window: &mut Window, _: &mut App| {
+            window.painted_text().iter().map(|line| line.text.to_string()).collect()
+        };
+        let all = cx.update(all);
+        cx.update(|window, _| window.record_painted_text(false));
+        all
+    }
+
+    /// A chat in which each of `said` was the answer to a message of its own.
+    pub fn turns(said: &[&str]) -> Box<Starting> {
+        let mut agent = Box::new(Starting::default());
+        let thread = &mut agent.chat_mut().thread;
+        for (n, text) in said.iter().enumerate() {
+            let at = Some(1000 * (n as u64 + 1));
+            thread.begin(at);
+            thread.push(at, "", Kind::Text { text: (*text).into(), open: false });
+            thread.end(at, Outcome::Done);
+        }
+        agent
+    }
+
+    /// The pages as the last frame had them, without their frame, in the order they stand in.
+    fn all_shown(view: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<(f32, Option<bool>)> {
+        cx.update(|_, cx| {
+            let stills = &view.read(cx).stills;
+            let of = stills.places.iter().map(|(at, key)| {
+                let folds = stills.version(key).filter(|version| version.newest.is_some());
+                let folds = folds.map(|_| stills.stands[key].folded);
+                (f32::from(at.size.height), folds)
+            });
+            of.collect()
+        })
+    }
+
+    /// WHEN a page gets a new version THEN the one before stays until that has its picture, and is
+    /// a line from then on; a click opens it in its place, and Hide folds it again.
+    #[gpui::test]
+    fn an_older_version_is_one_line(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let (view, _, cx) = chat(PAGE, false, 200.0, data.as_path(), cx);
+        cx.simulate_resize(gpui::size(px(900.0), px(900.0)));
+        settle(cx);
+        let whole = 200.0 + FOOT;
+        assert_eq!(all_shown(&view, cx), [(whole, None)]);
+        let turn = cx.update(|_, cx| crate::browser_pane::shot::tests::hold(cx));
+        let newer = PAGE.replace("<b>1</b>", "<b>2</b>");
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.talk = trunkr_chat::talk::Talk::new(turns(&[PAGE, &newer]));
+                view.changed(cx);
+            })
+        });
+        settle(cx);
+        let waits = WAITS + FOOT;
+        assert_eq!(all_shown(&view, cx), [(whole, Some(false)), (waits, None)]);
+        drop(turn);
+        settle(cx);
+        let line = FOOT;
+        assert_eq!(all_shown(&view, cx), [(line, Some(true)), (whole, None)]);
+        assert_eq!(asked(cx), 2, "nothing is taken anew");
+        let words = painted(&view, cx);
+        assert!(["1 of 2", "2 of 2"].iter().all(|w| words.iter().any(|has| has == w)), "{words:?}");
+
+        let lies = cx.update(|_, cx| view.read(cx).stills.places[0].0.center());
+        cx.simulate_click(lies, Modifiers::none());
+        settle(cx);
+        assert_eq!(all_shown(&view, cx), [(whole, Some(false)), (whole, None)]);
+        let hide = cx.debug_bounds("button:page-hide-1").expect("there is no way back");
+        cx.simulate_click(hide.center(), Modifiers::none());
+        settle(cx);
+        assert_eq!(all_shown(&view, cx), [(line, Some(true)), (whole, None)]);
+    }
+
+    /// WHEN something is wrong with a page THEN its foot says what, and the one thing to do about
+    /// it: words for the agent, which wait in the field, or another try.
+    #[gpui::test]
+    fn what_is_wrong_with_a_page_has_one_way_on(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let (view, _, cx) = chat(PAGE, false, 200.0, data.as_path(), cx);
+        let becomes = |wrong: Wrong, high: f32, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let fake = cx.global_mut::<Fake>();
+                (fake.high, fake.around.empty) = (high, wrong == Wrong::Empty);
+                fake.around.wrong = Some(wrong).filter(|wrong| *wrong != Wrong::Empty);
+                view.update(cx, |view, cx| {
+                    let key = view.stills.all.keys().next().unwrap().clone();
+                    view.page_again(&key, cx);
+                })
+            });
+            settle(cx);
+        };
+        let at = "button:page-wrong-way-1";
+        let script = || Wrong::Script("total is not defined".into());
+        for (wrong, high, says, button) in [
+            (script(), 200.0, "A script failed", "Tell the agent"),
+            (Wrong::Load("a.js".into()), 200.0, "Part of it did not load", "Tell the agent"),
+            (Wrong::Empty, 200.0, "Empty page", "Tell the agent"),
+            (Wrong::TookLong, 0.0, "It took too long", "Try again"),
+            (Wrong::NoPicture, 0.0, "No picture", "Try again"),
+        ] {
+            becomes(wrong, high, cx);
+            let words = painted(&view, cx);
+            for has in [says, button] {
+                assert!(words.iter().any(|line| line == has), "{has}: {words:?}");
+            }
+            let picture = cx.debug_bounds("chat-page-picture").is_some();
+            assert_eq!(picture, high > 0.0 && says != "Empty page", "{says}");
+        }
+        let before = asked(cx);
+        cx.update(|_, cx| *cx.global_mut::<Fake>() = Fake { high: 200.0, ..Fake::default() });
+        let button = cx.debug_bounds(at).unwrap().center();
+        cx.simulate_click(button, Modifiers::none());
+        settle(cx);
+        assert_eq!(asked(cx), 1, "it is tried at once, {before} times before");
+        assert!(cx.debug_bounds(at).is_none());
+
+        becomes(script(), 200.0, cx);
+        let button = cx.debug_bounds(at).unwrap().center();
+        cx.simulate_click(button, Modifiers::none());
+        settle(cx);
+        let (field, said) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            let field = view.composer.read(cx).input().read(cx).text().to_string();
+            (field, view.chat().thread.entries().len())
+        });
+        assert!(field.contains("Sales") && field.contains("total is not defined"), "{field}");
+        assert_eq!(said, 1, "nothing is sent");
+    }
+
+    /// WHEN an answer has more pages than get a picture THEN those are a line that opens them.
+    #[gpui::test]
+    fn one_page_too_many_is_a_line(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let page = |n: usize| format!("```html page Page {n}\n<p>{n}</p>\n```\n\n");
+        let text: String = (0..=page::MAX).map(page).collect();
+        let (view, opened, cx) = chat(&text, false, 100.0, data.as_path(), cx);
+        cx.simulate_resize(gpui::size(px(900.0), px(3000.0)));
+        settle(cx);
+        let last = format!("Page {}", page::MAX);
+        let shown = all_shown(&view, cx);
+        assert_eq!(shown.len(), page::MAX + 1);
+        assert_eq!(shown[page::MAX].0, FOOT);
+        assert!(shown[..page::MAX].iter().all(|(high, _)| *high == 100.0 + FOOT));
+        assert_eq!(asked(cx), page::MAX);
+        let words = painted(&view, cx);
+        assert!(words.contains(&last) && !words.iter().any(|w| w.contains("<p>")), "{words:?}");
+        if Flags::this_build().browser_pane {
+            let at = format!("button:page-beside-{}", page::MAX);
+            let at = cx.debug_bounds(Box::leak(at.into_boxed_str())).expect("no way to it");
+            cx.simulate_click(at.center(), Modifiers::none());
+            let (file, _) = opened.borrow_mut().pop().expect("it does not open");
+            assert!(std::fs::read_to_string(file).unwrap().contains(&last));
+        }
+    }
+
+    /// WHEN a picture comes THEN its place grows to it step by step, and in each step what is read
+    /// under it stays where it is.
+    #[gpui::test]
+    fn a_place_grows_to_its_picture(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let text = format!("{PAGE}\n{}", "A line.\n\n".repeat(200));
+        let (view, _, cx) = chat(&text, false, 400.0, data.as_path(), cx);
+        let turn = cx.update(|_, cx| crate::browser_pane::shot::tests::hold(cx));
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.stills.clear(cx);
+                view.stills.sizes.clear();
+                cx.notify();
+            })
+        });
+        // The end of its place shows still, so it is drawn.
+        scroll(&view, |_| px(150.0), cx);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        drop(turn);
+        cx.run_until_parked();
+        let mut was = WAITS;
+        let mut steps = 0;
+        for _ in 0..400 {
+            let more = cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            let (high, top) = cx.update(|_, cx| {
+                let view = view.read(cx);
+                let high = view.stills.places[0].0.size.height;
+                (f32::from(high) - FOOT, view.list.logical_scroll_top().offset_in_item)
+            });
+            assert!(high >= was, "{high} after {was}");
+            assert_eq!(top, px(150.0 + high - WAITS));
+            steps += u32::from(high > was);
+            was = high;
+            if more == 0 {
+                break;
+            }
+            // The springs go by the clock.
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert_eq!(was, 400.0);
+        assert!(steps > 3, "{steps}");
     }
 
     /// WHEN the chat gets narrower THEN a page just above what shows is as high as it is drawn, and
@@ -1374,7 +1808,7 @@ mod tests {
     fn the_bar_knows_of_a_picture_that_came(cx: &mut TestAppContext) {
         let (_dir, data) = temp();
         let text = format!("{}{PAGE}", "A line.\n\n".repeat(60));
-        let (view, _, cx) = chat(&text, false, 900.0, data.as_path(), cx);
+        let (view, _, cx) = chat(&text, false, 400.0, data.as_path(), cx);
         let turn = cx.update(|_, cx| crate::browser_pane::shot::tests::hold(cx));
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
@@ -1399,7 +1833,7 @@ mod tests {
         drop(turn);
         settle(cx);
         frames(cx);
-        assert_eq!(below(cx), before + 900.0 - WAITS);
+        assert_eq!(below(cx), before + 400.0 - WAITS);
         assert!(cx.debug_bounds("chat-down").is_some());
     }
 
@@ -1472,7 +1906,7 @@ mod tests {
             let over = view.update(cx, |view, cx| {
                 let key = view.stills.all.keys().next().unwrap().clone();
                 let want = view.stills.all[&key].want;
-                view.still_is(&key, Err(Shown::Gone), Some((want, None)), cx);
+                view.still_is(&key, Err(Shown::Gone), Some((want, Err(None))), cx);
                 view.list.viewport_bounds().center()
             });
             let up = gpui::ScrollWheelEvent {
