@@ -51,6 +51,8 @@ pub(super) struct Round {
 /// Where the user was.
 struct Start {
     pane: PaneId,
+    /// That pane was in front, so the way back is the way to it.
+    in_front: bool,
     page: Option<AnyView>,
     doc: Option<DocKind>,
     chosen: Option<Place>,
@@ -85,7 +87,7 @@ impl Workspace {
         }
         self.round = None;
         let stops = self.stops(cx);
-        // The one the user is at comes last, but for its card: that gets the keys.
+        // The one the user is at comes last, as the way back, but for its card: that gets the keys.
         let own = |stop: &&Stop| stop.pane == self.active && self.panes_in_front();
         let first = stops.iter().find(|stop| !own(stop) || self.has_card(stop.pane)).copied();
         let Some(first) = first else {
@@ -98,6 +100,7 @@ impl Workspace {
         let first = card.unwrap_or(first);
         let from = Start {
             pane: self.active,
+            in_front: self.panes_in_front(),
             page: self.page.clone(),
             doc: self.side.front(),
             chosen: self.projects.chosen.clone(),
@@ -143,11 +146,13 @@ impl Workspace {
         needs.chain(done.into_iter().map(|pane| stop(pane, false))).collect()
     }
 
-    /// Those the round has not been to, and the one it is at left out.
+    /// Those the round has not been to, without the one it is at and the one it leads back to.
     fn left_of(&self, round: &Round, cx: &gpui::App) -> Vec<Stop> {
         let same = |a: &Stop, b: &Stop| a.pane == b.pane && (!b.needs || a.since == b.since);
         let been = |stop: &Stop| {
-            stop.pane == round.here.pane || round.been.iter().any(|been| same(been, stop))
+            stop.pane == round.here.pane
+                || round.from.in_front && stop.pane == round.from.pane
+                || round.been.iter().any(|been| same(been, stop))
         };
         self.stops(cx).into_iter().filter(|stop| !been(stop)).collect()
     }

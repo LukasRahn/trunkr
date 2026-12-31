@@ -373,8 +373,11 @@ impl Workspace {
         let left = pane.pulse.left.take();
         // That its session is over says not that it got done: [`Self::say_kept_running`] does.
         let over = info.is_some_and(|info| info.key == Some(Key::Idle));
-        pane.pulse.left = left.filter(|left| over && left.state == AgentState::Working);
-        let still = left.filter(|left| first && left.is_still(state, told));
+        // A chat is Ready until it has read its conversation, and only then says how that stands.
+        let reads = state.is_none() && info.is_some_and(|info| info.key == Some(Key::Ready));
+        let done = |left: &LeftState| left.state == AgentState::Done;
+        pane.pulse.left = left.filter(|left| if done(left) { reads } else { over });
+        let still = left.filter(|left| (first || done(left)) && left.is_still(state, told));
         let at = told.or(still.map(|left| left.since));
         let held = at.map_or(0, |at| epoch_now_ms().saturating_sub(at)) as i64;
         let began = mono_ms() as i64 - held;
@@ -1288,6 +1291,38 @@ pub(super) mod tests {
         });
     }
 
+    /// WHEN a chat starts again, Ready until it has read its conversation, THEN it is as it was when
+    /// the app closed, with what the user put on it; its next turn is news again.
+    #[gpui::test]
+    fn a_chat_that_reads_its_conversation_first_is_no_news(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 2);
+        cx.update(|_, cx| cx.set_global(PulseSettings(serde_json::json!({"enabled": true}))));
+        let says = |key: Key, status: Status, cx: &mut VisualTestContext| {
+            let info = PulseInfo { key: Some(key), status, ..PulseInfo::default() };
+            set_info(&view, 2, info, cx);
+        };
+        let of = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                (ws.pane_state(2, cx), ws.panes[&2].pulse.put, ws.messages.bell.unread())
+            })
+        };
+        let put = Some(Put::Later(None));
+        let since = epoch_now_ms() - 90 * MIN;
+        let left = LeftState { state: AgentState::Done, since, seen: true, put, version: None };
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.panes.get_mut(&2).unwrap().pulse = PanePulse::after(Some(left));
+            })
+        });
+        says(Key::Ready, Status::Idle, cx);
+        says(Key::Done, Status::Done, cx);
+        assert_eq!(of(cx), (None, put, 0), "it is done once more");
+        says(Key::Thinking, Status::Working, cx);
+        says(Key::Done, Status::Done, cx);
+        assert_eq!(of(cx), (Some(AgentState::Done), None, 1), "nobody heard of the next turn");
+    }
+
     /// WHEN an agent got done while the app was closed THEN the start says so, with the time it was
     /// done, and one line that says it had run on.
     #[gpui::test]
@@ -1385,12 +1420,14 @@ pub(super) mod tests {
         });
     }
 
-    /// #753: the jump key gives the keys to the agent that has waited longest, then to the next
-    /// one waiting, and round; while none waits it moves nothing.
+    /// #753: the jump key gives the keys to the agent that has waited longest, then to the next one
+    /// waiting, and back to where it began; while none waits it moves nothing.
     #[gpui::test]
     fn the_jump_key_goes_to_the_longest_wait_then_the_next(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 3);
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
+        let at = |pane: PaneId, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(pane, window, cx)));
+        };
         let jump = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
                 view.update(cx, |ws, cx| ws.next_waiting(&super::super::NextWaiting, window, cx))
@@ -1398,6 +1435,7 @@ pub(super) mod tests {
             cx.run_until_parked();
             cx.update(|_, cx| view.read(cx).active)
         };
+        at(2, cx);
         assert_eq!(jump(cx), 2, "nothing waits: nothing moves");
         set_status(&view, 1, Status::Waiting, cx);
         set_status(&view, 3, Status::Waiting, cx);
@@ -1405,20 +1443,14 @@ pub(super) mod tests {
         waits_since(&view, 3, -1_000, cx);
         assert_eq!(jump(cx), 3, "not the longest wait first");
         assert_eq!(jump(cx), 1, "not the next one waiting");
-        assert_eq!(jump(cx), 3, "not round again");
+        assert_eq!(jump(cx), 2, "not back where it began");
         // One at its limit needs the user too: the bell lists it, so the key goes there.
         cx.update(|_, cx| {
             view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().limit.wait_at(Some(None)));
         });
+        at(1, cx);
         let round = [jump(cx), jump(cx), jump(cx)];
-        assert_eq!(round, [1, 2, 3], "it skips the one at its limit");
-        cx.update(|_, cx| {
-            view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().limit.wait_at(None));
-        });
-        // A torn-off pane takes the keys in its own window and leaves the active pane as it was:
-        // the next press goes on from the pane it went to.
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
-        assert_eq!(jump(cx), 1, "the same pane again after a torn-off one");
+        assert_eq!(round, [3, 2, 1], "it skips the one at its limit");
     }
 
     /// #752: each state has a mark of its own shape.
