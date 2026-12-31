@@ -29,6 +29,7 @@ of the work and the testing happens on Windows.
 - **Accounts.** Claude Code, Codex and OpenCode can each have several accounts, and you pick one
   per agent you start. When a plan reaches its limit, the agent goes on with the same conversation
   under the next account that has room. You have 10 seconds to stop that, and can switch it off.
+  Without such an account it goes on once the limit resets, if you say so.
 - **Git.** One button always does the next step: commit, push, pull or open a pull request. Tick the
   files that go in, and let Claude write the message if you like. Browse the history, switch
   branches and settle conflicts. A note you write on a changed line goes to the agent. Pull requests
@@ -41,7 +42,10 @@ of the work and the testing happens on Windows.
   them.
 - **Tools for the agents.** An agent can open a pane, a file or a page, run a command on one of
   your servers, or hand work to another agent. Trunkr asks you first.
-- **Terminals keep running** when you quit Trunkr or it updates.
+- **Terminals keep running** when you quit Trunkr or it updates. After a restart or a crash the
+  agents go on by themselves, each in its own conversation.
+- **Themes.** Twelve pairs of day and night that can change with your system, and some older ones.
+  A theme file makes your own.
 - **Settings Sync** through an optional account, end-to-end encrypted.
 - **Signed updates.**
 

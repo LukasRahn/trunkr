@@ -93,7 +93,8 @@ pub mod text_input_actions {
     };
 }
 pub use style::{
-    PlainFont, fill_layer, in_plain_font, inner_rpx, line, plain_font, rpx, set_style,
+    PlainFont, backdrop, fill_layer, in_plain_font, inner_rpx, line, plain_font, rpx, set_style,
+    shadow_colour,
 };
 pub use text_field::{AreaLook, FieldLook, TextArea, TextField, TextFieldOptions, input_box};
 pub use text_input::{TextFieldEvent, TextInput, submit_on_enter};

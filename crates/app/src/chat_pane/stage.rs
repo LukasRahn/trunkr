@@ -339,6 +339,13 @@ impl From<Rgba> for Ink {
     }
 }
 
+impl From<Hsla> for Ink {
+    fn from(c: Hsla) -> Ink {
+        let c = gpui::Rgba::from(c);
+        Ink([c.r, c.g, c.b])
+    }
+}
+
 /// From `a` on towards `b`, over it as well.
 fn beyond(a: Ink, b: Ink, p: f32) -> Ink {
     Ink(std::array::from_fn(|i| part(lerp(a.0[i], b.0[i], p))))
@@ -354,7 +361,7 @@ impl Ink {
         gpui::Rgba { r, g, b, a: part(alpha) }.into()
     }
 
-    fn rgba(self) -> Rgba {
+    pub(crate) fn rgba(self) -> Rgba {
         let [r, g, b] = self.0.map(|v| (v * 255.0).round() as u8);
         Rgba { r, g, b, a: 1.0 }
     }
@@ -429,8 +436,8 @@ impl Paints {
     }
 
     fn falls(&self, y: f32, blur: f32, dark: f32) -> BoxShadow {
-        let black = Ink([0.0; 3]).a(dark * self.shade);
-        BoxShadow::new(px(0.0), px(y), black).blur_radius(px(blur))
+        let shade = Ink::from(trunkr_ui::shadow_colour()).a(dark * self.shade);
+        BoxShadow::new(px(0.0), px(y), shade).blur_radius(px(blur))
     }
 
     /// A light around a shape.

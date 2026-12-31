@@ -1,0 +1,149 @@
+{
+  "name": "Crocus Night",
+  "pair": "crocus-day",
+  "base": "graphite",
+  "chrome": {
+    "bg": "#1d162b",
+    "bgElev": "#2a213b",
+    "bgActive": "#382d4e",
+    "ground": "#140d20",
+    "text": "#f2ebf3",
+    "textDim": "#c0b3cc",
+    "textFaint": "#9a8daa",
+    "border": "#dcc2f124",
+    "borderActive": "#9dbf71",
+    "scroll": "#463c5c",
+    "scrollHover": "#5f5378",
+    "accent": "#bcda99",
+    "accentContrast": "#14270f",
+    "danger": "#ff95a2",
+    "added": "#9febd2",
+    "warning": "#ffc870"
+  },
+  "terminal": {
+    "background": "#1d162b",
+    "foreground": "#f2ebf3",
+    "cursor": "#bcda99",
+    "cursorAccent": "#1d162b",
+    "red": "#eb818b",
+    "green": "#9cd389",
+    "yellow": "#f4c26a",
+    "blue": "#85b4f0",
+    "magenta": "#d59adb",
+    "cyan": "#81d8dd",
+    "brightRed": "#ffa1a9",
+    "brightGreen": "#b7eca5",
+    "brightYellow": "#ffd98c",
+    "brightBlue": "#a5cdff",
+    "brightMagenta": "#daaee1",
+    "brightCyan": "#a5f1f5",
+    "black": "#34313c",
+    "brightBlack": "#888394",
+    "white": "#cec8cf",
+    "brightWhite": "#f7f4f8",
+    "selection": "#563e7b",
+    "match": "#00646d",
+    "matchRuler": "#bcda99",
+    "activeMatch": "#ffb160"
+  },
+  "syntax": {
+    "comment": "#a295b2",
+    "string": "#bde399",
+    "number": "#fcbc75",
+    "keyword": "#d7a8f4",
+    "literal": "#fcbc75",
+    "function": "#a6c5fc",
+    "variable": "#e7dee9",
+    "tag": "#d7a8f4",
+    "attr": "#a6c5fc",
+    "heading": "#bcdf90",
+    "meta": "#f4a0c8"
+  },
+  "states": {
+    "working": "#67bbf3",
+    "needsYou": "#ff881d",
+    "done": "#4cddc7",
+    "approval": "#ffb169",
+    "exited": "#ff95a2",
+    "idle": "#9a8daa"
+  },
+  "style": {
+    "radius": 14,
+    "borderWidth": 1,
+    "titleBar": {
+      "gradient": [
+        "#3b2152",
+        "#3d2255",
+        "#24193a",
+        "#222041"
+      ],
+      "direction": "horizontal"
+    },
+    "sidebar": {
+      "gradient": [
+        "#361f49",
+        "#271937",
+        "#19162b",
+        "#152a1b"
+      ]
+    },
+    "paneHeader": {
+      "gradient": [
+        "#2b1d3a",
+        "#1d162b"
+      ],
+      "direction": "vertical"
+    },
+    "activeTab": "#583776",
+    "ground": "#140d20",
+    "light": [
+      {
+        "at": [
+          0.18,
+          -0.05
+        ],
+        "size": [
+          0.45,
+          0.5
+        ],
+        "colour": "#4d2969",
+        "strength": 0.85
+      },
+      {
+        "at": [
+          1.0,
+          0.1
+        ],
+        "size": [
+          0.35,
+          0.5
+        ],
+        "colour": "#272950",
+        "strength": 0.7
+      },
+      {
+        "at": [
+          0.0,
+          1.08
+        ],
+        "size": [
+          0.5,
+          0.3
+        ],
+        "colour": "#32512c",
+        "strength": 0.8
+      }
+    ],
+    "sidePanel": {
+      "gradient": [
+        "#251b39",
+        "#211730",
+        "#1d152b",
+        "#1a1328"
+      ]
+    },
+    "glow": 0.45,
+    "calendar": "#cba1fa",
+    "shadow": "#020004"
+  }
+}

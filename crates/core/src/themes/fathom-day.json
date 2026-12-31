@@ -1,0 +1,137 @@
+{
+  "name": "Fathom Day",
+  "pair": "fathom-night",
+  "base": "light",
+  "chrome": {
+    "bg": "#ecf8f7",
+    "bgElev": "#fbfffe",
+    "bgActive": "#c6e7e8",
+    "ground": "#c5e8e8",
+    "text": "#06262f",
+    "textDim": "#345962",
+    "textFaint": "#4d737b",
+    "border": "#004c5626",
+    "borderActive": "#00707e",
+    "scroll": "#abcbcd",
+    "scrollHover": "#8bb0b2",
+    "accent": "#005565",
+    "accentContrast": "#f2fdfc",
+    "danger": "#8b000a",
+    "added": "#00694d",
+    "warning": "#8b5500"
+  },
+  "terminal": {
+    "background": "#ecf8f7",
+    "foreground": "#06262f",
+    "cursor": "#005565",
+    "cursorAccent": "#ecf8f7",
+    "red": "#a10815",
+    "green": "#2f7d50",
+    "yellow": "#95671a",
+    "blue": "#005796",
+    "magenta": "#8b397c",
+    "cyan": "#207b87",
+    "brightRed": "#c72c5c",
+    "brightGreen": "#007041",
+    "brightYellow": "#9a6606",
+    "brightBlue": "#0064aa",
+    "brightMagenta": "#a3448f",
+    "brightCyan": "#007c8c",
+    "black": "#1b2a29",
+    "brightBlack": "#536868",
+    "white": "#637473",
+    "brightWhite": "#273636",
+    "selection": "#a6e1e4",
+    "match": "#f0da6f",
+    "matchRuler": "#005565",
+    "activeMatch": "#f3813f"
+  },
+  "syntax": {
+    "comment": "#43646b",
+    "string": "#216740",
+    "number": "#974919",
+    "keyword": "#00566a",
+    "literal": "#974919",
+    "function": "#0c60a3",
+    "variable": "#0b2b34",
+    "tag": "#00566a",
+    "attr": "#0c60a3",
+    "heading": "#005766",
+    "meta": "#8b3f7d"
+  },
+  "states": {
+    "working": "#1777b8",
+    "needsYou": "#cf5d03",
+    "done": "#1c7249",
+    "approval": "#cf5d03",
+    "exited": "#8b000a",
+    "idle": "#4d737b"
+  },
+  "style": {
+    "radius": 18,
+    "borderWidth": 1,
+    "titleBar": {
+      "gradient": [
+        "#caeaea",
+        "#d8f1ef",
+        "#e3f7f4",
+        "#d9f2f0"
+      ],
+      "direction": "horizontal"
+    },
+    "sidebar": {
+      "gradient": [
+        "#bbe8ec",
+        "#cceeef",
+        "#def3ee",
+        "#f0ecd1"
+      ]
+    },
+    "paneHeader": {
+      "gradient": [
+        "#f8fdfc",
+        "#ecf8f7"
+      ],
+      "direction": "vertical"
+    },
+    "activeTab": "#f6e699",
+    "ground": "#c5e8e8",
+    "light": [
+      {
+        "at": [
+          0.68,
+          -0.1
+        ],
+        "size": [
+          0.5,
+          0.6
+        ],
+        "colour": "#e8faf5",
+        "strength": 0.9
+      },
+      {
+        "at": [
+          0.0,
+          1.05
+        ],
+        "size": [
+          0.55,
+          0.35
+        ],
+        "colour": "#f2e7ba",
+        "strength": 0.95
+      }
+    ],
+    "sidePanel": {
+      "gradient": [
+        "#d6f1f2",
+        "#def4f3",
+        "#e6f6f3",
+        "#eef3e6"
+      ]
+    },
+    "glow": 0.25,
+    "calendar": "#005565",
+    "shadow": "#00343e"
+  }
+}

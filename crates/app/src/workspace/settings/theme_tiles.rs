@@ -1,132 +1,282 @@
-//! The themes as tiles, each a small window in its colours: the tile, which the introduction shows
-//! too, and Settings' Theme with its groups. They have one focus between them: the arrows go from
-//! tile to tile, Enter takes the one they are at.
+//! The themes as tiles, each a small window of its own (`theme_window`): the tile, which the
+//! introduction shows too, and Settings' Theme with its groups. A theme's day and night side stand
+//! beside each other as one tile, each half its own to pick. They have one focus between them: the
+//! arrows go from half to half and from tile to tile, Enter takes the one they are at.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, KeyDownEvent, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Corners, Div, KeyDownEvent, Pixels, SharedString,
+    Stateful, Window, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
-use trunkr_core::theme_file::Palette;
-use trunkr_ui::{Button, RowKey, Size, cut_text, focus_visible, hsla, list_ring, typeahead_char};
+use trunkr_core::theme_ours::{DARK, DUOS, LIGHT};
+use trunkr_ui::{
+    Button, RowKey, Size, Tip, chrome, cut_text, focus_visible, hsla, list_ring, typeahead_char,
+};
 
 use super::SettingsPanel;
-use super::appearance::{ThemePick, ThemeRows, colours, group_of, short, theme_rows, use_theme};
+use super::appearance::{ThemePick, ThemeRows, group_of, other_side, short, theme_rows, use_theme};
 use super::rows::spot;
+use super::theme_lift::{Lift, Side, light_of};
+use super::theme_window::{LittleWindow, Look, look_of};
 use crate::icons::{self, icon};
+use crate::{theme_system, theme_wave};
 
 /// The groups, in their order.
-const GROUPS: [&str; 3] = ["Dark", "Light", "Your theme files"];
+const GROUPS: [&str; 4] = ["Day and night", "Dark", "Light", "Your theme files"];
 /// The group of the user's own files, and how many of them show before "Show all".
-const OWN: usize = 2;
+pub(super) const OWN: usize = 3;
 pub(super) const OWN_SHOWN: usize = 10;
 
 /// Where the tile of the theme a search found is drawn.
 const FOUND: &str = "set-theme-found";
 
 /// The height of a tile's picture.
-const TILE_H: f32 = 58.0;
+const TILE_H: f32 = 68.0;
 /// The width Settings' tiles do not go under, and the gap between them.
-const TILE_W: f32 = 112.0;
+const TILE_W: f32 = 96.0;
 const GAP: f32 = tokens::SPACE_SM;
 
-/// Tile `i` of `id`: a theme's small window over its name, `on` for the one in use.
-pub(in crate::workspace) fn theme_tile(
+/// What stands under one name: a theme, or its day and its night side beside each other, which are
+/// two rows of the list.
+pub(super) struct Unit {
+    pub(super) title: SharedString,
+    /// What a shipped one is of.
+    tip: Option<&'static str>,
+    /// Its colours, for the search.
+    pub(super) words: &'static str,
+    /// The rows it is of.
+    pub(super) rows: Range<usize>,
+}
+
+/// `rows` as they stand under their names.
+pub(super) fn units(rows: &[(SharedString, ThemePick)], cx: &App) -> Vec<Unit> {
+    let mut units = Vec::new();
+    let mut at = 0;
+    while let Some((name, pick)) = rows.get(at) {
+        let night =
+            rows.get(at + 1).filter(|(_, next)| other_side(pick, cx).as_ref() == Some(next));
+        let (duo, words) = match pick {
+            ThemePick::File(id) => (DUOS.iter().find(|duo| duo.day.0 == id), ""),
+            ThemePick::Builtin(theme) => {
+                let known = DARK.iter().chain(&LIGHT).find(|(id, _)| id == theme);
+                (None, known.map_or("", |(_, words)| *words))
+            }
+        };
+        let title = match (duo, night) {
+            (Some(duo), _) => duo.name.into(),
+            (None, Some((night, _))) => shared_name(name, night),
+            (None, None) => short(name, group_of(pick, cx)),
+        };
+        let end = at + 1 + usize::from(night.is_some());
+        let words = duo.map_or(words, |duo| duo.colours);
+        units.push(Unit { title, tip: duo.map(|duo| duo.tip), words, rows: at..end });
+        at = end;
+    }
+    units
+}
+
+/// One name for a day and a night of the user's own: what both begin with, else both.
+fn shared_name(day: &str, night: &str) -> SharedString {
+    let same = day.split_whitespace().zip(night.split_whitespace()).take_while(|(a, b)| a == b);
+    let same: Vec<&str> = same.map(|(word, _)| word).collect();
+    let name = if same.is_empty() { format!("{day} / {night}") } else { same.join(" ") };
+    name.into()
+}
+
+/// The corners a picture of a tile has: all of them, or those at the outer side of a pair.
+fn rounded(left: bool, right: bool) -> Corners<Pixels> {
+    let round = |here: bool| if here { trunkr_ui::rpx(tokens::RADIUS_SM) } else { px(0.0) };
+    Corners {
+        top_left: round(left),
+        bottom_left: round(left),
+        top_right: round(right),
+        bottom_right: round(right),
+    }
+}
+
+pub(super) fn with_corners<E: Styled>(el: E, c: Corners<Pixels>) -> E {
+    el.rounded_tl(c.top_left)
+        .rounded_tr(c.top_right)
+        .rounded_bl(c.bottom_left)
+        .rounded_br(c.bottom_right)
+}
+
+/// Takes a theme that was clicked.
+pub(in crate::workspace) type Take = Rc<dyn Fn(ThemePick, &mut App)>;
+
+/// Themes to pick from, and how they stand.
+pub(in crate::workspace) struct Shelf<'a> {
+    pub(in crate::workspace) id: &'static str,
+    pub(in crate::workspace) rows: &'a ThemeRows,
+    /// How many of the rows show.
+    pub(in crate::workspace) shown: usize,
+    /// How many tiles beside each other.
+    pub(in crate::workspace) columns: usize,
+    /// For a click on a tile's name.
+    pub(in crate::workspace) take: Take,
+}
+
+/// The themes of `shelf` as tiles under their groups' titles. `dress` makes the small window of a row
+/// pressable.
+pub(in crate::workspace) fn theme_groups(
+    shelf: &Shelf,
+    dress: impl Fn(usize, Stateful<Div>) -> AnyElement,
+    t: &ChromeTheme,
+    cx: &mut App,
+) -> Vec<Div> {
+    let mut groups = GROUPS.map(|_| Vec::new());
+    let rows = &shelf.rows.0;
+    let follow = theme_system::follow(cx);
+    let next = follow.and_then(|f| rows.iter().position(|(_, pick)| pick == f.next()));
+    for unit in units(&rows[..shelf.shown], cx) {
+        let group = group_of(&rows[unit.rows.start].1, cx);
+        groups[group].push(theme_tile(shelf, &unit, next, &dress, t, cx));
+    }
+    let groups = GROUPS.into_iter().zip(groups).filter(|(_, tiles)| !tiles.is_empty());
+    let groups = groups.map(|(title, tiles)| {
+        let title = div()
+            .pb(px(tokens::SPACE_SM))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text_dim))
+            .child(title);
+        let tiles = div()
+            .grid()
+            .grid_cols(shelf.columns as u16)
+            .gap_x(px(GAP))
+            .gap_y(px(tokens::SPACE_MD))
+            .children(tiles);
+        div().child(title).child(tiles)
+    });
+    groups.collect()
+}
+
+/// The side of `unit` that is like what the window shows, the day or the night; its one row.
+fn like_window(unit: &Unit, cx: &App) -> usize {
+    unit.rows.start + usize::from(unit.rows.len() > 1 && !chrome(cx).is_light())
+}
+
+/// The tile of `unit`, one or two columns wide: the small window of each of its themes over their
+/// name, which takes the side that is like the window. Row `next` comes when the system turns.
+fn theme_tile(
+    shelf: &Shelf,
+    unit: &Unit,
+    next: Option<usize>,
+    dress: &impl Fn(usize, Stateful<Div>) -> AnyElement,
+    t: &ChromeTheme,
+    cx: &mut App,
+) -> Div {
+    let (id, (rows, now)) = (shelf.id, shelf.rows);
+    let sides = unit
+        .rows
+        .clone()
+        .filter_map(|i| {
+            let (name, pick) = &rows[i];
+            let look = look_of(pick, cx)?;
+            let corners = rounded(i == unit.rows.start, i + 1 == unit.rows.end);
+            let light = light_of(&look.palette.chrome, t);
+            let turns = (next == Some(i)).then(|| match look.palette.chrome.is_light() {
+                true => (icons::SUN, "Shows when your computer turns light"),
+                false => (icons::MOON, "Shows when your computer turns dark"),
+            });
+            let lines = [Some(name.as_ref()), unit.tip, turns.map(|(_, says)| says)];
+            let says =
+                SharedString::from(lines.into_iter().flatten().collect::<Vec<_>>().join("\n"));
+            let mark =
+                if i == *now { Some(Mark::On) } else { turns.map(|(sign, _)| Mark::Next(sign)) };
+            let picture = dress(i, picture(id, i, look, corners, mark, t));
+            let tip = Tip::new((SharedString::from(format!("{id}-tip")), i), says, picture);
+            Some(Side { window: tip.into_any_element(), light, corners })
+        })
+        .collect();
+    let lift = Lift { id: format!("{id}-lift-{}", unit.rows.start).into(), sides };
+    let on = unit.rows.contains(now);
+    let at = unit.rows.start;
+    let (take, named) = (shelf.take.clone(), rows[like_window(unit, cx)].1.clone());
+    div().min_w(px(0.0)).when(unit.rows.len() > 1, |d| d.col_span(2)).child(lift).child(
+        div()
+            .id((SharedString::from(format!("{id}-named")), at))
+            .debug_selector(move || format!("{id}-named-{at}"))
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                theme_wave::is_pressed(window, cx);
+                take(named.clone(), cx);
+            })
+            .pt(px(6.0))
+            .px(px(2.0))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(if on { t.text } else { t.text_dim }))
+            .child(cut_text((SharedString::from(format!("{id}-name")), at), unit.title.clone())),
+    )
+}
+
+/// What a tile's small window is marked with.
+enum Mark {
+    /// The theme in use.
+    On,
+    /// The one that comes when the system turns, with its sign: a sun or a moon.
+    Next(&'static [u8]),
+}
+
+/// The small window of a theme.
+fn picture(
     id: &'static str,
     i: usize,
-    name: SharedString,
-    palette: &Palette,
-    on: bool,
+    look: Rc<Look>,
+    corners: Corners<Pixels>,
+    mark: Option<Mark>,
     t: &ChromeTheme,
 ) -> Stateful<Div> {
-    let line = if on { t.ring() } else { t.border };
+    let group = SharedString::from(format!("{id}-{i}"));
+    let lit = hsla(t.text.with_alpha(0.5));
+    let around = || with_corners(div().absolute().inset_0(), corners);
+    let edge = around().border_1().border_color(hsla(t.border));
+    let c = look.palette.chrome;
+    let sign = |name: &'static str, sign: &'static [u8], bg: Rgba, ink: Rgba| {
+        div()
+            .debug_selector(move || format!("{id}-{i}-{name}"))
+            .absolute()
+            .right(px(6.0))
+            .bottom(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .rounded_full()
+            .bg(hsla(bg))
+            .child(icon(sign, 11.0).text_color(hsla(ink)))
+    };
+    let mark = mark.map(|mark| match mark {
+        Mark::On => {
+            // Two lines, so it shows on a light and on a dark one.
+            let ring = around().border_2().border_color(hsla(t.text));
+            let ring = ring.child(div().absolute().inset_0().border_1().border_color(hsla(t.bg)));
+            around().child(ring).child(sign("on", icons::CHECK, c.accent, c.accent_contrast))
+        }
+        Mark::Next(of) => around().child(sign("next", of, c.bg_elev, c.text)),
+    });
     div()
         .id((id, i))
         .debug_selector(move || format!("{id}-{i}"))
-        .p(px(4.0))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-        .hover(|s| s.bg(hsla(t.hover)))
-        .child(
-            div()
-                .relative()
-                .h(px(TILE_H))
-                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-                .overflow_hidden()
-                .border_2()
-                .border_color(hsla(line))
-                .child(little_window(palette))
-                .children(on.then(|| {
-                    let ink = hsla(palette.chrome.text);
-                    let check = icon(icons::CHECK, 14.0).text_color(ink);
-                    let check = check.debug_selector(move || format!("{id}-{i}-on"));
-                    div().absolute().right(px(6.0)).bottom(px(5.0)).child(check)
-                })),
-        )
-        .child(
-            div()
-                .mt(px(6.0))
-                .px(px(2.0))
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(if on { t.text } else { t.text_dim }))
-                .child(cut_text((SharedString::from(format!("{id}-name")), i), name)),
-        )
+        .group(group.clone())
+        .relative()
+        .w_full()
+        .h(px(TILE_H))
+        .cursor_pointer()
+        .child(LittleWindow {
+            id: (SharedString::from(format!("{id}-window")), i).into(),
+            look,
+            corners,
+        })
+        .child(edge.group_hover(group, move |s| s.border_color(lit)))
+        .children(mark)
 }
 
-/// `palette` as a window with a sidebar and a terminal in it.
-fn little_window(palette: &Palette) -> Div {
-    let (c, term) = (&palette.chrome, &palette.terminal);
-    let bar = |w: f32, colour: gpui::Hsla| {
-        div().h(px(4.0)).w(px(w)).rounded(trunkr_ui::rpx(2.0)).bg(colour)
-    };
-    let ink = |colour: trunkr_core::palette::Rgb| hsla(Rgba::hex(colour.to_hex()));
-    let side = div()
-        .flex_none()
-        .w(px(34.0))
-        .p(px(6.0))
-        .flex()
-        .flex_col()
-        .gap(px(5.0))
-        .rounded(trunkr_ui::rpx(4.0))
-        .bg(hsla(c.bg))
-        .child(bar(20.0, hsla(c.text)))
-        .child(bar(14.0, hsla(c.text_faint)))
-        .child(bar(18.0, hsla(c.text_faint)));
-    let pane = div()
-        .flex_1()
-        .p(px(7.0))
-        .flex()
-        .flex_col()
-        .gap(px(5.0))
-        .rounded(trunkr_ui::rpx(4.0))
-        .bg(ink(term.background))
-        .child(
-            div()
-                .flex()
-                .gap(px(4.0))
-                .child(bar(12.0, ink(term.ansi[2])))
-                .child(bar(26.0, ink(term.foreground))),
-        )
-        .child(bar(38.0, ink(term.ansi[4])))
-        .child(bar(24.0, ink(term.ansi[3])))
-        .child(bar(32.0, ink(term.ansi[5])))
-        .child(bar(6.0, hsla(c.accent)));
-    div()
-        .size_full()
-        .flex()
-        .gap(px(4.0))
-        .p(px(5.0))
-        // Inside the frame's corners, which cut nothing off.
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM - 2.0))
-        .bg(hsla(c.ground))
-        .child(side)
-        .child(pane)
-}
-
-/// How many tiles stand beside each other in `width`.
-fn columns(width: f32) -> usize {
-    (((width + GAP) / (TILE_W + GAP)) as usize).max(1)
+/// How many tiles stand beside each other in `width`: as many as go in pairs.
+pub(in crate::workspace) fn columns(width: f32) -> usize {
+    (((width + GAP) / (TILE_W + GAP)) as usize / 2 * 2).max(2)
 }
 
 /// The tiles line by line: each of the groups begins a new one.
@@ -176,11 +326,13 @@ impl SettingsPanel {
         at.and_then(|at| rows.0[..shown].iter().position(|(_, pick)| pick == at)).unwrap_or(rows.1)
     }
 
-    /// The search found the theme called `name`: its tile is what it leads to.
+    /// The search found the theme called `name`: its tile is what it leads to, of a day and a night
+    /// the side that is like what the window shows.
     pub(super) fn found_theme(&mut self, name: &str, cx: &App) -> Option<&'static str> {
         self.all_themes = true;
         let rows = theme_rows(cx).0;
-        let (_, pick) = rows.into_iter().find(|(theme, _)| theme.as_ref() == name)?;
+        let unit = units(&rows, cx).into_iter().find(|unit| unit.title.as_ref() == name)?;
+        let pick = rows[like_window(&unit, cx)].1.clone();
         self.theme_key = Some(pick.clone());
         self.theme_found = Some(pick);
         Some(FOUND)
@@ -224,6 +376,7 @@ impl SettingsPanel {
         };
         if key == RowKey::Open {
             cx.stop_propagation();
+            theme_wave::comes_from(theme_wave::Origin::Middle, cx);
             return self.pick_theme(rows.0[at].1.clone(), cx);
         }
         let groups: Vec<usize> =
@@ -248,39 +401,30 @@ impl SettingsPanel {
         let shown = self.themes_shown(&rows, cx);
         let keys = self.theme_at(&rows, shown);
         let ringed = focus_visible(&self.themes, window);
-        let mut groups = GROUPS.map(|_| Vec::new());
-        for (i, (name, pick)) in rows.0[..shown].iter().enumerate() {
-            let Some(palette) = colours(pick, cx) else { continue };
-            let (group, pick) = (group_of(pick, cx), pick.clone());
-            let found = self.theme_found.as_ref() == Some(&pick);
-            let press = cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.pick_theme(pick.clone(), cx);
-            });
-            let tile = theme_tile("set-theme", i, short(name, group), &palette, i == rows.1, t)
-                .relative()
-                .min_w(px(0.0))
-                .cursor_pointer()
-                .on_click(press)
-                .when(ringed && i == keys, |d| d.child(list_ring(i, tokens::RADIUS_MD, t)));
-            groups[group].push(if found { spot(FOUND, tile) } else { tile.into_any_element() });
-        }
-        let groups = GROUPS.into_iter().zip(groups).filter(|(_, tiles)| !tiles.is_empty());
-        let groups = groups.map(|(title, tiles)| {
-            let title = div()
-                .px(px(4.0))
-                .pb(px(tokens::SPACE_XS))
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_dim))
-                .child(title);
-            let tiles = div().grid().grid_cols(columns as u16).gap(px(GAP)).children(tiles);
-            div().child(title).child(tiles)
+        let me = cx.weak_entity();
+        let take: Take = Rc::new(move |pick, cx| {
+            let _ = me.update(cx, |this, cx| this.pick_theme(pick, cx));
         });
+        let dress = |i: usize, picture: Stateful<Div>| {
+            let (pick, take) = (rows.0[i].1.clone(), take.clone());
+            let found = self.theme_found.as_ref() == Some(&pick);
+            let press = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                theme_wave::is_pressed(window, cx);
+                take(pick.clone(), cx);
+            };
+            let picture = picture
+                .on_click(press)
+                .when(ringed && i == keys, |d| d.child(list_ring(i, tokens::RADIUS_SM, t)));
+            if found { spot(FOUND, picture) } else { picture.into_any_element() }
+        };
+        let shelf = Shelf { id: "set-theme", rows: &rows, shown, columns, take: take.clone() };
+        let groups = theme_groups(&shelf, dress, t, cx);
         let tiles = div()
             .track_focus(&self.themes)
             .on_key_down(cx.listener(move |this, e, _, cx| this.theme_keys(e, columns, cx)))
             .flex()
             .flex_col()
-            .gap(px(tokens::SPACE_MD))
+            .gap(px(tokens::SPACE_LG))
             .p(px(tokens::SPACE_MD))
             .children(groups);
         let all = (shown < rows.0.len()).then(|| {
@@ -316,7 +460,15 @@ mod tests {
 
     #[test]
     fn as_many_columns_as_fit() {
-        assert_eq!((columns(696.0), columns(366.0), columns(20.0)), (5, 3, 1));
-        assert_eq!(columns(3.0 * TILE_W + 2.0 * GAP), 3);
+        // Always pairs: a day never stands in one line and its night in the next.
+        assert_eq!((columns(696.0), columns(366.0), columns(20.0)), (6, 2, 2));
+        assert_eq!(columns(4.0 * TILE_W + 3.0 * GAP), 4);
+    }
+
+    #[test]
+    fn a_pair_of_the_users_own_has_one_name() {
+        assert_eq!(shared_name("Harbour Day", "Harbour Night"), "Harbour");
+        assert_eq!(shared_name("Old Town light", "Old Town dark"), "Old Town");
+        assert_eq!(shared_name("Dawn", "Dusk"), "Dawn / Dusk");
     }
 }

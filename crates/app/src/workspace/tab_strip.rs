@@ -127,7 +127,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let style = crate::theme::style(cx);
-        let filled = style.ground.is_some() || style.background.is_some();
+        let filled = style.ground.is_some()
+            || style.background.is_some()
+            || !style.light.is_empty()
+            || style.pattern.is_some();
         let t = &crate::theme::over_fill(t, filled);
         let chips = self.chips();
         let front = chips.iter().position(|chip| match chip {

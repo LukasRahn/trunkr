@@ -8,7 +8,9 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
 use trunkr_core::palette::ThemeId;
-use trunkr_core::theme_file::{Palette, Problem};
+use trunkr_core::theme_file::{Problem, ThemeFile};
+use trunkr_core::theme_ours;
+pub(in crate::workspace) use trunkr_core::theme_system::Pick as ThemePick;
 use trunkr_ui::motion::{self, Motion};
 use trunkr_ui::{Button, MenuItem, Size, flash_refused};
 
@@ -16,14 +18,9 @@ use super::rows::{Line, card, heading, icheck, irow, more, row, seg};
 use super::{
     Cat, SettingsPanel, config_of, page_failed, set_setting, setting, setting_value, theme_history,
 };
+use crate::theme_system;
+pub(in crate::workspace) use crate::theme_system::{colours, other_side};
 use crate::workspace::Workspace;
-
-/// A theme to pick (#815): a built-in theme, or a theme file by its id.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::workspace) enum ThemePick {
-    Builtin(ThemeId),
-    File(String),
-}
 
 /// The themes with their names, and which of them is in use.
 pub(in crate::workspace) type ThemeRows = (Vec<(SharedString, ThemePick)>, usize);
@@ -31,47 +28,84 @@ pub(in crate::workspace) type ThemeRows = (Vec<(SharedString, ThemePick)>, usize
 const FRAMES: [(&str, FrameSize); 3] =
     [("Compact", FrameSize::Compact), ("Normal", FrameSize::Normal), ("Large", FrameSize::Large)];
 
-/// The dark themes, the light ones, then the user's own files by name; the built-in ones before
-/// those the app ships (#757). It shows what the window shows: the theme file in front, else its built-in theme
-/// (Graphite after the way back, though the config's theme is another), else the config's.
+/// The shipped pairs, day before night, the built-in dark themes, the light ones, then the user's own
+/// files: a day and a night of theirs beside each other first, then the rest by name. One that is no
+/// longer offered (`theme_ours::is_retired`) is there while the settings name it, as the day's or the
+/// night's too, and for the rest of the run in which it was left: a click beside it takes nothing away for good. It shows what the
+/// window shows: the theme file in front, else its built-in theme (Graphite after the way back,
+/// though the config's theme is another), else the config's.
 pub(in crate::workspace) fn theme_rows(cx: &App) -> ThemeRows {
-    let files = cx.try_global::<crate::theme_files::ThemeFiles>().map(|f| &f.look.good);
-    let files = files.into_iter().flatten().map(|(id, f)| (f.name.clone(), id.clone()));
-    let mut files: Vec<(String, String)> = files.collect();
-    // The themes the app ships (#757) right after the ten, then the folder's by name.
-    files.sort_by_key(|(name, id)| (!trunkr_core::theme_file::is_bundled(id), name.clone()));
-    let builtin = ThemeId::ALL.iter().map(|t| (t.label().into(), ThemePick::Builtin(*t)));
-    let files = files.into_iter().map(|(name, id)| (name.into(), ThemePick::File(id)));
-    let mut rows: Vec<(SharedString, ThemePick)> = builtin.chain(files).collect();
+    let good = cx.try_global::<crate::theme_files::ThemeFiles>().map(|f| &f.look.good);
+    let shown = cx.try_global::<crate::theme::ActiveTheme>();
+    let config = config_of(cx).map(crate::theme::from_config);
+    let file = |id: &str| {
+        let theme = good?.get(id)?;
+        Some((theme.name.clone().into(), ThemePick::File(id.to_owned())))
+    };
+    let builtin = |id: ThemeId| (id.label().into(), ThemePick::Builtin(id));
+    let follow = theme_system::follow(cx);
+    let was_shown = |id: &str| {
+        let is = |pick: &ThemePick| match pick {
+            ThemePick::Builtin(theme) => theme.id() == id,
+            ThemePick::File(file) => file == id,
+        };
+        config.is_some_and(|theme| theme.id() == id)
+            || follow.as_ref().is_some_and(|f| is(f.shown()) || is(f.next()))
+            || crate::theme_files::in_use(cx).as_deref() == Some(id)
+            || crate::theme::seen(id, cx)
+    };
+    let mut rows: Vec<(SharedString, ThemePick)> = Vec::new();
+    rows.extend(theme_ours::DUOS.iter().flat_map(|duo| [duo.day.0, duo.night.0]).filter_map(file));
+    let offered = theme_ours::DARK.iter().chain(&theme_ours::LIGHT).map(|(id, _)| builtin(*id));
+    let retired = ThemeId::ALL.into_iter().filter(|id| theme_ours::is_retired(id.id()));
+    let retired = retired.filter(|id| was_shown(id.id())).map(builtin);
+    rows.extend(offered.chain(retired));
+    let bundled = |id: &&String| trunkr_core::theme_file::is_bundled(id);
+    let gone = good.into_iter().flatten().map(|(id, _)| id).filter(bundled);
+    rows.extend(
+        gone.filter(|id| theme_ours::is_retired(id) && was_shown(id)).filter_map(|id| file(id)),
+    );
+    rows.extend(
+        own_files(good.into_iter().flatten().collect(), cx).iter().filter_map(|id| file(id)),
+    );
     rows.sort_by_key(|(_, pick)| group_of(pick, cx));
     let at = |pick: &ThemePick| rows.iter().position(|(_, p)| p == pick);
-    let shown = cx.try_global::<crate::theme::ActiveTheme>();
     let file = shown.and_then(|s| s.file.clone()).and_then(|id| at(&ThemePick::File(id)));
-    let config = || config_of(cx).map(crate::theme::from_config).unwrap_or_default();
-    let builtin = shown.filter(|s| s.file.is_none()).map_or_else(config, |s| s.palette.base);
+    let builtin = shown.filter(|s| s.file.is_none()).map(|s| s.palette.base);
+    let builtin = builtin.or(config).unwrap_or_default();
     let at = file.or_else(|| at(&ThemePick::Builtin(builtin))).unwrap_or(0);
     (rows, at)
 }
 
-/// The colours of `pick`; `None` for a theme file that is gone.
-pub(in crate::workspace) fn colours(pick: &ThemePick, cx: &App) -> Option<Palette> {
-    match pick {
-        ThemePick::Builtin(theme) => Some(Palette::builtin(*theme)),
-        ThemePick::File(id) => {
-            let files = cx.try_global::<crate::theme_files::ThemeFiles>()?;
-            files.look.good.get(id).map(|theme| theme.palette)
-        }
+/// The ids of the user's own files among `good`, as Settings lists them.
+fn own_files<'a>(mut good: Vec<(&'a String, &'a ThemeFile)>, cx: &App) -> Vec<&'a String> {
+    good.retain(|(id, _)| !trunkr_core::theme_file::is_bundled(id));
+    good.sort_by_key(|(id, theme)| (theme.name.clone(), *id));
+    let mut ids: Vec<&String> = Vec::new();
+    // A pair where its first is by name, the day before the night.
+    for (id, theme) in &good {
+        let other = other_side(&ThemePick::File((*id).clone()), cx);
+        let other = good.iter().find(|(o, _)| Some(ThemePick::File((*o).clone())) == other);
+        let Some((other, second)) = other.filter(|_| !ids.contains(id)) else { continue };
+        let day_first = theme.palette.chrome.is_light() || !second.palette.chrome.is_light();
+        ids.extend(if day_first { [*id, *other] } else { [*other, *id] });
     }
+    let alone: Vec<&String> =
+        good.iter().map(|(id, _)| *id).filter(|id| !ids.contains(id)).collect();
+    ids.extend(alone);
+    ids
 }
 
 /// #815: a built-in theme is the config's `theme` and ends this device's theme file; a theme file is
-/// this device's `themeFile`, the config's theme left as it is. Either shows at once.
+/// this device's `themeFile`, the config's theme left as it is. Either shows at once, and is a side
+/// of a theme that follows the system.
 pub(in crate::workspace) fn use_theme(
     pick: ThemePick,
     workspace: &WeakEntity<Workspace>,
     cx: &mut App,
 ) {
     let Some(palette) = colours(&pick, cx) else { return };
+    theme_system::took(&pick, cx);
     let file = match pick {
         ThemePick::Builtin(theme) => {
             crate::theme_files::set_in_use(cx, None);
@@ -86,24 +120,38 @@ pub(in crate::workspace) fn use_theme(
     let _ = workspace.update(cx, |ws, cx| ws.apply_theme(palette, file, cx));
 }
 
-/// Which group a theme is in: the dark ones, the light ones, the user's own files.
+/// The switch "Follow the system": on, the theme in use is the day's or the night's, and the one for
+/// now shows; off, the theme that shows stays.
+fn follow_system(on: bool, workspace: &WeakEntity<Workspace>, cx: &mut App) {
+    let (rows, now) = theme_rows(cx);
+    let Some((_, now)) = rows.into_iter().nth(now) else { return };
+    if !on {
+        theme_system::stop(cx);
+        return use_theme(now, workspace, cx);
+    }
+    let dark = crate::theme::system_is_dark(cx);
+    let Some((palette, file)) = theme_system::begin(now, dark, true, cx) else { return };
+    // Picked now, whoever picked the theme before.
+    crate::theme_files::set_in_use(cx, file.as_deref());
+    let _ = workspace.update(cx, |ws, cx| ws.apply_theme(palette, file, cx));
+}
+
+/// Which group a theme is in: the shipped pairs, the dark ones, the light ones, the user's own files.
 pub(in crate::workspace) fn group_of(pick: &ThemePick, cx: &App) -> usize {
+    let alone = |light: bool| if light { 2 } else { 1 };
     match pick {
-        ThemePick::Builtin(theme) => theme.is_light().into(),
-        ThemePick::File(id) if !trunkr_core::theme_file::is_bundled(id) => 2,
-        ThemePick::File(id) => {
-            let files = cx.try_global::<crate::theme_files::ThemeFiles>();
-            let shipped = files.and_then(|files| files.look.good.get(id));
-            shipped.is_some_and(|theme| theme.palette.terminal.is_light()).into()
-        }
+        ThemePick::Builtin(theme) => alone(theme.is_light()),
+        ThemePick::File(id) if !trunkr_core::theme_file::is_bundled(id) => super::theme_tiles::OWN,
+        ThemePick::File(_) if other_side(pick, cx).is_some() => 0,
+        ThemePick::File(_) => alone(colours(pick, cx).is_some_and(|p| p.terminal.is_light())),
     }
 }
 
 /// A theme's name below its group's heading, which says dark or light already. A file of the user's
 /// keeps the name they gave it.
 pub(in crate::workspace) fn short(name: &SharedString, group: usize) -> SharedString {
-    let end = [" (dark)", " (light)"].get(group);
-    let cut = end.and_then(|end| name.strip_suffix(end));
+    let end = ["", " (dark)", " (light)"].get(group).filter(|end| !end.is_empty());
+    let cut = end.and_then(|end| name.strip_suffix(*end));
     cut.map_or_else(|| name.clone(), |cut| cut.to_owned().into())
 }
 
@@ -151,7 +199,13 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> Div {
         let frame = FrameSize::parse(setting_value(cx, "frameSize").and_then(Value::as_str));
+        let (follows, workspace) = (theme_system::follow(cx).is_some(), self.workspace.clone());
         let mut rows = vec![
+            icheck("set-theme-system", follows, move |on, window, cx| {
+                crate::theme_wave::is_pressed(window, cx);
+                follow_system(on, &workspace, cx);
+            })
+            .into_any_element(),
             self.render_themes(width, window, t, cx),
             irow(
                 "set-theme-folder",

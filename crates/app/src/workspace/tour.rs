@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, Window,
     actions, canvas, div, prelude::*, px, relative,
 };
-use trunkr_core::chrome::{BACKDROP, ChromeTheme, tokens};
+use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::first_steps::{Sight, card_at};
 use trunkr_core::keybindings::{Action, chord_tokens};
 use trunkr_core::placement::Rect;
@@ -218,7 +218,7 @@ impl Workspace {
         );
         let over = over.child(moved.absolute().size_0());
         if place.is_empty() {
-            return Some(over.bg(hsla(BACKDROP)).into_any_element());
+            return Some(over.bg(hsla(trunkr_ui::backdrop())).into_any_element());
         }
         let hole = Rect {
             x: f32::from(place.left()) - OFF,
@@ -331,7 +331,7 @@ fn around(hole: Rect, vw: f32, vh: f32) -> [Div; 4] {
         Rect { x: 0.0, y: hole.y, w: hole.x.max(0.0), h: hole.h },
         Rect { x: right, y: hole.y, w: (vw - right).max(0.0), h: hole.h },
     ]
-    .map(|r| boxed(r).bg(hsla(BACKDROP)))
+    .map(|r| boxed(r).bg(hsla(trunkr_ui::backdrop())))
 }
 
 #[cfg(test)]

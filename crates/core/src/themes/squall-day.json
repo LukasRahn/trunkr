@@ -1,0 +1,122 @@
+{
+  "name": "Squall Day",
+  "pair": "squall-night",
+  "base": "light",
+  "chrome": {
+    "bg": "#f8fafd",
+    "bgElev": "#ffffff",
+    "bgActive": "#e1e6f0",
+    "ground": "#c5d1df",
+    "border": "#29354f24",
+    "borderActive": "#3d4c6e",
+    "text": "#1f2635",
+    "textDim": "#394152",
+    "textFaint": "#4b5465",
+    "scroll": "#c3cbd8",
+    "scrollHover": "#aab1be",
+    "accent": "#323f5d",
+    "accentContrast": "#f9eb80",
+    "danger": "#8f004b",
+    "warning": "#5c4300",
+    "added": "#244b03"
+  },
+  "terminal": {
+    "foreground": "#1f2635",
+    "background": "#f8fafd",
+    "cursor": "#3d4c6e",
+    "cursorAccent": "#f8fafd",
+    "selection": "#f2e898",
+    "red": "#c51b26",
+    "brightRed": "#af0019",
+    "green": "#196f37",
+    "brightGreen": "#005f29",
+    "yellow": "#6b602f",
+    "brightYellow": "#5d511b",
+    "blue": "#2759a2",
+    "brightBlue": "#114894",
+    "magenta": "#893c8e",
+    "brightMagenta": "#79277f",
+    "cyan": "#007386",
+    "brightCyan": "#006272",
+    "black": "#1e2735",
+    "white": "#6b727e",
+    "brightBlack": "#596475",
+    "brightWhite": "#2c3645",
+    "match": "#9ed3f2",
+    "matchRuler": "#32669a",
+    "activeMatch": "#f2d935"
+  },
+  "syntax": {
+    "comment": "#5e6675",
+    "keyword": "#2f508e",
+    "tag": "#2f508e",
+    "string": "#746600",
+    "number": "#b73904",
+    "literal": "#b73904",
+    "function": "#0e5c80",
+    "heading": "#0e5c80",
+    "variable": "#7a3e87",
+    "attr": "#7a3e87",
+    "meta": "#7a3e87"
+  },
+  "states": {
+    "working": "#0061b0",
+    "needsYou": "#b72d00",
+    "done": "#006839",
+    "idle": "#59606b",
+    "exited": "#ba1c30",
+    "approval": "#9c4700"
+  },
+  "style": {
+    "radius": 8,
+    "borderWidth": 1,
+    "titleBar": {
+      "gradient": [
+        "#b0bdd0",
+        "#b3bfd2"
+      ]
+    },
+    "sidebar": {
+      "gradient": [
+        "#b3bfd2",
+        "#c6d3e0",
+        "#d9e7ec",
+        "#f2e163"
+      ]
+    },
+    "activeTab": "#f5e562",
+    "ground": {
+      "gradient": [
+        "#becada",
+        "#ced8e6",
+        "#dde8f0",
+        "#f2ecb6"
+      ]
+    },
+    "light": [
+      {
+        "at": [
+          0.74,
+          1.02
+        ],
+        "size": [
+          0.37,
+          0.25
+        ],
+        "colour": "#fcf4a4",
+        "strength": 0.6
+      }
+    ],
+    "sidePanel": {
+      "gradient": [
+        "#d9dfea",
+        "#e2e8f0",
+        "#eaf1f5",
+        "#f5efb8"
+      ]
+    },
+    "glow": 0.2,
+    "calendar": "#323f5d",
+    "shadow": "#1d2d4c"
+  }
+}

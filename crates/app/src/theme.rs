@@ -2,9 +2,10 @@
 //! (#815, `theme_files`), switched live: the terminals' colours, the chrome's (tab bar, dialogs,
 //! menus, …), the code's and the agents' states.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, Global};
+use gpui::{App, Global, WindowAppearance};
 use serde_json::Value;
 use trunkr_config::repair::Config;
 use trunkr_core::chrome::{ChromeTheme, Rgba};
@@ -24,6 +25,8 @@ pub struct ActiveTheme {
     pub style: Style,
     /// Its image behind the panes, made once from the bytes the folder's check read.
     pub image: Option<Arc<gpui::Image>>,
+    /// Its ground where that is more than one colour.
+    pub ground: Option<Rc<crate::ground::Ground>>,
 }
 
 impl ActiveTheme {
@@ -34,6 +37,7 @@ impl ActiveTheme {
             file: None,
             style: Style::default(),
             image: None,
+            ground: None,
         }
     }
 }
@@ -43,7 +47,11 @@ impl Global for ActiveTheme {}
 /// Makes `palette` (of the theme file `file`) the app's theme: new shells start in it and every
 /// window draws in it. The terminals already open are switched by the workspace that owns them.
 /// The file's `style` comes with it, as the themes folder last read it good (#997).
+/// It goes through the windows as a wave where its change has an origin (`theme_wave::comes_from`).
 pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
+    let shown = cx.try_global::<ActiveTheme>().map(|t| (t.palette, t.file.clone()));
+    let changed = shown.is_some_and(|shown| shown != (palette, file.clone()));
+    let waves = crate::theme_wave::begin(&palette.chrome, changed, cx);
     let style = file
         .as_deref()
         .and_then(|id| cx.try_global::<crate::theme_files::ThemeFiles>()?.look.good.get(id))
@@ -54,11 +62,51 @@ pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
     let image = style.background.as_ref().and_then(image_of);
     let before = cx.try_global::<ActiveTheme>().and_then(|t| t.image.clone());
     if let Some(before) = before.filter(|b| image.as_ref().is_none_or(|i| i.id() != b.id())) {
-        free_images(vec![before], cx);
+        after(waves, cx, move |cx| {
+            // After a wave the same image may be back.
+            let shown = cx.try_global::<ActiveTheme>().and_then(|t| t.image.as_ref());
+            if !waves || shown.is_none_or(|shown| shown.id() != before.id()) {
+                free_images(vec![before], cx);
+            }
+        });
     }
-    cx.set_global(ActiveTheme { palette, file, style, image });
+    let before = cx.try_global::<ActiveTheme>().and_then(|t| t.ground.clone());
+    let ground = crate::ground::Ground::of(&palette.chrome, &style, before.clone());
+    if let Some(gone) = before.filter(|b| ground.as_ref().is_none_or(|g| !Rc::ptr_eq(g, b))) {
+        after(waves, cx, move |cx| gone.let_go(cx));
+    }
+    let id = file.as_deref().unwrap_or(palette.base.id());
+    if trunkr_core::theme_ours::is_retired(id) && !seen(id, cx) {
+        let id = id.to_owned();
+        cx.default_global::<Seen>().0.push(id);
+    }
+    cx.set_global(ActiveTheme { palette, file, style, image, ground });
     trunkr_ui::set_chrome(palette.chrome, cx);
     cx.refresh_windows();
+}
+
+/// Lets go of what only the last theme drew: at once, or while `waves` go through the windows and show
+/// it still, when they are over.
+fn after(waves: bool, cx: &mut App, go: impl FnOnce(&mut App) + 'static) {
+    if !waves {
+        return go(cx);
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(crate::theme_wave::over()).await;
+        cx.update(go);
+    })
+    .detach();
+}
+
+/// The themes no longer offered that this run showed, by their ids.
+#[derive(Default)]
+struct Seen(Vec<String>);
+
+impl Global for Seen {}
+
+/// Whether the window showed the theme `id`, which is no longer offered, in this run.
+pub fn seen(id: &str, cx: &App) -> bool {
+    cx.try_global::<Seen>().is_some_and(|seen| seen.0.iter().any(|have| have == id))
 }
 
 thread_local! {
@@ -94,13 +142,13 @@ fn free_images(images: Vec<Arc<gpui::Image>>, cx: &mut App) {
     });
 }
 
-/// The font `style` shows: its own as this computer spells it (`installed`), else none, so the
-/// default one shows (`PROBLEMS.txt` says so).
+/// The font `style` shows: the first of its own this computer has, as it spells it (`installed`),
+/// else none, so the default one shows (`PROBLEMS.txt` says so).
 fn shown_font(
     style: &Style,
     installed: impl Fn(&str) -> Option<&'static str>,
 ) -> Option<&'static str> {
-    style.font.as_deref().and_then(installed)
+    style.font.iter().find_map(|font| installed(font))
 }
 
 /// The image `bg` names as gpui draws it, from the bytes the check read; `None` before that.
@@ -154,13 +202,11 @@ pub fn state(colour: u32, cx: &App) -> Rgba {
 /// The most tiles a background repeats: a tiny image is drawn larger rather than as thousands.
 const MAX_TILES: usize = 400;
 
-/// The ground's own layers (#997), under everything of the window: the theme's `ground` fill, then
-/// its image at its opacity, cover, contain or tiled over `area`. `None` without either.
-pub fn ground_layer(area: gpui::Size<gpui::Pixels>, cx: &App) -> Option<gpui::Div> {
+/// The theme's image on the ground (#997), under everything of the window: at its opacity, cover,
+/// contain or tiled over `area`. `None` without one.
+pub fn image_layer(area: gpui::Size<gpui::Pixels>, cx: &App) -> Option<gpui::Div> {
     use gpui::{ObjectFit, div, img, prelude::*, px};
-    let square = gpui::Corners::all(px(0.0));
-    let fill = style(cx).ground.as_ref().map(|f| trunkr_ui::fill_layer(f, square));
-    let image = background(cx).map(|(image, bg)| {
+    background(cx).map(|(image, bg)| {
         let layer = div().absolute().top_0().left_0().size_full().overflow_hidden();
         let layer = layer.opacity(bg.opacity).debug_selector(|| "ground-image".into());
         match bg.fit {
@@ -180,11 +226,7 @@ pub fn ground_layer(area: gpui::Size<gpui::Pixels>, cx: &App) -> Option<gpui::Di
                     .children((0..cols * rows).map(|_| cell()))
             }
         }
-    });
-    if fill.is_none() && image.is_none() {
-        return None;
-    }
-    Some(gpui::div().absolute().top_0().left_0().size_full().children(fill).children(image))
+    })
 }
 
 /// A tile's size and how many columns and rows of it cover `area`: the image's own size (256 px
@@ -231,6 +273,17 @@ pub fn frame(cx: &App) -> FrameMetrics {
 pub fn frame_from_config(config: &Config) -> FrameSize {
     let size = config.get("settings").and_then(|s| s.get("frameSize")).and_then(Value::as_str);
     FrameSize::parse(size)
+}
+
+/// Whether the system shows its windows dark.
+pub fn system_is_dark(cx: &App) -> bool {
+    matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
+}
+
+/// [`system_is_dark`] before there is a window; `None` where the desktop has not said it yet, as on
+/// Linux.
+pub fn system_at_start(cx: &App) -> Option<bool> {
+    cfg!(any(windows, target_os = "macos")).then(|| system_is_dark(cx))
 }
 
 /// The config's theme. Anything but a known id is Graphite (#5's repair already turns an unknown id
@@ -319,7 +372,8 @@ mod tests {
     /// the default.
     #[test]
     fn a_themes_font_shows_only_when_installed() {
-        let style = Style { font: Some("tahoma".into()), ..Style::default() };
+        let fonts = vec!["No Such Font".into(), "tahoma".into()];
+        let style = Style { font: fonts, ..Style::default() };
         let has = |name: &str| name.eq_ignore_ascii_case("Tahoma").then_some("Tahoma");
         assert_eq!(super::shown_font(&style, has), Some("Tahoma"));
         assert_eq!(super::shown_font(&style, |_| None), None);

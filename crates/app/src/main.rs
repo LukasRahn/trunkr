@@ -20,6 +20,7 @@ mod folder_move;
 mod gallery;
 mod git_panel;
 mod global_key;
+mod ground;
 mod helpers;
 mod holders;
 mod icons;
@@ -59,6 +60,8 @@ mod theme_files;
 mod theme_gallery;
 mod theme_history;
 mod theme_sync;
+mod theme_system;
+mod theme_wave;
 mod timing;
 mod updates;
 mod way_card;
@@ -91,6 +94,7 @@ use gpui::{
 use trunkr_config::log::{BOOT_PAINT_DEADLINE_MS, BootPhase, log_panics};
 use trunkr_config::paths;
 use trunkr_config::repair::{Config, Platform};
+use trunkr_config::store::Fallback;
 use trunkr_core::browser_pane::needs_no_shell;
 use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::{
@@ -715,6 +719,8 @@ fn main() {
     let themes = theme_files::open(data.map(|dir| dir.join(theme_files::FOLDER)));
     let in_use = theme_files::in_use_of(config.config.get("settings"));
     let (palette, theme_file) = themes.startup_palette(in_use, active_theme);
+    // No config yet, so nobody's theme: the collection's first, once the platform says light or dark.
+    let new_start = own_session && !options.gallery && config.fallback == Fallback::Missing;
     let frame_size = theme::frame_from_config(&config.config);
     let motion = trunkr_core::motion::Motion::from_settings(config.config.get("settings"));
     timing::mark("config-loaded");
@@ -855,6 +861,16 @@ fn main() {
         // Before the UI kit's init, which sets Graphite only when no chrome is set yet.
         // The folder first: the file's style comes from it (#997).
         cx.set_global(themes);
+        let first = new_start.then(|| theme_files::start_new(theme::system_is_dark(cx), cx));
+        let (palette, theme_file) = match first.flatten() {
+            Some((palette, file)) => (palette, Some(file)),
+            // The system may have turned since the last run.
+            None if !options.gallery => {
+                let follows = theme_system::at_start(theme::system_at_start(cx), cx);
+                follows.unwrap_or((palette, theme_file))
+            }
+            None => (palette, theme_file),
+        };
         theme::activate(palette, theme_file, cx);
         trunkr_ui::set_term_font(term_font_of(&cx.global::<config::AppConfig>().0.config));
         theme_files::watch(cx);
@@ -907,6 +923,8 @@ fn main() {
                     cx.new(|cx| {
                         let mut ws =
                             Workspace::new(tabs, shells, launcher, own_session, window, cx);
+                        // The panes were started before anyone asked the system.
+                        ws.recolour_panes(palette.terminal, cx);
                         for (id, starting) in starts {
                             ws.follow_start(id, starting, cx);
                         }
@@ -1246,8 +1264,11 @@ fn press_key(key: &str, window: &mut Window, cx: &mut App) -> Result<u64, String
     }
     let keystroke = Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
     window.dispatch_keystroke(keystroke.clone(), cx);
-    // And let go of it, as a keyboard does: a second press is no auto-repeat.
-    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    // And let go of it, as a keyboard does: a second press is no auto-repeat. It comes on its own,
+    // once all that the press put off is done.
+    window.defer(cx, |window, cx| {
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    });
     Ok(150)
 }
 

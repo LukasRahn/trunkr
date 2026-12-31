@@ -922,6 +922,12 @@ impl Workspace {
     /// The right panel: its tab bar over the body of the tab it shows.
     pub(super) fn render_side_panel(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let (tabs, shown) = self.side_tabs();
+        // A theme's fill under it all, as the sidebar's.
+        let corners = gpui::Corners::all(trunkr_ui::rpx(CARD_RADIUS));
+        let own = crate::theme::style(cx).side_panel.as_ref().map(|fill| {
+            trunkr_ui::fill_layer(fill, corners).debug_selector(|| "side-panel-fill".into())
+        });
+        let t = &crate::theme::over_fill(t, own.is_some());
         let bar = tabs.into_iter().map(|tab| {
             let active = tab == shown;
             let colour = if active { t.text } else { t.text_dim };
@@ -960,10 +966,13 @@ impl Workspace {
             .flex_col()
             .min_h(px(0.0))
             .overflow_hidden()
+            .relative()
             .bg(hsla(t.bg))
             .rounded(trunkr_ui::rpx(CARD_RADIUS))
+            .children(own)
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_none()
                     .gap(px(tokens::SPACE_XS))

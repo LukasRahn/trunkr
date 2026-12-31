@@ -110,7 +110,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let t = &crate::theme::over_fill(t, crate::theme::style(cx).title_bar.is_some());
+        let style = crate::theme::style(cx);
+        // A theme with light in its ground and no fill for the bar: the light goes on behind it.
+        let lit = style.title_bar.is_none() && !style.light.is_empty();
+        let t = &crate::theme::over_fill(t, lit || style.title_bar.is_some());
         // macOS keeps its traffic lights at the left; Windows gets our buttons at the right.
         let (left, right) = window_chrome::insets(10.0, window);
         let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
@@ -138,7 +141,7 @@ impl Workspace {
             .h(px(TITLE_BAR_HEIGHT))
             .pl(px(left))
             .pr(px(right))
-            .bg(hsla(t.ground))
+            .when(!lit, |bar| bar.bg(hsla(t.ground)))
             // A theme's fill (#997) under the items.
             .relative()
             .children(crate::theme::style(cx).title_bar.as_ref().map(|fill| {

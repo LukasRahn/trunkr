@@ -7,6 +7,8 @@
 //! Any step can be passed over, and whatever leads away from the page (a tab, Home) ends it. After the
 //! last step comes the tour ([`super::tour`]). The account menu, Ctrl+K and Settings open it again.
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ScrollHandle,
     SharedString, Stateful, Subscription, WeakEntity, Window, actions, div, prelude::*, px,
@@ -42,8 +44,6 @@ const SHOWS: f32 = 440.0;
 const GAP: f32 = 56.0;
 /// Without room for both, the question stands alone.
 const BOTH: f32 = 1000.0;
-/// The most themes in a row.
-const TILES: usize = 4;
 /// The height of a row that is one of several to pick from, and the room of a mode's name.
 const CHOICE_H: f32 = 38.0;
 const MODE_W: f32 = 140.0;
@@ -58,8 +58,6 @@ const GAINS: [(&[u8], &str, &str); 3] = [
     (icons::LOCK, "Only you can read it", "Encrypted here, with a passphrase we never see."),
     (icons::FOLDER, "Your files stay where they are", "Code and terminals are not part of it."),
 ];
-/// The width a theme's tile does not go under.
-const TILE_W: f32 = 104.0;
 
 /// What Basics explains: the part it lights up, its name and a line.
 const BASICS: [(Part, &str, &str); 3] = [
@@ -355,27 +353,27 @@ impl FirstSteps {
 
     /// Every theme as a small window in its colours, and what else the window looks like.
     fn look(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let (themes, now) = settings::theme_rows(cx);
-        let mut tiles = div().flex().flex_wrap().gap(px(tokens::SPACE_MD));
-        for (i, (name, pick)) in themes.iter().enumerate() {
-            let Some(palette) = settings::colours(pick, cx) else { continue };
-            let name = settings::short(name, settings::group_of(pick, cx));
-            let tile = settings::theme_tile("first-steps-theme", i, name, &palette, i == now, t)
-                .flex_1()
-                .min_w(px(TILE_W))
-                .max_w(px(TILE_W * 1.4));
-            let (pick, workspace) = (pick.clone(), self.workspace.clone());
-            let press = move |_: &Pressed, _: &mut Window, cx: &mut App| {
-                settings::use_theme(pick.clone(), &workspace, cx)
+        let rows = settings::theme_rows(cx);
+        let workspace = self.workspace.clone();
+        let take: settings::Take =
+            Rc::new(move |pick, cx| settings::use_theme(pick, &workspace, cx));
+        let dress = |i: usize, tile: Stateful<Div>| {
+            let (pick, take) = (rows.0[i].1.clone(), take.clone());
+            let press = move |_: &Pressed, window: &mut Window, cx: &mut App| {
+                crate::theme_wave::is_pressed(window, cx);
+                take(pick.clone(), cx);
             };
-            tiles =
-                tiles.child(pressable(("first-steps-theme", i), tile, tokens::RADIUS_MD, press));
-        }
-        // The last row's tiles are as wide as the others'.
-        tiles = tiles.children(
-            (1..TILES)
-                .map(|_| div().flex_1().min_w(px(TILE_W)).max_w(px(TILE_W * 1.4)).px(px(4.0))),
-        );
+            pressable(("first-steps-theme", i), tile, tokens::RADIUS_SM, press).into_any_element()
+        };
+        let shelf = settings::Shelf {
+            id: "first-steps-theme",
+            rows: &rows,
+            shown: rows.0.len(),
+            columns: settings::columns(ASKS),
+            take: take.clone(),
+        };
+        let tiles = settings::theme_groups(&shelf, dress, t, cx);
+        let tiles = div().flex().flex_col().gap(px(tokens::SPACE_LG)).children(tiles);
         let mut rows = vec![settings::font_row(t, cx)];
         let cat = Flags::this_build().title_bar_cat;
         if cat {
@@ -582,7 +580,7 @@ impl Render for FirstSteps {
             .px(px(tokens::SPACE_XL))
             .pt(px(tokens::SPACE_XL * 1.5))
             .pb(px(tokens::SPACE_XL))
-            .bg(hsla(t.ground))
+            .bg(crate::ground::of_page(&t, cx))
             .font_family(ui_font())
             .text_color(hsla(t.text))
             .child(asks)

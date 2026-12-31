@@ -18,7 +18,9 @@ use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::palette::ThemeId;
 use trunkr_core::theme_file::{self, MAX_BYTES, Palette, Parsed, Problem, ThemeFile};
 use trunkr_core::theme_history::{BURST_MS, Kind, is_plain_name};
+use trunkr_core::theme_ours;
 use trunkr_core::theme_style::{Bytes, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE, Style};
+use trunkr_core::theme_system::Pick;
 
 use crate::theme_history::listed;
 
@@ -26,6 +28,8 @@ use crate::theme_history::listed;
 pub const FOLDER: &str = "themes";
 /// The device-local setting: the id of the theme file in use.
 pub const SETTING: &str = "themeFile";
+/// Device-local too: nobody picked the theme file in use, a new start did ([`start_new`]).
+pub const UNPICKED: &str = "themeFileUnpicked";
 const GUIDE: &str = "AGENTS.md";
 const PROBLEMS: &str = "PROBLEMS.txt";
 const WATCH_EVERY: Duration = Duration::from_secs(1);
@@ -49,6 +53,15 @@ pub struct Look {
     /// The text of each file this look read good, for its history; never carried to the next.
     pub(crate) fresh: BTreeMap<String, String>,
     stamps: BTreeMap<String, Stamp>,
+}
+
+impl Look {
+    /// The ids an agent is told of: those read good, but none that is no longer offered, unless it
+    /// is the one in use.
+    pub fn offered(&self, in_use: Option<&str>) -> Vec<&str> {
+        let ids = self.good.keys().map(String::as_str);
+        ids.filter(|id| Some(*id) == in_use || !theme_ours::is_retired(id)).collect()
+    }
 }
 
 /// The themes folder as the app knows it.
@@ -103,9 +116,28 @@ pub fn set_in_use(cx: &mut App, id: Option<&str>) {
                 Some(id) => settings.insert(SETTING.into(), id.into()),
                 None => settings.shift_remove(SETTING),
             };
+            settings.shift_remove(UNPICKED);
         }
         next
     });
+}
+
+/// A start on a device that has no config yet: the first theme of the collection, its night where
+/// the system is dark, saved as the one in use here, and from then on it follows the system. Any
+/// other start keeps the theme it had. The synced theme is not touched: other devices keep theirs,
+/// and one that a sync brings wins here ([`is_unpicked`]).
+pub fn start_new(dark: bool, cx: &mut App) -> Option<(Palette, String)> {
+    let id = theme_ours::first(dark);
+    let palette = cx.try_global::<ThemeFiles>()?.look.good.get(id)?.palette;
+    set_in_use(cx, Some(id));
+    crate::config::set_setting(cx, UNPICKED, true.into());
+    crate::theme_system::begin(Pick::File(id.to_owned()), dark, false, cx);
+    Some((palette, id.to_owned()))
+}
+
+/// Whether the theme file in use is a new start's, picked by nobody.
+pub fn is_unpicked(cx: &App) -> bool {
+    crate::config::setting_value(cx, UNPICKED).and_then(Value::as_bool) == Some(true)
 }
 
 /// The id `settings.themeFile` names in `settings`, before the app runs.
@@ -150,7 +182,7 @@ pub fn open(dir: Option<PathBuf>) -> ThemeFiles {
 
 /// `look` with the themes the app ships (#757) among the good ones: they are in no folder.
 fn with_bundled(mut look: Look) -> Look {
-    look.good.extend(theme_file::bundled());
+    look.good.extend(theme_file::bundled().iter().cloned());
     look
 }
 
@@ -209,9 +241,8 @@ fn check_style(
     has_font: impl Fn(&str) -> bool,
     warnings: &mut Vec<Problem>,
 ) {
-    if let Some(font) = style.font.as_deref().filter(|f| !has_font(f)) {
-        warnings
-            .push(Problem(format!("style.font: \"{font}\" is not installed: the default shows")));
+    if let Some(line) = no_font(style, has_font) {
+        warnings.push(line);
     }
     let Some(bg) = style.background.as_mut() else { return };
     match read_image(&dir.join(&bg.file), &bg.file) {
@@ -225,6 +256,16 @@ fn check_style(
             style.background = None;
         }
     }
+}
+
+/// What is said of a theme none of whose fonts this computer has.
+fn no_font(style: &Style, has_font: impl Fn(&str) -> bool) -> Option<Problem> {
+    let missing = !style.font.is_empty() && !style.font.iter().any(|font| has_font(font));
+    missing.then(|| {
+        let fonts = style.font.join("\", \"");
+        let is = if style.font.len() > 1 { "none is" } else { "is not" };
+        Problem(format!("style.font: \"{fonts}\" {is} installed: the default shows"))
+    })
 }
 
 /// An image as read once: its bytes and its size.
@@ -318,11 +359,8 @@ pub(crate) fn check_fonts(cx: &mut App) {
     let mut problems = files.look.problems.clone();
     let mut added = false;
     for (id, file) in &files.look.good {
-        let Some(font) = file.style.font.as_deref() else { continue };
-        if trunkr_ui::has_font(font) != Some(false) {
-            continue;
-        }
-        let line = Problem(format!("style.font: \"{font}\" is not installed: the default shows"));
+        let has = |font: &str| trunkr_ui::has_font(font) != Some(false);
+        let Some(line) = no_font(&file.style, has) else { continue };
         if let Some((_, warnings)) = problems.get_mut(id)
             && !warnings.contains(&line)
         {

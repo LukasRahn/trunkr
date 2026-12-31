@@ -5,7 +5,7 @@ use gpui::{
     ExternalPaths, FontWeight, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful,
     StyleRefinement, WeakEntity, Window, canvas, div, point, prelude::*, px, relative, size,
 };
-use trunkr_core::chrome::{BACKDROP, ChromeTheme, Rgba, tokens};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameMetrics;
 use trunkr_core::keybindings::Action as KeyAction;
@@ -68,6 +68,16 @@ impl CardLook {
     }
 }
 
+/// `card` with the shine a theme gives the pane in use (`style.glow`), as strong as its frame is
+/// quiet: not while the frame says something else.
+fn shining(card: AnyElement, look: CardLook, open: bool, t: &ChromeTheme, cx: &App) -> AnyElement {
+    if look.active && look.blink.is_none() && !look.swap_target() {
+        crate::ground::shine(card, trunkr_ui::rpx(CARD_RADIUS), open, t, cx)
+    } else {
+        card
+    }
+}
+
 impl Workspace {
     /// A pane as a card: the header on top, the terminal under it, one brighter line around it
     /// while it is the active pane (#754).
@@ -105,7 +115,7 @@ impl Workspace {
             .border_color(hsla(look.border))
             .rounded(trunkr_ui::rpx(CARD_RADIUS))
             .child(spot);
-        Self::card_drops(card, id, &t, cx)
+        let card = Self::card_drops(card, id, &t, cx)
             .child(header)
             .child(
                 terminal
@@ -124,7 +134,8 @@ impl Workspace {
                 trunkr_ui::in_plain_font(|| self.render_ask_at_pane(id, &t, cx))
                     .map(trunkr_ui::plain_font),
             )
-            .into_any_element()
+            .into_any_element();
+        shining(card, look, false, &t, cx)
     }
 
     /// Records where card `id` is drawn. While a card of its agent is up (#557), a new place
@@ -191,11 +202,12 @@ impl Workspace {
             .render_header(id, look, PaneMark::Icon(glyph), title, &t, cx)
             .bg(hsla(t.bg))
             .rounded_t(trunkr_ui::inner_rpx(CARD_RADIUS));
-        Self::card_drops(card, id, &t, cx)
+        let card = Self::card_drops(card, id, &t, cx)
             .child(header)
             .child(body)
             .map(|d| self.card_lines(d, look, &t))
-            .into_any_element()
+            .into_any_element();
+        shining(card, look, true, &t, cx)
     }
 
     /// How card `id` looks this frame.
@@ -1214,7 +1226,7 @@ fn ask_dim() -> Div {
         .left(px(0.0))
         .size_full()
         .rounded(trunkr_ui::inner_rpx(CARD_RADIUS))
-        .bg(hsla(BACKDROP))
+        .bg(hsla(trunkr_ui::backdrop()))
 }
 
 /// A line just inside a card's frame (`box-shadow: inset 0 0 0 <w>px`).

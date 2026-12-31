@@ -1287,7 +1287,7 @@ impl Wizard {
             )
     }
 
-    fn render_foot(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+    fn render_foot(&self, cx: &mut Context<Self>) -> Div {
         let main = if self.editing.is_some() { "Save changes" } else { "Create & open" };
         let primary = Button::new("wiz-done", main)
             .variant(ButtonVariant::Primary)
@@ -1299,7 +1299,6 @@ impl Wizard {
             .gap(px(12.0))
             .pt(px(12.0))
             .pb(px(16.0))
-            .bg(hsla(t.ground))
             .child(
                 Button::new("wiz-cancel", "Cancel")
                     .on_press(cx.listener(|this, _, _, cx| this.close(cx))),
@@ -1351,7 +1350,7 @@ impl Render for Wizard {
             .flex()
             .flex_col()
             .items_center()
-            .bg(hsla(t.ground))
+            .bg(crate::ground::of_page(&t, cx))
             .font_family(ui_font())
             .text_color(hsla(t.text))
             .line_height(relative(tokens::LINE_HEIGHT))
@@ -1360,7 +1359,7 @@ impl Render for Wizard {
                 column(div())
                     .flex_none()
                     .debug_selector(|| "wiz-foot".into())
-                    .child(self.render_foot(&t, cx)),
+                    .child(self.render_foot(cx)),
             )
     }
 }

@@ -548,7 +548,7 @@ impl Render for DialogView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(hsla(trunkr_core::chrome::BACKDROP));
+            .bg(hsla(crate::style::backdrop()));
         let ground = match part {
             Some((at, radius)) => ground
                 .debug_selector(|| "dialog-within".into())

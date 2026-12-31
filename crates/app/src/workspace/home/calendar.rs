@@ -181,11 +181,12 @@ fn read(kept: &Record, past: &Past, file: Option<PathBuf>) -> Option<Record> {
     Some(record)
 }
 
-/// The colour of a day of shade `shade` (0: Claude Code did not work).
-fn shade_colour(shade: u8, t: &ChromeTheme) -> Rgba {
+/// The colour of a day of shade `shade` (0: Claude Code did not work); `own`: what the theme
+/// gives the days with work (`style.calendar`).
+fn shade_colour(shade: u8, own: Option<Rgba>, t: &ChromeTheme) -> Rgba {
     match shade {
         0 => t.text.mix(CLEAR, 0.07),
-        n => t.text.mix(CLEAR, SHADES[usize::from(n.min(4)) - 1]),
+        n => own.unwrap_or(t.text).mix(CLEAR, SHADES[usize::from(n.min(4)) - 1]),
     }
 }
 
@@ -273,6 +274,7 @@ impl Home {
         let picked = self.picked == Some(date);
         let id = date.format("%Y-%m-%d").to_string();
         let (hover, ring) = (t.text_dim, t.text);
+        let own = crate::theme::style(cx).calendar;
         let square = div()
             .id(gpui::ElementId::Name(format!("home-day-{id}").into()))
             .debug_selector(move || format!("home-day-{id}"))
@@ -280,7 +282,7 @@ impl Home {
             .rounded(trunkr_ui::rpx(2.0))
             .border_1()
             .border_color(hsla(if picked { ring } else { CLEAR }))
-            .bg(hsla(shade_colour(shade, t)))
+            .bg(hsla(shade_colour(shade, own, t)))
             .when(shade > 0, |d| {
                 d.cursor_pointer()
                     .hover(move |s| s.border_color(hsla(if picked { ring } else { hover })))

@@ -685,6 +685,11 @@ pub const SOUND: &[u8] = line_icon!(
 );
 /// A crescent: a nap.
 pub const MOON: &[u8] = line_icon!(r#"<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10Z"/>"#);
+/// A sun: the day.
+pub const SUN: &[u8] = line_icon!(
+    r#"<circle cx="12" cy="12" r="4"/>"#,
+    r#"<path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3 7 7M17 17l1.7 1.7M5.3 18.7 7 17M17 7l1.7-1.7"/>"#
+);
 /// An eye struck out: hide it.
 pub const HIDE: &[u8] = line_icon!(
     r#"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/>"#,

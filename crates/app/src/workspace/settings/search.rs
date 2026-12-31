@@ -13,10 +13,11 @@ use trunkr_core::picker::{Entry, Target};
 use trunkr_core::settings_index as index;
 use trunkr_ui::{HoverLook, hovering, hsla};
 
-use super::appearance::{ThemePick, theme_rows};
+use super::appearance::theme_rows;
 use super::help::notices_file;
 use super::keys::MAC;
 use super::rows::Spots;
+use super::theme_tiles::{Unit, units};
 use super::{Cat, SettingsEvent, SettingsPanel, agents, tools};
 use crate::workspace::{ShowSetting, Workspace, settings_sync};
 
@@ -55,12 +56,12 @@ pub(super) fn row_shown(id: &str, cx: &App) -> bool {
 pub(super) struct Hit {
     pub(super) cat: Option<Cat>,
     pub(super) row: Option<&'static str>,
-    pub(super) label: &'static str,
+    pub(super) label: SharedString,
     pub(super) place: String,
 }
 
 fn page(cat: Cat) -> Hit {
-    Hit { cat: Some(cat), row: None, label: cat.label(), place: cat.description().into() }
+    Hit { cat: Some(cat), row: None, label: cat.label().into(), place: cat.description().into() }
 }
 
 /// What `query` finds among the pages listed now: pages by their name, then rows by label, line and
@@ -86,29 +87,31 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
             "" => r.page.to_owned(),
             section => format!("{} \u{b7} {section}", r.page),
         };
-        hits.push(Hit { cat, row: Some(r.id), label: r.label, place });
+        hits.push(Hit { cat, row: Some(r.id), label: r.label.into(), place });
     }
-    // A theme by its name, one of the user's files too.
-    let theme = |(name, _): &&(SharedString, ThemePick)| index::matches(query, &[name]);
-    let (themes, _) = theme_rows(cx);
-    if let Some((name, _)) = themes.iter().find(theme)
-        && !hits.iter().any(|hit| hit.row == Some("set-theme"))
-    {
-        let place = format!("{THEME_PLACE}{name}");
-        hits.push(Hit {
-            cat: Some(Cat::Appearance),
-            row: Some("set-theme"),
-            label: "Theme",
-            place,
-        });
-    }
+    // The themes by their names, the user's files too, then by their colours: "purple".
+    let (rows, _) = theme_rows(cx);
+    let themes = units(&rows, cx);
+    let named = |unit: &&Unit| {
+        let sides = rows[unit.rows.clone()].iter().map(|(name, _)| name.as_ref());
+        let names: Vec<&str> = sides.chain([unit.title.as_ref()]).collect();
+        index::matches(query, &names)
+    };
+    let coloured = |unit: &&Unit| !named(unit) && index::matches(query, &[unit.words]);
+    let found = themes.iter().filter(named).chain(themes.iter().filter(coloured));
+    hits.extend(found.map(|unit| Hit {
+        cat: Some(Cat::Appearance),
+        row: Some(THEME_ROW),
+        label: unit.title.clone(),
+        place: THEME_PLACE.into(),
+    }));
     if cats.contains(&Cat::Keys) {
         let keys = actions_for(MAC, crate::global_key::SUPPORTED)
             .filter(|d| index::matches(query, &[d.name]));
         hits.extend(keys.map(|d| Hit {
             cat: Some(Cat::Keys),
             row: Some(d.id),
-            label: d.name,
+            label: d.name.into(),
             place: format!(
                 "Keyboard \u{b7} {}",
                 if d.group == Group::App { "App" } else { "Panes" }
@@ -118,7 +121,7 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
         hits.extend(keys.map(|key| Hit {
             cat: Some(Cat::Keys),
             row: Some(key.name),
-            label: key.name,
+            label: key.name.into(),
             place: "Keyboard \u{b7} Chat".into(),
         }));
     }
@@ -129,7 +132,7 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
         hits.extend(tools::tools().filter(found).map(|&(tool, name, _)| Hit {
             cat: Some(Cat::Tools),
             row: Some(tool),
-            label: name,
+            label: name.into(),
             place: "Agent tools".into(),
         }));
     }
@@ -139,8 +142,9 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
     hits
 }
 
-/// Before a theme's name, where a search found one.
-const THEME_PLACE: &str = "Appearance \u{b7} ";
+/// The row the themes are in, and what stands under a theme's name where a search found it.
+const THEME_ROW: &str = "set-theme";
+const THEME_PLACE: &str = "Appearance \u{b7} Themes";
 
 /// How many of Settings' own finds Ctrl+K lists.
 const IN_PICKER: usize = 8;
@@ -160,11 +164,14 @@ pub(crate) fn found_settings(query: &str, cx: &App) -> Vec<Entry> {
     let shortcut = |hit: &Hit| hit.row.is_some_and(|id| KeyAction::from_id(id).is_some());
     let found = hits.into_iter().filter(|hit| !shortcut(hit)).filter_map(|hit| {
         let page = hit.cat?.label();
-        let key = format!("setting:{page}/{}", hit.row.unwrap_or_default());
+        let row = hit.row.unwrap_or_default();
+        // One row holds all the themes.
+        let theme = (hit.place == THEME_PLACE).then(|| format!("/{}", hit.label));
+        let key = format!("setting:{page}/{row}{}", theme.unwrap_or_default());
         // They stand under the heading "Settings": a page has no more to say.
         let detail = hit.row.map(|_| hit.place).unwrap_or_default();
         let target = Target::Setting { page, row: hit.row };
-        Some(Entry { key, label: hit.label.into(), detail, target })
+        Some(Entry { key, label: hit.label.to_string(), detail, target })
     });
     let (named, said): (Vec<_>, Vec<_>) =
         found.partition(|entry| rest.is_empty() || index::matches(query, &[&entry.label]));
@@ -184,7 +191,8 @@ impl Workspace {
             return;
         };
         self.open_settings_on(cat, window, cx);
-        let hit = Hit { cat: Some(cat), row: action.row, label: "", place: action.place.clone() };
+        let label = action.name.clone().into();
+        let hit = Hit { cat: Some(cat), row: action.row, label, place: action.place.clone() };
         if let Some((panel, _)) = &self.open.settings {
             panel.update(cx, |panel, cx| panel.go(hit, cx));
         }
@@ -203,8 +211,8 @@ impl SettingsPanel {
         });
         self.sync_open |= area;
         // A theme that was looked for can be one of many.
-        let theme = hit.place.strip_prefix(THEME_PLACE).filter(|_| hit.row == Some("set-theme"));
-        let theme = theme.and_then(|name| self.found_theme(name, cx));
+        let theme = hit.row == Some(THEME_ROW) && hit.place == THEME_PLACE;
+        let theme = theme.then(|| self.found_theme(&hit.label, cx)).flatten();
         self.show_at(cat, theme.or(hit.row), cx);
     }
 
@@ -290,7 +298,7 @@ impl SettingsPanel {
             .into_iter()
             .enumerate()
             .map(|(i, hit)| {
-                let (label, place) = (hit.label, hit.place.clone());
+                let (label, place) = (hit.label.clone(), hit.place.clone());
                 let marked = i == self.hit;
                 let item = div()
                     .id(("set-hit", i))
