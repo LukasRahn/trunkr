@@ -301,7 +301,7 @@ fn ssh_ran_row(ran: &agent_asks::SshLogEntry, now_ms: u64, t: &ChromeTheme) -> A
 /// Most tools' Allow, once the user agrees: it is many tools at one click.
 fn ask_allow_most(window: &mut Window, cx: &mut App) {
     let body = "Agents then run commands in new panes, open files and folders and start other \
-        agents at once. Your servers, websites and new projects still ask.";
+        agents at once. Servers, websites, new projects and worktrees still ask.";
     let title = "Allow most tools without asking?";
     agree(window, cx, title, body, "Allow", "Cancel", |yes, _, cx| {
         if yes {

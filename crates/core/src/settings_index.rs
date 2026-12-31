@@ -358,7 +358,7 @@ pub const ROWS: &[Row] = &[
         "",
         "set-agent-tools-all",
         "Most tools",
-        Some("Your servers, websites and new projects still ask."),
+        Some("Servers, websites, new projects and worktrees still ask."),
         Some(ALLOW_MOST_INFO),
     ),
     row("Agent tools", "Agents", "set-tools-claude", "Claude Code", None, None),

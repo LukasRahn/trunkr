@@ -76,7 +76,9 @@ fn work_out(git: &Git, root: &str, ask: &WorktreeAsk) -> Result<(String, Make, S
     let Some(usual) = bases.first() else { return refuse(format!("{NO_COMMIT}.")) };
     let (branch, make) = match named(&repo.branches, name, repo.folds) {
         Named::Open(folder) => {
-            let folder = from_disk(&Disk::Here, folder).unwrap_or_else(|| folder.to_owned());
+            // As this system writes it: git has slashes everywhere.
+            let folder: PathBuf = Path::new(folder).components().collect();
+            let folder = folder.to_string_lossy();
             let says = format!("Branch \"{name}\" is checked out already, in \"{folder}\".");
             return Err(Outcome::ok(says));
         }

@@ -81,6 +81,7 @@ fn an_agent_gets_a_worktree_with_one_click(cx: &mut TestAppContext) {
 
     let there = refused(&view, json!({"project": "Shop", "branch": "fix/login"}), cx);
     assert!(there.text.contains("checked out already") && !there.is_error, "{there:?}");
+    assert!(!there.text.contains(":/"), "{there:?}");
 }
 
 /// What there is nothing to ask the user about is said at once, in words that tell what to give
