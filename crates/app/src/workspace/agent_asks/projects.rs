@@ -19,43 +19,48 @@ use trunkr_pulse::state::AgentState;
 use super::{Card, Line, Look, NO_BRIEF, keep_brief, shown_folder};
 use crate::agent_tools::Reply;
 use crate::workspace::Workspace;
-use crate::workspace::projects::{Asked, AskedWorktree, NewProject, Of, on_disk};
+use crate::workspace::projects::{Asked, AskedWorktree, NewProject, Of, Picture, on_disk};
 
 /// What an agent hears of a no to making its own tab a project.
 pub(super) const NOT_AGAIN: &str =
     "The user declined. Do not offer it again unless they ask for it.";
 
-/// The folder at `path` that is not there yet.
-fn new_folder(path: &str) -> Line {
-    let shown = format!("In the new folder {}", shown_folder(path));
-    Line { whole: Some(path.to_owned()), look: Look::Folder, ..Line::from(shown) }
+/// The project `name`.
+fn project(name: &str) -> Line {
+    Line { look: Look::Project, ..Line::from(visible_name(name)) }
+}
+
+/// The folder at `path` that is made for it.
+fn into(path: &str) -> Line {
+    Line { whole: Some(path.to_owned()), ..Line::row("Into", &shown_folder(path)) }
 }
 
 /// The card for `plan`: its title, all that is made, and its button.
 pub(super) fn project_text(plan: &NewProject) -> (String, Vec<Line>, &'static str) {
-    let name = visible_name(&plan.name);
     let folder = Line::folder(Path::new(&plan.folder));
-    match &plan.of {
+    let (title, rest, yes) = match &plan.of {
         Of::Session(_) => {
-            let stays = "The tab and its conversation go on as they are".into();
-            let lines = vec![Line::row("Name", &name), folder, stays];
-            ("Make it a project?".to_owned(), lines, "Make project")
+            ("Make it a project?", vec![folder, "This tab goes on as it is".into()], "Make project")
         }
-        Of::New => (format!("Create project {name}?"), vec![new_folder(&plan.folder)], "Create"),
+        Of::New => {
+            let shown = format!("New folder {}", shown_folder(&plan.folder));
+            let new = Line { whole: Some(plan.folder.clone()), ..Line::from(shown) };
+            ("Create a project?", vec![new], "Create")
+        }
         Of::Folder => {
-            let whole = plan.part_of.as_deref();
-            let part = whole.map(|whole| {
-                let line = format!("A part of the repository {}", shown_folder(whole));
-                Line { whole: Some(whole.to_owned()), ..Line::from(line) }
+            let part = plan.part_of.as_ref().map(|whole| {
+                let shown = format!("Part of the repository {}", shown_folder(whole));
+                Line { whole: Some(whole.clone()), ..Line::from(shown) }
             });
-            let lines = std::iter::once(folder).chain(part).collect();
-            (format!("Add project {name}?"), lines, "Add")
+            ("Add a project?", std::iter::once(folder).chain(part).collect(), "Add")
         }
         Of::Clone(address) => {
             let from = Line::row("From", &visible_name(address));
-            (format!("Clone {name}?"), vec![from, new_folder(&plan.folder)], "Clone")
+            ("Clone a project?", vec![from, into(&plan.folder)], "Clone")
         }
-    }
+    };
+    let lines = std::iter::once(project(&plan.name)).chain(rest).collect();
+    (title.to_owned(), lines, yes)
 }
 
 /// The same for a worktree, and the `brief` an agent starts with in it: whole and as it is, as that
@@ -64,14 +69,10 @@ pub(super) fn worktree_text(
     plan: &AskedWorktree,
     brief: Option<&str>,
 ) -> (String, Vec<Line>, &'static str) {
-    let mut lines = vec![Line::row("Project", &plan.of)];
-    lines.push(match plan.from() {
-        Some(from) => Line::row("From", &from),
-        None => "On the branch that is there".into(),
-    });
-    lines.push(new_folder(&plan.folder));
+    let from = plan.from().unwrap_or_else(|| "The branch that is there".to_owned());
+    let mut lines = vec![project(&plan.of), Line::row("From", &from), into(&plan.folder)];
     if let Some(brief) = brief {
-        lines.push("A new agent starts in it, and this one can read it and message it".into());
+        lines.push("An agent starts in it, which this one can read and message".into());
         let mut said = brief.lines().map(visible_name).filter(|line| !line.trim().is_empty());
         lines.extend(said.next().map(|first| Line::row("Brief", &first)));
         lines.extend(said.map(Line::from));
@@ -79,15 +80,27 @@ pub(super) fn worktree_text(
     (format!("Create worktree {}?", visible_name(&plan.branch)), lines, "Create")
 }
 
-/// What a session's card asks where only one line of it shows.
+/// What the card asks where only one line of it shows.
 pub(super) fn project_in_short(plan: &NewProject) -> String {
+    let name = visible_name(&plan.name);
     match plan.of {
-        Of::Session(_) => format!("Make it the project {}?", visible_name(&plan.name)),
-        _ => project_text(plan).0,
+        Of::Session(_) => format!("Make it the project {name}?"),
+        Of::New => format!("Create the project {name}?"),
+        Of::Folder => format!("Add the project {name}?"),
+        Of::Clone(_) => format!("Clone the project {name}?"),
     }
 }
 
 impl Workspace {
+    /// The picture beside the project's name on `card`: the project's own, where there is one yet.
+    pub(super) fn picture_on(&self, card: &Card) -> Picture {
+        let there = match card {
+            Card::CreateWorktree { plan, .. } => self.project_of_entry(&plan.project),
+            _ => None,
+        };
+        there.map_or(Picture::Letter { hides: false }, |project| self.picture_of(project))
+    }
+
     /// `create_project`: the card with what it would be, or at once why there is nothing to ask.
     pub(super) fn ask_create_project(
         &mut self,

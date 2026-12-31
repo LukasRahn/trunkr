@@ -382,14 +382,13 @@ impl Workspace {
     ) {
         let folder = Path::new(&plan.folder);
         let into = folder.parent().unwrap_or(folder).to_string_lossy().into_owned();
-        let called = folder_name(&plan.folder);
         if self.is_pending(&plan.folder) {
             return asked.tell(Err("Something is being made in that folder already".into()));
         }
-        let form = CloneForm { address, into, folder: called.clone() };
+        let form = CloneForm { address, into, folder: folder_name(&plan.folder) };
         let again = form.clone();
         let begin = Begin {
-            name: called,
+            name: visible_name(&plan.name),
             folder: plan.folder.clone(),
             project: None,
             words: &CLONE,

@@ -62,8 +62,8 @@ fn an_agent_gets_a_worktree_with_one_click(cx: &mut TestAppContext) {
     let heard = create(&view, args, cx);
     let (title, lines, button) = card_of(&view, 1, cx).expect("no card came up");
     assert_eq!((title.as_str(), button), ("Create worktree fix/login?", "Create"));
-    assert_eq!(lines[..2], ["Project Shop", "From next"]);
-    assert!(lines[2].starts_with("In the new folder ") && lines.len() == 3, "{lines:?}");
+    assert_eq!(lines[..2], ["Shop", "From next"]);
+    assert!(lines[2].starts_with("Into ") && lines.len() == 3, "{lines:?}");
     assert_eq!(plain(shop, &["branch", "--list", "fix/login"]), "", "made before the click");
 
     click_of(1, "Create", cx);
@@ -107,10 +107,14 @@ fn a_worktree_there_can_be_none_of_is_refused_in_words(cx: &mut TestAppContext) 
         let answer = refused(&view, args.clone(), cx);
         assert!(answer.is_error && answer.text.contains(says), "{args}: {answer:?}");
     }
+    // Agents say what the folder is called as well.
+    cx.update(|_, cx| view.update(cx, |ws, _| ws.projects.built[0].name = "Till".into()));
+    let answer = refused(&view, json!({"branch": "next", "project": "shop", "base": "main"}), cx);
+    assert!(answer.text.contains("Leave out `base`"), "{answer:?}");
     // Nor is git asked in a repository the user has not trusted.
     for (state, says) in [(GitState::Untrusted, "only they can"), (GitState::Folder, "no git")] {
         cx.update(|_, cx| view.update(cx, |ws, _| ws.projects.built[0].git = state));
-        let answer = refused(&view, json!({"branch": "x", "project": "Shop"}), cx);
+        let answer = refused(&view, json!({"branch": "x", "project": "shop"}), cx);
         assert!(answer.is_error && answer.text.contains(says), "{answer:?}");
     }
 }

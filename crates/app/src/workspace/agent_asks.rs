@@ -962,6 +962,8 @@ enum Look {
     /// A folder's path: one line cut in the middle in a project of the window, else all of it
     /// ([`AgentAsk::known`]).
     Folder,
+    /// The project it is about, as the sidebar has it: its picture and its name.
+    Project,
 }
 
 impl Line {
@@ -4524,6 +4526,7 @@ impl Workspace {
                 let info = div().debug_selector(move || format!("agent-ask-info-{pane}"));
                 row.flex().items_center().child(info.flex_none().child(tip))
             });
+        let picture = self.picture_on(&ask.card);
         // A row's label in a column of its own and another weight (#740): a value's wrap stays
         // under the value, and never reads as a row of its own.
         let line = |line: &Line| {
@@ -4543,6 +4546,16 @@ impl Workspace {
                     let tip = Tip::new(id, path, row.child(folder.to_owned())).chrome(base);
                     return tip.w_full().min_w(px(0.0)).into_any_element();
                 }
+                (_, name) if line.look == Look::Project => row
+                    .mb(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_size(px(tokens::UI_FONT_MD))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hsla(t.text))
+                    .child(picture.draw(name))
+                    .child(div().flex_1().min_w_0().child(name.to_owned())),
                 (Some(label), value) => row
                     .flex()
                     .gap(px(6.0))

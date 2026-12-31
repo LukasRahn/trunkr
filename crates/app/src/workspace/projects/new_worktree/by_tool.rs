@@ -10,7 +10,7 @@ use trunkr_core::agent_tools::{Outcome, WorktreeAsk};
 use trunkr_core::agents;
 use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
-use trunkr_core::projects::{GitState, Project};
+use trunkr_core::projects::{GitState, Project, folder_name};
 use trunkr_core::sftp::visible_name;
 use trunkr_git::branches::Branch;
 use trunkr_git::run::Watch;
@@ -37,7 +37,7 @@ const MOST: usize = 12;
 #[derive(Clone)]
 pub(in crate::workspace) struct AskedWorktree {
     /// One of the project's saved entries' ids.
-    project: String,
+    pub project: String,
     /// What the project is called.
     pub of: String,
     pub branch: String,
@@ -128,7 +128,8 @@ fn base_called<'a, 'b>(bases: &'a [&'b Branch], wanted: &str) -> Option<&'a &'b 
 }
 
 impl Workspace {
-    /// The project pane `pane`'s agent means with `wanted`: its name, a folder of its, or its own tab's.
+    /// The project pane `pane`'s agent means with `wanted`: its name, what its folder is called, a folder
+    /// of its, or its own tab's.
     fn project_meant(&self, pane: PaneId, wanted: Option<&str>) -> Result<&Project, String> {
         let built = &self.projects.built;
         let Some(wanted) = wanted else {
@@ -145,6 +146,11 @@ impl Workspace {
                 ));
             }
             Err(false) => {}
+        }
+        let called: Vec<String> =
+            built.iter().map(|project| folder_name(&on_disk(&project.folder).1)).collect();
+        if let Ok(at) = name_among(&called, wanted) {
+            return Ok(&built[at]);
         }
         let has = |project: &&Project| {
             project.checkouts.iter().any(|at| same_path(&on_disk(&at.folder).1, wanted, WINDOWS))

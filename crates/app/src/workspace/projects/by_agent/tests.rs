@@ -54,7 +54,7 @@ fn an_agents_own_tab_becomes_a_project_with_one_click(cx: &mut TestAppContext) {
     let heard = create(&view, json!({"from": "session", "name": "Price watcher"}), cx);
     let (says, lines, button) = card_of(&view, 1, cx).expect("no card came up");
     assert_eq!((says.as_str(), button), ("Make it a project?", "Make project"));
-    assert_eq!(lines[0], "Name Price watcher");
+    assert_eq!(lines[0], "Price watcher");
     assert!(lines[1].ends_with("2026-12-31"), "{lines:?}");
     assert_eq!(projects(&view, cx).len(), 1, "it is made before the click");
     let shell = cx.update(|_, cx| view.read(cx).panes[&1].view.entity_id());
@@ -118,8 +118,9 @@ fn a_new_project_gets_a_folder_beside_the_others(cx: &mut TestAppContext) {
     let (view, cx) = on(shop, elsewhere, cx);
     let heard = create(&view, json!({"from": "new", "name": "Price watcher"}), cx);
     let (title, lines, button) = card_of(&view, 1, cx).expect("no card came up");
-    assert_eq!((title.as_str(), button), ("Create project Price watcher?", "Create"));
-    assert!(lines[0].ends_with("price-watcher-2"), "{lines:?}");
+    assert_eq!((title.as_str(), button), ("Create a project?", "Create"));
+    assert_eq!(lines[0], "Price watcher");
+    assert!(lines[1].ends_with("price-watcher-2"), "{lines:?}");
     let folder = Path::new(shop).with_file_name("price-watcher-2");
     assert!(!folder.exists(), "it is made before the click");
     click_of(1, "Create", cx);
@@ -165,12 +166,12 @@ fn an_agents_folder_never_comes_in_trusted(cx: &mut TestAppContext) {
     let docs = Path::new(api).join("docs");
     let part = create(&view, json!({"from": "folder", "folder": docs}), cx);
     let (_, lines, _) = card_of(&view, 1, cx).expect("no card came up");
-    assert!(lines[1].starts_with("A part of the repository"), "{lines:?}");
+    assert!(lines[2].starts_with("Part of the repository"), "{lines:?}");
     click_of(1, "No", cx);
     assert_eq!(part.try_recv().unwrap().text, "The user declined.");
 
     let heard = create(&view, json!({"from": "folder", "folder": api}), cx);
-    assert_eq!(card_of(&view, 1, cx).unwrap().0, "Add project api?");
+    assert_eq!(card_of(&view, 1, cx).unwrap().1[0], "api");
     click_of(1, "Add", cx);
     until(&view, cx, |ws| ws.projects.built.get(1).is_some_and(|p| p.git != GitState::Unknown));
     cx.update(|_, cx| assert_eq!(view.read(cx).projects.built[1].git, GitState::Untrusted));
@@ -193,7 +194,8 @@ fn an_agents_clone_becomes_a_project_nobody_vouched_for(cx: &mut TestAppContext)
     let clone = || json!({"from": "clone", "address": address});
     let heard = create(&view, clone(), cx);
     let (card, lines, _) = card_of(&view, 1, cx).expect("no card came up");
-    assert_eq!((card.as_str(), lines[0].as_str()), ("Clone api?", &*format!("From {address}")));
+    assert_eq!(card, "Clone a project?");
+    assert_eq!(lines[..2], ["api".to_owned(), format!("From {address}")]);
     assert!(says(&view, cx).is_empty(), "it clones before the click");
     click_of(1, "Clone", cx);
     until(&view, cx, |ws| !ws.projects.pending.is_empty());
