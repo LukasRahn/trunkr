@@ -684,6 +684,7 @@ impl Workspace {
 
     fn undo_all(said: Message, went: &Went) -> Message {
         let went = went.clone();
+        let said = said.sign(crate::icons::GIT_PULL);
         said.action("Undo", move |ws, _, cx| ws.go_back(&went, cx))
     }
 
