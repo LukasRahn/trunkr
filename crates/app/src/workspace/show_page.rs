@@ -13,12 +13,13 @@ use trunkr_chat::page;
 use trunkr_chat::pages::{Page, Writer, Written};
 use trunkr_core::agent_tools::{MAX_PAGE_FILE, Outcome, PageAsk, PageFrom};
 use trunkr_core::layout::PaneId;
-use trunkr_core::page_files::{HtmlFile, html_file, there_without_links, url_of};
+use trunkr_core::page_files::{HtmlFile, html_file, there_without_links};
 use trunkr_core::sftp::visible_name;
 
 use super::Workspace;
 use crate::agent_tools::Reply;
-use crate::page_store::{self, FOLDER, store};
+use crate::browser_pane::own_file;
+use crate::page_store::{self, store};
 use crate::page_tiles;
 
 const OFF: &str = "The user has switched pages off in Trunkr's Settings: say it in words.";
@@ -190,9 +191,11 @@ impl Workspace {
     }
 
     /// Whether a browser pane has `page` open, in any version.
-    fn page_shows(&self, page: &Page, cx: &App) -> bool {
-        let views = self.browser_views().map(|view| page_at(view.read(cx).url(), cx));
-        views.flatten().any(|file| page.number_of(&file).is_some())
+    fn page_shows(&self, page: &Page, cx: &mut App) -> bool {
+        let urls: Vec<_> =
+            self.browser_views().map(|view| view.read(cx).url().to_owned()).collect();
+        let mut files = urls.iter().filter_map(|url| own_file(url, cx));
+        files.any(|file| page.number_of(&file).is_some())
     }
 
     /// The user did not want page `id` beside the terminal, or it opens now.
@@ -220,13 +223,13 @@ impl Workspace {
         let tab = self.tab_index_of_pane(pane).ok_or("Not shown: its pane is in no tab")?;
         let there = self.panes_in_tab(tab).into_iter().find_map(|id| {
             let view = self.browser_view_of(id).filter(|_| clicked || of_agent.contains(&id))?;
-            page_at(view.read(cx).url(), cx).map(|_| view)
+            let url = view.read(cx).url().to_owned();
+            Some((view, own_file(&url, cx)?))
         });
         match there {
-            Some(view) => {
-                let had = page_at(view.read(cx).url(), cx);
-                let had =
-                    had.and_then(|file| Some(list.pages().with_file(&file, None)?.id.clone()));
+            Some((view, file)) => {
+                let list = store(cx).read(cx).pages();
+                let had = list.with_file(&file, None).map(|page| page.id.clone());
                 if let Some(had) = had.filter(|had| self.answered_pages.seen.remove(had)) {
                     self.answered_pages.gave_way.insert(had);
                 }
@@ -240,17 +243,6 @@ impl Workspace {
     }
 }
 
-/// The name of the file of the page a browser pane at `url` shows; `None`: it is none of the
-/// app's.
-fn page_at(url: &str, cx: &App) -> Option<String> {
-    let name = url.rsplit('/').next().filter(|name| page::is_file_name(name))?;
-    let folder = crate::config::data_dir(cx)?.join(FOLDER);
-    // As the disk has it, which is what a pane says of its page.
-    let real = html_file(&folder.join(name), &[]).ok()?;
-    (real.url() == url || url_of(&folder.join(name)).as_deref() == Some(url))
-        .then(|| name.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -262,6 +254,7 @@ mod tests {
     use super::*;
     use crate::agent_tools::ToolRequest;
     use crate::config::{AppConfig, load_isolated, set_setting};
+    use crate::page_store::FOLDER;
 
     type Cx = VisualTestContext;
 
@@ -320,8 +313,10 @@ mod tests {
         cx.update(|_, cx| {
             let ws = view.read(cx);
             let panes = trunkr_core::layout::panes(ws.tabs.active()).into_iter();
-            let page = |id| page_at(ws.browser_view_of(id)?.read(cx).url(), cx);
-            panes.map(|id| (id, page(id).unwrap_or_default())).collect::<Vec<_>>()
+            let url = |id| Some(ws.browser_view_of(id)?.read(cx).url().to_owned());
+            let urls: Vec<_> = panes.map(|id| (id, url(id).unwrap_or_default())).collect();
+            let file = |(id, url): (PaneId, String)| (id, own_file(&url, cx).unwrap_or_default());
+            urls.into_iter().map(file).collect::<Vec<_>>()
         })
         .into_iter()
         .filter(|(id, _)| *id != 1)
