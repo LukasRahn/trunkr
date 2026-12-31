@@ -136,9 +136,9 @@ fn for_pull(commits: &[String], template: Option<&str>) -> String {
     told
 }
 
-/// Has `program`, a Claude Code, write what `brief` asks for: a message, or a title over a text. `env` is what a new one in a pane
-/// would get, `folder` an empty folder. Blocks for up to a minute. `Err` says in one line why there
-/// is none.
+/// Has `program`, a Claude Code, write what `brief` asks for: a message, or a title over a text.
+/// `env` is what a new one in a pane would get, `folder` an empty folder. Blocks for up to a minute.
+/// `Err` says in one line why there is none.
 pub fn write(
     program: &Path,
     env: &Vars,
