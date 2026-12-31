@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use gpui::{App, HighlightStyle, Hsla, Rgba as Shade};
 use trunkr_core::chrome::Rgba;
+use trunkr_core::contrast::ensure_contrast_ratio;
 use trunkr_core::palette::Rgb;
 use trunkr_core::theme_file::Palette;
 use trunkr_ui::hsla;
@@ -37,8 +38,12 @@ impl FoundLook {
         let ground = if here { self.here } else { self.every };
         let shade = Shade::from(ink);
         let part = |of: f32| (of * 255.0).round() as u8;
-        let ink = Rgba { r: part(shade.r), g: part(shade.g), b: part(shade.b), a: 1.0 };
-        (hsla(ground), hsla(ink.readable_on(ground)))
+        let ink = Rgb { r: part(shade.r), g: part(shade.g), b: part(shade.b) };
+        let under = Rgb { r: ground.r, g: ground.g, b: ground.b };
+        // The one stepped to is to be read at a glance.
+        let ratio = if here { 7.0 } else { 4.5 };
+        let ink = ensure_contrast_ratio(under, ink, ratio).unwrap_or(ink);
+        (hsla(ground), hsla(Rgba::hex(ink.to_hex())))
     }
 
     /// `styles` with the look of `hits` in their places, in a text of colour `ink`. The hits are in

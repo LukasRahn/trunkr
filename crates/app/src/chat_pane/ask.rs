@@ -213,6 +213,7 @@ impl ChatView {
             room: 600.0,
             about: None,
             of_file: false,
+            moved: None,
         }
     }
 

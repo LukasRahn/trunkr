@@ -10,8 +10,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Bounds, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, StyledText, TextLayout,
-    TextRun, WeakEntity, Window, canvas, div, px, relative,
+    Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    TextLayout, TextRun, WeakEntity, Window, canvas, div, px, relative,
 };
 use trunkr_chat::model::FileChange;
 use trunkr_chat::text::{Align, Block, Mark, Source};
@@ -154,6 +154,8 @@ pub(crate) struct Paper<'a> {
     pub(super) about: Option<super::menus::About>,
     /// It is a file's: its links say where they lead from there.
     pub(super) of_file: bool,
+    /// How far a wide table or a long line of code is moved aside, where a search leads to it.
+    pub(super) moved: Option<ScrollHandle>,
 }
 
 /// How far what stands `depth` deep in a list is moved in.
@@ -177,6 +179,7 @@ impl<'a> Paper<'a> {
         index: usize,
         span: Option<Span>,
         find: Option<(SharedString, FoundLook)>,
+        moved: Option<ScrollHandle>,
     ) -> Paper<'a> {
         Paper {
             t,
@@ -194,6 +197,7 @@ impl<'a> Paper<'a> {
             room: 0.0,
             about: None,
             of_file: true,
+            moved,
         }
     }
 }
@@ -512,6 +516,7 @@ impl Paper<'_> {
                 div()
                     .id(moves)
                     .when(!self.whole, |d| d.overflow_x_scroll().restrict_scroll_to_axis())
+                    .when_some(self.moved.as_ref(), |d, moved| d.track_scroll(moved))
                     .child(
                         div()
                             .w_full()
@@ -553,6 +558,7 @@ impl Paper<'_> {
                     .when(!self.whole, |d| {
                         d.overflow_x_scroll().restrict_scroll_to_axis().whitespace_nowrap()
                     })
+                    .when_some(self.moved.as_ref(), |d, moved| d.track_scroll(moved))
                     .px(px(tokens::SPACE_MD))
                     .py(px(10.0))
                     .text_size(px(self.size - 1.0))

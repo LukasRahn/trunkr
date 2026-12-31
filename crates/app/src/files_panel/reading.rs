@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, ClipboardItem, Context, EventEmitter, KeyDownEvent, ListAlignment, ListOffset,
     ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, Task, Window, canvas, div, prelude::*, px, relative,
+    ScrollHandle, SharedString, Task, Window, canvas, div, prelude::*, px, relative,
 };
 use trunkr_chat::document::{self, Part};
 use trunkr_chat::text::{self, Block, Mark, Named};
@@ -93,6 +93,8 @@ pub(super) struct Reading {
     /// The hit that is to come into view once it is laid out, and how often that is tried still:
     /// what comes to be drawn over it may be higher than it counted for.
     lead_to: Option<(usize, u8)>,
+    /// How far wide tables and code are moved aside, by their block.
+    moved: HashMap<usize, ScrollHandle>,
     pictures: HashMap<String, Shown>,
     /// Where to go once the text is read.
     then: Option<Spot>,
@@ -125,6 +127,7 @@ impl Reading {
             query: String::new(),
             hits: Vec::new(),
             lead_to: None,
+            moved: HashMap::new(),
             pictures: HashMap::new(),
             then: None,
             read: None,
@@ -173,6 +176,9 @@ impl Reading {
             self.list.remeasure_items(head..now - tail);
         } else {
             self.list.splice(head..was - tail, now - tail - head);
+        }
+        if was != now {
+            self.moved.clear();
         }
         if (was, now) != (head, head) {
             (self.pick, self.dragging) = (None, false);
@@ -498,7 +504,18 @@ impl Reading {
         let Some((ix, piece, range)) = self.hits.get(n) else { return };
         let at = ((0, *ix as u64), *piece);
         let view = self.list.viewport_bounds();
-        let Some(word) = self.texts.borrow().place(at, range.start) else { return };
+        let place = |byte| self.texts.borrow().place(at, byte);
+        let Some(word) = place(range.start) else { return };
+        if let Some((moved, end)) = self.moved.get(ix).zip(place(range.end)) {
+            let room = moved.bounds();
+            if word.left() < room.left() || end.left() > room.right() {
+                let mut offset = moved.offset();
+                offset.x += room.left() + room.size.width / 3.0 - word.left();
+                offset.x = offset.x.max(-moved.max_offset().x).min(px(0.0));
+                moved.set_offset(offset);
+                cx.notify();
+            }
+        }
         let air = px(56.0).min(view.size.height / 4.0);
         if word.top() >= view.top() + air && word.bottom() <= view.bottom() - air {
             return;
@@ -634,7 +651,9 @@ impl Reading {
         let t = crate::theme::paper(cx).chrome;
         let find =
             (!self.query.is_empty()).then(|| (self.query.to_lowercase().into(), FoundLook::of(cx)));
-        let paper = Paper::of_file(&t, TEXT, self.texts.clone(), ix, self.span(), find);
+        let moved = matches!(part.block, Block::Code { .. } | Block::Table { .. })
+            .then(|| self.moved.entry(ix).or_default().clone());
+        let paper = Paper::of_file(&t, TEXT, self.texts.clone(), ix, self.span(), find, moved);
         let before = ix.checked_sub(1).map(|ix| &parts[ix].block);
         let wide = f32::from(self.wide.get()) - 2.0 * EDGE;
         let room = if wide > 1.0 { wide.min(COLUMN) } else { COLUMN };
