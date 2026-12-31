@@ -189,7 +189,7 @@ fn commands_in(
             Console::Else => {}
             Console::Unknown => {
                 // One more or one less shows too.
-                let used = all.iter().fold(0u64, |sum, p| sum.wrapping_add(p.used).wrapping_add(2));
+                let used = all.iter().fold(0u64, |sum, p| sum.wrapping_add(p.used).wrapping_add(8));
                 unknown.push(Seen { used, ..top });
             }
             its if consoles.contains(&its) => found.extend(all),
@@ -852,7 +852,7 @@ mod tests {
             let mut found = commands_in(40, 1_000, &list, console).unwrap();
             (found.own.split_off(2), found.lost)
         };
-        assert_eq!(more(&nobody), (vec![], vec![seen(80, 1_030, 12)]));
+        assert_eq!(more(&nobody), (vec![], vec![seen(80, 1_030, 24)]));
         // By the console of the first of them they are, or are somebody else's.
         let on = |host: u32| move |pid| Console::Of(if pid == 80 { host } else { 900 });
         let theirs = vec![seen(80, 1_030, 6), seen(81, 1_040, 2)];

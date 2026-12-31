@@ -227,7 +227,7 @@ impl Workspace {
     ) -> Option<(Stateful<Div>, f32)> {
         let now = trunkr_ui::mono_ms();
         let quiet = self.quiet_of(id, cx).map(|(ms, _)| match brief {
-            true => trunkr_pulse::quiet::minutes(ms),
+            true => trunkr_pulse::display::age(ms),
             false => trunkr_pulse::quiet::short(ms),
         });
         let (age, colour) = match quiet {

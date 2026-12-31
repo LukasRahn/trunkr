@@ -35,9 +35,9 @@ pub struct Programs {
 /// Processor time by program, in the system's own small steps ([`Seen::used`]).
 type Times = BTreeMap<(u32, u64), u64>;
 
-/// What a program may use between two looks that only stands there: its own timers take it over the
-/// edge of a step now and then.
-const IDLES: u64 = 1;
+/// What a program that only stands there may use between two looks: its own timers, or a busy computer
+/// that moves its memory. Some ten milliseconds in half a minute.
+const IDLES: u64 = 3;
 
 /// Whether these are the same programs, and none of them worked.
 fn still(was: &Times, are: &Times) -> bool {
@@ -142,22 +142,18 @@ pub fn waits_by_itself(command: &str) -> bool {
     words.map(name).any(|word| WAITS.contains(&word.as_str()))
 }
 
-/// For how long, in a word: "quiet 8 min".
+/// For how long, in a word: "quiet 8m".
 pub fn short(quiet_ms: u64) -> String {
-    format!("quiet {}", minutes(quiet_ms))
+    format!("quiet {}", crate::display::age(quiet_ms))
 }
 
 /// The same with the command: "quiet for 8 min: npm test".
 pub fn line(quiet_ms: u64, command: &str) -> String {
-    format!("quiet for {}: {command}", minutes(quiet_ms))
-}
-
-/// "8 min".
-pub fn minutes(ms: u64) -> String {
-    match ms / 60_000 {
+    let long = match quiet_ms / 60_000 {
         minutes @ 0..=99 => format!("{minutes} min"),
         minutes => format!("{} h", minutes / 60),
-    }
+    };
+    format!("quiet for {long}: {command}")
 }
 
 #[cfg(test)]
@@ -190,7 +186,7 @@ mod tests {
     fn the_least_work_begins_the_time_anew() {
         let all = own(&[seen(1, 40), seen(2, 9)]);
         let moved: [&[Seen]; 4] = [
-            &[seen(1, 42), seen(2, 9)],
+            &[seen(1, 44), seen(2, 9)],
             &[seen(1, 40)],
             &[seen(1, 40), seen(2, 9), seen(3, 0)],
             &[seen(1, 40), Seen { start: 8, ..seen(2, 9) }],
@@ -210,7 +206,7 @@ mod tests {
     fn a_program_that_only_stands_there_is_quiet() {
         let mut quiet = Quiet::default();
         for minute in 0..=8 {
-            quiet.look(minute * MIN, Some(&own(&[seen(1, 40 + minute)])));
+            quiet.look(minute * MIN, Some(&own(&[seen(1, 40 + IDLES * minute)])));
         }
         assert_eq!(quiet.since(8 * MIN), Some(0));
     }
@@ -224,17 +220,17 @@ mod tests {
         let mut quiet = Quiet::default();
         quiet.look(0, Some(&with(40, &[seen(5, 3)])));
         for minute in 1..=8 {
-            quiet.look(minute * MIN, Some(&with(40, &[seen(5, 3), seen(6, minute)])));
+            quiet.look(minute * MIN, Some(&with(40, &[seen(5, 3), seen(6, 9 * minute)])));
         }
         assert_eq!(quiet.since(8 * MIN), Some(0));
-        quiet.look(9 * MIN, Some(&with(40, &[seen(5, 5), seen(6, 9)])));
+        quiet.look(9 * MIN, Some(&with(40, &[seen(5, 7), seen(6, 9)])));
         assert_eq!(quiet.since(9 * MIN), None, "the one that was there worked");
         quiet.look(10 * MIN, Some(&with(40, &[seen(6, 10)])));
         assert_eq!(quiet.since(17 * MIN), None, "it ended");
         assert_eq!(quiet.since(18 * MIN), Some(10 * MIN));
         // The command moves: whatever is there now may be its.
-        quiet.look(19 * MIN, Some(&with(42, &[seen(6, 11)])));
-        quiet.look(27 * MIN, Some(&with(42, &[seen(6, 13)])));
+        quiet.look(19 * MIN, Some(&with(44, &[seen(6, 11)])));
+        quiet.look(27 * MIN, Some(&with(44, &[seen(6, 15)])));
         assert_eq!(quiet.since(27 * MIN), None);
     }
 
@@ -274,7 +270,7 @@ mod tests {
     fn the_line_says_how_long_and_which() {
         assert_eq!(line(8 * MIN + 59_000, "npm test"), "quiet for 8 min: npm test");
         assert_eq!(line(130 * MIN, "npm test"), "quiet for 2 h: npm test");
-        assert_eq!(short(8 * MIN), "quiet 8 min");
-        assert_eq!(short(130 * MIN), "quiet 2 h");
+        assert_eq!(short(8 * MIN), "quiet 8m");
+        assert_eq!(short(130 * MIN), "quiet 2h");
     }
 }

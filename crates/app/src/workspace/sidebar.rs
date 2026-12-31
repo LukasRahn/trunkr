@@ -517,7 +517,9 @@ impl Workspace {
             Some(field) => field,
             None => {
                 let label = |_| name(title.clone(), &cut, false, t);
-                body(label, false, age.map(|(age, _)| age.into_any_element()), Some(acts), mark)
+                let kept = self.quiet_of(first, cx).is_some();
+                let age = age.map(|(age, _)| age.into_any_element());
+                body_that((false, kept), label, false, age, Some(acts), mark)
                     .id(("tab-title", index))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if event.click_count() == 2 {
@@ -663,7 +665,9 @@ impl Workspace {
             let label = |_| name(label.clone(), &cut, false, t);
             let acts = (!detached).then_some(acts);
             let age = age.map(|(age, _)| age.into_any_element());
-            body(label, false, age, acts, mark).into_any_element()
+            // No mark says that a command is quiet, so that is said beside any name.
+            let kept = self.quiet_of(id, cx).is_some();
+            body_that((false, kept), label, false, age, acts, mark).into_any_element()
         });
         let key = SharedString::from(format!("pane-row-{id}"));
         let row = row_in(("pane-row", id), inset, fill, rail)
@@ -1064,12 +1068,13 @@ pub(super) fn body<E: IntoElement>(
     acts: Option<E>,
     mark: Option<AnyElement>,
 ) -> Div {
-    body_that(false, name, folded, says, acts, mark)
+    body_that((false, false), name, folded, says, acts, mark)
 }
 
-/// [`body`]; one that `stays` looks at rest as under the pointer.
+/// [`body`]; one that `stays` looks at rest as under the pointer, and where what it says is `kept`
+/// the name is cut for it.
 pub(super) fn body_that<E: IntoElement>(
-    stays: bool,
+    (stays, kept): (bool, bool),
     name: impl Fn(bool) -> Div,
     folded: bool,
     says: Option<AnyElement>,
@@ -1084,7 +1089,7 @@ pub(super) fn body_that<E: IntoElement>(
     let rest = div()
         .size_full()
         .flex()
-        .flex_wrap()
+        .when(!kept, |d| d.flex_wrap())
         .overflow_hidden()
         .gap_x(px(tokens::SPACE_SM))
         .child(name(folded).flex_auto().h_full())
