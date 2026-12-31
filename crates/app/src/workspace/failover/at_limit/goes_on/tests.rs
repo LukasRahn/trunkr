@@ -283,6 +283,27 @@ fn a_second_click_takes_nothing_back(cx: &mut TestAppContext) {
     assert_eq!(click(cx), 0, "one that is meant");
 }
 
+/// WHEN a pane is too narrow for both buttons THEN the first stays, at the line's right edge.
+#[gpui::test]
+fn the_offer_stays_at_the_right_edge(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    meet(&view, &two.log(&view, None, cx), "row-1", reset(2).0, cx);
+    let mut alone = 0;
+    for wide in (700..1500).step_by(20) {
+        cx.simulate_resize(gpui::size(px(wide as f32), px(700.0)));
+        draw(cx);
+        let line = cx.debug_bounds("waits-1").expect("the line");
+        let first = cx.debug_bounds("continue-at-1").expect("the offer");
+        let second = cx.debug_bounds("waits-accounts-1").expect("the accounts");
+        if first.left() < line.left() {
+            continue;
+        }
+        alone += usize::from(second.top() > first.top());
+        assert!(line.right() - first.right() < px(12.0), "{wide}: {line:?} {first:?}");
+    }
+    assert!(alone > 0, "both had room at every width");
+}
+
 /// Claude Code that goes on by itself is let go: nothing is offered, and nothing typed.
 #[gpui::test]
 fn one_that_goes_on_by_itself_is_offered_nothing(cx: &mut TestAppContext) {
