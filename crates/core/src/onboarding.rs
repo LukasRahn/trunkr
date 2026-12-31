@@ -78,37 +78,23 @@ pub struct Release {
     pub notes: &'static [ReleaseNote],
 }
 
-/// The notes that name keys, which are others on a Mac.
-const JUST_START: &str = if cfg!(target_os = "macos") {
-    "Shift+Cmd+N. Make it a project later, whenever you like."
-} else {
-    "Ctrl+Shift+N. Make it a project later, whenever you like."
-};
-const SEARCH: &str = if cfg!(target_os = "macos") {
-    "Both are in Cmd+K. The new agent reads how far the old one came."
-} else {
-    "Both are in Ctrl+K. The new agent reads how far the old one came."
-};
-const TERMINALS: &str = if cfg!(target_os = "macos") {
-    "To paste with a right-click, switch it on in Settings › Terminal. Cmd+1 to 9 goes to a tab."
-} else {
-    "To paste with a right-click, switch it on in Settings › Terminal. Alt+1 to 9 goes to a tab."
-};
-
 /// The bundled release notes, newest first; the release bump adds the new entry here. Notes are
 /// about what the app does for the user, 2-5 per release (0.70.0 has more, as the first one under
-/// the app's name), English like the rest of the UI.
+/// the app's name), English like the rest of the UI. Plain texts only: `ci/installer/changelog.mjs`
+/// reads them from this source for the release page, so a key that is another on a Mac is named twice.
 ///
 /// The versions go on from the app before this one, whose own notes are not carried over: the list
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
     Release {
-        version: "0.74.0",
+        version: "0.74.1",
         notes: &[
             ReleaseNote {
                 kind: NoteKind::Feature,
                 title: "Just start: an agent or a terminal without a project",
-                body: Some(JUST_START),
+                body: Some(
+                    "Ctrl+Shift+N, on a Mac Shift+Cmd+N. Make it a project later, whenever you like.",
+                ),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
@@ -152,12 +138,17 @@ pub const CHANGELOG: &[Release] = &[
             ReleaseNote {
                 kind: NoteKind::Feature,
                 title: "Find an earlier conversation, or go on with another agent",
-                body: Some(SEARCH),
+                body: Some(
+                    "Both are in Ctrl+K, on a Mac Cmd+K. The new agent reads how far the old one came.",
+                ),
             },
             ReleaseNote {
                 kind: NoteKind::Improvement,
                 title: "Terminals: prompts on the scroll bar, a right-click menu, your font",
-                body: Some(TERMINALS),
+                body: Some(
+                    "A right-click can paste too: Settings › Terminal. Alt (on a Mac Cmd) and 1 to 9 go \
+                     to a tab.",
+                ),
             },
         ],
     },

@@ -103,10 +103,14 @@ fn another_agent_reads_the_conversation(cx: &mut TestAppContext) {
     let line = start.lines.last().unwrap().clone();
     assert!(line.starts_with("codex \"You take over from Claude Code, "), "{line}");
     let dir = data.path().join(trunkr_pulse::handoff::HANDOFFS_DIR);
-    let file = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+    let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
     assert!(line.contains(&*file.file_name().unwrap().to_string_lossy()), "{line}");
-    let told = std::fs::read_to_string(file).unwrap();
+    let told = std::fs::read_to_string(&file).unwrap();
     assert!(told.contains("> Fix the cart") && told.contains("adds up again now"), "{told}");
+    // It is known by its name as one that goes after a while.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    trunkr_pulse::handoff::clear_ends(&dir, later);
+    assert!(!file.exists(), "it stays for good: {}", file.display());
     cx.update(|_, cx| {
         let ws = view.read(cx);
         let (id, pane) = ws.panes.iter().find(|(id, _)| ![1, 2].contains(*id)).expect("no pane");

@@ -225,7 +225,8 @@ mod tests {
         chat.keys("up");
         assert_eq!((chat.field().as_str(), waits(&mut chat).len()), ("three", 2));
         chat.with(|view, _, cx| view.composer.update(cx, |area, cx| area.set_text("", cx)));
-        chat.keys("secondary-enter");
+        // Cmd+Enter is the pane's on a Mac.
+        chat.keys("ctrl-enter");
         assert_eq!(waits(&mut chat), ["two"]);
         let last = chat.with(|view, _, _| {
             view.chat().thread.entries().iter().rev().find_map(|entry| match &entry.kind {

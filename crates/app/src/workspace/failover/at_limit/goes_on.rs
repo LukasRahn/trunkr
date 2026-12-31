@@ -212,6 +212,20 @@ impl Workspace {
         }
     }
 
+    /// The promise to pane `pane`'s agent, for when the pane comes back that closes now.
+    pub(in crate::workspace) fn promised_to(&self, pane: PaneId) -> Option<Promise> {
+        let GoesOn { waits, at, queue, .. } = self.panes.get(&pane)?.limit.goes_on.clone()?;
+        Some(Promise { waits, at, queue })
+    }
+
+    /// The pane `promise` was made to comes back, and it holds as before. Not once its time went by:
+    /// nobody expects an agent to set to work then.
+    pub(in crate::workspace) fn promise_again(promise: Promise, cx: &mut App) {
+        if promise.at > now_ms(cx) {
+            agents::promise(promise, cx);
+        }
+    }
+
     /// Pane `pane` is in the conversation `thread` now: what was promised to another one is off.
     pub(in crate::workspace) fn promise_is_for(
         &mut self,

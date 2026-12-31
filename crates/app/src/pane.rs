@@ -2387,8 +2387,9 @@ impl TerminalView {
         let Some(button) = report_button(event.button) else { return };
         let right = (button == Button::Right).then(|| {
             let pastes = crate::config::setting(cx, menu::RIGHT_CLICK_PASTES, false);
-            // With the key that keeps a click from the program the menu is always at hand.
-            let menu = !pastes || forces_local(&event.modifiers);
+            // The menu is always at hand: with Shift, as Settings says, and with the key that keeps
+            // a click from the program.
+            let menu = !pastes || event.modifiers.shift || forces_local(&event.modifiers);
             if menu { RightClick::Menu } else { RightClick::Pastes }
         });
         let agent = self.agent().is_some();
