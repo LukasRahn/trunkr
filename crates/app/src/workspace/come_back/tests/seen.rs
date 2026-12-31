@@ -277,7 +277,7 @@ fn home_lists_who_came_back(cx: &mut TestAppContext) {
     let messages = cx.update(|_, cx| view.read(cx).messages.stack.visible().len());
     assert_eq!(messages, 0, "a message says what Home lists");
     let _ = world.started();
-    click("home-back-go-2".into(), cx);
+    click("home-now-go-2".into(), cx);
     assert_eq!(world.started(), [2]);
     let on_home = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).on_home());
     assert!(on_home(cx), "the row's click went along");
@@ -286,7 +286,7 @@ fn home_lists_who_came_back(cx: &mut TestAppContext) {
     assert!(home(&view, cx).contains(&(1, Since::Waits("Needs you".into()), false)));
     says_it(&view, 1, world.info(Status::Done, Key::Done, 1), cx);
     assert!(home(&view, cx).contains(&(1, Since::Done, false)));
-    click("home-back-3".into(), cx);
+    click("home-now-3".into(), cx);
     assert!(!on_home(cx));
     assert_eq!(cx.update(|_, cx| view.read(cx).active), 3);
     assert!(home(&view, cx).iter().all(|(id, ..)| *id != 1), "it is news for ever");

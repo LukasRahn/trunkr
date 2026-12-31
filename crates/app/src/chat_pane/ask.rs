@@ -10,9 +10,9 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, HitboxBehavior, InteractiveElement,
-    IntoElement, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Window, canvas, div, px,
+    AnyElement, AppContext, ClickEvent, Context, Entity, FontWeight, HitboxBehavior,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Point, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 use trunkr_chat::model::{
     Answer, Ask, AskKind, Chat, Choice, FileChange, Kind, Question, ToolKind,
@@ -47,6 +47,10 @@ pub(super) struct AskState {
     picks: Vec<Vec<usize>>,
     /// The user's own words: one field for each question, one for a no.
     fields: Vec<Entity<TextField>>,
+    /// It shows on Home, not in the chat.
+    elsewhere: bool,
+    /// Where it stood there in the last frame.
+    at: Rc<Cell<Point<Pixels>>>,
 }
 
 impl Default for AskState {
@@ -60,6 +64,8 @@ impl Default for AskState {
             page: 0,
             picks: Vec::new(),
             fields: Vec::new(),
+            elsewhere: false,
+            at: Rc::default(),
         }
     }
 }
@@ -89,7 +95,58 @@ impl AskState {
 }
 
 impl ChatView {
-    pub(super) fn render_ask(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// What its agent asks, in a few words, while it does.
+    pub(crate) fn asks_what(&self) -> Option<String> {
+        let words = match &self.chat().asks.first()?.kind {
+            AskKind::Permission { title, .. } => title.clone(),
+            AskKind::Questions(all) => all.first()?.text.clone(),
+            AskKind::Plan { .. } => "Is this plan good?".into(),
+            AskKind::SignIn { .. } => "It wants you to sign in".into(),
+        };
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!words.is_empty()).then(|| trunkr_chat::claude::visible(&words))
+    }
+
+    /// Whether [`Self::ask_elsewhere`] has something to show. A plan the chat has as its last message
+    /// is to be read there: no yes to it stands anywhere else.
+    pub(crate) fn can_ask_elsewhere(&self) -> bool {
+        let plan_above =
+            |ask: &Ask| matches!(&ask.kind, AskKind::Plan { text, .. } if text.is_empty());
+        self.chat().asks.first().is_some_and(|ask| !plan_above(ask))
+    }
+
+    /// Its question with the answers to it, for a place outside the chat while that does not show:
+    /// the same card with the same guards. An answer there leaves the keyboard where it is.
+    pub(crate) fn ask_elsewhere(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.can_ask_elsewhere() {
+            return None;
+        }
+        self.ask.elsewhere = true;
+        self.render_ask(cx)
+    }
+
+    /// Its question in the chat itself.
+    pub(super) fn ask_here(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.ask.elsewhere = false;
+        self.render_ask(cx)
+    }
+
+    /// Its agent asks `kind`.
+    #[cfg(test)]
+    pub(crate) fn asks_in_a_test(&mut self, kind: AskKind, cx: &mut Context<Self>) {
+        use trunkr_chat::engine::{Engine, Starting};
+        let mut gate = Starting::over(self.chat().clone());
+        gate.chat_mut().asks = vec![Ask { number: 90, task: None, kind }];
+        self.talk.stand_in(Box::new(gate));
+        self.changed(cx);
+    }
+
+    /// Whether an answer now is one given outside the chat.
+    pub(super) fn answers_elsewhere(&self) -> bool {
+        self.ask.elsewhere
+    }
+
+    fn render_ask(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ask = self.chat().asks.first()?.clone();
         let waiting = self.chat().asks.len();
         let fields = match &ask.kind {
@@ -134,6 +191,8 @@ impl ChatView {
             AskKind::SignIn { choices } => self.render_sign_in(ask.number, choices, &t, cx),
         };
         let (since, blocked) = (self.ask.since.clone(), self.ask.blocked.clone());
+        let elsewhere = self.ask.elsewhere;
+        let at = self.ask.at.clone();
         // Under a menu or a dialog, and behind another window, the time does not run.
         let sight = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -143,7 +202,10 @@ impl ChatView {
                     window.with_element_state(id, |was: Option<()>, _| (was.is_none(), ()))
                 });
                 let now = window.is_covered(&hitbox) || !in_front(window);
-                if blocked.replace(now) || now || new {
+                // Where other things stand over it, it moves as they come and go.
+                let was = at.replace(hitbox.bounds.origin);
+                let moved = elsewhere && !new && was != hitbox.bounds.origin;
+                if blocked.replace(now) || now || new || moved {
                     since.set(Instant::now());
                 }
             },
@@ -163,11 +225,12 @@ impl ChatView {
                         .min_w(px(0.0))
                         .items_center()
                         .gap(px(6.0))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(hsla(t.text)))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.go_to(Some(id.clone()), cx)),
-                        )
+                        .when(!elsewhere, |d| {
+                            let go = cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                                this.go_to(Some(id.clone()), cx)
+                            });
+                            d.cursor_pointer().hover(|s| s.text_color(hsla(t.text))).on_click(go)
+                        })
                         .child(icons::icon(icons::AGENT, 13.0).text_color(hsla(t.text_dim)))
                         .child(trunkr_ui::cut_text("ask-from-title", title))
                 }))
@@ -559,9 +622,12 @@ impl ChatView {
                         .child(div().flex().flex_col().gap(px(6.0)).children(options)),
                 ),
             )
-            .children(
-                self.ask.fields.get(page).map(|f| div().mt(px(tokens::SPACE_SM)).child(f.clone())),
-            )
+            .children(self.ask.fields.get(page).map(|f| {
+                div()
+                    .debug_selector(|| "chat-own-words".into())
+                    .mt(px(tokens::SPACE_SM))
+                    .child(f.clone())
+            }))
             .child(
                 div()
                     .flex()

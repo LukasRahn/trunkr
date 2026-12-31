@@ -92,6 +92,12 @@ pub fn list_ring(row: usize, radius: f32, t: &ChromeTheme) -> Div {
         .child(keys_are_at(row))
 }
 
+/// Lies in row `row` of a list whose rows are picked from a field that keeps the keyboard: the scroll
+/// area around it follows from row to row, as it does with a ring.
+pub fn picked_row(row: usize) -> impl IntoElement {
+    keys_are_at(row)
+}
+
 /// Tab and Shift+Tab walk the controls of `el`, which tracks `around` and has the key context
 /// `context` (or none, ""), and come round at the ends: they never leave it. Where `around` is a Tab
 /// stop itself, it is one of them.

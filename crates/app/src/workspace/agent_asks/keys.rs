@@ -68,7 +68,12 @@ impl Workspace {
         }
         let unread = !ask.sight.seen.borrow().whole();
         let back = key == "left" || key == "tab" && held.shift;
-        let scroll = if ask.at_pane == Some(true) { &ask.scroll } else { &ask.stacked };
+        let page = self.home.read(cx).page_scroll.clone();
+        let scroll = match ask.at_pane {
+            _ if ask.at_home => &page,
+            Some(true) => &ask.scroll,
+            _ => &ask.stacked,
+        };
         let page = scroll.bounds().size.height * 0.8;
         let by = match key {
             "escape" => {

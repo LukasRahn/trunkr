@@ -1245,6 +1245,7 @@ impl Workspace {
                 this.active_back_from_tearoff(cx);
                 this.work_is_seen_again();
                 this.refresh_git(cx);
+                this.note_presence(cx);
             }
         })
         .detach();

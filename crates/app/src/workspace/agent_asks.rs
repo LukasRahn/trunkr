@@ -564,6 +564,8 @@ pub(super) struct AgentAsk {
     /// Its pane is not on screen: it is a line among the messages, with no yes, and a click on that
     /// goes to the pane ([`Workspace::question_line`]).
     away: bool,
+    /// Its pane is not on screen, and Home shows the card in its list ([`Workspace::home_opens`]).
+    at_home: bool,
     /// The user closed that line: it does not come up again.
     hushed: bool,
     /// How far under its pane's top it stands there: below the header, or the open find bar.
@@ -608,6 +610,27 @@ pub(super) struct Sight {
     at: RefCell<Option<gpui::Hitbox>>,
     /// The part of the card's text that shows there: from where to where, and how high it is.
     text: Cell<(f32, f32, f32)>,
+    /// Where it stood on Home in the last frame, while it does.
+    on_home: Cell<Option<gpui::Point<Pixels>>>,
+}
+
+/// What shows a question.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShownAs {
+    /// Its card, at its pane or in the stack.
+    Card,
+    /// One of the messages, which says itself whether its words fit.
+    Line,
+    /// Its card on Home, where other things stand over it: it moves as they come and go.
+    OnHome,
+}
+
+/// Where a question's card stands.
+enum Stands {
+    AtPane,
+    /// Who it is from, and the most it may take of the window's height.
+    InStack(String, Pixels),
+    OnHome,
 }
 
 impl Sight {
@@ -620,6 +643,7 @@ impl Sight {
             on_screen: Cell::default(),
             at: RefCell::default(),
             text: Cell::default(),
+            on_home: Cell::default(),
         })
     }
 
@@ -639,9 +663,14 @@ impl Sight {
     /// Only while it does is it read, and only then does a notice's time run. Free again, it waits
     /// as one that came up: a press meant for what lay over it may come once more. Not with the
     /// pointer on it already: what closed lay beside that, and the press was for the question.
-    /// `line`: it is one of the messages', which says itself whether its words fit.
-    fn painted(&self, line: bool, window: &mut Window) {
+    fn painted(&self, shown_as: ShownAs, window: &mut Window) {
+        let line = shown_as == ShownAs::Line;
         let at = self.at.borrow();
+        let on_home = at.as_ref().filter(|_| shown_as == ShownAs::OnHome).map(|at| at.origin);
+        let was = self.on_home.replace(on_home);
+        if was.is_some() && on_home.is_some() && was != on_home {
+            self.shown.set(Instant::now());
+        }
         let pointed = at.as_ref().is_some_and(|at| at.is_hovered(window));
         let pointed = self.pointed.replace(pointed);
         let Some(at) = at.as_ref().filter(|at| !window.is_covered(at)) else {
@@ -1861,6 +1890,7 @@ impl Workspace {
             known,
             at_pane: None,
             away: false,
+            at_home: false,
             hushed: false,
             top: 0.0,
             scroll: gpui::ScrollHandle::new(),
@@ -1979,11 +2009,16 @@ impl Workspace {
     /// Tells every question what the frame shows of it, from the window itself: a card at its pane
     /// is not painted again for a menu that opens over it.
     pub(super) fn watch_asks(&self) -> Option<AnyElement> {
-        let asks: Vec<_> = self.asks.iter().map(|a| (a.sight.clone(), a.away)).collect();
+        let shown_as = |a: &AgentAsk| match (a.at_home, a.away) {
+            (true, _) => ShownAs::OnHome,
+            (false, true) => ShownAs::Line,
+            (false, false) => ShownAs::Card,
+        };
+        let asks: Vec<_> = self.asks.iter().map(|a| (a.sight.clone(), shown_as(a))).collect();
         // The boot screen takes no mouse while it fades, so no frame knows that it lies there.
         let watch = !asks.is_empty() && self.boot == super::Boot::Gone;
         let painted = move |_, _, window: &mut Window, _: &mut App| {
-            asks.iter().for_each(|(sight, line)| sight.painted(*line, window));
+            asks.iter().for_each(|(sight, shown_as)| sight.painted(*shown_as, window));
         };
         watch.then(|| gpui::canvas(|_, _, _| {}, painted).absolute().size_0().into_any_element())
     }
@@ -2037,9 +2072,21 @@ impl Workspace {
         Some(ask.sight.place())
     }
 
-    /// Whether pane `id` has a question and is not on screen.
+    /// Whether pane `id` has a question whose card is not on screen.
     pub(super) fn question_away(&self, id: PaneId) -> bool {
-        self.asks.iter().any(|a| a.pane == id && a.away)
+        self.asks.iter().any(|a| a.pane == id && a.away && !a.at_home)
+    }
+
+    /// Whether Home can show the card of pane `id`'s question: the pane is in a tab, and it is one
+    /// that asks. A notice does what it says by itself, and has its line among the messages.
+    pub(super) fn has_card_for_home(&self, id: PaneId) -> bool {
+        self.question_of(id).is_some() && self.tabs.tab_of(id).is_some()
+    }
+
+    /// Pane `id`'s card for Home, while [`Self::place_asks`] has it there.
+    pub(super) fn card_on_home(&self, id: PaneId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ask = self.asks.iter().find(|a| a.pane == id && a.at_home)?;
+        Some(self.ask_card(ask, Stands::OnHome, cx).into_any_element())
     }
 
     /// The user closed the message `key`: a question it stood for does not come up again there. The
@@ -2069,9 +2116,9 @@ impl Workspace {
     /// Each question whose pane is not on screen stands among the messages, until it is answered or
     /// the pane is there. A notice has its Cancel there.
     fn tell_questions(&mut self, cx: &mut Context<Self>) {
-        // Home lists those that waited for the user before a restart.
-        let home = self.on_home();
-        let listed = |a: &AgentAsk| home && matches!(a.card, Card::Asked(_));
+        // Home lists who asks, with the question.
+        let home = self.home_lists(cx);
+        let listed = |a: &AgentAsk| home && a.countdown.is_none();
         let told = |a: &&AgentAsk| a.away && !a.hushed && !a.auto && !listed(a);
         let keys: HashSet<String> =
             self.asks.iter().filter(told).map(|a| question_key(a.pane)).collect();
@@ -2136,8 +2183,8 @@ impl Workspace {
             && self.maximized_in_tab().is_none_or(|max| max == id)
     }
 
-    /// Whether a question's card is drawn: one of a tab's pane that is not on screen has a line among
-    /// the messages instead ([`Self::place_asks`]).
+    /// Whether a question's card is drawn over the window: one of a tab's pane that is not on screen
+    /// has a line among the messages instead, or stands on Home ([`Self::place_asks`]).
     pub(super) fn asks_on_screen(&self) -> bool {
         self.asks.iter().any(|ask| !self.ask_away(ask.pane))
     }
@@ -2163,7 +2210,8 @@ impl Workspace {
     }
 
     /// Where each card is drawn this frame (#557): inside its pane, or in the stack at the top
-    /// right while the pane is on screen without the room, or in a window of its own. A yes stands
+    /// right while the pane is on screen without the room, or in a window of its own, or on Home,
+    /// which lists who asks. A yes stands
     /// nowhere else: a pane that is not on screen has a line among the messages instead. One that
     /// changes place waits again ([`ASK_GUARD`]), and so do the others, which move in the stack;
     /// its hover stays behind with the place it left. The next frame draws every pane's card again,
@@ -2180,6 +2228,9 @@ impl Workspace {
             }
         }
         let away: Vec<bool> = self.asks.iter().map(|ask| self.ask_away(ask.pane)).collect();
+        let home = self.home_opens(cx);
+        let at_home = |a: &AgentAsk| home == Some(a.pane) && !a.auto && a.countdown.is_none();
+        let at_home: Vec<bool> = self.asks.iter().map(at_home).collect();
         let mut at_pane: Vec<bool> =
             self.asks.iter().map(|a| self.ask_fits(a.pane, a.needs)).collect();
         // The stack lies at the panes' right edge, beside the side panel or the window's: while it
@@ -2211,10 +2262,12 @@ impl Workspace {
         }
         // Its place is nowhere while its pane is away: it comes up in the stack anew after that, and
         // the others there move as it comes and goes.
-        for (ask, (at, away)) in self.asks.iter_mut().zip(at_pane.into_iter().zip(away)) {
-            let was = ask.at_pane.replace(at).map(|at| (at, ask.away));
-            ask.away = away;
-            if was.is_some_and(|was| was != (at, away)) {
+        let places = at_pane.into_iter().zip(away).zip(at_home);
+        for (ask, ((at, away), home)) in self.asks.iter_mut().zip(places) {
+            let home = home && away;
+            let was = ask.at_pane.replace(at).map(|at| (at, ask.away, ask.at_home));
+            (ask.away, ask.at_home) = (away, home);
+            if was.is_some_and(|was| was != (at, away, home)) {
                 moved = true;
                 if self.ask_hover == Some(ask.pane) {
                     self.ask_hover = None;
@@ -4621,14 +4674,9 @@ impl Workspace {
     /// pane too short for it cuts the text for one frame, in which the card takes no press
     /// ([`Self::ask_settling`]). The scroll area asks for the next frame when its content starts
     /// to overflow, and that frame has the card in the stack.
-    fn ask_card(
-        &self,
-        ask: &AgentAsk,
-        from: Option<(String, Pixels)>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    /// On Home the page scrolls, and the list says who asks.
+    fn ask_card(&self, ask: &AgentAsk, stands: Stands, cx: &mut Context<Self>) -> Stateful<Div> {
         let pane = ask.pane;
-        let width = if from.is_some() { super::messages::WIDTH } else { CARD_WIDTH };
         // #815: a question for a yes keeps the base theme's colours under a theme file.
         let base = crate::theme::asking_chrome(cx);
         let t = &base;
@@ -4858,16 +4906,23 @@ impl Workspace {
             // can press a button afterwards. The click still answers.
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .on_key_down(cx.listener(move |ws, e, window, cx| ws.card_key(pane, e, window, cx)))
-            .w(px(width))
+            .map(|card| match &stands {
+                Stands::AtPane => card.w(px(CARD_WIDTH)),
+                Stands::InStack(..) => card.w(px(super::messages::WIDTH)),
+                Stands::OnHome => card.w_full(),
+            })
             .px(px(16.0))
             .py(px(14.0))
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
-            .shadow(vec![shadow(tokens::SHADOW_POPOVER)]);
-        let card = match from {
-            Some((who, room)) => card
+            .when(!matches!(stands, Stands::OnHome), |card| {
+                card.shadow(vec![shadow(tokens::SHADOW_POPOVER)])
+            });
+        let card = match stands {
+            Stands::OnHome => card.child(text).child(buttons),
+            Stands::InStack(who, room) => card
                 .flex()
                 .flex_col()
                 .flex_none()
@@ -4892,7 +4947,7 @@ impl Workspace {
                 )
                 .child(buttons),
             // No taller than its pane: the text gives way, and the scroll measures by how much.
-            None => card
+            Stands::AtPane => card
                 .flex()
                 .flex_col()
                 .flex_shrink_1()
@@ -4945,7 +5000,7 @@ impl Workspace {
         .top_0()
         .left_0()
         .size_full();
-        Some(place.child(self.ask_card(ask, None, cx).child(probe)))
+        Some(place.child(self.ask_card(ask, Stands::AtPane, cx).child(probe)))
     }
 
     /// Where the stack of questions at the top right was drawn last (#557), for the messages, which
@@ -5000,7 +5055,7 @@ impl Workspace {
         let tallest = (height - px(8.0 + room)).max(px(MIN_STACKED));
         let cards: Vec<Stateful<Div>> = stacked
             .into_iter()
-            .map(|ask| self.ask_card(ask, Some((self.ask_from(ask, cx), tallest)), cx))
+            .map(|ask| self.ask_card(ask, Stands::InStack(self.ask_from(ask, cx), tallest), cx))
             .collect();
         let stack = div()
             .pt(px(8.0))

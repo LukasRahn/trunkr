@@ -20,7 +20,7 @@ use super::super::Workspace;
 use super::super::failover::bar;
 use super::super::pulse::state_mark;
 use super::Step;
-use crate::icons::{self, PaneMark};
+use crate::icons;
 
 /// How long the line under a terminal says that its agent goes on, once it works: long enough to
 /// stop it.
@@ -42,12 +42,9 @@ pub(in crate::workspace) enum Since {
     Done,
 }
 
-/// One of those as Home lists it.
+/// One of those, for Home's list (`home::now`).
 pub(in crate::workspace) struct Came {
     pub(in crate::workspace) id: PaneId,
-    pub(in crate::workspace) name: SharedString,
-    pub(in crate::workspace) place: String,
-    pub(in crate::workspace) icon: PaneMark,
     pub(in crate::workspace) since: Since,
     /// "Go on" helps it, and does not take what stands at its pane.
     pub(in crate::workspace) may_go_on: bool,
@@ -57,14 +54,7 @@ impl Workspace {
     /// Those that were at work when the last run ended, for as long as there is something to say of
     /// them: who waits for the user first, then who goes on, then who has got done.
     pub(in crate::workspace) fn since_restart(&self, cx: &App) -> Vec<Came> {
-        let of = |id: PaneId, since: Since, may_go_on: bool| Came {
-            id,
-            name: self.pane_label(id, cx),
-            place: self.place_label(id, cx),
-            icon: self.pane_mark(id, cx),
-            since,
-            may_go_on,
-        };
+        let of = |id: PaneId, since: Since, may_go_on: bool| Came { id, since, may_go_on };
         let mut all: Vec<Came> = Vec::new();
         for (id, comes) in self.who_comes_back() {
             all.extend(match comes.step {
