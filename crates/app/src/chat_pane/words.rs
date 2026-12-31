@@ -63,6 +63,7 @@ impl Words {
             stills: HashMap::new(),
             room,
             about: None,
+            of_file: false,
         };
         let word = |word: &Word| match word {
             Word::Mine(text) => div().w_full().flex().justify_end().child(

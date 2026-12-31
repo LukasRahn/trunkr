@@ -17,6 +17,7 @@ use trunkr_chat::model::FileChange;
 use trunkr_chat::text::{Align, Block, Mark, Source};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::diff_lines::DiffKind;
+use trunkr_core::file_links::{Lead, lead};
 use trunkr_core::markdown::{Link, Rich};
 use trunkr_core::syntax::Lang;
 use trunkr_core::terminal_paths::parse_terminal_path;
@@ -27,7 +28,7 @@ use super::pictures::{Tile, gallery};
 use crate::icons;
 
 /// A row's key, and the piece of text in it.
-pub(super) type At = ((u8, u64), usize);
+pub(crate) type At = ((u8, u64), usize);
 
 /// The links of a piece of text: where, what to, and the words on it.
 pub(super) type Links = Rc<Vec<(Range<usize>, To, String)>>;
@@ -44,18 +45,18 @@ struct Drawn {
 
 /// The texts on screen, and those a selection passed.
 #[derive(Default)]
-pub(super) struct Texts {
+pub(crate) struct Texts {
     drawn: Vec<Drawn>,
     passed: HashMap<At, SharedString>,
 }
 
 impl Texts {
-    pub(super) fn begin(&mut self) {
+    pub(crate) fn begin(&mut self) {
         self.drawn.clear();
     }
 
     /// The place in the text under `at`; the nearest one above or below for a drag (`near`).
-    pub(super) fn hit(&self, at: Point<Pixels>, near: bool) -> Option<(At, usize)> {
+    pub(crate) fn hit(&self, at: Point<Pixels>, near: bool) -> Option<(At, usize)> {
         let index = |layout: &TextLayout| layout.index_for_position(at).unwrap_or_else(|i| i);
         if let Some(d) = self.drawn.iter().find(|d| d.bounds.contains(&at)) {
             return Some((d.at, index(&d.layout)));
@@ -74,7 +75,7 @@ impl Texts {
     }
 
     /// The link under `at`, with its words.
-    pub(super) fn link(&self, at: Point<Pixels>) -> Option<(To, String)> {
+    pub(crate) fn link(&self, at: Point<Pixels>) -> Option<(To, String)> {
         let d = self.drawn.iter().find(|d| d.bounds.contains(&at))?;
         let byte = d.layout.index_for_position(at).ok()?;
         let hit = d.links.iter().find(|(range, ..)| range.contains(&byte))?;
@@ -97,6 +98,13 @@ impl Texts {
         Some(Bounds::from_corners(gpui::point(left, line), gpui::point(right, line + high)))
     }
 
+    /// Where byte `byte` of the text at `at` stands, in the window.
+    pub(crate) fn place(&self, at: At, byte: usize) -> Option<Bounds<Pixels>> {
+        let d = self.drawn.iter().find(|d| d.at == at)?;
+        let origin = d.layout.position_for_index(byte)?;
+        Some(Bounds { origin, size: gpui::size(px(1.0), d.layout.line_height()) })
+    }
+
     /// The block of code under `at`.
     pub(super) fn code(&self, at: Point<Pixels>) -> Option<(At, String)> {
         let d = self.drawn.iter().find(|d| d.code && d.bounds.contains(&at))?;
@@ -117,31 +125,34 @@ impl Texts {
 }
 
 /// What is chosen, both ends included: a row's index, the piece in it, the byte.
-pub(super) type Span = ((usize, usize, usize), (usize, usize, usize));
+pub(crate) type Span = ((usize, usize, usize), (usize, usize, usize));
 
 /// What one row is drawn on.
-pub(super) struct Paper<'a> {
-    pub t: &'a ChromeTheme,
-    pub size: f32,
-    pub view: WeakEntity<ChatView>,
-    pub texts: Rc<RefCell<Texts>>,
-    pub row: (u8, u64),
-    pub index: usize,
-    pub span: Option<Span>,
+pub(crate) struct Paper<'a> {
+    pub(super) t: &'a ChromeTheme,
+    pub(super) size: f32,
+    /// None that is there: whoever shows the text follows its links ([`Texts::link`]).
+    pub(super) view: WeakEntity<ChatView>,
+    pub(super) texts: Rc<RefCell<Texts>>,
+    pub(super) row: (u8, u64),
+    pub(super) index: usize,
+    pub(super) span: Option<Span>,
     /// The words looked for, lower case.
-    pub find: Option<SharedString>,
+    pub(super) find: Option<SharedString>,
     /// The pieces of text so far.
-    pub part: Cell<usize>,
+    pub(super) part: Cell<usize>,
     /// Nothing may lie beside what shows: long lines of code wrap.
-    pub whole: bool,
+    pub(super) whole: bool,
     /// The pictures its text names, by how it names them.
-    pub pictures: HashMap<String, Tile>,
+    pub(super) pictures: HashMap<String, Tile>,
     /// Its pages, by where they stand among its blocks.
-    pub stills: HashMap<usize, super::stills::Still>,
+    pub(super) stills: HashMap<usize, super::stills::Still>,
     /// How wide it is.
-    pub room: f32,
+    pub(super) room: f32,
     /// What an open menu speaks of.
-    pub about: Option<super::menus::About>,
+    pub(super) about: Option<super::menus::About>,
+    /// It is a file's: its links say where they lead from there.
+    pub(super) of_file: bool,
 }
 
 /// How far what stands `depth` deep in a list is moved in.
@@ -151,9 +162,39 @@ pub(super) fn inset(depth: u8) -> f32 {
 
 /// Where a click on a stretch of text leads.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum To {
+pub(crate) enum To {
     Url(String),
     File(String, Option<u32>),
+}
+
+impl<'a> Paper<'a> {
+    /// For block `index` of a file, not of a conversation.
+    pub(crate) fn of_file(
+        t: &'a ChromeTheme,
+        size: f32,
+        texts: Rc<RefCell<Texts>>,
+        index: usize,
+        span: Option<Span>,
+        find: Option<SharedString>,
+    ) -> Paper<'a> {
+        Paper {
+            t,
+            size,
+            view: WeakEntity::new_invalid(),
+            texts,
+            row: (0, index as u64),
+            index,
+            span,
+            find,
+            part: Cell::new(0),
+            whole: false,
+            pictures: HashMap::new(),
+            stills: HashMap::new(),
+            room: 0.0,
+            about: None,
+            of_file: true,
+        }
+    }
 }
 
 impl Paper<'_> {
@@ -233,6 +274,7 @@ impl Paper<'_> {
         } else {
             let tip = |to: &To| match to {
                 To::Url(url) => LinkTip::Text(url.trim().to_owned().into()),
+                To::File(path, _) if self.of_file => LinkTip::Text(path.clone().into()),
                 To::File(path, _) => super::look::tip_of(path, &self.view),
             };
             let ranges = links.iter().map(|(range, to, _)| (range.clone(), tip(to))).collect();
@@ -268,7 +310,7 @@ impl Paper<'_> {
         self.text(text, vec![run], Vec::new())
     }
 
-    pub(super) fn rich(
+    pub(crate) fn rich(
         &self,
         r: &Rich,
         bold: bool,
@@ -279,11 +321,16 @@ impl Paper<'_> {
         let runs = r.runs.iter().map(|run| {
             let words = &r.text[run.range.clone()];
             let to = match &run.link {
+                Some(Link::Url(url)) if self.of_file => match lead("", url) {
+                    Lead::Web => Some(To::Url(url.clone())),
+                    Lead::Nowhere if !url.starts_with("..") => None,
+                    _ => Some(To::File(url.clone(), None)),
+                },
                 Some(Link::Url(url)) if url.contains("://") => Some(To::Url(url.clone())),
                 // A file of the project, `[name](src/a.rs)`.
                 Some(Link::Url(url)) => parse_terminal_path(url).map(|p| To::File(p.path, p.line)),
                 Some(Link::Note(_)) => None,
-                None if run.code => parse_terminal_path(words).map(|p| To::File(p.path, p.line)),
+                None if run.code && !self.of_file => parse_terminal_path(words).map(|p| To::File(p.path, p.line)),
                 None => None,
             };
             let mut out = match run.code {
@@ -318,7 +365,7 @@ impl Paper<'_> {
     }
 
     /// `blocks` one under the other.
-    pub(super) fn blocks(&self, blocks: &[Block], cx: &App) -> Div {
+    pub(crate) fn blocks(&self, blocks: &[Block], cx: &App) -> Div {
         let t = self.t;
         let inset = |depth: u8| px(inset(depth));
         div().w_full().flex().flex_col().children(blocks.iter().enumerate().map(|(i, b)| {

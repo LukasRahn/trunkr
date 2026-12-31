@@ -9,9 +9,10 @@ use std::ops::Range;
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
     HighlightStyle, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    Subscription, Window, actions, div, prelude::*, px, relative,
+    KeyDownEvent, Subscription, Task, Window, actions, div, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::file_kind::is_markdown;
 use trunkr_core::file_stamp::{FileStamp, SaveExpect};
 use trunkr_core::find_text;
 use trunkr_core::folder_move::Moves;
@@ -27,19 +28,27 @@ use trunkr_git::folder_move::RENAMING;
 use trunkr_sftp::Files;
 use trunkr_ui::{
     Align, FieldLook, IconButton, IconKind, Pressed, Problem, Size as UiSize, TextField,
-    TextFieldEvent, TextFieldOptions, TextInput, Tip, hsla, menu_anchor,
+    TextFieldEvent, TextFieldOptions, TextInput, Tip, hsla, menu_anchor, segmented,
+    text_input_actions as text,
 };
 
 use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
-use crate::editor_dialogs::{CHANGED_SINCE, Conflict, GONE_SINCE, ask_over, unmark};
+use super::face::{Face, Opened, Seen};
+use super::reading::{Reading, ReadingOut};
+use crate::chat_pane::rich::To;
+use crate::editor_dialogs::{CHANGED_SINCE, Conflict, GONE_SINCE, ask_over, gone, unmark};
 use crate::find_bar::{FindPress, Over, find_bar};
 use crate::folder_move::is_under_way;
 use crate::icons;
+use crate::picture::is_svg;
 use crate::theme::ActiveTheme;
 use crate::workspace::nav_button;
 use crate::workspace::side_panel::DrawnAt;
 
-actions!(files, [Save, LeaveFile, InsertTab, FindInFile, CloseFind, FindPrev]);
+actions!(
+    files,
+    [Save, LeaveFile, InsertTab, Outdent, FindInFile, CloseFind, FindPrev, SwitchFace]
+);
 
 const CONTEXT: &str = "FileDoc";
 /// The find bar's keys, over the document's.
@@ -49,9 +58,10 @@ const FIND_CONTEXT: &str = "FileFind";
 /// file on every keystroke is not worth it.
 pub(crate) const HIGHLIGHT_MAX: usize = 100_000;
 
-/// Ctrl+S saves, Esc leads out of the text to the list, Tab types a tab. In the find bar Enter goes
-/// to the next match, Shift+Enter to the one before, and Esc closes the bar. The find chord is the
-/// user's (`FindInFile` in this context, bound with the terminal's), and so is the one that closes
+/// Ctrl+S saves, Esc leads out of the text to the list, Tab and Shift+Tab move the text in and out,
+/// Ctrl+E goes between what a file shows and its text, and what is shown is marked and copied as a
+/// text is. In the find bar Enter goes to the next match, Shift+Enter to the one before, and Esc
+/// closes the bar. The find chord is the user's (`FindInFile` in this context, bound with the terminal's), and so is the one that closes
 /// the file, a tab's.
 pub fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
@@ -60,6 +70,10 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-s", Save, c),
         KeyBinding::new("escape", LeaveFile, c),
         KeyBinding::new("tab", InsertTab, c),
+        KeyBinding::new("shift-tab", Outdent, c),
+        KeyBinding::new("secondary-e", SwitchFace, c),
+        KeyBinding::new("secondary-c", text::Copy, c),
+        KeyBinding::new("secondary-a", text::SelectAll, c),
         KeyBinding::new("escape", CloseFind, find),
         KeyBinding::new("shift-enter", FindPrev, find),
     ]
@@ -68,7 +82,9 @@ pub fn bindings() -> Vec<KeyBinding> {
 /// The find bar over the text: the query's matches and the one selected.
 struct FindBar {
     field: Entity<TextField>,
+    /// In the text that is written; in one that is read they are the page's.
     matches: Vec<Range<usize>>,
+    count: usize,
     current: Option<usize>,
     query: String,
     _typed: Subscription,
@@ -82,15 +98,23 @@ pub enum DocOut {
     Menu(Point<Pixels>),
     /// ✕: close it, asking first about unsaved changes.
     Close,
+    /// Open it with the system's own program.
+    Outside,
+    /// Show it in the system's file manager.
+    Folder,
+    /// A link in it, and the words on it.
+    Follow(To, String),
+    /// A box in it was ticked: that is saved.
+    Ticked,
     /// Esc: it stays, and the keyboard goes to the list.
     ToList,
 }
 
 /// The file in the editor.
-struct Open {
+pub(super) struct Open {
     /// The folder it was opened from and its path in it, `/` between the parts.
-    files: Files,
-    path: String,
+    pub(super) files: Files,
+    pub(super) path: String,
     lang: Lang,
     /// The terminator a save puts back.
     eol: Eol,
@@ -99,7 +123,7 @@ struct Open {
     /// The file starts with a byte order mark, which the editor leaves out and a save puts back.
     bom: bool,
     /// The version the text came from, which a save asserts.
-    stamp: FileStamp,
+    pub(super) stamp: FileStamp,
     /// The text as last read or saved, as the editor holds it.
     saved: SharedString,
     /// What the last save sent, where it broke off: the file may have a part of it.
@@ -117,17 +141,26 @@ pub struct FileDoc {
     focus: FocusHandle,
     input: Entity<TextInput>,
     open: Option<Open>,
+    /// What it shows as.
+    pub(super) face: Face,
+    /// Its other face is in front of its text ([`Self::has_faces`]).
+    pub(super) reading: bool,
+    pub(super) drawing: Option<Task<()>>,
+    /// A Markdown file as it is read.
+    page: Option<Entity<Reading>>,
+    /// All that is unsaved are boxes ticked there: those are saved at once.
+    only_ticks: bool,
     dirty: bool,
     /// A write is on its way to the disk.
     saving: bool,
     /// What the last save or reload failed at, under the head until the next one.
-    problem: Problem,
+    pub(super) problem: Problem,
     /// Runs once a write has put the text as it is now on disk; a refused save keeps it for the
     /// conflict dialog's Overwrite, Cancel and Reload drop it.
     after_save: Option<AfterSave>,
     /// Bumped with every file shown and every close: a write or read for an earlier one lands
     /// without touching what is shown now.
-    opened: u64,
+    pub(super) opened: u64,
     _input: Subscription,
     /// The colours follow a theme switched while the file is open.
     _theme: Subscription,
@@ -143,6 +176,7 @@ impl FileDoc {
         let input = cx.new(|cx| {
             let mut input = TextInput::new(true, "", cx);
             input.set_tab_width(4, cx);
+            input.set_code(cx);
             input
         });
         let events = cx.subscribe_in(&input, window, |this, _, event, _, cx| {
@@ -155,6 +189,11 @@ impl FileDoc {
             focus: cx.focus_handle(),
             input,
             open: None,
+            face: Face::Text(None),
+            reading: false,
+            drawing: None,
+            page: None,
+            only_ticks: false,
             dirty: false,
             saving: false,
             problem: Problem::default(),
@@ -169,7 +208,151 @@ impl FileDoc {
 
     /// Where the keys go when the file comes in front: to the caret, so that typing edits it.
     pub fn focus(&self, cx: &App) -> FocusHandle {
-        self.input.focus_handle(cx)
+        if self.is_written() { self.input.focus_handle(cx) } else { self.focus.clone() }
+    }
+
+    /// Whether what shows is the text to write in.
+    pub(super) fn is_written(&self) -> bool {
+        self.face.is_text() && !self.reading
+    }
+
+    /// Whether its text draws something that can show in place of it.
+    pub(super) fn has_faces(&self) -> bool {
+        self.face.is_text() && self.path().is_some_and(|path| is_svg(path) || is_markdown(path))
+    }
+
+    pub(super) fn shown_file(&self) -> Option<&Open> {
+        self.open.as_ref()
+    }
+
+    /// The text as it is now.
+    pub(super) fn text_now(&self, cx: &App) -> SharedString {
+        self.input.read(cx).text()
+    }
+
+    /// Its other face in front, or its text.
+    fn set_reading(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_faces() || self.reading == reading {
+            return;
+        }
+        let had_keys = self.focus.contains_focused(window, cx);
+        self.close_find(cx);
+        self.reading = reading;
+        if reading {
+            self.only_ticks = false;
+            self.draw_face(true, cx);
+        }
+        // What one looks at stays in view: the block of the caret's line, or the line of the block.
+        if let Some(page) = self.page.clone() {
+            if reading {
+                let input = self.input.read(cx);
+                let caret = input.selection().start;
+                let line = input.content()[..caret].matches('\n').count();
+                page.update(cx, |page, cx| page.go_to_line(line, cx));
+            } else if page.read(cx).has_moved() {
+                let line = page.read(cx).line();
+                self.go_to(line as u32 + 1, None, cx);
+            }
+        }
+        if had_keys {
+            window.focus(&self.focus(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// Makes what the text draws, as it is now.
+    fn draw_face(&mut self, asked: bool, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if !is_markdown(&open.path) {
+            return self.draw_svg(asked, cx);
+        }
+        let (files, path) = (open.files.clone(), open.path.clone());
+        let page = self.page.get_or_insert_with(|| {
+            let page = cx.new(|_| Reading::new(files.clone(), &path));
+            cx.subscribe(&page, Self::on_page).detach();
+            page
+        });
+        let text = self.input.read(cx).text();
+        page.update(cx, |page, cx| {
+            page.reach(files, &path);
+            page.show(&text, cx);
+        });
+    }
+
+    fn on_page(&mut self, _: Entity<Reading>, out: &ReadingOut, cx: &mut Context<Self>) {
+        match out {
+            ReadingOut::Follow(to, words) => cx.emit(DocOut::Follow(to.clone(), words.clone())),
+            ReadingOut::Tick(line) => self.tick(*line, cx),
+            ReadingOut::Edit(line) => self.go_to(*line as u32 + 1, None, cx),
+        }
+    }
+
+    /// The box of the task in `line` is ticked, or no more: one mark in the text changes. It is
+    /// saved at once, unless something else is unsaved.
+    fn tick(&mut self, line: usize, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text();
+        let Some((at, mark)) = trunkr_chat::document::ticked(&text, line) else { return };
+        self.only_ticks |= !self.dirty;
+        let stood = self.input.read(cx).selection();
+        self.input.update(cx, |input, cx| {
+            input.select(at, cx);
+            input.insert(mark, cx);
+            input.select(stood, cx);
+        });
+        self.edited(cx);
+        self.draw_face(false, cx);
+        if self.only_ticks {
+            cx.emit(DocOut::Ticked);
+        }
+    }
+
+    /// Saves the boxes ticked; one that is ticked while they are written is written after them.
+    pub(super) fn save_ticks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_then(window, cx, |_, _| {});
+    }
+
+    /// Goes to the heading `name` of the open file.
+    pub(super) fn go_to_heading(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(page) = self.page.as_ref().filter(|_| self.reading) {
+            page.update(cx, |page, cx| page.go_to_heading(name, cx));
+        }
+    }
+
+    /// The Markdown file that shows as it is read.
+    fn read_page(&self) -> Option<&Entity<Reading>> {
+        self.page.as_ref().filter(|_| self.reading && self.face.is_text())
+    }
+
+    fn on_copy(&mut self, _: &text::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        match self.read_page().map(|page| page.read(cx).picked()) {
+            Some(Some(text)) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+            _ => cx.propagate(),
+        }
+    }
+
+    fn on_mark_all(&mut self, _: &text::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        match self.read_page().cloned() {
+            Some(page) => page.update(cx, |page, cx| page.mark_all(cx)),
+            None => cx.propagate(),
+        }
+    }
+
+    fn on_switch(&mut self, _: &SwitchFace, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_reading(!self.reading, window, cx);
+    }
+
+    /// The keys of what shows in place of a text.
+    fn on_face_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_written() || !self.focus.is_focused(window) {
+            return;
+        }
+        let taken = match self.read_page().cloned() {
+            Some(page) => page.update(cx, |page, cx| page.key(e, cx)),
+            None => self.picture_key(e, cx),
+        };
+        if taken {
+            cx.stop_propagation();
+        }
     }
 
     /// The whole of it: the text, the bar over it and its head.
@@ -200,9 +383,15 @@ impl FileDoc {
         &mut self,
         files: impl Into<Files>,
         path: String,
-        file: FileText,
+        file: impl Into<Opened>,
         cx: &mut Context<Self>,
     ) {
+        let nothing = |stamp| FileText { stamp, ..gone(Eol::Lf) };
+        let (file, face) = match file.into() {
+            Opened::Text(file) => (file, Face::Text(None)),
+            Opened::Picture(picture, stamp) => (nothing(stamp), Face::Picture(Seen::new(picture))),
+            Opened::Other(why, stamp) => (nothing(stamp), Face::Other(why)),
+        };
         let (text, bom) = file.without_bom();
         self.input.update(cx, |input, cx| {
             input.set_text(text, cx);
@@ -220,6 +409,13 @@ impl FileDoc {
         self.problem.clear();
         self.opened += 1;
         self.dirty = false;
+        self.drawing = None;
+        self.drop_page(cx);
+        self.drop_face(face, cx);
+        self.reading = self.has_faces();
+        if self.reading {
+            self.draw_face(false, cx);
+        }
         self.colour(cx);
     }
 
@@ -246,6 +442,7 @@ impl FileDoc {
             _ => {}
         }
         (open.eol, open.bom) = (was.eol, was.bom);
+        self.reading = false;
         self.input.update(cx, |input, cx| {
             input.replace_text(&was.text, cx);
             input.select(0..0, cx);
@@ -256,6 +453,9 @@ impl FileDoc {
     /// The open file's folder is reached over `files` now: its server was connected again.
     pub fn go_over(&mut self, files: Files, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.open {
+            if let Some(page) = &self.page {
+                page.update(cx, |page, _| page.reach(files.clone(), &open.path));
+            }
             open.files = files;
             match open.cut_off {
                 Some(_) => self.problem.set("Your last save was cut off. Save again"),
@@ -282,6 +482,9 @@ impl FileDoc {
         self.problem.clear();
         self.input.update(cx, |input, cx| input.set_text_keep_caret(&saved, cx));
         self.dirty = false;
+        if self.reading {
+            self.draw_face(false, cx);
+        }
         self.colour(cx);
     }
 
@@ -289,6 +492,13 @@ impl FileDoc {
     #[cfg(test)]
     pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.insert_text(text, cx));
+    }
+
+    /// `text` in place of all of it, as one typed change.
+    #[cfg(test)]
+    pub fn write_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.replace_text(text, cx));
+        self.edited(cx);
     }
 
     /// Saves over whatever is on disk, as Overwrite does.
@@ -315,6 +525,8 @@ impl FileDoc {
         let text = self.input.read(cx).content();
         let (unit, _) = text_position(text, line, col.unwrap_or(1));
         let byte = utf16_to_byte(text, unit);
+        // A line is one of the text.
+        self.reading = false;
         self.input.update(cx, |input, cx| input.select_into_view(byte..byte, cx));
     }
 
@@ -334,7 +546,16 @@ impl FileDoc {
         self.opened += 1;
         self.input.update(cx, |input, cx| input.set_text("", cx));
         self.dirty = false;
+        (self.reading, self.drawing) = (false, None);
+        self.drop_page(cx);
+        self.drop_face(Face::Text(None), cx);
         cx.notify();
+    }
+
+    fn drop_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.page.take() {
+            page.update(cx, |page, cx| page.let_go(cx));
+        }
     }
 
     /// The open file moved to `path` (a rename): the text and its version stay, the colours
@@ -343,6 +564,12 @@ impl FileDoc {
         if let Some(open) = &mut self.open {
             open.lang = Lang::for_path(&path);
             open.path = path;
+        }
+        self.reading &= self.has_faces();
+        if self.reading {
+            self.draw_face(false, cx);
+        } else {
+            self.drop_page(cx);
         }
         self.colour(cx);
     }
@@ -354,15 +581,31 @@ impl FileDoc {
         &mut self,
         path: &str,
         looked: FileStamp,
-        file: FileText,
+        file: Opened,
         cx: &mut Context<Self>,
     ) {
-        let same = self
-            .open
-            .as_ref()
-            .is_some_and(|o| o.path == path && o.stamp == looked && o.stamp != file.stamp);
-        if same && !self.dirty {
-            self.take_disk(file, cx);
+        let now = file.stamp();
+        let same = |o: &&Open| o.path == path && o.stamp == looked && o.stamp != now;
+        let Some(open) = self.open.as_ref().filter(same) else { return };
+        match (file, &self.face) {
+            _ if self.dirty => {}
+            (Opened::Text(file), Face::Text(_)) => self.take_disk(file, cx),
+            // Written just now, and not whole yet: the next look reads it again.
+            (Opened::Other(..), Face::Text(_) | Face::Picture(_)) => {}
+            (file, _) => {
+                let files = open.files.clone();
+                let zoom = match &self.face {
+                    Face::Picture(seen) => Some((seen.picture.size(), seen.zoom.clone())),
+                    _ => None,
+                };
+                self.show(files, path.to_owned(), file, cx);
+                // The same picture made anew is looked at as it was.
+                if let (Some((size, zoom)), Face::Picture(seen)) = (zoom, &mut self.face)
+                    && size == seen.picture.size()
+                {
+                    seen.zoom = zoom;
+                }
+            }
         }
     }
 
@@ -381,6 +624,9 @@ impl FileDoc {
             open.cut_off = None;
         }
         self.dirty = false;
+        if self.reading {
+            self.draw_face(false, cx);
+        }
         self.colour(cx);
     }
 
@@ -608,7 +854,11 @@ impl FileDoc {
     fn on_leave(&mut self, _: &LeaveFile, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.is_some() {
             self.on_close_find(&CloseFind, window, cx);
-        } else if !unmark(&self.input, cx) {
+        } else if let Some(page) = self.read_page().cloned() {
+            if !page.update(cx, |page, cx| page.unmark(cx)) {
+                cx.emit(DocOut::ToList);
+            }
+        } else if !self.is_written() || !unmark(&self.input, cx) {
             cx.emit(DocOut::ToList);
         }
     }
@@ -616,7 +866,7 @@ impl FileDoc {
     /// The find chord (`tryOpenFind`): the bar over the open file, its query selected and searched
     /// again from the caret.
     fn open_find(&mut self, _: &FindInFile, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.is_none() {
+        if self.open.is_none() || !(self.is_written() || self.read_page().is_some()) {
             return;
         }
         if self.find.is_none() {
@@ -645,6 +895,7 @@ impl FileDoc {
             self.find = Some(FindBar {
                 field,
                 matches: Vec::new(),
+                count: 0,
                 current: None,
                 query: String::new(),
                 _typed: typed,
@@ -659,10 +910,18 @@ impl FileDoc {
 
     /// A typed query (`runFind`): its matches, from the first at or after the caret.
     fn run_find(&mut self, query: String, cx: &mut Context<Self>) {
+        if let Some(page) = self.read_page().cloned() {
+            let (count, first) = page.update(cx, |page, cx| page.look_for(&query, cx));
+            if let Some(bar) = &mut self.find {
+                (bar.count, bar.current, bar.query) = (count, first, query);
+            }
+            return self.show_match(cx);
+        }
         let from = self.input.read(cx).selection().start;
         let matches = find_text::matches(&self.input.read(cx).text(), &query);
         let Some(bar) = &mut self.find else { return };
         bar.current = find_text::first_from(&matches, from);
+        bar.count = matches.len();
         bar.matches = matches;
         bar.query = query;
         self.show_match(cx);
@@ -672,16 +931,24 @@ impl FileDoc {
     /// as it is now.
     fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text();
+        let read = self.read_page().map(|page| page.read(cx).count());
         let Some(bar) = &mut self.find else { return };
-        bar.matches = find_text::matches(&text, &bar.query);
-        bar.current = find_text::step(bar.matches.len(), bar.current, forward);
+        if read.is_none() {
+            bar.matches = find_text::matches(&text, &bar.query);
+        }
+        bar.count = read.unwrap_or(bar.matches.len());
+        bar.current = find_text::step(bar.count, bar.current, forward);
         self.show_match(cx);
     }
 
     /// The current match selected and in view; the keys stay in the find field.
     fn show_match(&mut self, cx: &mut Context<Self>) {
         let Some(bar) = &self.find else { return };
-        if let Some(m) = bar.current.and_then(|i| bar.matches.get(i)).cloned() {
+        if let Some(page) = self.read_page().cloned() {
+            if let Some(current) = bar.current {
+                page.update(cx, |page, cx| page.show_hit(current, cx));
+            }
+        } else if let Some(m) = bar.current.and_then(|i| bar.matches.get(i)).cloned() {
             self.input.update(cx, |input, cx| input.select_into_view(m, cx));
         }
         cx.notify();
@@ -693,14 +960,21 @@ impl FileDoc {
 
     /// Esc with the find bar open: it goes, the caret in the text takes the keys.
     fn on_close_find(&mut self, _: &CloseFind, window: &mut Window, cx: &mut Context<Self>) {
-        self.find = None;
-        window.focus(&self.input.focus_handle(cx), cx);
+        self.close_find(cx);
+        window.focus(&self.focus(cx), cx);
         cx.notify();
+    }
+
+    fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.find = None;
+        if let Some(page) = self.read_page().cloned() {
+            page.update(cx, |page, cx| _ = page.look_for("", cx));
+        }
     }
 
     fn find_bar(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         let bar = self.find.as_ref()?;
-        let count = (bar.current, bar.matches.len());
+        let count = (bar.current, bar.count);
         let this = cx.weak_entity();
         let pressed = move |press, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
@@ -725,15 +999,57 @@ impl FileDoc {
         Some(room.flex().justify_end().child(bar))
     }
 
-    /// Tab types a tab while the caret is in the text, and moves on elsewhere.
+    /// The document's head and what went wrong, with its keys; what shows goes under them.
+    fn framed(&self, head: Div, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let clear = cx.listener(|this, _: &Pressed, _, cx| {
+            this.problem.clear();
+            cx.notify();
+        });
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(Self::on_leave))
+            .on_action(cx.listener(Self::on_tab))
+            .on_action(cx.listener(Self::on_outdent))
+            .on_action(cx.listener(Self::on_copy))
+            .on_action(cx.listener(Self::on_mark_all))
+            .on_action(cx.listener(Self::on_switch))
+            .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(Self::on_find_prev))
+            .on_action(cx.listener(Self::on_close_find))
+            .on_key_down(cx.listener(Self::on_face_key))
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(head)
+            .children(self.problem.row("file-problem", t, clear))
+    }
+
+    /// Tab moves the text in while the caret is there, and moves on elsewhere.
     fn on_tab(&mut self, _: &InsertTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.indent(false, window, cx);
+    }
+
+    fn on_outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
+        self.indent(true, window, cx);
+    }
+
+    fn indent(&mut self, out: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.input.read(cx).is_focused(window) {
-            self.input.update(cx, |input, cx| input.insert("\t", cx));
+            self.input.update(cx, |input, cx| input.indent(out, cx));
         } else {
             cx.propagate();
         }
     }
 }
+
+/// The tooltip of the switch between what a file shows and its text.
+const FACES_TIP: &str = if cfg!(target_os = "macos") {
+    "What it shows, or its text (Cmd+E)"
+} else {
+    "What it shows, or its text (Ctrl+E)"
+};
 
 /// `text`'s syntax colours as `lang`, in the active theme: none for a large text. The Files and
 /// the SFTP editor's.
@@ -801,19 +1117,52 @@ impl Render for FileDoc {
                 this.save(window, cx);
             },
         ));
-        let head = head.draw(
-            &t,
-            [
-                Tip::new("file-save-tip", SAVE_TIP, save).into_any_element(),
-                Tip::new("file-more-tip", "More", more).into_any_element(),
-                Tip::new("file-close-tip", close_tip(cx), close).into_any_element(),
-            ],
-        );
-        let clear = cx.listener(|this, _: &Pressed, _, cx| {
-            this.problem.clear();
-            cx.notify();
-        });
+        let mut buttons = Vec::new();
+        if let Some(page) = self.read_page()
+            && let (done, all @ 1..) = page.read(cx).tasks()
+        {
+            let says = div()
+                .pr(px(tokens::SPACE_SM))
+                .whitespace_nowrap()
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_faint))
+                .child(format!("{done} of {all} done"));
+            buttons.push(says.into_any_element());
+        }
+        if self.has_faces() {
+            let faces = [("View", self.reading), ("Edit", !self.reading)];
+            let faces = segmented("file-faces", &faces, &t, {
+                let this = cx.weak_entity();
+                move |at, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.set_reading(at == 0, window, cx));
+                }
+            });
+            buttons.push(Tip::new("file-faces-tip", FACES_TIP, faces).into_any_element());
+        }
+        if self.is_written() || self.dirty {
+            buttons.push(Tip::new("file-save-tip", SAVE_TIP, save).into_any_element());
+        }
+        buttons.push(Tip::new("file-more-tip", "More", more).into_any_element());
+        buttons.push(Tip::new("file-close-tip", close_tip(cx), close).into_any_element());
+        let head = head.draw(&t, buttons);
         let mixed = self.open.as_ref().filter(|o| o.mixed_eol).map(|o| o.eol);
+        let face = match &self.face {
+            Face::Text(_) if !self.reading => None,
+            Face::Text(_) if self.page.is_some() => {
+                self.page.clone().map(|page| page.into_any_element())
+            }
+            Face::Picture(seen) | Face::Text(Some(seen)) => {
+                Some(self.render_picture(seen, &t, cx).into_any_element())
+            }
+            Face::Other(why) => self.render_other(*why, &t, cx),
+            // It is drawn just now.
+            Face::Text(None) => Some(div().into_any_element()),
+        };
+        if let Some(face) = face {
+            let face = div().relative().flex_1().min_h(px(0.0)).child(face);
+            let face = face.children(self.find_bar(&t, cx));
+            return self.framed(head, &t, cx).child(face);
+        }
         let body = div()
             .relative()
             .flex_1()
@@ -830,22 +1179,8 @@ impl Render for FileDoc {
                     .child(self.input.clone()),
             )
             .children(self.find_bar(&t, cx));
-        div()
-            .key_context(CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(Self::on_save))
-            .on_action(cx.listener(Self::on_leave))
-            .on_action(cx.listener(Self::on_tab))
-            .on_action(cx.listener(Self::open_find))
-            .on_action(cx.listener(Self::on_find_prev))
-            .on_action(cx.listener(Self::on_close_find))
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(head)
-            .children(self.problem.row("file-problem", &t, clear))
-            .child(body)
-            .children(mixed.map(|eol| mixed_eol_line(eol, &t)))
+        let framed = self.framed(head, &t, cx).child(body);
+        framed.children(mixed.map(|eol| mixed_eol_line(eol, &t)))
     }
 }
 

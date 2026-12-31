@@ -93,6 +93,36 @@ pub fn plain_svg(bytes: &[u8]) -> Option<&str> {
     plain.then_some(text)
 }
 
+/// The SVG in `bytes` with nothing left in it that leads out of it: whoever draws it opens the file,
+/// or the share, that an `<image>` in it names. Such a picture stays blank, a link leads nowhere.
+/// `None`: no SVG, or one that makes up names of its own, which could spell a reference out.
+pub fn svg_alone(bytes: &[u8]) -> Option<String> {
+    const INSIDE: [&str; 6] = [
+        "#",
+        "data:image/png",
+        "data:image/jpeg",
+        "data:image/jpg",
+        "data:image/gif",
+        "data:image/webp",
+    ];
+    let text = std::str::from_utf8(bytes).ok()?;
+    if !text.contains("<svg") || text.contains("<!ENTITY") {
+        return None;
+    }
+    let stays = |after: &str| {
+        let value = after.trim_start().strip_prefix('=').map(str::trim_start);
+        let value = value.and_then(|value| value.strip_prefix(['"', '\'']));
+        value.is_some_and(|value| INSIDE.iter().any(|to| value.starts_with(to)))
+    };
+    let mut parts = text.split("href");
+    let mut alone = parts.next()?.to_owned();
+    for part in parts {
+        alone.push_str(if stays(part) { "href" } else { "gone" });
+        alone.push_str(part);
+    }
+    Some(alone)
+}
+
 /// What a picture lies on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
@@ -160,6 +190,26 @@ mod tests {
 
     /// A small picture made for it goes before a large logo, wherever it lies; what cannot be drawn
     /// or is too large is passed over, and nothing but the known places is looked at.
+    #[test]
+    fn an_svg_reaches_nothing_beside_itself() {
+        let drawn = |body: &str| svg_alone(format!("<svg>{body}</svg>").as_bytes());
+        for out in [
+            "<image href='//host/share/a.png'/>",
+            r#"<image xlink:href = "C:\\a.png"/>"#,
+            "<image href='data:image/svg+xml;base64,AA'/>",
+            "<image href='&#x5c;&#x5c;host'/>",
+            "<a href=\"https://a.example\"/>",
+        ] {
+            let alone = drawn(out).unwrap();
+            assert!(!alone.contains("href"), "{alone}");
+        }
+        for own in ["<use href='#a'/>", r#"<image xlink:href="data:image/png;base64,AA"/>"#] {
+            assert!(drawn(own).unwrap().contains(own), "{own}");
+        }
+        assert_eq!(svg_alone(b"<!DOCTYPE svg [<!ENTITY a 'b'>]><svg/>"), None);
+        assert_eq!(svg_alone(b"plain words"), None);
+    }
+
     #[test]
     fn a_logo_is_found_at_the_known_places_only() {
         let dir = tempfile::tempdir().unwrap();

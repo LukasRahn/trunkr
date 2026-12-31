@@ -212,6 +212,7 @@ impl ChatView {
             stills: HashMap::new(),
             room: 600.0,
             about: None,
+            of_file: false,
         }
     }
 

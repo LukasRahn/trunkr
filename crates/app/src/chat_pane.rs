@@ -34,7 +34,7 @@ mod popup;
 mod rail;
 mod reel;
 mod review;
-mod rich;
+pub(crate) mod rich;
 mod said;
 mod sign_in;
 pub(crate) mod stage;
@@ -1066,6 +1066,7 @@ impl ChatView {
             stills: self.stills_of(&row, room, window, cx),
             room,
             about: self.about.clone(),
+            of_file: false,
         };
         let body = self.render_row(&row, &paper, cx);
         let key = row.key();

@@ -25,6 +25,7 @@ use trunkr_git::preflight;
 use trunkr_ui::{flash_refused, hsla};
 
 use super::WINDOWS;
+use crate::picture::apart;
 use crate::workspace::Workspace;
 
 /// The folder of the chosen pictures in the data folder.
@@ -92,13 +93,6 @@ impl Picture {
             }
         }
     }
-}
-
-/// `work` on a stack of its own: a broken picture that brings the decoder down is no picture, and
-/// the app runs on.
-fn apart<T: Send + 'static>(work: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
-    let thread = std::thread::Builder::new().name("picture".into()).stack_size(8 * 1024 * 1024);
-    thread.spawn(work).ok()?.join().ok()?
 }
 
 /// The pixels of the picture `bytes`, at most `side` px wide and tall. An SVG is drawn as large as

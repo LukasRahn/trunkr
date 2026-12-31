@@ -752,6 +752,9 @@ impl Workspace {
         if let Some(panel) = self.git_panel.clone() {
             panel.update(cx, |panel, cx| panel.let_go(&moves, cx));
         }
+        if let Some(files) = self.files.clone() {
+            files.update(cx, |files, _| files.let_go(&moves));
+        }
         leave_folder(&moves, cx);
         let mut ending = Ending::now();
         let panes = self.panes_under(&moves);
