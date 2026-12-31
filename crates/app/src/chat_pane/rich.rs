@@ -456,10 +456,10 @@ impl Paper<'_> {
         // Where a few columns leave the room, a word that is not long stays whole.
         let word = |i: usize| {
             let words = texts(i).flat_map(|c| c.text.split_whitespace());
-            words.map(|word| word.chars().count()).max().unwrap_or(0).min(30 / count)
+            words.map(|word| word.chars().count()).max().unwrap_or(0).min(24 / count)
         };
         let least =
-            |i: usize| if count > 5 { 0.0 } else { word(i) as f32 * self.size * 0.6 + 20.0 };
+            |i: usize| if count > 5 { 0.0 } else { word(i) as f32 * self.size * 0.7 + 20.0 };
         let least: Vec<f32> = (0..count).map(least).collect();
         let line = |cells: &[Rich], bold: bool, last: bool| {
             div()
@@ -636,7 +636,9 @@ fn paint(runs: Vec<TextRun>, range: &Range<usize>, tint: gpui::Hsla) -> Vec<Text
         let (a, b) = (range.start.clamp(from, to), range.end.clamp(from, to));
         for (len, tinted) in [(a - from, false), (b - a, true), (to - b, false)] {
             if len > 0 {
-                let background = if tinted { Some(tint) } else { run.background_color };
+                let over = |under| crate::finder::layered(under, tint);
+                let tinted = tinted.then(|| run.background_color.map_or(tint, over));
+                let background = tinted.or(run.background_color);
                 out.push(TextRun { len, background_color: background, ..run.clone() });
             }
         }

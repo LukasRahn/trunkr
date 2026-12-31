@@ -40,7 +40,7 @@ use crate::chat_pane::rich::To;
 use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use crate::editor_dialogs::{CHANGED_SINCE, Conflict, GONE_SINCE, ask_over, gone, unmark};
 use crate::find_bar::{FindPress, Over, find_bar};
-use crate::finder::{Placed, placed};
+use crate::finder::{Placed, found_ground, placed};
 use crate::folder_move::is_under_way;
 use crate::icons;
 use crate::picture::is_svg;
@@ -641,11 +641,22 @@ impl FileDoc {
         self.colour(cx);
     }
 
-    /// The syntax colours for the text as it is now, in the active theme.
+    /// The syntax colours for the text as it is now, in the active theme, and the ground under what
+    /// the find bar looks for.
     fn colour(&mut self, cx: &mut Context<Self>) {
         let lang = self.open.as_ref().map_or(Lang::Plain, |o| o.lang);
-        let highlights = highlights(self.input.read(cx).content(), lang, cx);
-        self.input.update(cx, |input, cx| input.set_highlights(highlights, cx));
+        let text = self.input.read(cx).content();
+        let mut styles = highlights(text, lang, cx);
+        if let Some(bar) = self.find.as_mut().filter(|_| !self.reading) {
+            bar.matches = find_text::matches(text, &bar.query);
+            bar.count = bar.matches.len();
+            bar.current = bar.current.filter(|at| *at < bar.count);
+            let ground = found_ground(&crate::theme::paper(cx).chrome);
+            let ground = HighlightStyle { background_color: Some(ground), ..Default::default() };
+            let found = bar.matches.iter().map(|found| (found.clone(), ground));
+            styles = gpui::combine_highlights(styles, found).collect();
+        }
+        self.input.update(cx, |input, cx| input.set_highlights(styles, cx));
         cx.notify();
     }
 
@@ -922,12 +933,11 @@ impl FileDoc {
             return self.show_match(cx);
         }
         let from = self.input.read(cx).selection().start;
-        let matches = find_text::matches(&self.input.read(cx).text(), &query);
         let Some(bar) = &mut self.find else { return };
-        bar.current = find_text::first_from(&matches, from);
-        bar.count = matches.len();
-        bar.matches = matches;
         bar.query = query;
+        self.colour(cx);
+        let Some(bar) = &mut self.find else { return };
+        bar.current = find_text::first_from(&bar.matches, from);
         self.show_match(cx);
     }
 
@@ -970,9 +980,11 @@ impl FileDoc {
     }
 
     fn close_find(&mut self, cx: &mut Context<Self>) {
-        self.find = None;
+        let was_open = self.find.take().is_some();
         if let Some(page) = self.read_page().cloned() {
             page.update(cx, |page, cx| _ = page.look_for("", cx));
+        } else if was_open {
+            self.colour(cx);
         }
     }
 

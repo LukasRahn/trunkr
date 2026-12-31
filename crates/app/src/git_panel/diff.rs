@@ -1162,12 +1162,16 @@ impl DiffDoc {
         let is_marked = |hit: &Range<usize>| {
             part.as_ref().is_some_and(|part| hit.start < part.end && part.start < hit.end)
         };
+        let ground_of_mark =
+            match part.is_some() && self.looked.of_row(at).any(|hit| is_marked(&hit)) {
+                true => finder::layered(found, hsla(t.selection())),
+                false => hsla(t.selection()),
+            };
         let styles = self
             .looked
             .of_row(at)
             .filter(|hit| !is_marked(hit))
             .fold(styles.collect(), |styles, hit| with_mark(styles, Some(hit), found));
-        let ground_of_mark = hsla(t.selection());
         let styles = with_mark(styles, part, ground_of_mark);
         let text = StyledText::new(line.text.clone()).with_highlights(styles);
         let held = look.held.as_ref().is_some_and(|lines| lines.hold(row));

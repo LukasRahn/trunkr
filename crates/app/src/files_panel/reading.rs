@@ -727,7 +727,8 @@ fn air(before: Option<&Block>, block: &Block) -> f32 {
 fn dot(depth: u8, t: &ChromeTheme) -> AnyElement {
     let dot = div().mt(px(9.5)).size(px(5.0)).rounded_full();
     let colour = hsla(t.text_dim);
-    let dot = if depth % 2 == 0 { dot.bg(colour) } else { dot.border_1().border_color(colour) };
+    let dot =
+        if depth.is_multiple_of(2) { dot.bg(colour) } else { dot.border_1().border_color(colour) };
     dot.mr(px(4.0)).into_any_element()
 }
 

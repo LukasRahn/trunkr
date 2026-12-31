@@ -47,13 +47,14 @@ impl FilesPanel {
         }
         // What was typed is in no bin: it is asked about as wherever else the file closes.
         match self.unsaved(cx).is_some_and(|open| is_under(&open, &path)) {
-            true => self
-                .leave_file(window, cx, move |this, window, cx| this.to_bin(path, dir, window, cx)),
-            false => self.to_bin(path, dir, window, cx),
+            true => self.leave_file(window, cx, move |this, window, cx| {
+                this.recycle(path, dir, window, cx)
+            }),
+            false => self.recycle(path, dir, window, cx),
         }
     }
 
-    fn to_bin(&mut self, path: String, dir: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn recycle(&mut self, path: String, dir: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         let Root::Here(folder) = root.clone() else { return };
         self.problem.clear();

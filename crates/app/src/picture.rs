@@ -24,6 +24,7 @@ use trunkr_core::project_picture::{Ground, svg_alone};
 use trunkr_core::sftp::format_size;
 use trunkr_ui::{IconButton, IconKind, Pressed, Tip, hsla};
 
+use crate::doc_head::OnPress;
 use crate::icons;
 
 /// A file larger than this is not read.
@@ -378,7 +379,7 @@ pub(crate) fn steps<V: 'static>(
         }
     };
     let (less, fit, more) = (press(Step::FARTHER), press(Step::Fit), press(Step::NEARER));
-    let button = |n: u64, tip: &'static str, icon, press: Box<dyn Fn(&mut Window, &mut App)>| {
+    let button = |n: u64, tip: &'static str, icon, press: OnPress| {
         let button = IconButton::svg((id, n), IconKind::Nav, icon)
             .on_press(move |_: &Pressed, window, cx| press(window, cx));
         Tip::new((id, n + 10), tip, button).above()
