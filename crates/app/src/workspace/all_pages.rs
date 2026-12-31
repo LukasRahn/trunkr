@@ -172,7 +172,8 @@ impl Workspace {
                 gone.into_iter().for_each(|page| store.put_back(page, cx));
             });
         };
-        self.say(Message::news(title, "Removed").action("Undo", undo), cx);
+        let said = Message::news(title, "Removed").sign(crate::icons::TRASH);
+        self.say(said.action("Undo", undo), cx);
     }
 
     /// The newest version of a page beside the pane the user is in; without one in front, in a tab

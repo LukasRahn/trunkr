@@ -359,6 +359,11 @@ impl ChatView {
         // The whole of a long answer is above already.
         if lines.len() > most {
             lines.truncate(most);
+            // A heading says nothing without what stands below it.
+            let ends = |line: &String| line == "> " || line.starts_with("> #");
+            while lines.len() > 1 && lines.last().is_some_and(ends) {
+                lines.pop();
+            }
             lines.push("> \u{2026}".into());
         }
         lines.extend([String::new(), words.to_owned()]);

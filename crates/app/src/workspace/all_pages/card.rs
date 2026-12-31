@@ -38,7 +38,7 @@ use super::super::Workspace;
 use super::super::earlier::list::with_found;
 use crate::icons;
 use crate::page_rows;
-use crate::page_store::{PageEvent, store};
+use crate::page_store::{PageEvent, are_on, store};
 use crate::page_tiles::{HIGH as TILE_HIGH, Shows, Tiles, WIDE as TILE_WIDE, faded};
 use crate::pane::PageWay;
 use crate::picker::{Dismiss, PageDown, PageUp, SelectDown, SelectUp, field_box, place_wide_card};
@@ -70,6 +70,9 @@ const PIECE: usize = 32;
 const MAX_PAGE: u64 = 8 << 20;
 /// How long there is nothing to see while the list is read.
 const QUIET: Duration = Duration::from_millis(150);
+/// What there is to do about a list without pages; nobody writes any while they are switched off.
+const ASK_FOR_ONE: &str = "Ask an agent to show you something as a page";
+const ARE_OFF: &str = "\u{201c}Pages in answers\u{201d} is off in Settings";
 
 pub(crate) enum CardEvent {
     /// The list is done; where it goes from here.
@@ -965,7 +968,7 @@ impl PagesCard {
                     Some(of) => format!("No pages in {} yet", of.name),
                     None => "No pages yet".to_owned(),
                 };
-                empty(says, Some("Ask an agent in a chat to show you something as a page"))
+                empty(says, Some(if are_on(cx) { ASK_FOR_ONE } else { ARE_OFF }))
             }
         };
         div()

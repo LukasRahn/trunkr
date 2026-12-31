@@ -813,8 +813,7 @@ mod tests {
     fn a_long_answer_can_be_asked_for_as_a_page(cx: &mut gpui::TestAppContext) {
         use super::super::stills::tests::{chat, settle, temp};
         let (_dir, data) = temp();
-        let long =
-            "Three ways in:\n\n- The door\n- The gate\n- The roof\n- The cellar\n\nAll of them.";
+        let long = "Three ways in:\n\n## All\n\n- The door\n- The gate\n- The roof\n- The cellar";
         let (view, _, cx) = chat(long, false, 100.0, &data, cx);
         let row = |view: &gpui::Entity<ChatView>, cx: &mut gpui::VisualTestContext| {
             let items = view.update(cx, |view, cx| {
@@ -830,7 +829,7 @@ mod tests {
         cx.update(|window, cx| asks(window, cx));
         settle(cx);
         let field = cx.update(|_, cx| view.read(cx).unsent(cx).draft.text);
-        let begins = "> Three ways in:\n> \n> - The door\n> \u{2026}\n\nShow this as a page.";
+        let begins = "> Three ways in:\n> \u{2026}\n\nShow this as a page.";
         assert_eq!(field, begins);
         cx.update(|_, cx| {
             let of = |md: &str| worth_a_page(&trunkr_chat::text::parse(md));
