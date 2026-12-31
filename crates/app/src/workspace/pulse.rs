@@ -543,7 +543,7 @@ impl Workspace {
         // One line here is about all of those.
         let channel = channel.filter(|channel| broke.is_none() || *channel == Channel::Os);
         // The overview shows it at the pane.
-        let channel = channel.filter(|channel| !self.on_overview() || *channel == Channel::Os);
+        let channel = channel.filter(|channel| !self.overview_lists() || *channel == Channel::Os);
         self.raise(id, notice, channel, watched && active, cx);
         // A pane that came to need the user rings the bell (#687).
         self.bell_rings += usize::from(asks);

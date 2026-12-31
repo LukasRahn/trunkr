@@ -2107,6 +2107,11 @@ impl Workspace {
         self.asks.iter().any(|a| a.pane == id && a.away && !a.at_home)
     }
 
+    /// Whether the last frame had the card of pane `id`'s question on Home.
+    pub(super) fn has_card_on_home(&self, id: PaneId) -> bool {
+        self.asks.iter().any(|a| a.pane == id && a.at_home)
+    }
+
     /// Whether Home can show the card of pane `id`'s question: the pane is in a tab, and it is one
     /// that asks. A notice does what it says by itself, and has its line among the messages.
     pub(super) fn has_card_for_home(&self, id: PaneId) -> bool {
@@ -2148,7 +2153,7 @@ impl Workspace {
     fn tell_questions(&mut self, cx: &mut Context<Self>) {
         // Home lists who asks, with the question; the overview has it at its pane. A notice's Cancel
         // only is among the messages.
-        let listed_there = self.home_lists(cx) || self.on_overview();
+        let listed_there = self.home_lists(cx) || self.overview_lists();
         let listed = |a: &AgentAsk| listed_there && a.countdown.is_none();
         let told = |a: &&AgentAsk| a.away && !a.hushed && !a.auto && !listed(a);
         let keys: HashSet<String> =

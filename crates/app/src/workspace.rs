@@ -2829,6 +2829,9 @@ impl Workspace {
     }
 
     fn split(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enter_chosen(window, cx) {
+            return;
+        }
         // No pane is on screen to split: the checkout gets its first tab.
         if self.on_empty_place() {
             return self.new_tab(&NewTab, window, cx);
@@ -2843,10 +2846,16 @@ impl Workspace {
             }
             return;
         }
-        // A browser pane has no launch to take over: a fresh one, with the default account. Beside
-        // one in a server's folder it is that folder again.
+        // A browser pane has no launch to take over: a fresh one in the folder of its tab, with the
+        // default account. Beside one in a server's folder it is that folder again.
         let mut launch = match self.panes.get(&self.active).map(|pane| &pane.launch) {
-            None => self.launcher.fresh(),
+            None => {
+                let place = self.place_of_pane(self.active);
+                if place.as_ref().is_some_and(|place| !self.can_start_in(place, window, cx)) {
+                    return;
+                }
+                self.terminal_in(place.as_ref())
+            }
             Some(launch) => match launch.server_place() {
                 Some(there) => PaneLaunch::on_server(&there),
                 None => launch.split(),

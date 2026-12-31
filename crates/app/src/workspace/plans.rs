@@ -66,6 +66,12 @@ pub(super) struct PlansCard {
     open: Option<Open>,
 }
 
+impl PlansCard {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
 /// The card while it is open.
 struct Open {
     focus: FocusHandle,

@@ -1,8 +1,10 @@
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use trunkr_core::layout::PaneId;
-use trunkr_pulse::Status;
+use trunkr_pulse::{PulseInfo, Status};
 
-use super::super::pulse::tests::{ask_approval, click_on, draw, set_status, setup, waited};
+use super::super::pulse::tests::{
+    ask_approval, click_on, draw, set_info, set_status, setup, waited,
+};
 use super::*;
 
 type Cx = VisualTestContext;
@@ -335,6 +337,52 @@ fn the_other_keys_change_nothing_unseen(cx: &mut TestAppContext) {
     assert!(!at(&view, cx).0 && keys, "the projects have no keyboard");
 }
 
+/// WHEN a pane is split from the wall THEN it is the one with the ring, and the wall is left for it.
+#[gpui::test]
+fn a_split_goes_to_the_pane_with_the_ring(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    press(cx);
+    cx.dispatch_action(crate::workspace::NextPane);
+    let pane = chosen(&view, cx).unwrap();
+    assert_ne!(pane, 1);
+    cx.dispatch_action(crate::workspace::SplitRight);
+    draw(cx);
+    let (wall, new) = at(&view, cx);
+    let beside = cx.update(|_, cx| {
+        let panes = trunkr_core::layout::panes(view.read(cx).tabs.active());
+        let at = panes.iter().position(|id| *id == pane).unwrap();
+        panes.get(at + 1).copied()
+    });
+    assert_eq!((wall, beside), (false, Some(new)));
+}
+
+/// WHEN the card of the plans is open THEN it goes for the wall, and one Esc leads back.
+#[gpui::test]
+fn the_card_of_the_plans_goes_for_the_wall(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.toggle_plans(window, cx)));
+    draw(cx);
+    let open = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).plans.is_open());
+    assert!(open(cx));
+    press(cx);
+    assert_eq!((at(&view, cx).0, open(cx)), (true, false));
+    keys("escape", cx);
+    assert!(!at(&view, cx).0);
+}
+
+/// WHEN an agent works and says no more than that THEN its tile says so.
+#[gpui::test]
+fn who_works_says_so(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    set_info(&view, 4, PulseInfo { status: Status::Working, ..Default::default() }, cx);
+    press(cx);
+    let doing = cx.update(|_, cx| {
+        let shown = tile::Shown::of(view.read(cx), 4, false, None, cx).unwrap();
+        shown.doing.map(|doing| doing.to_string())
+    });
+    assert_eq!(doing.as_deref(), Some("Working"));
+}
+
 /// WHEN a pane is on the wall THEN its program keeps the size it has.
 #[gpui::test]
 fn no_program_hears_of_another_size(cx: &mut TestAppContext) {
@@ -403,4 +451,62 @@ fn a_page_has_its_picture_as_long_as_its_pane(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("tile-page").is_some());
     cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(5, window, cx)));
     assert!(!kept(cx), "the picture outlives its pane");
+}
+
+/// WHEN a web page is the active pane and the keys are in a field THEN they are in it again once the wall
+/// is left.
+#[cfg(page)]
+#[gpui::test]
+fn a_page_in_front_takes_no_keys(cx: &mut TestAppContext) {
+    use trunkr_core::layout::Dir;
+    let (view, cx) = window(cx);
+    let field = cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            assert!(ws.tabs.split(1, Dir::Row, 5, &Default::default()));
+            ws.tabs.set_browser(5, serde_json::json!({"url": ""}));
+            ws.activate(5, window, cx);
+            ws.side.show(crate::workspace::side_panel::SideTab::Files);
+            let files = ws.files.as_ref().unwrap();
+            crate::workspace::side_panel::SideTabView::focus(files.read(cx))
+        })
+    });
+    draw(cx);
+    cx.update(|window, cx| window.focus(&field, cx));
+    press(cx);
+    assert!(at(&view, cx).0);
+    keys("escape", cx);
+    assert_eq!(at(&view, cx), (false, 5));
+    assert!(cx.update(|window, _| field.is_focused(window)), "the page has the keys");
+}
+
+/// WHEN an agent's page was not on screen since the start THEN its tile has the small picture the list of
+/// pages keeps of it, and not one of another page.
+#[gpui::test]
+fn a_page_not_seen_yet_has_its_small_picture(cx: &mut TestAppContext) {
+    let (view, cx, _two, data) = super::super::all_pages::tests::window(cx);
+    let page = super::super::all_pages::tests::page("Sales", cx).unwrap();
+    let file = data.path().join(crate::page_store::FOLDER).join(&page.newest().file);
+    let url = trunkr_core::page_files::url_of(&file).unwrap();
+    let tiles = data.path().join(crate::page_tiles::FOLDER);
+    std::fs::create_dir_all(&tiles).unwrap();
+    let sum = trunkr_chat::page::sum_in(&page.newest().file).unwrap();
+    let mut picture = image::RgbaImage::new(40, 30);
+    picture.put_pixel(9, 9, image::Rgba([255, 0, 0, 255]));
+    picture.save(tiles.join(format!("{sum}-0a.png"))).unwrap();
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            let layout = Default::default();
+            for (pane, url) in [(11, url.as_str()), (12, "https://example.org/")] {
+                assert!(ws.tabs.split(1, trunkr_core::layout::Dir::Row, pane, &layout));
+                ws.tabs.set_browser(pane, serde_json::json!({"url": url}));
+            }
+            ws.toggle_overview(&ShowOverview, window, cx);
+        })
+    });
+    cx.run_until_parked();
+    let has = |pane, url: &str, cx: &mut Cx| {
+        cx.update(|_, cx| view.read(cx).overview.pictures.of(pane, url).is_some())
+    };
+    assert!(has(11, &url, cx));
+    assert!(!has(12, "https://example.org/", cx));
 }

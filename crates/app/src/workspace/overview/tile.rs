@@ -39,7 +39,7 @@ pub(super) struct Shown {
     pub(super) state: Option<AgentState>,
     put_off: bool,
     /// What its agent does or asks, and for how long.
-    doing: Option<SharedString>,
+    pub(super) doing: Option<SharedString>,
     held: Option<String>,
     ended: bool,
     away: bool,
@@ -102,10 +102,9 @@ impl Shown {
             doing.filter(|doing| !doing.eq_ignore_ascii_case(state.word()))
         });
         let doing = match state {
-            Some(AgentState::NeedsYou) => {
-                Some(doing.unwrap_or_else(|| AgentState::NeedsYou.word().to_owned()))
+            Some(state @ (AgentState::NeedsYou | AgentState::Working)) => {
+                Some(doing.unwrap_or_else(|| state.word().to_owned()))
             }
-            Some(AgentState::Working) => doing,
             _ => None,
         };
         let about = if apart { Some(ws.place_label(pane, cx)) } else { ws.branch_beside(pane) };

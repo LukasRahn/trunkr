@@ -578,7 +578,7 @@ impl Home {
         id: PaneId,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<impl IntoElement + use<>> {
         let asks = ws.read(cx).question_on_home(id, cx)?;
         let card = match asks {
             Question::Card => ws.update(cx, |ws, cx| ws.card_on_home(id, cx))?,
@@ -587,6 +587,9 @@ impl Home {
         };
         Some(
             div()
+                // Each pane's card is one of its own: what was seen of one says nothing of the next in
+                // its place, though both may be their agent's first question.
+                .id(("home-now-asks", id))
                 .debug_selector(move || format!("home-now-asks-{id}"))
                 .track_focus(&self.question)
                 .w_full()

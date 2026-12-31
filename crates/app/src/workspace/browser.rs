@@ -122,6 +122,12 @@ impl Workspace {
         saved.map(|page| page.url).unwrap_or_default()
     }
 
+    /// Pane `pane` is as after a start: its page was not on screen yet.
+    #[cfg(all(test, page))]
+    pub(super) fn was_not_seen(&mut self, pane: PaneId) {
+        self.browsers.panes.remove(&pane);
+    }
+
     /// What its card shows under the header.
     pub(super) fn render_browser_body(&self, pane: PaneId) -> Div {
         let view = self.browsers.panes.get(&pane).map(|b| b.view.clone());
@@ -292,6 +298,7 @@ impl Workspace {
             || overlay.dialog_count() > 0
             || self.open.list()
             || self.open.settings.is_some()
+            || self.plans.is_open()
             || self.side.front().is_some()
             || self.boot != Boot::Gone
             || self.tour_shows(cx)
@@ -916,6 +923,33 @@ mod tests {
             show_tab(&view, index, cx);
         }
         (view, cx)
+    }
+
+    /// WHEN a page is split THEN the terminal beside it starts where the page's tab is.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_terminal_beside_a_page_starts_in_its_folder(cx: &mut TestAppContext) {
+        use super::super::projects::tests::{tab, window};
+        cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
+        let shop = tempfile::tempdir().unwrap();
+        let folder = shop.path().to_str().unwrap();
+        let entry = json!({"id": "shop", "name": "shop", "rootCwd": folder});
+        let (view, cx) = window(json!([entry]), vec![tab(1, "Shop", folder, Some("shop"))], cx);
+        let page = cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                let place = ws.place_of_tab(0);
+                ws.browser_tab_in(place, window, cx);
+                ws.active
+            })
+        });
+        cx.dispatch_action(crate::workspace::SplitRight);
+        cx.run_until_parked();
+        let cwd = cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.is_browser(page) && ws.active != page, "nothing was split");
+            ws.panes[&ws.active].launch.cwd.clone()
+        });
+        assert_eq!(cwd.as_deref(), Some(shop.path()));
     }
 
     #[cfg(page)]

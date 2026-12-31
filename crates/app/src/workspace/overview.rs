@@ -91,6 +91,11 @@ impl Workspace {
         self.wall().is_some()
     }
 
+    /// Whether what the wall says of the panes is in sight: Settings lie over it.
+    pub(super) fn overview_lists(&self) -> bool {
+        self.on_overview() && self.open.settings.is_none()
+    }
+
     /// What of the wall takes the keyboard.
     pub(super) fn overview_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
         Some(self.wall()?.focus_handle(cx))
@@ -147,6 +152,8 @@ impl Workspace {
         if (0..self.tabs.count()).all(|index| self.panes_in_tab(index).is_empty()) {
             return trunkr_ui::flash(window, cx, "No panes open");
         }
+        // Its card hangs off the sidebar, which is not there.
+        self.close_plans(window, cx);
         self.leave_settings(cx);
         self.end_tour(window, cx);
         if self.on_overview() {
@@ -181,6 +188,7 @@ impl Workspace {
             doc: self.side.front(),
             keys: window.focused(cx).map(|keys| keys.downgrade()),
         };
+        self.stand_in_pages(cx);
         let wall = Wall::new(self, from, window, cx);
         let keys = wall.focus_handle(cx);
         self.overview.wall = Some(wall.clone());
@@ -210,8 +218,8 @@ impl Workspace {
             }
         }
         // A pane that closed meanwhile has none to give back.
-        match keys.and_then(|keys| keys.upgrade()).filter(|_| self.panes.contains_key(&self.active))
-        {
+        let there = self.leaf(self.active).is_some();
+        match keys.and_then(|keys| keys.upgrade()).filter(|_| there) {
             Some(keys) => window.focus(&keys, cx),
             None => self.keys_home(window, cx),
         }
@@ -236,6 +244,17 @@ impl Workspace {
         }
         self.activate(pane, window, cx);
         self.go_to_card(pane, window, cx);
+    }
+
+    /// Before what is done to the active pane: on the wall that is the one with the ring, which comes
+    /// into view for it. `false`: there is none, or it has a window of its own.
+    pub(super) fn enter_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.on_overview() {
+            return true;
+        }
+        let chosen = self.overview_chosen(cx);
+        let chosen = chosen.filter(|pane| !self.detached.panes.contains_key(pane));
+        chosen.inspect(|pane| self.go_into(*pane, window, cx)).is_some()
     }
 
     /// What pane `pane` is found by.

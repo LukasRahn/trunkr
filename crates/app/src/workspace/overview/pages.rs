@@ -1,5 +1,6 @@
 //! What a web page showed last, for its tile: taken as it loaded and as the user steps back from it.
-//! In memory alone, and gone with the pane.
+//! In memory alone, and gone with the pane. An agent's page that was not on screen since the start has
+//! the small picture of the list of pages instead.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -9,6 +10,8 @@ use gpui::{App, Context, FutureExt as _, RenderImage, Task};
 use image::imageops::{self, FilterType};
 use trunkr_core::layout::PaneId;
 
+use crate::browser_pane::own_file;
+use crate::page_tiles;
 use crate::workspace::Workspace;
 
 /// How wide a kept picture is at most, and how high for its width: a tile shows the top of a page.
@@ -122,6 +125,44 @@ impl Workspace {
             .into_iter()
             .filter_map(|pane| self.picture_page(pane, cx))
             .collect()
+    }
+
+    /// An agent's page that was not on screen yet shows the picture the list of pages keeps of it.
+    pub(super) fn stand_in_pages(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = crate::config::data_dir(cx) else { return };
+        let panes = (0..self.tabs.count()).flat_map(|index| self.panes_in_tab(index));
+        let kept = &self.overview.pictures.kept;
+        let bare = panes.filter(|pane| self.is_browser(*pane) && !kept.contains_key(pane));
+        let pages: Vec<(PaneId, String, String)> = bare
+            .filter_map(|pane| {
+                let url = self.page_address(pane, cx);
+                let file = own_file(&url, cx)?;
+                Some((pane, url, file))
+            })
+            .collect();
+        if pages.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let read = cx.background_executor().spawn(async move {
+                let its = pages.into_iter().filter_map(|(pane, url, file)| {
+                    Some((pane, url, page_tiles::kept(&data, &file)?))
+                });
+                its.collect::<Vec<_>>()
+            });
+            let read = read.await;
+            let _ = this.update(cx, |ws, cx| {
+                for (pane, url, picture) in read {
+                    // Its own may have come by now.
+                    if ws.page_address(pane, cx) == url {
+                        let kept = || Kept { picture, url, at: Instant::now() };
+                        ws.overview.pictures.kept.entry(pane).or_insert_with(kept);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Those of panes that are closed go. Asked with every frame.

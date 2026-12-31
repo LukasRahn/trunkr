@@ -343,6 +343,13 @@ fn read(folder: &Path, sum: &str, look: &str) -> (Option<RgbaImage>, bool) {
     (all.filter(its).find_map(|file| picture(&file.path())), false)
 }
 
+/// The picture there is of the page in `file`, in whatever look, for a place that has none of its own
+/// yet. Reads the disk.
+pub(crate) fn kept(data: &Path, file: &str) -> Option<Arc<RenderImage>> {
+    let (picture, _) = read(&data.join(FOLDER), page::sum_in(file)?, "");
+    drawn(picture?).map(|(image, _)| image)
+}
+
 /// Writes the picture of the page with this sum, and takes away the one in another look.
 fn write(folder: &Path, sum: &str, look: &str, picture: &RgbaImage) -> std::io::Result<()> {
     let mut png = std::io::Cursor::new(Vec::new());

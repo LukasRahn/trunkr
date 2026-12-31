@@ -121,6 +121,39 @@ fn one_question_stands_open_at_a_time(cx: &mut TestAppContext) {
     assert_eq!(open(cx), (true, false), "on with the next one");
 }
 
+/// WHEN the key that goes to who waits is pressed on Home THEN each press is at the next question: the
+/// open one is answered there, a folded one at its pane; and the last press is back on Home.
+#[gpui::test]
+fn the_round_goes_on_from_home(cx: &mut TestAppContext) {
+    let (view, _, cx) = home(2, cx);
+    ask(&view, 1, PathBuf::from("/docs"), cx);
+    ask(&view, 2, PathBuf::from("/site"), cx);
+    draw(cx);
+    let mut went = Vec::new();
+    for _ in 0..3 {
+        cx.dispatch_action(crate::workspace::NextWaiting);
+        draw(cx);
+        let at = |ws: &Workspace| (ws.on_home(), ws.round_at());
+        went.push(cx.update(|_, cx| at(view.read(cx))));
+    }
+    assert_eq!(went, [(true, Some(1)), (false, Some(2)), (true, None)]);
+}
+
+/// WHEN Settings lie over the overview THEN a question is told, as over any page: its tile does not
+/// show.
+#[gpui::test]
+fn settings_over_the_overview_hide_no_question(cx: &mut TestAppContext) {
+    let (view, _, cx) = home(2, cx);
+    ask(&view, 1, PathBuf::from("/docs"), cx);
+    cx.dispatch_action(crate::workspace::ShowOverview);
+    draw(cx);
+    assert!(cx.update(|_, cx| view.read(cx).on_overview()));
+    assert_eq!(messages(&view, cx), 0, "its tile says so");
+    change(&view, cx, |ws, window, cx| ws.open_settings_page("Appearance", window, cx));
+    draw(cx);
+    assert_eq!(messages(&view, cx), 1);
+}
+
 /// WHEN one of those that ask can be answered here THEN its question stands open, and not one that
 /// waits longer on a screen; but none that is open gives way to another.
 #[gpui::test]
@@ -169,6 +202,55 @@ fn a_chat_is_answered_on_home(cx: &mut TestAppContext) {
     assert!(!there("home-now-asks-1", cx));
     assert!(searches(&home, cx), "the keyboard went into the chat");
     assert!(cx.update(|_, cx| view.read(cx).on_home()));
+}
+
+/// WHEN a chat's question is answered on Home and another chat's comes up in the same moment THEN a
+/// press right then is none for that one, though both are their agent's first and it was read before.
+#[gpui::test]
+fn a_press_for_one_chat_is_none_for_the_next(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (view, _, cx) = home(2, cx);
+    change(&view, cx, |ws, window, cx| {
+        for pane in [1, 2] {
+            let launch = PaneLaunch {
+                start_command: Some("claude".into()),
+                cwd: Some(folder.path().to_path_buf()),
+                chat: true,
+                ..PaneLaunch::default()
+            };
+            ws.start_pane(pane, launch, window, cx);
+        }
+        ws.show_home(window, cx);
+    });
+    draw(cx);
+    let asks = |pane, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let chat = view.read(cx).chat_in(pane, cx).unwrap().read(cx);
+            chat.chat().asks.iter().map(|ask| ask.number).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(asks(1, cx), asks(2, cx), "the numbers are not the same");
+    let press = |cx: &mut VisualTestContext| {
+        let choices = ["chat-choice-0", "chat-choice-1", "chat-choice-2"];
+        let last = choices.into_iter().rev().find_map(|choice| cx.debug_bounds(choice));
+        cx.simulate_click(last.expect("no answer to press").center(), Modifiers::none());
+    };
+    // The first one's was read; the second one's is open now.
+    assert!(there("home-now-asks-1", cx));
+    std::thread::sleep(trunkr_ui::GUARD);
+    click("home-now-open-2", cx);
+    assert!(there("home-now-asks-2", cx) && !there("home-now-asks-1", cx));
+    std::thread::sleep(trunkr_ui::GUARD);
+    draw(cx);
+    press(cx);
+    let up = std::time::Instant::now();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(asks(2, cx), Vec::<u64>::new());
+    assert!(there("home-now-asks-1", cx), "the first one's is not there again");
+    press(cx);
+    let soon = up.elapsed() < trunkr_ui::GUARD;
+    cx.run_until_parked();
+    assert!(asks(1, cx).len() == 1 || !soon, "a press for the one before answered it");
 }
 
 /// WHEN the user types an answer of their own on Home THEN it goes into the answer, not into the
