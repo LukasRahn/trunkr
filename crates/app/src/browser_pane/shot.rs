@@ -27,35 +27,35 @@ pub const TAKES: bool = cfg!(any(test, windows));
 /// one engine has one network.
 const ENGINE: &str = "page-pictures";
 /// How long the engine may take to start, which is long on a busy computer; no page has a say in it.
-const START: Duration = Duration::from_secs(60);
+pub(super) const START: Duration = Duration::from_secs(60);
 /// How long a page may take from there on.
 const WAIT: Duration = Duration::from_secs(12);
 /// How high the page's room is before it is measured, and the most of it a picture shows, in CSS
 /// pixels.
-const FIRST: f32 = 360.0;
+pub(super) const FIRST: f32 = 360.0;
 pub const HIGHEST: f32 = 1600.0;
 /// No side of a picture is longer, in its own pixels.
 const LONGEST: f64 = 4096.0;
 /// So far from the window's corner nothing of it shows on any screen, in the screen's own pixels: a
 /// place beyond 32767 of them is none everywhere.
-const AWAY: f32 = 20_000.0;
+pub(super) const AWAY: f32 = 20_000.0;
 
 /// How long its console may take to answer: a page in an endless script says nothing more.
 const CONSOLE: Duration = Duration::from_secs(1);
 
 /// Whether the page has the width it was given, once it had a moment for it: `other` if not.
-const HAS_WIDTH: &str = "(async () => {
+pub(super) const HAS_WIDTH: &str = "(async () => {
     const other = () => Math.abs(innerWidth - WIDE) > 2;
     for (let n = 0; n < 15 && other(); n++) await new Promise(done => setTimeout(done, 20));
     return other() ? 'other' : '';
 })()";
 
 /// The page is made ready and measured by a script in a world of the app's own.
-const READY: &str = include_str!("shot.js");
+pub(super) const READY: &str = include_str!("shot.js");
 /// Two frames after the window has the height it was given, which takes a while on a busy computer; the
 /// frames may not come where nobody sees them. What is as high as its window has grown with that, and
 /// then the page goes on: more height would only make it higher again.
-const DRAWN: &str = "(async () => {
+pub(super) const DRAWN: &str = "(async () => {
     const page = document.documentElement;
     const rest = (ms) => new Promise(done => setTimeout(done, ms));
     const frame = () => Promise.race([new Promise(done => requestAnimationFrame(done)), rest(200)]);
@@ -76,8 +76,8 @@ pub struct Shot {
 
 /// The page in the folder it is served from, without a network.
 pub(super) struct Site {
-    server: FileServer,
-    name: String,
+    pub server: FileServer,
+    pub name: String,
 }
 
 impl Site {
@@ -162,7 +162,7 @@ pub(super) async fn failed(page: &Page) -> Option<Wrong> {
 
 type Opened = (Rc<Page>, Receiver<PageEvent>, f32);
 
-fn open(window: &mut Window, cx: &mut App) -> Option<Opened> {
+pub(super) fn open(window: &mut Window, cx: &mut App) -> Option<Opened> {
     let folder = crate::config::data_dir(cx)?.join(ENGINE);
     let parent = page_session(window).then(|| page_parent(window))??;
     // Nobody has its downloads, so it gets none.
@@ -222,7 +222,7 @@ pub(super) async fn steps(
 
 /// How high a page is and what of it goes on to the right, as [`READY`] says it. A page can have its
 /// own say in that: what is no number is none.
-fn measured(said: &str) -> Option<(f32, Around)> {
+pub(super) fn measured(said: &str) -> Option<(f32, Around)> {
     #[derive(serde::Deserialize)]
     struct Said {
         high: f32,
@@ -236,14 +236,17 @@ fn measured(said: &str) -> Option<(f32, Around)> {
     said.high.is_finite().then_some((said.high, around))
 }
 
-async fn ask(page: &Page, js: &str) -> Option<String> {
+pub(super) async fn ask(page: &Page, js: &str) -> Option<String> {
     let (done, answer) = pick::answer();
     page.run(js, done);
     answer.await?
 }
 
 /// Waits for one of the page's events; `None` where it will not come any more.
-async fn until(events: &Receiver<PageEvent>, is: impl Fn(&PageEvent) -> bool) -> Option<()> {
+pub(super) async fn until(
+    events: &Receiver<PageEvent>,
+    is: impl Fn(&PageEvent) -> bool,
+) -> Option<()> {
     loop {
         match events.recv().await.ok()? {
             event if is(&event) => return Some(()),

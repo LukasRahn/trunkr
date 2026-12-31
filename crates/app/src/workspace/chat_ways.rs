@@ -134,6 +134,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(way, PageWay::Keep(_) | PageWay::All) {
+            return self.do_with_page(id, file, way, window, cx);
+        }
         let file = file.to_path_buf();
         let own = crate::config::data_dir(cx).map(|data| data.join(PAGES));
         let own = own.is_some_and(|own| file.parent() == Some(&own));
@@ -141,10 +144,12 @@ impl Workspace {
             let look = file.clone();
             let there = cx.background_spawn(async move { still_there(&look, own) }).await;
             let _ = this.update_in(cx, |ws, window, cx| match way {
-                _ if !there => ws.hint(id, "It is not there", true, cx),
+                _ if !there => ws.page_is_missed(id, own, window, cx),
                 PageWay::Folder => show_in_folder::show(&file, cx).detach(),
                 PageWay::Browser => show_in_folder::browse(&file, cx),
                 PageWay::Beside => ws.page_beside(id, &file, window, cx),
+                PageWay::Save(_) | PageWay::Copy => ws.take_page(id, file, own, way, window, cx),
+                PageWay::Keep(_) | PageWay::All => {}
             });
         })
         .detach();

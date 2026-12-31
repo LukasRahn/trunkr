@@ -13,10 +13,11 @@ use gpui::{
 use serde_json::json;
 use trunkr_chat::model::Kind;
 use trunkr_chat::rows::{self, Row};
+use trunkr_chat::text::Block;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::Dir;
 use trunkr_core::link_ways::{self, Goes, LinksOpen};
-use trunkr_core::markdown::link_misleads;
+use trunkr_core::markdown::{Rich, link_misleads};
 use trunkr_ui::{
     Checkbox, MarkChoice, MenuFamily, MenuItem, Place, Popup, flash_refused, hsla, mono_font,
     open_menu,
@@ -122,6 +123,23 @@ fn peek(file: &Path, line: u32) -> Vec<(u32, String)> {
         trunkr_core::sftp::visible_name(trunkr_chat::model::prefix(&text, 400))
     };
     lines.map(|(i, text)| (i as u32 + 1, shown(text))).collect()
+}
+
+const AS_PAGE: &str = "Show as a page";
+
+/// Whether an answer says enough that a page could say it better: more than a few lines of a chat,
+/// not counting code, and there is none in it yet.
+fn worth_a_page(answer: &[Block]) -> bool {
+    /// About as many letters as go into a line.
+    const LINE: usize = 90;
+    let lines = |text: &Rich| 1 + text.text.chars().count() / LINE;
+    let all = answer.iter().map(|block| match block {
+        Block::Heading { text, .. } | Block::Para { text, .. } => lines(text),
+        Block::Item { text, .. } | Block::Quote(text) => lines(text),
+        Block::Table { rows, .. } => rows.len() + 1,
+        Block::Pictures { .. } | Block::Rule | Block::Code { .. } | Block::Page { .. } => 0,
+    });
+    all.sum::<usize>() > 5 && !answer.iter().any(|block| matches!(block, Block::Page { .. }))
 }
 
 impl ChatView {
@@ -540,6 +558,13 @@ impl ChatView {
             self.replies(text.clone(), cx),
         ];
         if self.place.is_none() {
+            if !self.stills.off && worth_a_page(&self.page(id, text)) {
+                let text = text.clone();
+                let row = self.entry(AS_PAGE, icons::PAGES, cx, move |this, window, cx| {
+                    this.quote_and(&text, "Show this as a page.", window, cx);
+                });
+                items.push(row.tip("Puts the question into your message"));
+            }
             items.push(self.pins(id, cx));
             let did = self.did(turn);
             if !did.files.is_empty() {
@@ -777,6 +802,46 @@ mod tests {
             });
         });
         assert_eq!(opened.take(), Some((now, Some(3))));
+    }
+
+    /// WHEN an answer says more than a few lines THEN its menu asks for it as a page: the question
+    /// waits in the message field, behind what is quoted, for the user to send it. One that is
+    /// short, is code or has a page has no such row, nor has any while pages are off.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_long_answer_can_be_asked_for_as_a_page(cx: &mut gpui::TestAppContext) {
+        use super::super::stills::tests::{chat, settle, temp};
+        let (_dir, data) = temp();
+        let long =
+            "Three ways in:\n\n- The door\n- The gate\n- The roof\n- The cellar\n\nAll of them.";
+        let (view, _, cx) = chat(long, false, 100.0, &data, cx);
+        let row = |view: &gpui::Entity<ChatView>, cx: &mut gpui::VisualTestContext| {
+            let items = view.update(cx, |view, cx| {
+                let id = view.answer_of(1).expect("it said something").0;
+                view.answer_menu(id, cx)
+            });
+            items.into_iter().find_map(|item| match item {
+                MenuItem::Item { label, on_select, .. } if label == AS_PAGE => Some(on_select),
+                _ => None,
+            })
+        };
+        let asks = row(&view, cx).expect("no such row");
+        cx.update(|window, cx| asks(window, cx));
+        settle(cx);
+        let field = cx.update(|_, cx| view.read(cx).unsent(cx).draft.text);
+        assert!(field.starts_with("> Three ways in:\n> \n> - The door"), "{field}");
+        assert!(field.ends_with("\n> All of them.\n\nShow this as a page."), "{field}");
+        cx.update(|_, cx| {
+            let of = |md: &str| worth_a_page(&trunkr_chat::text::parse(md));
+            assert!(of(long) && of(&"So many words. ".repeat(60)));
+            assert!(!of("Done.\n\n- One\n- Two"));
+            assert!(!of(&format!("Here:\n\n```rust\n{}```", "let a = 1;\n".repeat(40))));
+            assert!(!of(&format!("{long}\n\n```html page Ways in\n<p>One\n```")));
+            crate::config::set_setting(cx, crate::page_store::SWITCH, false.into());
+            cx.refresh_windows();
+        });
+        settle(cx);
+        assert!(row(&view, cx).is_none());
     }
 
     /// WHEN a link opens a card THEN the host that shows is the one a browser goes to.

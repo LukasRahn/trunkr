@@ -87,6 +87,35 @@ pub fn picture(view: &ICoreWebView2, at: Option<[f64; 4]>, most: f64, done: Done
     });
 }
 
+/// As [`picture`] of all the page shows, `fine` as it is on the screen.
+pub fn whole(view: &ICoreWebView2, fine: f64, done: Done<Option<Vec<u8>>>) {
+    let page = view.clone();
+    call(view, "Page.getLayoutMetrics", json!({}), move |metrics| {
+        match metrics.and_then(|m| clip_of(&m, None)) {
+            Some(clip) => capture(&page, clip, fine, done),
+            None => done(None),
+        }
+    });
+}
+
+/// The page as it prints, as PDF: A4, with its grounds, and with the margins its own sheet has, else
+/// 14 mm.
+pub fn pdf(view: &ICoreWebView2, done: Done<Option<Vec<u8>>>) {
+    const MARGIN: f64 = 14.0 / 25.4;
+    let paper = json!({
+        "printBackground": true, "preferCSSPageSize": false,
+        "paperWidth": 210.0 / 25.4, "paperHeight": 297.0 / 25.4,
+        "marginTop": MARGIN, "marginBottom": MARGIN, "marginLeft": MARGIN, "marginRight": MARGIN,
+    });
+    call(view, "Page.printToPDF", paper, |made| done(made.and_then(|made| data_of(&made))));
+}
+
+/// The bytes an answer has.
+fn data_of(answer: &Value) -> Option<Vec<u8>> {
+    let data = answer.get("data")?.as_str()?;
+    base64::engine::general_purpose::STANDARD.decode(data).ok()
+}
+
 /// The part of the page to take, from its document's corner in the screen's own measure, by what
 /// the engine says of the viewport.
 fn clip_of(metrics: &Value, at: Option<[f64; 4]>) -> Option<[f64; 4]> {
@@ -111,10 +140,7 @@ fn capture(
 ) {
     let clip = json!({ "x": x, "y": y, "width": width, "height": height, "scale": scale });
     call(view, "Page.captureScreenshot", json!({ "format": "png", "clip": clip }), |shot| {
-        let png = shot.and_then(|shot| {
-            base64::engine::general_purpose::STANDARD.decode(shot.get("data")?.as_str()?).ok()
-        });
-        done(png);
+        done(shot.and_then(|shot| data_of(&shot)));
     });
 }
 
@@ -643,8 +669,22 @@ mod tests {
 
     /// The picture of a page an agent wrote as `html`, 500 wide, as a chat takes it.
     fn picture_of(html: &str) -> shot::Shot {
-        let folder = tempfile::tempdir().expect("a folder");
         let theme = trunkr_core::chrome::ChromeTheme::GRAPHITE;
+        with_page(html, theme, |page, events, site| {
+            let mut shot = finish(shot::steps(page, events, site, (500.0, 1.0, 1.0)))?;
+            shot.around.wrong = finish(shot::failed(page)).or(shot.around.wrong);
+            Some(shot)
+        })
+        .expect("a picture")
+    }
+
+    /// What `work` makes of a page an agent wrote as `html`, in an engine that reaches nothing.
+    fn with_page<T>(
+        html: &str,
+        theme: trunkr_core::chrome::ChromeTheme,
+        work: impl FnOnce(&Page, &async_channel::Receiver<PageEvent>, &shot::Site) -> T,
+    ) -> T {
+        let folder = tempfile::tempdir().expect("a folder");
         let look = trunkr_chat::page::look(&theme, "Segoe UI", "Consolas");
         let html = trunkr_chat::page::document("T", &look, html);
         std::fs::write(folder.path().join("a.html"), html).unwrap();
@@ -662,10 +702,59 @@ mod tests {
         let page = Page::open(window.0, own.path(), Store::Shut, known, &loads, chords, tx);
         let page = page.expect("a page");
         finish(shot::started(&events)).expect("an engine");
-        let steps = shot::steps(&page, &events, &site, (500.0, 1.0, 1.0));
-        let mut shot = finish(steps).expect("a picture");
-        shot.around.wrong = finish(shot::failed(&page)).or(shot.around.wrong);
-        shot
+        work(&page, &events, &site)
+    }
+
+    /// WHEN a page is taken along THEN its picture has all of it at two pixels for one, wider where
+    /// it needs that, and says where it ends before the page does; and its PDF has every page of
+    /// it, on white. For a screen of another scale: `SHOT_SCALE=1.5` and
+    /// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--force-device-scale-factor=1.5`.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn a_page_is_taken_along_whole() {
+        use crate::browser_pane::export::{Kind, real::steps};
+        use trunkr_core::chrome::ChromeTheme;
+        assert_ne!(desktop(), "Default", "it opens a window: give it a desktop of its own");
+        let scale = std::env::var("SHOT_SCALE").map_or(1.0, |scale| scale.parse().unwrap());
+        let make = |name: &str, html: &str, kind: Kind| {
+            let made = with_page(html, ChromeTheme::GRAPHITE, |page, events, site| {
+                finish(steps(page, events, site, kind, scale))
+            });
+            let (bytes, cut) = made.expect(name);
+            if let Some(to) = std::env::var_os("SHOT_TO") {
+                std::fs::write(std::path::Path::new(&to).join(name), &bytes).unwrap();
+            }
+            (bytes, cut)
+        };
+        let picture = |name: &str, html: &str| {
+            let (png, cut) = make(name, html, Kind::Picture);
+            (image::load_from_memory(&png).expect("a png").into_rgb8(), cut)
+        };
+        let ends = "<div style='height:30px;background:#0f0'></div>";
+        let rows = |n: usize| "<p>A row of the hall</p>".repeat(n);
+        let short = format!("<h1>Sales</h1>{}{ends}", rows(30));
+        let (made, cut) = picture("short.png", &short);
+        assert_eq!((made.width(), cut), (1560, false));
+        assert_eq!(made.get_pixel(300, made.height() - 60).0, [0, 255, 0], "its end is there");
+
+        let (made, cut) = picture("long.png", &format!("{}{ends}", rows(400)));
+        assert_eq!((made.dimensions(), cut), ((1560, 8192), true));
+
+        let cells = |tag: &str| format!("<{tag}>A word or two</{tag}>").repeat(14);
+        let last = "<td style='background:#0f0'>End";
+        let (head, row) = (cells("th"), cells("td"));
+        let table = format!("<table><tr>{head}<th>End</tr><tr>{row}{last}</tr></table>");
+        let (made, cut) = picture("wide.png", &table);
+        let (wide, high) = made.dimensions();
+        assert!((1800..4096).contains(&wide) && !cut, "{wide}");
+        assert_eq!(made.get_pixel(wide - 40, high - 40).0, [0, 255, 0], "its last column");
+
+        let long = format!("<h1>Sales</h1>{}{ends}", rows(120));
+        let (pdf, _) = make("long.pdf", &long, Kind::Pdf);
+        assert!(pdf.starts_with(b"%PDF-"));
+        let text = String::from_utf8_lossy(&pdf);
+        let pages = text.matches("/Type /Page\n").count().max(text.matches("/Type /Page ").count());
+        assert!((3..9).contains(&pages), "{pages} pages");
     }
 
     /// WHEN a page scrolls itself, draws late, is too wide, is empty or fails THEN its picture is

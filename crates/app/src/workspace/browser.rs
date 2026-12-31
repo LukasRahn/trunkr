@@ -461,7 +461,12 @@ impl Workspace {
     }
 
     /// The same with a page at `url` in it, once it is shown. Its tab is the one that shows.
-    fn browser_tab(&mut self, url: &str, place: Option<Place>, cx: &mut Context<Self>) -> PaneId {
+    pub(super) fn browser_tab(
+        &mut self,
+        url: &str,
+        place: Option<Place>,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
         let id = self.tabs.next_pane_id();
         self.tabs.open_tab(id, &PaneLaunch::default());
         self.tabs.set_browser(id, json!({"url": stored_url(url)}));

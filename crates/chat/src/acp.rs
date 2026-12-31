@@ -59,7 +59,8 @@ pub struct Acp {
     methods: Vec<Choice>,
     /// The history comes in again.
     loading: bool,
-    /// Whether it heard [`page::NOTE`]: with the first message, as nothing else goes to it.
+    /// Whether it heard [`page::NOTE`]: with the first message, as nothing else goes to it. Or it is
+    /// not to.
     told: bool,
     model: Option<Switch>,
     mode: Option<Switch>,
@@ -106,6 +107,11 @@ impl Acp {
                     "version": env!("CARGO_PKG_VERSION")}}),
         );
         acp
+    }
+
+    /// The user wants no pages: it hears nothing of them.
+    pub fn without_pages(self) -> Acp {
+        Acp { told: true, ..self }
     }
 
     fn at(&self) -> Option<u64> {

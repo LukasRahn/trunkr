@@ -37,6 +37,7 @@ use trunkr_ui::{
 
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
+use crate::page_store::PageEvent;
 use crate::workspace::first_steps::ShowFirstSteps;
 use crate::workspace::library;
 use crate::workspace::page_icon;
@@ -49,9 +50,9 @@ use crate::workspace::{
     AddProject, AddServer, AddServerProject, ClearTerminal, CloneRepository, CloseFinished,
     CloseOthers, ConnectServer, ContinueWith, EarlierConversations, FindInPane, GitFetch,
     GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder,
-    OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane, RenameProject, RenameTab,
-    SelectTerminal, ShowPane, ShowPlans, ShowSetting, ShowSideTab, SplitBrowser, StartAgain,
-    SwitchAccount, SwitchBranch, SwitchPaneSsh, WaitingGoOn, WriteCommit, row_button,
+    OpenPage, OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane, RenameProject,
+    RenameTab, SelectTerminal, ShowPane, ShowPlans, ShowSetting, ShowSideTab, SplitBrowser,
+    StartAgain, SwitchAccount, SwitchBranch, SwitchPaneSsh, WaitingGoOn, WriteCommit, row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -133,7 +134,9 @@ pub struct Picker {
     pictures: Pictures,
     /// Where the button lies that opens it: a click there closes it.
     button: Rc<Cell<Bounds<Pixels>>>,
-    _events: Subscription,
+    /// Those the pages an agent wrote were made in.
+    projects: Vec<Project>,
+    _events: [Subscription; 2],
 }
 
 impl EventEmitter<PickerEvent> for Picker {}
@@ -154,6 +157,8 @@ impl Picker {
         let home = trunkr_config::paths::home_dir().unwrap_or_default();
         let hosts = crate::launch::config_hosts(&home);
         crate::agents::look_if_old(cx);
+        // The pages an agent wrote are found by their names once that list is read.
+        let pages = crate::page_store::store(cx);
         // Enter on "New agent" takes the first row.
         let agents = crate::agents::to_start(cx).unwrap_or_default();
         let agents: Vec<_> = agents.into_iter().map(|def| (def.id, def.name)).collect();
@@ -175,7 +180,14 @@ impl Picker {
         });
         let restore = window.focused(cx).map(|h| h.downgrade());
         window.focus(&input.focus_handle(cx), cx);
-        let events = cx.subscribe_in(&input, window, Self::input_event);
+        let events = [
+            cx.subscribe_in(&input, window, Self::input_event),
+            cx.subscribe(&pages, |this, _, _: &PageEvent, cx| {
+                if !this.navigated && !this.query(cx).is_empty() {
+                    this.refilter(cx);
+                }
+            }),
+        ];
         let mut this = Picker {
             input,
             entries,
@@ -189,6 +201,7 @@ impl Picker {
             marks: HashMap::new(),
             pictures: HashMap::new(),
             button: Rc::default(),
+            projects: projects.to_vec(),
             _events: events,
         };
         this.refilter(cx);
@@ -241,6 +254,7 @@ impl Picker {
         let mut all = self.entries.clone();
         if self.what == For::Everything {
             all.extend(crate::workspace::found_settings(&query, cx));
+            all.extend(crate::workspace::found_pages(&query, &self.projects, cx));
         }
         self.rows = rows(&all, &query, &self.mru);
         self.select(start_selection(&self.rows, &query), cx);
@@ -306,6 +320,7 @@ impl Picker {
                 Target::Ssh { reference: SshRef::Adhoc(_), .. }
                     | Target::Pane { .. }
                     | Target::Setting { .. }
+                    | Target::Page { .. }
             );
         if !once {
             self.mru = push_mru(&self.mru, &entry.key);
@@ -380,6 +395,7 @@ impl Picker {
             Target::Ssh { .. } => icons::SERVER,
             Target::Action { id, .. } => action_icon(id).unwrap_or(icons::RIGHT),
             Target::Setting { page, .. } => page_icon(page),
+            Target::Page { .. } => icons::PAGES,
         };
         icon(glyph).into_any_element()
     }
@@ -593,6 +609,7 @@ fn entry_action(entry: &Entry, what: For) -> Option<Box<dyn Action>> {
         Target::NewAgent { id } => Some(Box::new(NewAgent { id: Some(id.clone()), account: None })),
         Target::Action { id, .. } => action_for(id),
         Target::Pane { id, .. } => Some(Box::new(ShowPane { id: *id })),
+        Target::Page { id } => Some(Box::new(OpenPage { id: id.clone() })),
         Target::Setting { page, row } => {
             let (name, place) = (entry.label.clone(), entry.detail.clone());
             Some(Box::new(ShowSetting { page, row: *row, name, place }))
@@ -717,6 +734,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "port-forwards" => icons::NAV_FORWARDS,
         "plans" => icons::GAUGE,
         "earlier" => icons::CHAT,
+        "pages" => icons::PAGES,
         "continue-with" => icons::HAND_OVER,
         "switch-account" => icons::PERSON,
         "prompts" => icons::PROMPT,

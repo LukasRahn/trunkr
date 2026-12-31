@@ -193,6 +193,8 @@ impl Stand {
 /// The pages of a chat.
 #[derive(Default)]
 pub(super) struct Stills {
+    /// The user wants no pages: each is the code it is written in.
+    pub off: bool,
     all: HashMap<Key, Kept>,
     clock: u64,
     /// The clock as the last frame began, and the one before.
@@ -516,7 +518,7 @@ impl ChatView {
         else {
             return HashMap::new();
         };
-        if !page::may_have(text) {
+        if self.stills.off || !page::may_have(text) {
             return HashMap::new();
         }
         let (blocks, writes) = (self.page(*id, text), *open);
@@ -598,6 +600,11 @@ impl ChatView {
     /// Before the rows are laid out: each page that shows is as high as it is to be, or a step
     /// further on its way.
     pub(super) fn move_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let off = !crate::page_store::are_on(cx);
+        if std::mem::replace(&mut self.stills.off, off) != off {
+            self.stills.clear(cx);
+            self.list.remeasure();
+        }
         self.follow_versions();
         let area = f32::from(self.body.get().size.height);
         let list = f32::from(self.list.viewport_bounds().size.height);
@@ -867,14 +874,13 @@ impl ChatView {
         let Some(file) = self.stills.all.get(key).and_then(|kept| kept.file.clone()) else {
             return Vec::new();
         };
-        let goes = |label, icon, way| {
-            let file = file.clone();
-            self.entry(label, icon, cx, move |_, _, cx| {
+        let goes = |row: &page_rows::PageRow| {
+            let (file, way) = (file.clone(), row.way);
+            self.entry(row.label, row.icon, cx, move |_, _, cx| {
                 cx.emit(ChatEvent::Asks(ChatAsks::Page(file.clone(), way)));
             })
         };
-        let rows = page_rows::of(&file, cx).into_iter();
-        rows.map(|row| goes(row.label, row.icon, row.way)).collect()
+        page_rows::menu(page_rows::of(&file, self.talk_id(), cx), goes)
     }
 }
 
@@ -1129,8 +1135,44 @@ pub(super) mod tests {
                 _ => None,
             })
             .collect();
-        let all = ["Open beside", "Open in browser", "Show in folder"];
+        let list = crate::workspace::PAGES;
+        let all =
+            ["Open beside", "Open in browser", "Show in folder", "Copy as picture", "Keep", list];
         assert_eq!(labels, all[usize::from(!beside)..]);
+    }
+
+    /// WHEN the user switches pages off THEN one in an answer is the code it is written in, no
+    /// engine starts for it, and it is not listed; switched on again it shows as before.
+    #[gpui::test]
+    fn without_pages_an_answer_has_the_code(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let (view, _, cx) = chat("Hello", false, 300.0, data.as_path(), cx);
+        let switch = |on: bool, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                crate::config::set_setting(cx, crate::page_store::SWITCH, on.into());
+                cx.refresh_windows();
+            });
+            settle(cx);
+        };
+        let shows = |cx: &mut VisualTestContext| cx.debug_bounds("chat-page-picture").is_some();
+        switch(false, cx);
+        view.update(cx, |view, cx| {
+            view.talk = trunkr_chat::talk::Talk::new(said(PAGE, false));
+            view.changed(cx);
+        });
+        settle(cx);
+        assert!(!shows(cx) && cx.update(|_, cx| cx.global::<Fake>().asked.is_empty()));
+        let row = view.update(cx, |view, _| text_row(view));
+        let places = |view: &ChatView| view.stills.places.len();
+        assert_eq!(view.update(cx, |view, _| places(view)), 0);
+        let stills = cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.stills_of(&row, 700.0, window, cx).len())
+        });
+        assert_eq!(stills, 0);
+        switch(true, cx);
+        assert!(shows(cx));
+        switch(false, cx);
+        assert!(!shows(cx));
     }
 
     /// WHEN the chat gets another width or size THEN its picture is taken once more, for that, and

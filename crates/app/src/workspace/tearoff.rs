@@ -709,6 +709,26 @@ impl Workspace {
         });
     }
 
+    /// Does `act` in the main window, where the cards over it are drawn: at once if it is asked for
+    /// there, else that window comes in front for it.
+    pub(super) fn in_main(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if window.window_handle() == self.main_window {
+            return act(self, window, cx);
+        }
+        let workspace = cx.weak_entity();
+        let _ = self.main_window.update(cx, move |_, window, cx| {
+            window.activate_window();
+            window.defer(cx, move |window, cx| {
+                let _ = workspace.update(cx, |ws, cx| act(ws, window, cx));
+            });
+        });
+    }
+
     /// The window `pane` is in now: its own while torn off, else the main one.
     pub(super) fn window_of(&self, pane: PaneId) -> AnyWindowHandle {
         self.detached.panes.get(&pane).map_or(self.main_window, |detached| detached.window.into())

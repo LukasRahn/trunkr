@@ -55,6 +55,14 @@ pub enum PageWay {
     Browser,
     /// In its folder.
     Folder,
+    /// As a file of the user's.
+    Save(crate::page_files_out::SaveAs),
+    /// As a picture on the clipboard.
+    Copy,
+    /// Kept for good, or not any more.
+    Keep(bool),
+    /// The list of all of them.
+    All,
 }
 
 /// What a chat asks its workspace for.

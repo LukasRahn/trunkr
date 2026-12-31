@@ -473,6 +473,16 @@ impl Page {
         self.with_view(|view| cdp::picture(view, at, most, done));
     }
 
+    /// All the page shows as PNG, `fine` as it is on the screen.
+    pub fn whole(&self, fine: f64, done: Done<Option<Vec<u8>>>) {
+        self.with_view(|view| cdp::whole(view, fine, done));
+    }
+
+    /// The page as it prints, on A4.
+    pub fn pdf(&self, done: Done<Option<Vec<u8>>>) {
+        self.with_view(|view| cdp::pdf(view, done));
+    }
+
     /// The errors and warnings in the page's console since it loaded, the oldest first.
     pub fn console(&self, done: Done<Vec<String>>) {
         let waits = self.waits.clone();

@@ -59,6 +59,7 @@ impl ChatView {
         let thread = self.chat().thread_of(self.place.as_deref());
         if let Some(Kind::Text { text, .. }) = thread.and_then(|t| t.entry(*id)).map(|e| &e.kind)
             && page::may_have(text)
+            && !self.stills.off
         {
             let blocks = self.page(*id, text);
             let is = |block: &Block| matches!(block, Block::Page { open: false, .. });
