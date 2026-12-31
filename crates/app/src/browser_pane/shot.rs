@@ -45,14 +45,18 @@ const CONSOLE: Duration = Duration::from_secs(1);
 
 /// The page is made ready and measured by a script in a world of the app's own.
 const READY: &str = include_str!("shot.js");
-/// Two frames after it got its height, where it draws any. What is as high as its window has grown with
-/// that, and then the page goes on: more height would only make it higher again.
-const DRAWN: &str = "new Promise(done => {
+/// Two frames after the window has the height it was given, which takes a while on a busy computer; the
+/// frames may not come where nobody sees them. What is as high as its window has grown with that, and
+/// then the page goes on: more height would only make it higher again.
+const DRAWN: &str = "(async () => {
     const page = document.documentElement;
-    const say = () => done(page.scrollHeight - page.clientHeight > 4 ? 'more' : '');
-    requestAnimationFrame(() => requestAnimationFrame(say));
-    setTimeout(say, 400);
-})";
+    const rest = (ms) => new Promise(done => setTimeout(done, ms));
+    const frame = () => Promise.race([new Promise(done => requestAnimationFrame(done)), rest(200)]);
+    for (let n = 0; n < 100 && Math.abs(innerHeight - HIGH) > 2; n++) await rest(20);
+    await frame();
+    await frame();
+    return page.scrollHeight - page.clientHeight > 4 ? 'more' : '';
+})()";
 
 /// The picture of a page.
 pub struct Shot {
@@ -191,7 +195,8 @@ pub(super) async fn steps(
     let high = whole.clamp(24.0, HIGHEST);
     around.below = whole > HIGHEST;
     place(high);
-    around.below |= ask(page, DRAWN).await? == "more";
+    let drawn = DRAWN.replace("HIGH", &high.to_string());
+    around.below |= ask(page, &drawn).await? == "more";
     let (done, png) = pick::answer();
     page.picture(None, LONGEST, done);
     Some(Shot { png: png.await??, high: (high * zoom).ceil(), around })
