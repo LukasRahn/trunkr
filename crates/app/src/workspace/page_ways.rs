@@ -166,7 +166,8 @@ mod tests {
             said(cx).unwrap_or_default()
         };
         cx.update(|_, cx| cx.default_global::<Fake>().cut = true);
-        assert_eq!(save(SaveAs::Png, "top.png", cx), "Saved its top: a PDF has all of it");
+        let part = "Saved what fits in a picture, a PDF has all of it";
+        assert_eq!(save(SaveAs::Png, "top.png", cx), part);
         cx.update(|_, cx| cx.default_global::<Fake>().fails = true);
         assert_eq!(save(SaveAs::Pdf, "a.pdf", cx), "Could not save the page");
         cx.update(|_, cx| cx.set_global(Fake::default()));

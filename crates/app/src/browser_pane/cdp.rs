@@ -735,10 +735,14 @@ mod tests {
         let (made, cut) = picture("long.png", &format!("{}{ends}", rows(400)));
         assert_eq!((made.dimensions(), cut), ((1560, 8192), true));
 
-        let cells = |tag: &str| format!("<{tag}>A word or two</{tag}>").repeat(9);
-        let wide = format!("<table><tr>{}</tr><tr>{}</tr></table>", cells("th"), cells("td"));
-        let (made, _) = picture("wide.png", &wide);
-        assert_eq!(made.width(), 2560, "it has the room its table needs");
+        let cells = |tag: &str| format!("<{tag}>A word or two</{tag}>").repeat(14);
+        let last = "<td style='background:#0f0'>End";
+        let (head, row) = (cells("th"), cells("td"));
+        let table = format!("<table><tr>{head}<th>End</tr><tr>{row}{last}</tr></table>");
+        let (made, cut) = picture("wide.png", &table);
+        let (wide, high) = made.dimensions();
+        assert!((1800..4096).contains(&wide) && !cut, "{wide}");
+        assert_eq!(made.get_pixel(wide - 40, high - 40).0, [0, 255, 0], "its last column");
 
         let long = format!("<h1>Sales</h1>{}{ends}", rows(120));
         let (pdf, _) = make("long.pdf", &long, Kind::Pdf);

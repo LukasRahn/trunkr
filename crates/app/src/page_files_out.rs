@@ -146,7 +146,7 @@ async fn patient<T: 'static>(
 /// Says that the user can go on with it: only where they waited, or where not all of it is there.
 fn says_done(did: &str, waited: bool, cut: bool, cx: &mut AsyncWindowContext) {
     let words = match (cut, waited) {
-        (true, _) => format!("{did} its top: a PDF has all of it"),
+        (true, _) => format!("{did} what fits in a picture, a PDF has all of it"),
         (false, true) => did.to_owned(),
         (false, false) => return,
     };

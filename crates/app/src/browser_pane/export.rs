@@ -45,9 +45,9 @@ pub(super) mod real {
     use super::shot::{AWAY, DRAWN, FIRST, READY, Site, ask, measured, until};
     use super::*;
 
-    /// How wide the page is laid out: as in a chat, and once more where something of it goes on to
-    /// the right then. And so high at most. In CSS pixels.
-    const WIDE: [f32; 2] = [780.0, 1280.0];
+    /// How wide the page is laid out: as in a chat, or as wide as it needs where something of it
+    /// goes on to the right then, up to the other. And so high at most. In CSS pixels.
+    const WIDE: [f32; 2] = [780.0, 2048.0];
     const HIGHEST: f32 = 4096.0;
     /// So many pixels for one of CSS.
     const FINE: f64 = 2.0;
@@ -63,6 +63,24 @@ pub(super) mod real {
         while (performance.now() - last < 200 && performance.now() - begun < 2000) await rest(40);
         watch.disconnect();
         for (const one of document.getAnimations()) try { one.finish(); } catch {}
+        return '';
+    })()";
+
+    /// How much wider it would have to be to show what goes on to the right.
+    const MORE: &str = "(() => {
+        const page = document.documentElement;
+        let more = page.scrollWidth - page.clientWidth;
+        for (const el of [...document.querySelectorAll('body *')].slice(0, 3000)) {
+            if (/auto|scroll/.test(getComputedStyle(el).overflowX)) more = Math.max(more, el.scrollWidth - el.clientWidth);
+        }
+        return String(Math.ceil(more));
+    })()";
+    /// The sheet keeps a page as narrow as one reads (`body` in `sheet.css`): here it gets all the
+    /// room there is.
+    const ROOM: &str = "(() => {
+        const body = document.body, side = document.documentElement.clientWidth / 2 - 480;
+        const its = parseFloat(getComputedStyle(body).paddingLeft);
+        if (side > 16 && Math.abs(its - side) < 1) body.style.paddingInline = '16px';
         return '';
     })()";
 
@@ -113,20 +131,22 @@ pub(super) mod real {
             page.pdf(done);
             return Some((bytes.await??, false));
         }
-        let mut found = None;
-        for wide in WIDE {
+        let mut wide = WIDE[0];
+        load(wide).await?;
+        let (mut whole, mut around) = measured(&ask(page, READY).await?)?;
+        if around.right.is_some() {
+            // The page can have its own say in that, too.
+            let more = ask(page, MORE).await?.parse().ok().filter(|more: &f32| more.is_finite());
+            let more = more.unwrap_or_default();
+            wide = (wide + more).clamp(wide, WIDE[1]).ceil();
             load(wide).await?;
-            let (whole, around) = measured(&ask(page, READY).await?)?;
-            found = Some((wide, whole));
-            if around.right.is_none() {
-                break;
-            }
+            ask(page, ROOM).await?;
+            (whole, around) = measured(&ask(page, READY).await?)?;
         }
-        let (wide, whole) = found?;
         place(wide, whole.clamp(24.0, HIGHEST));
         let more = ask(page, DRAWN).await? == "more";
         page.whole(FINE / f64::from(scale), done);
-        Some((bytes.await??, whole > HIGHEST || more))
+        Some((bytes.await??, whole > HIGHEST || more || around.right.is_some()))
     }
 }
 

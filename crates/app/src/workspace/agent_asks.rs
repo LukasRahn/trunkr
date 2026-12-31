@@ -1145,7 +1145,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         // The yes holds for what the agent makes of it later, too.
         Card::PageBeside(page) => {
             let lines = vec![
-                "Its new versions show there by themselves.".to_owned(),
+                "New versions come by themselves.".to_owned(),
                 "The agent can see this page, too.".to_owned(),
             ];
             (format!("Show \u{201c}{}\u{201d} beside?", page.name), plain(lines), "Show")
