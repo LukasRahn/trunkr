@@ -1502,11 +1502,16 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(AUTOSAVE_EVERY).await;
                 let left = this.update(cx, |this, cx| {
-                    this.settle_left(cx);
+                    let typed = this.keep_typed(cx);
                     this.note_work(cx);
-                    (this.persist(cx), this.unsaved_drafts(cx))
+                    (this.persist(cx), this.unsaved_drafts(cx), typed)
                 });
-                let Ok((job, drafts)) = left else { break };
+                let Ok((job, drafts, typed)) = left else { break };
+                if let Some(typed) = typed
+                    && let Err(e) = cx.background_spawn(async move { typed.run() }).await
+                {
+                    let _ = this.update(cx, |this, _| this.typed_not_kept(&e));
+                }
                 if let Some(drafts) = drafts {
                     cx.background_spawn(async move { drafts.save() }).await;
                 }
