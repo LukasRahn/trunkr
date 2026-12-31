@@ -292,7 +292,7 @@ fn load(data: &Path) -> (Pages, bool) {
     let (index, folder) = (data.join(INDEX), data.join(FOLDER));
     let now = epoch_now_ms();
     let small = std::fs::metadata(&index).is_ok_and(|meta| meta.len() <= MAX_INDEX);
-    let read = small.then(|| std::fs::read_to_string(&index).ok()).flatten();
+    let read = small.then(|| text_of(&index)).flatten();
     let read = read.and_then(|text| Pages::read(&text));
     let lost = read.is_none() && index.exists();
     let (mut pages, whole) = read.unwrap_or_default();
@@ -318,6 +318,19 @@ fn load(data: &Path) -> (Pages, bool) {
     delete(&folder, &goes);
     crate::page_tiles::sweep(data, &pages);
     (pages, changed || !whole && !files.is_empty())
+}
+
+/// What `file` says. Another program may hold it for a moment, which is no damage.
+fn text_of(file: &Path) -> Option<String> {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    for _ in 0..10 {
+        match std::fs::read_to_string(file) {
+            Ok(text) => return Some(text),
+            Err(e) if matches!(e.kind(), NotFound | InvalidData) => return None,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+    None
 }
 
 /// Brings `pages` and the folder's `files` together. Which are to go, and whether the list is another
