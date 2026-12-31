@@ -142,14 +142,15 @@ mod sys {
 
 /// The ports of a `/proc/net/tcp` that somebody listens on, each with its socket's inode.
 #[cfg(any(target_os = "linux", test))]
-fn listening(table: &str) -> impl Iterator<Item = (u16, u64)> {
-    table.lines().skip(1).filter_map(|line| {
+fn listening(table: &str) -> Vec<(u16, u64)> {
+    let rows = table.lines().skip(1).filter_map(|line| {
         let mut fields = line.split_whitespace().skip(1);
         let port = fields.next()?.rsplit_once(':')?.1;
         let listens = fields.nth(1)? == "0A";
         let inode = fields.nth(5)?.parse().ok()?;
         listens.then_some((u16::from_str_radix(port, 16).ok()?, inode))
-    })
+    });
+    rows.collect()
 }
 
 #[cfg(test)]
@@ -159,7 +160,7 @@ mod tests {
     #[test]
     fn a_table_names_who_listens() {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:1435 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 41211 1 0 100 0 0 10 0\n   1: 0100007F:1435 0100007F:C0DE 01 00000000:00000000 00:00000000 00000000  1000        0 41300 1 0 20 4 30 10 -1\n";
-        assert_eq!(listening(table).collect::<Vec<_>>(), [(5173, 41211)]);
+        assert_eq!(listening(table), [(5173, 41211)]);
     }
 
     /// WHEN a program of one of the shells listens on a port THEN that shell has it; one that no shell
