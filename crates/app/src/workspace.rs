@@ -51,6 +51,7 @@ mod programs;
 pub(crate) mod projects;
 mod prompts;
 mod pulse;
+mod quiet;
 mod quit;
 mod round;
 mod saved;

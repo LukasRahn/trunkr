@@ -3,7 +3,7 @@
 
 use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 
-use crate::model::{AskKind, Chat, Kind, Live, Outcome, Phase, ToolKind, ToolStatus};
+use crate::model::{AskKind, Chat, Kind, Live, Outcome, Phase, Tool, ToolKind, ToolStatus};
 
 /// `agent`: whose conversation it is; `Agent::Program` for one the app has no more words for.
 pub fn pulse(chat: &Chat, agent: Agent) -> PulseInfo {
@@ -60,14 +60,25 @@ pub fn pulse(chat: &Chat, agent: Agent) -> PulseInfo {
     }
 }
 
+/// The step the agent is at.
+fn running(chat: &Chat) -> Option<&Tool> {
+    chat.thread.entries().iter().rev().take(32).find_map(|e| match &e.kind {
+        Kind::Tool(t) if t.status == ToolStatus::Running => Some(t),
+        _ => None,
+    })
+}
+
+/// The whole command the agent runs right now, of which the status has the line that says most.
+pub fn command(chat: &Chat) -> Option<&str> {
+    let tool = running(chat).filter(|t| t.kind == ToolKind::Shell)?;
+    Some(if tool.detail.is_empty() { &tool.title } else { &tool.detail })
+}
+
 fn doing(chat: &Chat) -> (Key, Option<String>) {
     if chat.live == Live::Compacting {
         return (Key::Compacting, None);
     }
-    let running = chat.thread.entries().iter().rev().take(32).find_map(|e| match &e.kind {
-        Kind::Tool(t) if t.status == ToolStatus::Running => Some(t),
-        _ => None,
-    });
+    let running = running(chat);
     let Some(tool) = running else { return (Key::Thinking, None) };
     let key = match tool.kind {
         ToolKind::Shell => Key::Shell,
@@ -113,4 +124,37 @@ fn label(key: Key) -> &'static str {
 fn duration(ms: u64) -> String {
     let s = ms / 1000;
     if s < 60 { format!("{s}s") } else { format!("{}m{}s", s / 60, s % 60) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WHEN the agent runs a command of several lines THEN the status has the one that says most, and
+    /// whoever asks for the command gets all of it, for as long as it runs.
+    #[test]
+    fn the_command_that_runs_is_all_of_it() {
+        let whole = "cd app && npm test\nsleep 600";
+        let mut chat = Chat { phase: Phase::Working, ..Chat::default() };
+        chat.thread.begin(Some(0));
+        let tool = |status, detail: &str| {
+            let kind = ToolKind::Shell;
+            Tool {
+                kind,
+                status,
+                title: "npm test".into(),
+                detail: detail.into(),
+                ..Tool::new("a", "Bash")
+            }
+        };
+        chat.thread.push(None, "a", Kind::Tool(tool(ToolStatus::Running, whole)));
+        assert_eq!(pulse(&chat, Agent::Claude).detail.as_deref(), Some("npm test"));
+        assert_eq!(command(&chat), Some(whole));
+        chat.thread.push(None, "b", Kind::Tool(tool(ToolStatus::Running, "")));
+        assert_eq!(command(&chat), Some("npm test"));
+        let mut chat = Chat { phase: Phase::Working, ..Chat::default() };
+        chat.thread.begin(Some(0));
+        chat.thread.push(None, "a", Kind::Tool(tool(ToolStatus::Done, whole)));
+        assert_eq!(command(&chat), None);
+    }
 }

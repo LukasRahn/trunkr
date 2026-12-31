@@ -74,6 +74,8 @@ pub(super) struct PanePulse {
     pub(super) silent: u32,
     /// Put off, or marked as unread, by the user ([`super::later`]).
     pub(super) put: Option<Put>,
+    /// The command it waits for, once somebody looked at it ([`super::quiet`]).
+    pub(super) command: Option<super::quiet::Command>,
 }
 
 impl PanePulse {
@@ -276,6 +278,9 @@ impl Workspace {
         if let Some((asks, _)) = self.question_of(id) {
             return Some(asks);
         }
+        if let Some((ms, command)) = self.quiet_of(id, cx) {
+            return Some(trunkr_pulse::quiet::line(ms, command));
+        }
         match self.limit_line(id, cx) {
             Some(line) => Some(line[..1].to_lowercase() + &line[1..]),
             None => self.pulse_of(id, cx).and_then(|info| state::doing(&info)),
@@ -291,6 +296,7 @@ impl Workspace {
                     ws.sweep_later(window, cx);
                     ws.sweep_waits(window, cx);
                     ws.tick_ages(cx);
+                    ws.sweep_quiet(cx);
                     ws.watch_awake(cx);
                 });
                 // A torn-off pane's window that drew the workspace last closed: gpui knows no

@@ -883,7 +883,18 @@ impl ChatView {
         self.changed(cx);
     }
 
-    fn stop(&mut self, cx: &mut Context<Self>) {
+    /// The process of its agent, while that runs.
+    pub(crate) fn process(&self) -> Option<u32> {
+        self.running.as_ref().map(Running::pid)
+    }
+
+    /// The whole command its agent runs right now.
+    pub(crate) fn command(&self) -> Option<&str> {
+        trunkr_chat::status::command(self.chat())
+    }
+
+    /// Stops its turn.
+    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         if self.chat().working() {
             cx.emit(ChatEvent::Typed);
             self.talk.interrupt(epoch_now_ms());

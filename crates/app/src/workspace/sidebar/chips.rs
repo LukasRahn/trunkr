@@ -69,7 +69,7 @@ impl Workspace {
     }
 
     /// `panes` as the chips of the row `row`, on `ground`, in a place `room` wide. How long the one
-    /// has waited that has done so longest is before them.
+    /// has waited that has done so longest is before them, else how long a command has been quiet.
     pub(super) fn row_chips(
         &self,
         row: &RowIs,
@@ -85,12 +85,25 @@ impl Workspace {
         let t = &rail.t;
         let under = hover_on(Some(ground), t);
         let now = trunkr_ui::mono_ms();
-        let waits = panes.iter().copied().max_by_key(|&id| self.waits_ms(id, now, cx));
-        let age = waits.and_then(|id| self.waiting_for(id, ground, t, cx));
-        let before = age.as_ref().map_or(0.0, |(_, width)| width + tokens::SPACE_SM);
+        let longest = |held: &dyn Fn(PaneId) -> Option<u64>| {
+            let held = panes.iter().filter_map(|&id| Some((held(id)?, id)));
+            held.max_by_key(|(held, _)| *held).map(|(_, id)| id)
+        };
+        let waits = longest(&|id| self.waits_ms(id, now, cx));
+        let quiet = || longest(&|id| self.quiet_of(id, cx).map(|(ms, _)| ms));
+        let one = waits.or_else(quiet);
+        let age = |brief| {
+            let (age, width) = self.waiting_for(one?, brief, ground, t, cx)?;
+            Some((age, width + tokens::SPACE_SM))
+        };
         let wants: Vec<_> =
             panes.iter().map(|&id| (self.state_shown(id, cx), self.is_active_row(id))).collect();
-        let shown = sidebar::chips(&wants, room - BEFORE - before);
+        let chips = |before: f32| sidebar::chips(&wants, room - BEFORE - before);
+        // A chip is a way to its pane: no word takes its room.
+        let whole = age(false).filter(|(_, width)| chips(*width).len() == chips(0.0).len());
+        let age = whole.or_else(|| age(true));
+        let before = age.as_ref().map_or(0.0, |(_, width)| *width);
+        let shown = chips(before);
         let rest: Vec<PaneId> =
             (0..panes.len()).filter(|at| !shown.contains(at)).map(|at| panes[at]).collect();
         let count = shown.len() + usize::from(!rest.is_empty());
@@ -202,17 +215,29 @@ impl Workspace {
     }
 
     /// The same as a row says it, only from the first minute on: before that the mark says all there
-    /// is to say. And how wide that is.
+    /// is to say. Of one at work how long its command has been quiet, a `brief` one without that word.
+    /// And how wide that is.
     pub(super) fn waiting_for(
         &self,
         id: PaneId,
+        brief: bool,
         on: Rgba,
         t: &ChromeTheme,
         cx: &App,
     ) -> Option<(Stateful<Div>, f32)> {
         let now = trunkr_ui::mono_ms();
-        self.waits_ms(id, now, cx).filter(|held| *held >= 60_000)?;
-        let age = self.state_age(id, now)?;
+        let quiet = self.quiet_of(id, cx).map(|(ms, _)| match brief {
+            true => trunkr_pulse::quiet::minutes(ms),
+            false => trunkr_pulse::quiet::short(ms),
+        });
+        let (age, colour) = match quiet {
+            Some(quiet) => (gpui::SharedString::from(quiet), t.text_dim),
+            None => {
+                self.waits_ms(id, now, cx).filter(|held| *held >= 60_000)?;
+                let colour = t.state(AgentState::NeedsYou.color()).readable_on(on);
+                (self.state_age(id, now)?.into(), colour)
+            }
+        };
         let width = text_width(&age, tokens::UI_FONT_SM, FontWeight::NORMAL, cx);
         let age = div()
             .id(("pane-row-age", id))
@@ -220,7 +245,7 @@ impl Workspace {
             .flex_none()
             .whitespace_nowrap()
             .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.state(AgentState::NeedsYou.color()).readable_on(on)))
+            .text_color(hsla(colour))
             .child(age);
         Some((age, width))
     }

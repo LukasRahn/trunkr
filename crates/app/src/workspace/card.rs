@@ -817,6 +817,7 @@ impl Workspace {
             }
         }
         // Its agent.
+        items.extend(self.quiet_items(pane, cx));
         items.extend(self.later_items(pane, cx));
         items.extend(self.view_item(pane, cx));
         items.extend(self.model_item(pane, cx));

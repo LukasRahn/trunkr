@@ -2113,6 +2113,39 @@ impl TerminalView {
         }
     }
 
+    /// The process of the pane's shell, or of its chat's agent: what the agent runs is below it.
+    pub fn program_pid(&self, cx: &App) -> Option<u32> {
+        match self.chat() {
+            Some(chat) => chat.read(cx).process(),
+            None => self.terminal.pid(),
+        }
+    }
+
+    /// Stops its agent's turn, as the user's Esc does ([`status_after_key`]), or its chat's Stop.
+    pub fn stop_turn(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat().cloned() {
+            return chat.update(cx, |chat, cx| chat.stop(cx));
+        }
+        let key = input::Key {
+            name: "escape",
+            typed: None,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            platform: false,
+            layout_char: false,
+            mac: cfg!(target_os = "macos"),
+        };
+        let (app_cursor, keyboard) = (self.terminal.app_cursor(), self.terminal.keyboard_flags());
+        if let Some(sent) = input::encode_for(&key, app_cursor, keyboard) {
+            self.terminal.input(&sent);
+        }
+        if let Some(after) = status_after_key(b"\x1b", self.pulse.as_ref()) {
+            self.asking.forget();
+            self.set_status(after, cx);
+        }
+    }
+
     /// The cell under `position`, and whether the pointer is on its right half.
     fn cell_at(&self, position: Point<Pixels>) -> (usize, usize, bool) {
         let placement = self.placement.get();

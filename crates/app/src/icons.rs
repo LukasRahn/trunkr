@@ -667,6 +667,8 @@ pub const FETCH: &[u8] =
     line_icon!(r#"<path d="M12 4v11M7 10.5l5 5 5-5"/>"#, r#"<path d="M5 20h14"/>"#);
 /// A triangle: runs it.
 pub const PLAY: &[u8] = line_icon!(r#"<path d="M7.5 5v14l11-7Z"/>"#);
+/// A square: ends it.
+pub const STOP: &[u8] = line_icon!(r#"<path d="M7 7h10v10H7Z"/>"#);
 /// A socket's power sign: on or off.
 pub const POWER: &[u8] =
     line_icon!(r#"<path d="M12 4v8"/>"#, r#"<path d="M7 7a7.5 7.5 0 1 0 10 0"/>"#);

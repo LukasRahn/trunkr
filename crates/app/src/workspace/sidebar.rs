@@ -504,9 +504,11 @@ impl Workspace {
             }
         });
         let close = row_button(("close-tab", index), icons::CLOSE, t).on_click(close_tab);
+        let quiet = (!several).then(|| self.quiet_button(first, cx)).flatten();
+        let acts = div().flex().gap(px(2.0)).children(quiet).child(close);
         // One of several panes has a chip for each while it does not list them.
         let mark = (!several).then(|| self.rolled_up(panes, ground, t, cx)).flatten();
-        let age = (!several).then(|| self.waiting_for(first, ground, t, cx)).flatten();
+        let age = (!several).then(|| self.waiting_for(first, false, ground, t, cx)).flatten();
         let room = rail.room(Inset::PANE) - tokens::ICON - GAP - NAME_MIN;
         let folded: &[PaneId] = if several && !listing { panes } else { &[] };
         let chips = self.row_chips(&RowIs::Tab(first), folded, room, ground, rail, cx);
@@ -515,7 +517,7 @@ impl Workspace {
             Some(field) => field,
             None => {
                 let label = |_| name(title.clone(), &cut, false, t);
-                body(label, false, age.map(|(age, _)| age.into_any_element()), Some(close), mark)
+                body(label, false, age.map(|(age, _)| age.into_any_element()), Some(acts), mark)
                     .id(("tab-title", index))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if event.click_count() == 2 {
@@ -627,6 +629,7 @@ impl Workspace {
         let close = row_button(("close-pane", id), icons::CLOSE, t)
             .debug_selector(move || format!("pane-row-close-{id}"))
             .on_click(close_pane);
+        let acts = div().flex().gap(px(2.0)).children(self.quiet_button(id, cx)).child(close);
         let state = self.state_shown(id, cx);
         let ended = !self.no_shell(id) && !self.is_live(id);
         let detached = self.detached.panes.contains_key(&id);
@@ -641,7 +644,7 @@ impl Workspace {
                 .text_color(hsla(t.text_faint))
         });
         let waits = state == Some(AgentState::NeedsYou);
-        let age = self.waiting_for(id, ground, t, cx);
+        let age = self.waiting_for(id, false, ground, t, cx);
         let mark = self.mark_shown(id, ground, MARK, t, cx).map(|mark| {
             let mark = div().debug_selector(move || format!("pane-row-mark-{id}")).child(mark);
             mark.into_any_element()
@@ -658,9 +661,9 @@ impl Workspace {
         let cut = Cut::default();
         let body = self.renamed_in_row(Renamed::Pane(id)).unwrap_or_else(|| {
             let label = |_| name(label.clone(), &cut, false, t);
-            let close = (!detached).then_some(close);
+            let acts = (!detached).then_some(acts);
             let age = age.map(|(age, _)| age.into_any_element());
-            body(label, false, age, close, mark).into_any_element()
+            body(label, false, age, acts, mark).into_any_element()
         });
         let key = SharedString::from(format!("pane-row-{id}"));
         let row = row_in(("pane-row", id), inset, fill, rail)
