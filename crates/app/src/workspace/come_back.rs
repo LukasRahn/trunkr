@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use gpui::{App, AppContext as _, Context, Window};
-use trunkr_chat::model::{Chat, Task, TaskKind};
+use trunkr_chat::model::{Chat, Outcome, Task, TaskKind};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::agents::find;
 use trunkr_core::clock::epoch_now_ms;
@@ -908,6 +908,10 @@ impl Workspace {
                 (sub as usize, 0)
             }
         };
+        // What still runs beside it does not make it go on.
+        let stopped = |chat: &Chat| {
+            chat.thread.turns().last().is_some_and(|turn| turn.outcome == Some(Outcome::Stopped))
+        };
         let at = if self.failover_holds(id, cx) || pane.limit.is_met() {
             At::Limit
         } else if state == AgentState::NeedsYou || self.question_of(id).is_some() {
@@ -918,7 +922,8 @@ impl Workspace {
             At::Asks
         } else if state == AgentState::Working {
             At::Works
-        } else if agents > 0 || chat.is_some_and(waits_for_command) {
+        } else if !chat.is_some_and(stopped) && (agents > 0 || chat.is_some_and(waits_for_command))
+        {
             At::Runs
         } else {
             return None;
@@ -928,29 +933,36 @@ impl Workspace {
 
     /// Who is at work now, or was when the last run ended and has yet to go on.
     fn at_work(&self, cx: &App) -> Vec<Entry> {
-        let entry = |(&id, pane): (&PaneId, &super::Pane)| {
-            let kept = pane.view.read(cx).on_holder() && !self.chats.contains_key(&id);
-            let now = self.at(id, cx);
-            let says = |c: &&Comes| c.step != Step::Goes || now.is_none();
-            if let Some(comes) = self.comes_back.who.get(&id).filter(says) {
-                let (at, waits) = match comes.step {
-                    Step::Stops => return None,
-                    Step::Waits(Why::Limit) => (At::Limit, Some(Why::Limit)),
-                    Step::Waits(why) => (comes.back.entry.at, Some(why)),
-                    Step::Asked => (At::Asks, Some(Why::Asked)),
-                    _ => (comes.back.entry.at, None),
-                };
-                return Some(Entry { at, waits, kept, ..comes.back.entry.clone() });
-            }
-            let thread = pane.agent.remembered.clone().filter(|_| pane.launch.ssh.is_none())?;
-            let (at, agents, commands) = now?;
-            let since = pane.pulse.leaves(None)?.since;
-            let pane = leaf_id(id);
-            Some(Entry { pane, thread, at, since, agents, commands, kept, waits: None })
-        };
-        let mut all: Vec<Entry> = self.panes.iter().filter_map(entry).collect();
+        let mut all: Vec<Entry> =
+            self.panes.keys().filter_map(|&id| self.work_of(id, cx)).collect();
         all.sort_by(|a, b| a.pane.cmp(&b.pane));
         all
+    }
+
+    /// Pane `id` among [`Self::at_work`].
+    pub(super) fn work_of(&self, id: PaneId, cx: &App) -> Option<Entry> {
+        let pane = self.panes.get(&id)?;
+        let kept = pane.view.read(cx).on_holder() && !self.chats.contains_key(&id);
+        let now = self.at(id, cx);
+        let says = |c: &&Comes| c.step != Step::Goes || now.is_none();
+        if let Some(comes) = self.comes_back.who.get(&id).filter(says) {
+            let (at, waits) = match comes.step {
+                Step::Stops => return None,
+                Step::Waits(Why::Limit) => (At::Limit, Some(Why::Limit)),
+                Step::Waits(why) => (comes.back.entry.at, Some(why)),
+                Step::Asked => (At::Asks, Some(Why::Asked)),
+                _ => (comes.back.entry.at, None),
+            };
+            return Some(Entry { at, waits, kept, ..comes.back.entry.clone() });
+        }
+        if let Some(work) = self.rested_from(id) {
+            return Some(work.clone());
+        }
+        let thread = pane.agent.remembered.clone().filter(|_| pane.launch.ssh.is_none())?;
+        let (at, agents, commands) = now?;
+        let since = pane.pulse.leaves(None)?.since;
+        let pane = leaf_id(id);
+        Some(Entry { pane, thread, at, since, agents, commands, kept, waits: None })
     }
 
     /// How many of the agents that end with the app go on by themselves after the next start; `ends`:

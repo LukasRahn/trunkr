@@ -143,6 +143,7 @@ use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to
 use trunkr_discord::View;
 use trunkr_pulse::agent_session::{Thread, with_agent_sessions, with_left_states};
 use trunkr_pulse::bell::Target;
+use trunkr_pulse::failover::Promise;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion;
 use trunkr_ui::{InlineEdit, InlineEditEvent, OverlayHost, agree, chrome, confirm, hsla, ui_font};
@@ -362,6 +363,8 @@ struct Kept {
     queued: Vec<String>,
     /// The pane it was, whose chat may have left something ([`Workspace::leave_unsent`]).
     was: Option<PaneId>,
+    /// What its agent goes on by after its limit, which closing it takes back.
+    promise: Option<Promise>,
 }
 
 struct Pane {
@@ -2264,7 +2267,8 @@ impl Workspace {
         let kept = |&id: &PaneId| {
             let agent = &self.panes.get(&id)?.agent;
             let talk = agent.remembered.clone().or_else(|| agent.waits.clone());
-            Some((id, Kept { talk, queued: self.queued_texts(id), was: Some(id) }))
+            let (queued, promise) = (self.queued_texts(id), self.promised_to(id));
+            Some((id, Kept { talk, queued, was: Some(id), promise }))
         };
         panes.iter().filter_map(kept).collect()
     }

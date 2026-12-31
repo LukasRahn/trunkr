@@ -1667,6 +1667,13 @@ impl BrowserPane {
         self.shown.title = title.into();
     }
 
+    /// Its page is on its way, and never comes.
+    #[cfg(test)]
+    pub fn loads_for_test(&mut self, cx: &mut Context<Self>) {
+        self.made = Made::Pending;
+        cx.notify();
+    }
+
     /// The page's title, if it has one.
     pub fn title(&self) -> Option<SharedString> {
         match self.shown.title.trim() {

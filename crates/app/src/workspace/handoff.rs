@@ -55,13 +55,13 @@ impl Workspace {
         self.handoffs.contains_key(&pane)
     }
 
-    /// A new file for a brief; `None`: there is no folder for it. Eight digits: the path is read in
-    /// an agent's input, and a data folder keeps few briefs.
-    pub(super) fn brief_file(&self, cx: &Context<Self>) -> Option<PathBuf> {
+    /// A new file for a brief, whose name ends in `end`; `None`: there is no folder for it. Eight
+    /// digits: the path is read in an agent's input, and a data folder keeps few briefs.
+    pub(super) fn brief_file(&self, end: &str, cx: &Context<Self>) -> Option<PathBuf> {
         let dir = crate::config::data_dir(cx).map(|d| d.join(HANDOFFS_DIR));
         let dir = dir.filter(|dir| fs::create_dir_all(dir).is_ok())?;
         let id = Uuid::new_v4().simple().to_string();
-        Some(dir.join(format!("{}.md", &id[..8])))
+        Some(dir.join(format!("{}{end}", &id[..8])))
     }
 
     /// Whether queued prompt `entry` of `pane` is the request for a brief: none of the user's.
@@ -88,7 +88,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let main = self.main_window.downcast::<Workspace>();
-        let Some((path, main)) = self.brief_file(cx).zip(main) else {
+        let Some((path, main)) = self.brief_file(".md", cx).zip(main) else {
             return self.continue_from_record(pane, goes, window, cx);
         };
         // Its header says so until the brief is there.

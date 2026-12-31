@@ -58,6 +58,26 @@ plays! {
     a_limit "limit";
 }
 
+/// WHEN the plan's limit refuses a message past its own reset, as where the clocks differ, THEN no
+/// time is known: what waits does not go out one after the other, to be refused too.
+#[test]
+fn a_limit_past_its_own_reset_names_no_time() {
+    let until = |now: u64| {
+        let mut c = Claude::new(None, false);
+        c.set_now(now);
+        let info = serde_json::json!({"status": "rejected", "resetsAt": 100});
+        let event = serde_json::json!({"type": "rate_limit_event", "rate_limit_info": info});
+        c.receive(&event.to_string());
+        let words = serde_json::json!([{"type": "text", "text": "You've hit your limit"}]);
+        let refused = serde_json::json!({"type": "assistant", "error": "rate_limit",
+            "is_api_error_message": true, "message": {"id": "a", "content": words}});
+        c.receive(&refused.to_string());
+        c.chat().limit.clone().expect("no limit").until
+    };
+    assert_eq!(until(99_000), Some(100_000));
+    assert_eq!(until(103_000), None);
+}
+
 #[test]
 fn a_message_goes_out_as_one_line() {
     let mut c = Claude::new(None, false);

@@ -77,6 +77,19 @@ fn claude_codes_own_row_proves_a_limit() {
     assert_eq!((old.meter, old.until), (None, Some(1_798_210_000_000)));
 }
 
+/// WHEN the row is from a moment after the reset it names, as where the clocks differ, THEN nobody
+/// knows when there is room again: its words are not read as the same time of the next day.
+#[test]
+fn a_reset_that_just_passed_is_not_the_next_days() {
+    let said = date_parse("2026-12-25T11:59:57Z", &Utc).unwrap();
+    let words = DateTime::from_timestamp_millis(said as i64).unwrap();
+    let words = words.with_timezone(&chrono::Local).format("%H:%M");
+    let mut late = row(&format!("You've hit your session limit \u{b7} resets {words}"));
+    late["quotaLimits"]["resetsAt"] = json!(said / 1000.0);
+    let hit = Profile::with(&[late]).hit().unwrap();
+    assert_eq!((hit.meter.as_deref(), hit.until), (Some("seven_day"), None));
+}
+
 #[test]
 fn what_is_no_limit_of_this_turn_is_no_hit() {
     let with = |change: &dyn Fn(&mut Value)| {

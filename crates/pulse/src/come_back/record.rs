@@ -22,8 +22,10 @@ pub enum Said {
     Open,
     /// It asked the user something and has no answer.
     Asks,
-    /// It is over: done, stopped by the user, or broken off.
+    /// It is over: done, or broken off.
     Over,
+    /// The user stopped it.
+    Stopped,
 }
 
 /// That, and when the row was written (ms since the epoch).
@@ -242,7 +244,7 @@ fn claude_row(row: &Value) -> Option<Said> {
                 return Some(Said::Open);
             }
             if text.starts_with("[Request interrupted by user") {
-                return Some(Said::Over);
+                return Some(Said::Stopped);
             }
             // A command of the terminal's own begins no turn.
             let own = ["<command-", "<local-command", "<bash-"];
@@ -332,7 +334,7 @@ mod tests {
         assert_eq!(said(&[uses(1, "Bash"), row("user", 2, result)]).0, Said::Open);
         assert_eq!(said(&[prompt(1), says(2, Value::Null)]).0, Said::Open);
         let stop = json!({"content": [{"type": "text", "text": "[Request interrupted by user]"}]});
-        assert_eq!(said(&[uses(1, "Bash"), row("user", 2, stop)]), (Said::Over, 2_000));
+        assert_eq!(said(&[uses(1, "Bash"), row("user", 2, stop)]), (Said::Stopped, 2_000));
         let time = json!({"type": "system", "subtype": "turn_duration", "durationMs": 5,
             "timestamp": "1970-01-01T00:00:03.000Z"});
         assert_eq!(said(&[prompt(1), says(2, Value::Null), time]), (Said::Over, 3_000));
