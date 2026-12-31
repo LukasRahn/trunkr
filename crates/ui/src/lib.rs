@@ -73,8 +73,8 @@ pub use popup::{Place, Popup};
 pub use problem::Problem;
 pub use read_text::ReadText;
 pub use scroll::{
-    GUTTER, ListScroll, ScrollArea, UniformScroll, offset_for_thumb, read_on, read_on_list, show_row,
-    thumb_metrics,
+    GUTTER, ListScroll, ScrollArea, UniformScroll, offset_for_thumb, read_on, read_on_list,
+    show_row, thumb_metrics,
 };
 pub use segmented::{Segmented, segmented};
 pub use select::{OptionLine, Select, SelectEvent, SelectLead, step, typeahead_char};

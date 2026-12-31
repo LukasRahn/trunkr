@@ -211,9 +211,36 @@ fn comments(lines: &mut [String], code: &[bool]) {
 
 /// The tags whose words stay and which go themselves.
 const PLAIN: [&str; 30] = [
-    "p", "div", "center", "details", "span", "sub", "sup", "ul", "ol", "dl", "dt", "dd", "table",
-    "thead", "tbody", "tr", "td", "th", "picture", "source", "u", "ins", "small", "font", "section",
-    "figure", "figcaption", "article", "header", "nobr",
+    "p",
+    "div",
+    "center",
+    "details",
+    "span",
+    "sub",
+    "sup",
+    "ul",
+    "ol",
+    "dl",
+    "dt",
+    "dd",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "td",
+    "th",
+    "picture",
+    "source",
+    "u",
+    "ins",
+    "small",
+    "font",
+    "section",
+    "figure",
+    "figcaption",
+    "article",
+    "header",
+    "nobr",
 ];
 
 /// The tag at the start of `text` (`<img src="a.png">`): its name, whether it closes one, what is in
@@ -373,9 +400,11 @@ fn tags(text: &str) -> String {
             ("code" | "kbd", _) => out.push('`'),
             ("li", false) => out.push_str("- "),
             // Its line becomes one once all of it is read.
-            (_, closes) if level(&name).is_some() => {
-                out.push_str(if closes { HEADING_ENDS } else { HEADINGS[level(&name).unwrap_or(1) - 1] })
-            }
+            (_, closes) if level(&name).is_some() => out.push_str(if closes {
+                HEADING_ENDS
+            } else {
+                HEADINGS[level(&name).unwrap_or(1) - 1]
+            }),
             _ => {}
         }
     }
@@ -442,7 +471,10 @@ fn names(lines: &mut [String], code: &[bool]) -> HashMap<String, String> {
         let target = rest.split_whitespace().next().unwrap_or_default();
         let target = target.trim_start_matches('<').trim_end_matches('>');
         // A footnote is none.
-        if name.is_empty() || name.starts_with('^') || name.contains(['[', ']']) || target.is_empty()
+        if name.is_empty()
+            || name.starts_with('^')
+            || name.contains(['[', ']'])
+            || target.is_empty()
         {
             continue;
         }
@@ -581,7 +613,8 @@ mod tests {
 
     #[test]
     fn code_stays_as_it_is_written() {
-        let md = "```html\n<b>1</b> <!-- a -->\nx\n---\n```\n`<br>` stays\n\n```html page A\n<i>\n```";
+        let md =
+            "```html\n<b>1</b> <!-- a -->\nx\n---\n```\n`<br>` stays\n\n```html page A\n<i>\n```";
         assert_eq!(
             words(md),
             ["0: html <b>1</b> <!-- a -->\nx\n---", "5: <br> stays", "7: html <i>"]
@@ -596,7 +629,8 @@ mod tests {
 
     #[test]
     fn a_badge_is_a_link_and_a_picture_of_the_project_one() {
-        let md = "[![build](https://a.example/b.svg)](https://a.example/ci) [![Shot](a.png)](a.png)";
+        let md =
+            "[![build](https://a.example/b.svg)](https://a.example/ci) [![Shot](a.png)](a.png)";
         assert_eq!(words(md), ["0: build", "0: pictures a.png"]);
         assert_eq!(words("![out](//host/share/a.png)"), ["0: pictures //host/share/a.png"]);
     }
@@ -617,7 +651,10 @@ mod tests {
             let (at, mark) = ticked(&now, *line).unwrap();
             now.replace_range(at, mark);
         }
-        assert_eq!(now, md.replacen("[ ]", "[x]", 1).replace("* [x]", "* [ ]").replace("[X]", "[ ]"));
+        assert_eq!(
+            now,
+            md.replacen("[ ]", "[x]", 1).replace("* [x]", "* [ ]").replace("[X]", "[ ]")
+        );
         assert_eq!((ticked(md, 0), ticked(md, 9), ticked(md, 99)), (None, None, None));
     }
 

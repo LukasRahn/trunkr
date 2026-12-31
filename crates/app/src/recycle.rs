@@ -421,10 +421,15 @@ mod windows_shell {
     }
 
     fn why(code: HRESULT, said: &str) -> Why {
-        let (busy, denied) = (HRESULT::from(ERROR_SHARING_VIOLATION), HRESULT::from(ERROR_ACCESS_DENIED));
+        let (busy, denied) =
+            (HRESULT::from(ERROR_SHARING_VIOLATION), HRESULT::from(ERROR_ACCESS_DENIED));
         Why::Failed(match code {
-            c if c == busy || c == COPYENGINE_E_SHARING_VIOLATION_SRC => "A program has it open".into(),
-            c if c == denied || c == COPYENGINE_E_ACCESS_DENIED_SRC => "No permission to delete it".into(),
+            c if c == busy || c == COPYENGINE_E_SHARING_VIOLATION_SRC => {
+                "A program has it open".into()
+            }
+            c if c == denied || c == COPYENGINE_E_ACCESS_DENIED_SRC => {
+                "No permission to delete it".into()
+            }
             _ if said.is_empty() => format!("Windows said {:#010x}", code.0),
             _ => said.trim_end().trim_end_matches('.').to_owned(),
         })

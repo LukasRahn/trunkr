@@ -436,7 +436,11 @@ impl Reading {
     // ---- find ----------------------------------------------------------------------------------
 
     /// Looks for `query`: how often it stands there, and the first from what is in view.
-    pub(super) fn look_for(&mut self, query: &str, cx: &mut Context<Self>) -> (usize, Option<usize>) {
+    pub(super) fn look_for(
+        &mut self,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> (usize, Option<usize>) {
         self.query = query.to_owned();
         self.look();
         let top = self.list.logical_scroll_top().item_ix;

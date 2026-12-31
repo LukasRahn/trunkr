@@ -25,7 +25,9 @@ fn is_under(path: &str, of: &str) -> bool {
 impl FilesPanel {
     /// Whether the row `rel` is on its way out.
     pub(super) fn is_going(&self, rel: &str) -> bool {
-        self.going.iter().any(|(root, going)| Some(root) == self.root.as_ref() && is_under(rel, going))
+        self.going
+            .iter()
+            .any(|(root, going)| Some(root) == self.root.as_ref() && is_under(rel, going))
     }
 
     /// Deletes the entry `path`, as its kind and its place want it.
@@ -45,9 +47,8 @@ impl FilesPanel {
         }
         // What was typed is in no bin: it is asked about as wherever else the file closes.
         match self.unsaved(cx).is_some_and(|open| is_under(&open, &path)) {
-            true => self.leave_file(window, cx, move |this, window, cx| {
-                this.to_bin(path, dir, window, cx)
-            }),
+            true => self
+                .leave_file(window, cx, move |this, window, cx| this.to_bin(path, dir, window, cx)),
             false => self.to_bin(path, dir, window, cx),
         }
     }
@@ -112,12 +113,10 @@ impl FilesPanel {
         self.undo = Some(undo.clone());
         let this = cx.weak_entity();
         let title = format!("Deleted {}", file_name(&undo.path));
-        let message = Message::news(title, format!("In the {NAME}")).action(
-            "Undo",
-            move |_, window, cx| {
+        let message =
+            Message::news(title, format!("In the {NAME}")).action("Undo", move |_, window, cx| {
                 let _ = this.update(cx, |this, cx| this.bring_back(undo.clone(), window, cx));
-            },
-        );
+            });
         crate::workspace::say(window, cx, message);
     }
 

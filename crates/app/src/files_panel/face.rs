@@ -9,7 +9,7 @@ use gpui::{
     prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::file_kind::{kind_word, opens_outside};
+use trunkr_core::file_kind::{is_never_text, kind_word, opens_outside};
 use trunkr_core::file_stamp::FileStamp;
 use trunkr_core::sftp::{format_size, visible_name};
 use trunkr_core::workspace_files::{FileText, Unreadable};
@@ -49,6 +49,7 @@ impl Opened {
 /// Reads file `path`, of any kind. An error is a file that is not there or cannot be reached.
 pub(super) fn open(files: &Files, path: &str, svg: SvgRenderer) -> Result<Opened, NotOpened> {
     let read = match is_picture(path) {
+        false if is_never_text(path) => Err(Unreadable::Binary.into()),
         true => files.bytes(path, picture::MAX_BYTES).map(|(bytes, stamp)| {
             match Picture::of(bytes, svg) {
                 Some(picture) => Opened::Picture(picture, stamp),
@@ -186,13 +187,15 @@ impl FileDoc {
         };
         let here = matches!(open.files, Files::Here(_));
         let ways = here.then(|| {
-            let button = |id: &'static str, label: &'static str, main: bool, out: fn() -> DocOut| {
-                let variant = if main { ButtonVariant::Primary } else { ButtonVariant::Standard };
-                Button::new(id, label)
-                    .variant(variant)
-                    .size(UiSize::Compact)
-                    .on_press(cx.listener(move |_, _: &Pressed, _, cx| cx.emit(out())))
-            };
+            let button =
+                |id: &'static str, label: &'static str, main: bool, out: fn() -> DocOut| {
+                    let variant =
+                        if main { ButtonVariant::Primary } else { ButtonVariant::Standard };
+                    Button::new(id, label)
+                        .variant(variant)
+                        .size(UiSize::Compact)
+                        .on_press(cx.listener(move |_, _: &Pressed, _, cx| cx.emit(out())))
+                };
             let outside = opens_outside(name)
                 .then(|| button("file-outside", "Open outside", true, || DocOut::Outside));
             div()
@@ -236,7 +239,8 @@ impl FileDoc {
 
     /// Frees the pictures that no longer show.
     pub(super) fn drop_face(&mut self, face: Face, cx: &mut Context<Self>) {
-        if let Face::Picture(seen) | Face::Text(Some(seen)) = std::mem::replace(&mut self.face, face)
+        if let Face::Picture(seen) | Face::Text(Some(seen)) =
+            std::mem::replace(&mut self.face, face)
         {
             seen.picture.let_go(cx);
         }
@@ -247,9 +251,9 @@ impl FileDoc {
     pub(super) fn draw_svg(&mut self, asked: bool, cx: &mut Context<Self>) {
         let (text, svg) = (self.text_now(cx), cx.svg_renderer());
         let opened = self.opened;
-        let drawn = cx.background_executor().spawn(async move {
-            Picture::of(text.as_bytes().to_vec(), svg)
-        });
+        let drawn = cx
+            .background_executor()
+            .spawn(async move { Picture::of(text.as_bytes().to_vec(), svg) });
         self.drawing = Some(cx.spawn(async move |this, cx| {
             let drawn = drawn.await;
             let _ = this.update(cx, |this, cx| {
@@ -289,7 +293,9 @@ mod tests {
     use super::*;
 
     fn png(at: &Path, width: u32, height: u32) {
-        image::RgbaImage::from_pixel(width, height, image::Rgba([10, 20, 30, 255])).save(at).unwrap();
+        image::RgbaImage::from_pixel(width, height, image::Rgba([10, 20, 30, 255]))
+            .save(at)
+            .unwrap();
     }
 
     /// The document with `path` open, and what it shows as.

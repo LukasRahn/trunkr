@@ -300,11 +300,7 @@ impl<'a> There<'a> {
         read_text(self.fs, &self.readable(rel)?)
     }
 
-    fn bytes(
-        &self,
-        rel: &str,
-        max: u64,
-    ) -> std::result::Result<(Vec<u8>, FileStamp), NotOpened> {
+    fn bytes(&self, rel: &str, max: u64) -> std::result::Result<(Vec<u8>, FileStamp), NotOpened> {
         read_bytes(self.fs, &self.readable(rel)?, max)
     }
 

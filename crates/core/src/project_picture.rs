@@ -188,8 +188,6 @@ mod tests {
         fs::write(file, text).unwrap();
     }
 
-    /// A small picture made for it goes before a large logo, wherever it lies; what cannot be drawn
-    /// or is too large is passed over, and nothing but the known places is looked at.
     #[test]
     fn an_svg_reaches_nothing_beside_itself() {
         let drawn = |body: &str| svg_alone(format!("<svg>{body}</svg>").as_bytes());
@@ -210,6 +208,8 @@ mod tests {
         assert_eq!(svg_alone(b"plain words"), None);
     }
 
+    /// A small picture made for it goes before a large logo, wherever it lies; what cannot be drawn
+    /// or is too large is passed over, and nothing but the known places is looked at.
     #[test]
     fn a_logo_is_found_at_the_known_places_only() {
         let dir = tempfile::tempdir().unwrap();

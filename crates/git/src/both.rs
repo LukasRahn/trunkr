@@ -53,11 +53,8 @@ impl Git {
     fn kept(&self, at: &RepoAt, name: &str, watch: &Watch) -> Result<Version, String> {
         let raw = Mutex::new(Vec::new());
         let args = ["--no-optional-locks", "cat-file", "blob", name];
-        let call = Call {
-            watch: Some(watch),
-            raw: Some(&raw),
-            ..Call::new(&args, &at.root, &PICTURE)
-        };
+        let call =
+            Call { watch: Some(watch), raw: Some(&raw), ..Call::new(&args, &at.root, &PICTURE) };
         let out = self.run(&call).map_err(not_run)?;
         if out.cut {
             return Err(TOO_LARGE.into());

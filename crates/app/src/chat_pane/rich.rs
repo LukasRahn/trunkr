@@ -330,7 +330,9 @@ impl Paper<'_> {
                 // A file of the project, `[name](src/a.rs)`.
                 Some(Link::Url(url)) => parse_terminal_path(url).map(|p| To::File(p.path, p.line)),
                 Some(Link::Note(_)) => None,
-                None if run.code && !self.of_file => parse_terminal_path(words).map(|p| To::File(p.path, p.line)),
+                None if run.code && !self.of_file => {
+                    parse_terminal_path(words).map(|p| To::File(p.path, p.line))
+                }
                 None => None,
             };
             let mut out = match run.code {
@@ -348,7 +350,8 @@ impl Paper<'_> {
             }
             if let Some(to) = to {
                 let web = matches!(to, To::Url(_));
-                out.underline = web.then(|| gpui::UnderlineStyle {
+                // A file's links are its writer's words, not paths one knows as such.
+                out.underline = (web || self.of_file).then(|| gpui::UnderlineStyle {
                     thickness: px(1.0),
                     color: Some(hsla(t.link().1)),
                     wavy: false,

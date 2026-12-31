@@ -103,8 +103,17 @@ mod tests {
     fn a_link_stays_in_the_project() {
         assert_eq!(lead("", "HTTPS://a.example/x"), Lead::Web);
         for out in [
-            "../x", "docs/../../x", "//host/share/a.png", "\\\\host\\a", "%5C%5Chost%5Ca",
-            "c:/x", "C:\\x", "file:///c:/x", "mailto:a@b.example", "javascript:x", "a.txt:stream",
+            "../x",
+            "docs/../../x",
+            "//host/share/a.png",
+            "\\\\host\\a",
+            "%5C%5Chost%5Ca",
+            "c:/x",
+            "C:\\x",
+            "file:///c:/x",
+            "mailto:a@b.example",
+            "javascript:x",
+            "a.txt:stream",
             "a%3Ab",
         ] {
             assert_eq!(lead("", out), Lead::Nowhere, "{out}");

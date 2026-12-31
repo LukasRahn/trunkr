@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
-    FocusHandle, KeyBinding, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, PathPromptOptions,
-    ScrollHandle, SharedString, Subscription, SvgRenderer, Task, Window, div, prelude::*, px,
+    FocusHandle, KeyBinding, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
+    PathPromptOptions, ScrollHandle, SharedString, Subscription, SvgRenderer, Task, Window, div,
+    prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::file_kind::opens_outside;

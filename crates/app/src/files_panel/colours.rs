@@ -141,9 +141,7 @@ impl FilesPanel {
     fn read_colours(&mut self, cx: &mut Context<Self>) {
         let (folder, disk) = match &self.root {
             Some(Root::Here(folder)) => (folder.to_string_lossy().into_owned(), Disk::Here),
-            Some(Root::There(at)) => {
-                (at.folder.clone(), Disk::Server(at.profile.as_str().into()))
-            }
+            Some(Root::There(at)) => (at.folder.clone(), Disk::Server(at.profile.as_str().into())),
             None => return,
         };
         if !self.colours.refresher.due(mono_ms()) {
@@ -152,7 +150,8 @@ impl FilesPanel {
         self.colours.watch = Watch::default();
         let (git, watch) = (git_on(&disk, cx), self.colours.watch.clone());
         let (known, epoch, began) = (self.colours.known.clone(), self.colours.epoch, mono_ms());
-        let read = cx.background_executor().spawn(async move { look(&git, &folder, known, &watch) });
+        let read =
+            cx.background_executor().spawn(async move { look(&git, &folder, known, &watch) });
         cx.spawn(async move |this, cx| {
             let found = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -226,5 +225,53 @@ impl FilesPanel {
             .text_color(hsla(colour))
             .child(letter);
         (colour, Some(end(file, letter)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use trunkr_git::service::PaneRoot;
+
+    use super::super::tests::{hosted, settle};
+    use super::*;
+
+    /// WHEN the tree's folder is a repository, THEN a new file has its mark, one that git leaves out
+    /// is told apart, and both go as the files do.
+    #[gpui::test]
+    fn the_tree_has_gits_colours(cx: &mut gpui::TestAppContext) {
+        let (host, cx, dirs) = hosted(cx);
+        let folder = dirs[0].path();
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        let marks = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                panel.update(cx, |panel, cx| panel.colours_moved(Why::OwnWrite, cx));
+            });
+            settle(cx);
+            cx.update(|_, cx| panel.read(cx).colours.marks.clone())
+        };
+        assert_eq!(*marks(cx), Marks::default(), "there is no repository");
+        let git = cx.update(|_, cx| git_on(&Disk::Here, cx));
+        git.init(&folder.to_string_lossy()).unwrap();
+        let root = git.resolve_root(&folder.to_string_lossy()).ok().unwrap();
+        git.trust(&PaneRoot { root, reported: false }, None);
+        fs::write(
+            folder.join(".gitignore"),
+            "*.log
+",
+        )
+        .unwrap();
+        fs::write(folder.join("new.txt"), "n").unwrap();
+        fs::write(folder.join("run.log"), "l").unwrap();
+        fs::create_dir(folder.join("deep")).unwrap();
+        fs::write(folder.join("deep/in.txt"), "i").unwrap();
+        let now = marks(cx);
+        assert_eq!(now.of_row("new.txt", false), Some(Mark::New));
+        assert_eq!(now.of_row("deep", true), Some(Mark::New));
+        assert!(now.is_ignored("run.log") && !now.is_ignored("new.txt"));
+        fs::remove_file(folder.join("new.txt")).unwrap();
+        assert_eq!(marks(cx).of_row("new.txt", false), None);
     }
 }

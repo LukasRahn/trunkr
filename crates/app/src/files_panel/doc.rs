@@ -8,8 +8,8 @@ use std::ops::Range;
 
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
-    HighlightStyle, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    KeyDownEvent, Subscription, Task, Window, actions, div, prelude::*, px, relative,
+    HighlightStyle, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, Subscription, Task, Window, actions, div, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::file_kind::is_markdown;
@@ -32,10 +32,10 @@ use trunkr_ui::{
     text_input_actions as text,
 };
 
-use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use super::face::{Face, Opened, Seen};
 use super::reading::{Reading, ReadingOut};
 use crate::chat_pane::rich::To;
+use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use crate::editor_dialogs::{CHANGED_SINCE, Conflict, GONE_SINCE, ask_over, gone, unmark};
 use crate::find_bar::{FindPress, Over, find_bar};
 use crate::folder_move::is_under_way;
@@ -45,10 +45,7 @@ use crate::theme::ActiveTheme;
 use crate::workspace::nav_button;
 use crate::workspace::side_panel::DrawnAt;
 
-actions!(
-    files,
-    [Save, LeaveFile, InsertTab, Outdent, FindInFile, CloseFind, FindPrev, SwitchFace]
-);
+actions!(files, [Save, LeaveFile, InsertTab, Outdent, FindInFile, CloseFind, FindPrev, SwitchFace]);
 
 const CONTEXT: &str = "FileDoc";
 /// The find bar's keys, over the document's.
@@ -1302,6 +1299,61 @@ mod doc_tests {
         press(cx, "escape");
         assert_eq!(*asked.borrow(), [true]);
         cx.update(|_, cx| assert!(doc.read(cx).is_open() && doc.read(cx).dirty));
+    }
+
+    /// WHEN Enter is pressed in a line that stands further in, THEN the new one does too; Tab and
+    /// Shift+Tab move all marked lines, and undo takes that back at once.
+    #[gpui::test]
+    fn code_keeps_its_indent(cx: &mut TestAppContext) {
+        let (doc, cx, _dir) = doc_showing(
+            "fn a() {
+    one();
+    two();
+}
+",
+            cx,
+        );
+        let text = |cx: &mut VisualTestContext| doc.read_with(cx, |d, cx| d.text(cx).to_string());
+        let mark = |range: Range<usize>, cx: &mut VisualTestContext| {
+            doc.update(cx, |d, cx| d.input.update(cx, |input, cx| input.select(range, cx)));
+        };
+        mark(19..19, cx);
+        press(cx, "enter");
+        cx.simulate_input("more();");
+        assert_eq!(
+            text(cx),
+            "fn a() {
+    one();
+    more();
+    two();
+}
+"
+        );
+        let was = text(cx);
+        mark(12..40, cx);
+        press(cx, "tab");
+        let further = "fn a() {
+        one();
+        more();
+        two();
+}
+";
+        assert_eq!(text(cx), further);
+        press(cx, "shift-tab");
+        press(cx, "shift-tab");
+        assert_eq!(
+            text(cx),
+            "fn a() {
+one();
+more();
+two();
+}
+"
+        );
+        press(cx, "secondary-z secondary-z");
+        assert_eq!(text(cx), further);
+        press(cx, "secondary-z");
+        assert_eq!(text(cx), was);
     }
 
     /// In a narrow file the field gives way: what is typed in it stays in view.
