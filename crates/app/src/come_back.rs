@@ -16,7 +16,7 @@ use trunkr_pulse::accounts::accounts_of;
 use trunkr_pulse::agent_session::resume_sessions_on;
 use trunkr_pulse::come_back::note::{FILE, LARGEST, Note};
 use trunkr_pulse::come_back::record::{Asked, Homes, Record};
-use trunkr_pulse::come_back::{At, Ended, Entry, Fate, GoOn, fate, twice};
+use trunkr_pulse::come_back::{At, Ended, Entry, Fate, GoOn, Why, fate, twice};
 use trunkr_pulse::{Agent, codex};
 
 /// An agent that was at work when the last run ended.
@@ -104,7 +104,8 @@ impl CameBack {
 fn noted(back: &Back) -> Entry {
     let waits = match back.fate {
         Fate::Waits(why) => Some(why),
-        Fate::GoesOn | Fate::Unread | Fate::Asked | Fate::Idle => None,
+        Fate::Asked => back.entry.waits.filter(|why| *why == Why::Asked),
+        Fate::GoesOn | Fate::Unread | Fate::Idle => None,
     };
     let at = if back.fate == Fate::Asked { At::Asks } else { back.entry.at };
     Entry { at, waits, ..back.entry.clone() }
@@ -136,7 +137,7 @@ fn homes(config: &Config) -> Homes {
 #[cfg(test)]
 mod tests {
     use trunkr_pulse::agent_session::Thread;
-    use trunkr_pulse::come_back::{How, Way, Why};
+    use trunkr_pulse::come_back::{How, Way};
 
     use super::*;
 

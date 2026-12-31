@@ -235,6 +235,27 @@ const cases = {
     is([world.told('chat').length, world.told('terminal').length], [2, 2], 'told by the user')
   },
 
+  /** Who waits for the user still does when the app alone is killed again and again, and its
+   *  terminal ran on at rest. */
+  async waits(world) {
+    fs.writeFileSync(path.join(world.home, 'long'), '')
+    world.start(`${field}${types('work on the cart')}click "Mails"\npause 1s\n${types('push it')}pause 200s\n`)
+    await until('the turn and the question', () => Object.values(world.at()).join() === 'works,asks')
+    await nap(1500)
+    await world.cut()
+    world.start('wait "It waited for you" 60s\npause 200s\n')
+    await until('the chat to go on', () => world.told('chat').length && world.at()['pane-1'] === 'works')
+    await until('the card', () => /^ok .*It waited/m.test(read(path.join(world.last, 'script.txt'))))
+    await until('its place in the note', () => world.note().agents.some((a) => a.waits === 'asked'))
+    for (const picture of ['once', 'again']) {
+      await world.crash()
+      world.start(`wait "1 agent waits" 60s\nwait "It waited for you" 60s\npause 35s\npicture ${picture}\npause 200s\n`)
+      await until('both to wait', () => new RegExp(`^ok .*picture ${picture}`, 'm').test(read(path.join(world.last, 'script.txt'))), 120_000)
+      is(world.note().agents.map((a) => a.waits), ['twice', 'asked'], 'who waits')
+      is([world.told('chat').length, world.told('terminal').length], [1, 0], 'told')
+    }
+  },
+
   /** A turn the user stopped stays stopped. */
   async stopped(world) {
     world.start(`${field}${types('work on the cart')}pause 1s\nkeys escape\npause 400ms\nkeys escape\npause 200s\n`)

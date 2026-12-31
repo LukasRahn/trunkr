@@ -140,11 +140,13 @@ pub enum Why {
     Silent,
     /// Its terminal ran on after the app was gone and has ended since: it may have got done.
     Unseen,
+    /// It waited for the user as an earlier run ended, and its question is on a card since.
+    Asked,
 }
 
 impl Why {
     /// Every one with its name in the note, and what the user reads of it.
-    pub const ALL: [(Why, &'static str, &'static str); 11] = [
+    pub const ALL: [(Why, &'static str, &'static str); 12] = [
         (Why::Twice, "twice", "Trunkr stopped hard twice within half an hour"),
         (Why::Setting, "setting", "Waits for your go"),
         (Why::Limit, "limit", "Its plan is used up"),
@@ -156,6 +158,7 @@ impl Why {
         (Why::Failed, "failed", "It broke off with an error"),
         (Why::Silent, "silent", "It has not gone on yet"),
         (Why::Unseen, "unseen", "It may have got done meanwhile"),
+        (Why::Asked, "asked", "It waited for you when Trunkr stopped"),
     ];
 
     fn row(self) -> &'static (Why, &'static str, &'static str) {
@@ -177,7 +180,7 @@ impl Why {
 
     /// Whether only the user lets it go on: the others are looked at anew by each start.
     pub fn stands(self) -> bool {
-        matches!(self, Why::Twice | Why::Setting | Why::Unseen)
+        matches!(self, Why::Twice | Why::Setting | Why::Unseen | Why::Asked)
     }
 }
 
@@ -410,6 +413,8 @@ mod tests {
         assert_eq!(fate(&entry(At::Asks), crash(), nothing(), GoOn::Itself, true), Fate::Asked);
         let still = Entry { waits: Some(Why::Twice), ..works };
         assert_eq!(fate(&still, crash(), nothing(), GoOn::Itself, false), held);
+        let asked = Entry { waits: Some(Why::Asked), ..entry(At::Asks) };
+        assert_eq!(fate(&asked, crash(), nothing(), GoOn::Itself, true), Fate::Asked);
         // What only stood in its way is looked at anew.
         let folder = Entry { waits: Some(Why::Folder), ..still };
         assert_eq!(fate(&folder, crash(), nothing(), GoOn::Itself, false), Fate::GoesOn);

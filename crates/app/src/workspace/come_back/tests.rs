@@ -281,6 +281,30 @@ fn one_that_never_stopped_is_told_nothing(cx: &mut TestAppContext) {
     assert!(cx.update(|_, cx| view.read(cx).question_of(1).is_none()));
 }
 
+/// WHEN the app was quit while agents still waited for the user's go, and their terminals ran on,
+/// THEN they wait again at the next start, one with its question.
+#[gpui::test]
+fn who_waits_still_does_after_a_quit(cx: &mut TestAppContext) {
+    let (view, cx, world) = window_of(Agent::OpenCode, 2, cx);
+    let mut who = vec![world.back(1, Fate::Waits(Why::Twice)), world.back(2, Fate::Asked)];
+    (who[0].1.entry.waits, who[1].1.entry.waits) = (Some(Why::Twice), Some(Why::Asked));
+    change(&view, cx, |ws, _, cx| {
+        for id in [1, 2] {
+            ws.panes[&id].view.update(cx, |view, _| view.pretend_ran_on());
+        }
+    });
+    comes_back(&view, who, &world, cx);
+    after(SPOKEN, cx);
+    assert_eq!(steps(&view, cx), [(1, Step::Waits(Why::Twice)), (2, Step::Asked)]);
+    let waits =
+        [(leaf_id(1), At::Works, Some(Why::Twice)), (leaf_id(2), At::Asks, Some(Why::Asked))];
+    assert_eq!(world.noted(), waits);
+    change(&view, cx, |ws, window, cx| ws.go_on_all(window, cx));
+    settle(cx);
+    let typed = world.typed();
+    assert!(typed.len() == 1 && typed[0].1.contains("[Trunkr restarted]"), "{typed:?}");
+}
+
 /// WHEN it ended hard twice THEN nobody goes on by himself, one line says so, and its button lets
 /// all go on, one after the other.
 #[gpui::test]

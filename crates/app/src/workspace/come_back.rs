@@ -206,8 +206,10 @@ impl Workspace {
         for (id, back) in who {
             let Some(pane) = self.panes.get(&id) else { continue };
             let ran_on = pane.view.read(cx).ran_on();
+            // One that waits since an earlier end does so still, at rest in its terminal.
+            let waits = back.entry.waits.is_some_and(Why::stands);
             let step = match back.fate {
-                _ if ran_on => Step::RanOn,
+                _ if ran_on && !waits => Step::RanOn,
                 Fate::Idle => continue,
                 Fate::GoesOn | Fate::Unread => Step::InLine,
                 Fate::Asked => Step::Asked,
@@ -711,18 +713,18 @@ impl Workspace {
     /// Who is at work now, or was when the last run ended and has yet to go on.
     fn at_work(&self, cx: &App) -> Vec<Entry> {
         let entry = |(&id, pane): (&PaneId, &super::Pane)| {
+            let kept = pane.view.read(cx).on_holder() && !self.chats.contains_key(&id);
             if let Some(comes) = self.comes_back.who.get(&id).filter(|c| c.step != Step::Goes) {
-                let waits = match comes.step {
-                    Step::Waits(why) => Some(why),
-                    _ => None,
+                let (at, waits) = match comes.step {
+                    Step::Waits(why) => (comes.back.entry.at, Some(why)),
+                    Step::Asked => (At::Asks, Some(Why::Asked)),
+                    _ => (comes.back.entry.at, None),
                 };
-                let at = if comes.step == Step::Asked { At::Asks } else { comes.back.entry.at };
-                return Some(Entry { at, waits, ..comes.back.entry.clone() });
+                return Some(Entry { at, waits, kept, ..comes.back.entry.clone() });
             }
             let thread = pane.agent.remembered.clone().filter(|_| pane.launch.ssh.is_none())?;
             let (at, agents, commands) = self.at(id, cx)?;
             let since = pane.pulse.leaves()?.since;
-            let kept = pane.view.read(cx).on_holder() && !self.chats.contains_key(&id);
             let pane = leaf_id(id);
             Some(Entry { pane, thread, at, since, agents, commands, kept, waits: None })
         };

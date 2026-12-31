@@ -54,6 +54,7 @@ use crate::launch::is_there;
 use crate::pane::{LIST_AGE, lately};
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::bell::{Kind, Target};
+use trunkr_pulse::come_back::Why;
 use trunkr_pulse::{Agent, Key, PulseInfo};
 
 mod keys;
@@ -1244,7 +1245,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         // It repeats what the agent said and lets it do nothing: that asks for itself again.
         Card::Asked(lines) => {
             let shown = lines.iter().map(|l| visible_name(l)).collect();
-            ("It waited for you when Trunkr stopped".to_owned(), plain(shown), "Ask again")
+            (Why::Asked.line().to_owned(), plain(shown), "Ask again")
         }
         // The message whole, as it is typed: `agent_line` left no control or bidi character.
         Card::SendToPane { name, line, place, .. } => {
