@@ -324,4 +324,22 @@ mod tests {
         assert!(dirs[0].path().join("a.txt").exists());
         assert_eq!(stands(&host, cx).2, 1);
     }
+
+    /// WHEN a file on a server is deleted, THEN nothing goes until the user says so: it has no bin.
+    #[gpui::test]
+    fn on_a_server_it_asks(cx: &mut gpui::TestAppContext) {
+        let _bin = a_bin();
+        let (host, cx, _dirs) = hosted(cx);
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        let place = ServerPlace::new("server", "/srv/shop").unwrap();
+        cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.root = Some(Root::There(place));
+                p.delete_entry("a.txt".into(), false, window, cx);
+            })
+        });
+        settle(cx);
+        assert!(panel.read_with(cx, |p, _| p.going.is_empty() && p.undo.is_none()));
+        assert_eq!(stands(&host, cx).2, 1);
+    }
 }
