@@ -35,7 +35,7 @@ use crate::launch::{Launch, NOT_HERE};
 
 /// The next one's turn comes after this long, whatever the one before does.
 const TURN: Duration = Duration::from_secs(6);
-/// And never sooner than this, for the computer's sake: each starts a program.
+/// And never sooner than this after that one is up, for the computer's sake: each starts a program.
 const PAUSE: Duration = Duration::from_secs(1);
 /// One that was told and does nothing for this long waits for the user.
 const SILENT: Duration = Duration::from_secs(90);
@@ -458,9 +458,8 @@ impl Workspace {
 
     /// The turn of pane `id` is over: it goes on, waits, or is gone.
     fn turn_over(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, since)) = self.comes_back.turn.filter(|(one, _)| *one == id) {
-            let took = Duration::from_millis(mono_ms().saturating_sub(since));
-            self.look_again(PAUSE.saturating_sub(took), window, cx);
+        if self.comes_back.turn.take_if(|(one, _)| *one == id).is_some() {
+            self.look_again(PAUSE, window, cx);
         }
     }
 

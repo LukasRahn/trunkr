@@ -107,7 +107,10 @@ fn window_of(
     count: PaneId,
     cx: &mut TestAppContext,
 ) -> (Entity<Workspace>, &mut Cx, World) {
-    let tmp = tempfile::tempdir().unwrap();
+    // By its true path: macOS' temp folder lies behind a link.
+    let temp = std::env::temp_dir();
+    let temp = if cfg!(windows) { temp } else { temp.canonicalize().unwrap() };
+    let tmp = tempfile::tempdir_in(temp).unwrap();
     let folder = tmp.path().join("shop");
     std::fs::create_dir(&folder).unwrap();
     let mut file =
@@ -250,8 +253,11 @@ fn they_go_on_one_after_the_other(cx: &mut TestAppContext) {
     assert!(line.contains("do nothing twice"), "{line}");
     // It works: the next one's turn.
     works(&world, &view, 2, cx);
-    after(PAUSE, cx);
-    assert_eq!(world.started(), [1]);
+    after(PAUSE / 2, cx);
+    works(&world, &view, 2, cx);
+    assert!(world.started().is_empty(), "both at once");
+    after(PAUSE / 2, cx);
+    assert_eq!(world.started(), [1], "each word of the one before put it off");
     // That one says nothing: the last one does not wait for it for ever.
     after(TURN, cx);
     assert_eq!(world.started(), [3]);
