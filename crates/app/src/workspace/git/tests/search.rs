@@ -148,6 +148,32 @@ fn the_search_goes_by_keyboard(cx: &mut TestAppContext) {
     shows(&["Price"], cx);
 }
 
+/// Many names are cut, with a row that shows the others: never for one alone.
+#[gpui::test]
+fn many_names_are_cut_but_never_for_one(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [shop] = &folders(&dir, ["shop"]);
+    let names: Vec<String> = (1..=7).map(|n| format!("price-{n}.txt")).collect();
+    write(shop, &names.iter().map(|name| (name.as_str(), "\n")).collect::<Vec<_>>());
+    write(shop, &[("price-1-old.txt", "\n"), (".git", "gitdir: ../price\n")]);
+    let (view, cx) = projects(&[shop], cx);
+    search(&view, "price-", cx);
+    shows(&["8", "3 more"], cx);
+    hides(&["Text", ".git"], cx);
+    press("3 more", MouseButton::Left, cx);
+    look(cx);
+    shows(&names.iter().map(String::as_str).collect::<Vec<_>>(), cx);
+    hides(&["3 more"], cx);
+    for gone in ["price-7.txt", "price-1-old.txt"] {
+        std::fs::remove_file(PathBuf::from(shop).join(gone)).unwrap();
+    }
+    // Read a minute ago: read again.
+    cx.executor().advance_clock(std::time::Duration::from_secs(61));
+    search(&view, "price", cx);
+    shows(&["6", "price-6.txt"], cx);
+    hides(&["1 more"], cx);
+}
+
 /// The search goes with the folder in front, and with what the user does to its files.
 #[gpui::test]
 fn the_search_follows_the_folder(cx: &mut TestAppContext) {

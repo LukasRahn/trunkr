@@ -338,11 +338,12 @@ impl Search {
         let names = &self.names;
         if !names.best.is_empty() {
             rows.push(Row::Heading("Files", names.all.to_string()));
-            let shown = if self.all_names { names.best.len() } else { NAMES.min(names.best.len()) };
+            // One more is no longer than the row that says so.
+            let few = !self.all_names && names.all > NAMES + 1;
+            let shown = if few { NAMES } else { names.best.len() };
             rows.extend((0..shown).map(Row::Name));
-            let more = names.all - shown;
-            if more > 0 && !self.all_names {
-                rows.push(Row::MoreNames(more));
+            if few {
+                rows.push(Row::MoreNames(names.all - shown));
             }
         }
         if !self.found.files.is_empty() {
@@ -354,7 +355,6 @@ impl Search {
                 continue;
             }
             let all = file.lines.len();
-            // One more is no longer than the row that says so.
             let few = !self.whole.contains(&file.path) && all > LINES + 1;
             let shown = if few { LINES } else { all };
             rows.extend((0..shown).map(|line| Row::Line(at, line)));

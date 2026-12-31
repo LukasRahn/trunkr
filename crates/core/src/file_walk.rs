@@ -66,9 +66,9 @@ pub struct Found {
     pub dir: bool,
 }
 
-/// Whether a walk leaves out the folder `path`.
-fn is_passed(path: &str, name: &str) -> bool {
-    PASSED.contains(&name) || path == WORKTREES
+/// Whether a walk leaves out `path`. In a worktree `.git` is a file that names git's folder.
+fn is_passed(path: &str, name: &str, dir: bool) -> bool {
+    if dir { PASSED.contains(&name) || path == WORKTREES } else { name == ".git" }
 }
 
 /// What is under `folder` on this disk, its folders too.
@@ -101,11 +101,14 @@ pub fn walk_with(read: impl Fn(&str) -> Option<Vec<Found>>, until: &Until) -> Wa
                     return Walked { paths, cut: true };
                 }
                 let path = format!("{at}{name}");
-                if !dir {
-                    paths.push(path);
-                } else if !is_passed(&path, &name) {
+                if is_passed(&path, &name, dir) {
+                    continue;
+                }
+                if dir {
                     next.push(format!("{path}/"));
                     paths.push(format!("{path}/"));
+                } else {
+                    paths.push(path);
                 }
             }
         }
@@ -132,6 +135,8 @@ mod tests {
             ".claude/worktrees/a/b.rs",
             "node_modules/x/y.js",
             "b.txt",
+            "lib/.git",
+            "lib/out",
         ];
         for path in paths {
             let path = dir.path().join(path);
@@ -151,7 +156,16 @@ mod tests {
             paths.iter().position(|p| p == "b.txt") < paths.iter().position(|p| p == "src/a.rs")
         );
         paths.sort_unstable();
-        let own = [".claude/", ".github/", ".github/ci.yml", "b.txt", "src/", "src/a.rs"];
+        let own = [
+            ".claude/",
+            ".github/",
+            ".github/ci.yml",
+            "b.txt",
+            "lib/",
+            "lib/out",
+            "src/",
+            "src/a.rs",
+        ];
         assert_eq!(paths, own);
     }
 
