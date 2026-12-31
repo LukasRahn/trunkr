@@ -32,8 +32,10 @@ use crate::icons::{self, PaneMark, icon};
 use crate::pane::Glance;
 use crate::theme::frame;
 
-/// So many rows stand there until the user asks for the rest.
+/// So many rows stand there until the user asks for the rest, and so many of them are kept for what
+/// got done, however many work.
 const ROWS: usize = 6;
+const ROWS_DONE: usize = 3;
 const ROW_HEIGHT: f32 = 34.0;
 /// The most the place of an agent takes of its row.
 const PLACE: f32 = 240.0;
@@ -104,6 +106,32 @@ fn in_order(rows: &mut [NowRow]) {
         let long = if row.state == AgentState::Done { held } else { -held };
         (rank(row.state), long, row.id)
     });
+}
+
+/// The rows that stand there while the others are folded up: whoever needs the user, and of the
+/// others both kinds. `states` are those of all rows, in their order; one more than [`ROWS`] is no
+/// longer than the line that would stand for it.
+fn folded(states: &[AgentState]) -> Vec<usize> {
+    if states.len() <= ROWS + 1 {
+        return (0..states.len()).collect();
+    }
+    let count = |of: AgentState| states.iter().filter(|state| **state == of).count();
+    let needs = count(AgentState::NeedsYou).min(ROWS);
+    let left = ROWS - needs;
+    let work = count(AgentState::Working);
+    let done = count(AgentState::Done).min(left.saturating_sub(work).max(ROWS_DONE)).min(left);
+    let mut room = ORDER.map(|state| match state {
+        AgentState::NeedsYou => needs,
+        AgentState::Done => done,
+        _ => left - done,
+    });
+    let shows = |state: &AgentState| {
+        let room = &mut room[ORDER.iter().position(|of| of == state)?];
+        *room = room.checked_sub(1)?;
+        Some(())
+    };
+    let shown: Vec<bool> = states.iter().map(shows).map(|shows| shows.is_some()).collect();
+    (0..states.len()).filter(|at| shown[*at]).collect()
 }
 
 fn capital(words: &str) -> String {
@@ -268,10 +296,12 @@ impl Home {
         if let Some(id) = open {
             self.opened = Opened::This(id);
         }
-        // One more is no longer than the line that would stand for it.
-        let shown = if self.all_now || rows.len() <= ROWS + 1 { rows.len() } else { ROWS };
+        let states: Vec<AgentState> = rows.iter().map(|row| row.state).collect();
+        let folded = folded(&states);
+        let folds = folded.len() < rows.len();
+        let shown = if self.all_now { (0..rows.len()).collect() } else { folded };
         let mut list = div().flex().flex_col();
-        for row in &rows[..shown] {
+        for row in shown.iter().map(|at| &rows[*at]) {
             let id = row.id;
             let drawn = self.now_row(row, open == Some(id), width, t, cx);
             list = list.child(self.glides.part(format!("now-{id}"), drawn));
@@ -281,7 +311,7 @@ impl Home {
                 list = list.child(self.glides.part(format!("now-asks-{id}"), question));
             }
         }
-        let more = (rows.len() > ROWS + 1).then(|| self.more_line(&rows, t, cx));
+        let more = folds.then(|| self.more_line(&rows, t, cx));
         Some(
             div()
                 .debug_selector(|| "home-now".into())
@@ -611,6 +641,24 @@ mod order {
         assert_eq!(Opened::This(2).of(&askers), Some(2));
         assert_eq!(Opened::This(2).of(&[3, 1]), Some(3), "answered: on with the next one");
         assert_eq!((Opened::Nothing.of(&askers), Opened::First.of(&[])), (None, None));
+    }
+
+    #[test]
+    fn what_got_done_shows_however_many_work() {
+        use AgentState::{Done, NeedsYou, Working};
+        let of = |needs: usize, works: usize, done: usize| {
+            let states = [vec![NeedsYou; needs], vec![Working; works], vec![Done; done]].concat();
+            let shown = folded(&states);
+            assert!(shown.is_sorted());
+            [NeedsYou, Working, Done].map(|of| shown.iter().filter(|at| states[**at] == of).count())
+        };
+        assert_eq!(of(1, 3, 3), [1, 3, 3], "one more takes no line");
+        assert_eq!(of(1, 6, 1), [1, 4, 1]);
+        assert_eq!(of(2, 9, 9), [2, 1, 3]);
+        assert_eq!(of(0, 1, 9), [0, 1, 5]);
+        assert_eq!(of(5, 4, 4), [5, 0, 1]);
+        assert_eq!(of(9, 4, 4), [6, 0, 0]);
+        assert_eq!(of(0, 12, 0), [0, 6, 0]);
     }
 
     #[test]
