@@ -83,7 +83,10 @@ fn greeted() -> Acp {
 }
 
 fn ready() -> Acp {
-    let mut c = greeted();
+    goes_on(greeted())
+}
+
+fn goes_on(mut c: Acp) -> Acp {
     let new = asks(&mut c)["session/new"].clone();
     let modes = json!({"currentModeId": "default", "availableModes":
         [{"id": "default", "name": "Default"}, {"id": "yolo", "name": "YOLO"}]});
@@ -107,6 +110,8 @@ fn the_first_message_brings_the_apps_note() {
     assert_eq!((first.len(), &first[0]["text"]), (2, &json!("Hello")));
     assert!(first[1]["text"].as_str().unwrap().contains(NOTE));
     assert_eq!(said(&mut c, "And now?").len(), 1);
+    let mut quiet = goes_on(greeted().without_pages());
+    assert_eq!(said(&mut quiet, "Hello").len(), 1, "the user wants no pages");
 
     let mut c = Acp::new("C:/demo/work", Some("s"));
     let init = asks(&mut c)["initialize"].clone();

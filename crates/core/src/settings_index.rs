@@ -290,6 +290,17 @@ pub const ROWS: &[Row] = &[
     row(
         "Agents",
         "",
+        "set-chat-pages",
+        "Pages in answers",
+        Some("Agents draw charts, tables and mockups"),
+        Some(
+            "Off, a page in an answer shows as its code, and an agent that starts hears nothing of \
+             pages. Those there are stay in the list of pages.",
+        ),
+    ),
+    row(
+        "Agents",
+        "",
         "set-failover",
         "Switch at a limit",
         None,
@@ -739,7 +750,7 @@ pub fn row_of(id: &str) -> &'static Row {
 }
 
 /// The settings by their name in the config, each with the row that shows it.
-const SETTING_ROWS: [(&str, &str); 29] = [
+const SETTING_ROWS: [(&str, &str); 30] = [
     ("fontSize", "set-font-size"),
     ("zoomScope", "set-zoom"),
     ("fullscreenWheel", "set-wheel"),
@@ -758,6 +769,7 @@ const SETTING_ROWS: [(&str, &str); 29] = [
     ("defaultAgent", "set-default-agent"),
     ("agentChat", "set-agent-chat"),
     ("chatLinks", "set-chat-links"),
+    ("chatPages", "set-chat-pages"),
     ("agentTools", "set-agent-tools"),
     (crate::sound::KEY, "set-sounds"),
     ("resumeAgentSessions", "set-resume-sessions"),

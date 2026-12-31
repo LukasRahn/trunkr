@@ -50,6 +50,7 @@ use crate::chat_pane::menus::CHAT_LINKS;
 use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons::{self, agent_colour, agent_mark};
 use crate::launch::{AGENT_CHAT, AUTOMATIC};
+use crate::page_store::{SWITCH, are_on};
 use crate::programs;
 use crate::workspace::auto_account::{READABLE, is_automatic};
 use crate::workspace::failover::ALWAYS;
@@ -111,7 +112,9 @@ pub(super) fn row_shown(id: &str, cx: &App) -> bool {
     let found = found(cx);
     match id {
         "set-default-agent" => !found.is_empty(),
-        "set-agent-chat" | "set-chat-links" => found.iter().any(|(def, _)| protocol(def).is_some()),
+        "set-agent-chat" | "set-chat-links" | "set-chat-pages" => {
+            found.iter().any(|(def, _)| protocol(def).is_some())
+        }
         "set-failover" => found.iter().any(|(def, _)| def.home.is_some()),
         _ => AGENTS
             .iter()
@@ -948,6 +951,15 @@ impl AgentsPage {
         .into_any_element()
     }
 
+    /// Whether agents write pages into their answers at all, and beside their terminals.
+    fn pages_row(&self, cx: &App) -> AnyElement {
+        let r = row_of("set-chat-pages");
+        check(r.id, are_on(cx), r.label, r.desc, r.tip, |on, _, cx| {
+            set_setting(cx, SWITCH, json!(on))
+        })
+        .into_any_element()
+    }
+
     /// An agent with accounts: how much it may do, which account new panes use, and the accounts.
     fn section(&self, agent: &Installed, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         let def = agent.def;
@@ -1213,6 +1225,7 @@ impl Render for AgentsPage {
         if self.installed.iter().any(|agent| protocol(agent.def).is_some()) {
             top.push(self.chat_row(cx));
             top.push(self.links_row(cx));
+            top.push(self.pages_row(cx));
         }
         if self.installed.iter().any(|agent| agent.def.home.is_some()) {
             top.push(self.failover_row(cx));

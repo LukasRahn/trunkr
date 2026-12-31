@@ -8,7 +8,7 @@ use trunkr_chat::pages::{Writer, entry_with, written_in};
 use trunkr_ui::chrome;
 
 use super::ChatView;
-use crate::page_store::store;
+use crate::page_store::{are_on, store};
 
 /// How far the conversation was looked through.
 #[derive(Default)]
@@ -52,6 +52,9 @@ impl ChatView {
         }
         let Some(talk) = self.talk_id().map(str::to_owned) else { return };
         let ended = self.made.ended(self.talk.chat());
+        if !are_on(cx) {
+            return;
+        }
         let pages: Vec<_> = ended
             .into_iter()
             .filter_map(|entry| match &entry.kind {
@@ -80,7 +83,7 @@ impl ChatView {
             self.go_to(None, cx);
         }
         let there = self.reveal(entry).is_some();
-        if let Some(key) = self.page_in(entry, file) {
+        if let Some(key) = self.page_in(entry, file).filter(|_| are_on(cx)) {
             self.find_page(key, cx);
         } else if there {
             self.light(entry, cx);

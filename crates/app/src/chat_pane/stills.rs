@@ -193,6 +193,8 @@ impl Stand {
 /// The pages of a chat.
 #[derive(Default)]
 pub(super) struct Stills {
+    /// The user wants no pages: each is the code it is written in.
+    pub off: bool,
     all: HashMap<Key, Kept>,
     clock: u64,
     /// The clock as the last frame began, and the one before.
@@ -516,7 +518,7 @@ impl ChatView {
         else {
             return HashMap::new();
         };
-        if !page::may_have(text) {
+        if self.stills.off || !page::may_have(text) {
             return HashMap::new();
         }
         let (blocks, writes) = (self.page(*id, text), *open);
@@ -598,6 +600,11 @@ impl ChatView {
     /// Before the rows are laid out: each page that shows is as high as it is to be, or a step
     /// further on its way.
     pub(super) fn move_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let off = !crate::page_store::are_on(cx);
+        if std::mem::replace(&mut self.stills.off, off) != off {
+            self.stills.clear(cx);
+            self.list.remeasure();
+        }
         self.follow_versions();
         let area = f32::from(self.body.get().size.height);
         let list = f32::from(self.list.viewport_bounds().size.height);
