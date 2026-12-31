@@ -109,7 +109,7 @@ pub fn entry_with(thread: &Thread, file: &str) -> Option<u64> {
 }
 
 /// What two titles of one page have in common: a model likes to write the version behind it.
-fn key_of(title: &str) -> String {
+pub(crate) fn key_of(title: &str) -> String {
     let title = title.to_lowercase();
     let mut words: Vec<&str> = title.split_whitespace().collect();
     let number = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());

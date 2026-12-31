@@ -32,4 +32,5 @@ pub mod text;
 pub mod tool;
 pub mod trail;
 pub mod unsent;
+pub mod versions;
 pub mod when;
