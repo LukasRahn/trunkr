@@ -445,7 +445,7 @@ pub enum PaneEvent {
     FirstOutput,
     /// Its agent's status changed to this ([`TerminalView::pulse`]). Carried along: the events of
     /// one batch of output arrive after it, each with its own status.
-    Status(PulseInfo),
+    Status(Box<PulseInfo>),
     /// Its title says something else, whatever mark stands before it, or the first mark came before
     /// the same words: another topic, perhaps ([`TerminalView::claude_topic`]).
     Topic,
@@ -2021,7 +2021,7 @@ impl TerminalView {
             self.set_status(info, cx);
         } else if let Some(info) = unnamed.filter(|_| named) {
             // The same status, now known to be Codex's: the pane goes by that.
-            cx.emit(PaneEvent::Status(info));
+            cx.emit(PaneEvent::Status(Box::new(info)));
             cx.emit(PaneEvent::Command);
         }
     }
@@ -2067,7 +2067,7 @@ impl TerminalView {
         self.pulse = Some(info.clone());
         self.status_at = epoch_now_ms();
         self.spoke_at = self.status_at;
-        cx.emit(PaneEvent::Status(info));
+        cx.emit(PaneEvent::Status(Box::new(info)));
     }
 
     /// The agent here ended and the shell is back: neither the title nor a status names it any more.
