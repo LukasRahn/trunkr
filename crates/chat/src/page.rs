@@ -42,7 +42,7 @@ var(--accent), var(--good), var(--warn), var(--bad), and var(--c1) to var(--c6) 
 the series of a chart, each with a label.\n\
 - Classes there are: .cards (a grid that wraps) with .card in it, .big (a large number), .dim, \
 .note (a word on the side, also with .good, .warn or .bad), <ol class=\"steps\"> (a timeline where \
-each begins with a <time>), <div class=\"tabs\"> (a title on each part in it).\n\
+each begins with a <time>), <div class=\"tabs\"> (a tab for each <section title=\"Name\"> in it).\n\
 - For a chart write <table data-chart=\"bars\"> or \"lines\": the first column has the labels, each \
 other one is a series with its name in the head. The app draws it. Any other drawing is inline \
 SVG.\n\
@@ -70,7 +70,7 @@ pub fn aside() -> String {
 /// The sums of every [`aside`] a version of the app has sent, the one of now first. Another note
 /// gets another sum: the one before stays, for the conversations that have it.
 const ASIDES: &[&str] = &[
-    "9a9b786a3bf83534700b8ccf29707a3842e858188c3daa6e230b285691c48721",
+    "d4429b84b8f06ae3cdbcea0cded9dba98add67bf2e0516973c87497cc17dd586",
     "c4c9bcb532b14422d1372f4337b9f011a8c6be44004fde9d7ab2945b21acf193",
 ];
 
@@ -155,6 +155,12 @@ pub fn without_at(md: &str) -> (Cow<'_, str>, Vec<usize>) {
         out.push_str(line);
     }
     (Cow::Owned(out), at)
+}
+
+/// Whether an answer that has ended broke off within the page `html`, whose fence stayed open: some
+/// agents only forget to close it.
+pub fn broke_off(html: &str) -> bool {
+    !html.trim_end().ends_with('>')
 }
 
 /// The marks a line opens a fenced block with, and what stands behind them.
@@ -403,6 +409,7 @@ mod tests {
         let shown = "````md\n```html page X\nx\n```\n````";
         assert_eq!(without(shown), shown);
         assert_eq!(without("```html page\n<b>not done"), "[Page]\n");
+        assert!(broke_off("<b>not done") && !broke_off("<b>done</b>\n"));
         assert_eq!(without_at(md).1, ["Here:\n\n".len()]);
         assert!(matches!(without("no page here"), Cow::Borrowed(_)));
         assert!(may_have(md) && may_have("![a](b.HTML)") && count(&format!("{md}\n{md}")) == 2);

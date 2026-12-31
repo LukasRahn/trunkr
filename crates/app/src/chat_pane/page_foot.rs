@@ -160,6 +160,7 @@ fn drawn(n: usize, there: &There, picture: &Picture, wide: f32, p: &Paper<'_>) -
     let left = (whole - there.high).max(0.0);
     let ends = if picture.around.below { 1.0 } else { (left / FADES).min(1.0) };
     let ground = picture.ground_at((there.high / whole).min(1.0)).unwrap_or(p.t.bg);
+    let round = trunkr_ui::inner_rpx(tokens::RADIUS_SM);
     let open = goes(there, if beside() { PageWay::Beside } else { PageWay::Browser }, p);
     let over = div()
         .id(("page-picture", n))
@@ -177,6 +178,9 @@ fn drawn(n: usize, there: &There, picture: &Picture, wide: f32, p: &Paper<'_>) -
                 img(picture.image.clone())
                     .debug_selector(|| "chat-page-image".into())
                     .size_full()
+                    // The frame's corners are round, and it cuts nothing off there.
+                    .rounded_tl(round)
+                    .rounded_tr(round)
                     // Else it takes its own and leaves its place.
                     .aspect_ratio(wide / whole)
                     .object_fit(ObjectFit::Fill),
@@ -192,8 +196,11 @@ fn drawn(n: usize, there: &There, picture: &Picture, wide: f32, p: &Paper<'_>) -
             let high = FADES.min(there.high);
             d.child(div().absolute().bottom_0().left_0().w_full().h(px(high)).bg(down))
         });
-    let opens = there.from.as_deref().unwrap_or("the page");
-    Tip::new(("page-tip", n), format!("Open {opens}"), over).into_any_element()
+    // The title is the agent's word; which file opens is this.
+    match &there.from {
+        Some(from) => Tip::new(("page-tip", n), format!("Open {from}"), over).into_any_element(),
+        None => over.into_any_element(),
+    }
 }
 
 fn beside() -> bool {
@@ -241,16 +248,16 @@ fn words(
         Shown::Held => Some("Cannot be shown"),
         _ => None,
     };
-    if let Some(wrong) = there.shown.wrong().filter(|_| !there.line) {
+    if let Some(wrong) = there.wrong().filter(|_| !there.line) {
         let said = quiet(wrong.words().into()).text_color(hsla(t.warning));
         // The first error, in the page's own words.
         all.push(match wrong.detail() {
             Some(what) => Tip::new(("page-wrong", n), what.to_owned(), said).into_any_element(),
             None => said.into_any_element(),
         });
-        let (key, title, way) = (there.key.clone(), title.to_owned(), wrong.way());
+        let (key, told, way) = (there.key.clone(), wrong.told(title), wrong.way());
         let act = does(p, move |v, window, cx| match way {
-            Does::Tell => v.tell_of_page(&key, &title, window, cx),
+            Does::Tell => v.tell_of_page(&told, window, cx),
             Does::Again => v.page_again(&key, cx),
         });
         let button = Button::new(("page-wrong-way", n), way.words()).variant(ButtonVariant::Text);
@@ -280,7 +287,7 @@ fn ways(n: usize, there: &There, room: f32, p: &Paper<'_>) -> Vec<AnyElement> {
         return all;
     }
     // What is wrong comes first where there is no room for all.
-    let wrong = there.shown.wrong().is_some() && !there.line;
+    let wrong = there.wrong().is_some() && !there.line;
     if beside() && !(wrong && room < NARROW) {
         let go = goes(there, PageWay::Beside, p);
         let label = match (there.beside, room < SLIM) {
@@ -290,7 +297,6 @@ fn ways(n: usize, there: &There, room: f32, p: &Paper<'_>) -> Vec<AnyElement> {
         };
         let button = Button::new(("page-beside", n), label).variant(ButtonVariant::Text);
         let button = button.on_press(move |_, window, cx| go(window, cx));
-        // The title is the agent's word; what opens is this.
         all.push(match &there.from {
             Some(from) => {
                 Tip::new(("page-opens", n), format!("Open {from}"), button).into_any_element()

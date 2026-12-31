@@ -186,7 +186,7 @@ const draw = (table, kind) => {
       rule(left, y(step), room, y(step));
       label(left - 8, y(step) + 4, said(step, top), { "text-anchor": "end" });
     }
-    const thick = Math.max(2, Math.min(many ? 24 : 40, (gap * 0.72) / it.series.length - (many ? 2 : 0)));
+    const thick = Math.max(2, Math.min(many ? 28 : n < 5 ? 56 : 40, (gap * 0.72) / it.series.length - (many ? 2 : 0)));
     const group = it.series.length * (thick + 2) - 2;
     const skip = Math.ceil((widest + 8) / gap);
     it.labels.forEach((name, i) => {
@@ -355,7 +355,11 @@ const roomy = (table) => {
   table.removeAttribute("data-wide");
   const around = getComputedStyle(table.parentElement);
   const room = table.parentElement.clientWidth - parseFloat(around.paddingLeft) - parseFloat(around.paddingRight);
-  if (room > 0 && table.offsetWidth > room + 1) table.dataset.wide = "";
+  if (room <= 0 || table.offsetWidth <= room + 1) return;
+  table.dataset.wide = "";
+  // It scrolls now, so no short word has to break any more.
+  if (table.rows.length > 400) return;
+  for (const row of table.rows) for (const cell of row.cells) cell.toggleAttribute("data-short", words(cell).length <= 24);
 };
 
 const light = ([r, g, b]) => {

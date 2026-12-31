@@ -83,10 +83,19 @@ pub(super) struct There {
     pub older: Option<Older>,
     /// It is one of so many that only a line of it shows.
     pub line: bool,
+    /// The answer ended within it.
+    pub broke_off: bool,
     /// It is open beside the chat.
     pub beside: bool,
     /// The keys are at it.
     pub at: bool,
+}
+
+impl There {
+    /// What is wrong with it.
+    pub fn wrong(&self) -> Option<&Wrong> {
+        if self.broke_off { Some(&Wrong::BrokeOff) } else { self.shown.wrong() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -522,6 +531,7 @@ impl ChatView {
             let folded = self.stills.folds(&key, version.as_ref());
             let line = nth >= page::MAX;
             let is_written = open && writes && matches!(what, Source::Html(_));
+            let broke_off = matches!(what, Source::Html(html) if open && page::broke_off(html));
             let inset = super::rich::inset(depth);
             // How wide the chat is comes with its first frame.
             let known = f32::from(self.body.get().size.width) > 0.0;
@@ -565,6 +575,7 @@ impl ChatView {
                 version,
                 older,
                 line,
+                broke_off,
                 beside,
                 at,
             };
@@ -667,20 +678,10 @@ impl ChatView {
         }
     }
 
-    /// Writes what is wrong with the page of `key` into the message field, for the user to send.
-    pub(super) fn tell_of_page(
-        &mut self,
-        key: &Key,
-        title: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let wrong = self.stills.all.get(key).and_then(|kept| kept.shown.wrong());
-        if let Some(wrong) = wrong.filter(|wrong| wrong.way() == Does::Tell) {
-            let line = wrong.told(title);
-            self.insert(&line, cx);
-            window.focus(&gpui::Focusable::focus_handle(self, cx), cx);
-        }
+    /// Writes what is wrong with a page into the message field, for the user to send.
+    pub(super) fn tell_of_page(&mut self, told: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert(told, cx);
+        window.focus(&gpui::Focusable::focus_handle(self, cx), cx);
     }
 
     /// One page; what of it is not there yet, or not as it should be now, is on its way.
@@ -1695,6 +1696,26 @@ pub(super) mod tests {
         });
         assert!(field.contains("Sales") && field.contains("total is not defined"), "{field}");
         assert_eq!(said, 1, "nothing is sent");
+    }
+
+    /// WHEN an answer ends within a page THEN its foot says so, and nothing of one that only lacks
+    /// its last fence.
+    #[gpui::test]
+    fn a_page_that_broke_off_says_so(cx: &mut TestAppContext) {
+        let (_dir, data) = temp();
+        let cut = "```html page Sales\n<p>The first part is here, and then it bro";
+        let (view, _, cx) = chat(cut, false, 200.0, data.as_path(), cx);
+        let says = |words: &[String]| words.iter().any(|line| line == "It broke off");
+        assert!(says(&painted(&view, cx)));
+        assert!(cx.debug_bounds("chat-page-picture").is_some(), "what there is of it shows");
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.talk = trunkr_chat::talk::Talk::new(said(&format!("{cut}ke</p>\n"), false));
+                view.changed(cx);
+            })
+        });
+        settle(cx);
+        assert!(!says(&painted(&view, cx)));
     }
 
     /// WHEN an answer has more pages than get a picture THEN those are a line that opens them.

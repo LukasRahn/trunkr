@@ -19,6 +19,8 @@ pub struct Around {
 /// What went wrong with a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wrong {
+    /// The answer broke off within it.
+    BrokeOff,
     /// It asked for something from elsewhere, which its rules hold back, or for a file that is not
     /// there. What it asked for, where that is known.
     Load(String),
@@ -55,6 +57,7 @@ impl Wrong {
     /// What the foot of the page says.
     pub fn words(&self) -> &'static str {
         match self {
+            Self::BrokeOff => "It broke off",
             Self::Load(_) => "Part of it did not load",
             Self::Script(_) => "A script failed",
             Self::Empty => "Empty page",
@@ -67,14 +70,14 @@ impl Wrong {
     pub fn detail(&self) -> Option<&str> {
         match self {
             Self::Load(what) | Self::Script(what) => Some(what).filter(|what| !what.is_empty()),
-            Self::Empty | Self::TookLong | Self::NoPicture => None,
+            Self::BrokeOff | Self::Empty | Self::TookLong | Self::NoPicture => None,
         }
         .map(String::as_str)
     }
 
     pub fn way(&self) -> Way {
         match self {
-            Self::Load(_) | Self::Script(_) | Self::Empty => Way::Tell,
+            Self::BrokeOff | Self::Load(_) | Self::Script(_) | Self::Empty => Way::Tell,
             Self::TookLong | Self::NoPicture => Way::Again,
         }
     }
@@ -84,6 +87,7 @@ impl Wrong {
         let title = line(title).replace('"', "'");
         let what = self.detail().map(|what| format!(": {what}")).unwrap_or_default();
         match self {
+            Self::BrokeOff => format!("The page \"{title}\" broke off before its end"),
             Self::Load(_) => {
                 format!("On the page \"{title}\" something did not load, it has no network{what}")
             }
@@ -204,7 +208,8 @@ mod tests {
         };
         assert!(what.chars().count() <= MOST + 1 && what.ends_with('\u{2026}'), "{what}");
         assert!(!what.contains(['\u{7}', '\u{202e}', '\n']));
-        for wrong in [Wrong::Empty, Wrong::TookLong, Wrong::NoPicture, Wrong::Load(String::new())] {
+        let bare = [Wrong::BrokeOff, Wrong::Empty, Wrong::TookLong, Wrong::NoPicture];
+        for wrong in bare.into_iter().chain([Wrong::Load(String::new())]) {
             assert!(!wrong.told("A").contains(['\n', ':']) && wrong.detail().is_none());
         }
         assert_eq!([Wrong::Empty.way(), Wrong::TookLong.way()], [Way::Tell, Way::Again]);
