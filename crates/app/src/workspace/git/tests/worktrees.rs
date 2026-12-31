@@ -328,7 +328,8 @@ fn rename(view: &Entity<Workspace>, folder: &str, name: &str, cx: &mut VisualTes
     change(view, cx, |ws, _, cx| ws.take_message(ws.last_message().unwrap(), cx));
 }
 
-/// An agent went on there after "Finish": its files stay as they are under it.
+/// An agent went on there after "Finish": its files stay as they are under it, and once it is done
+/// another try brings the branch back.
 #[gpui::test]
 fn undoing_a_finish_leaves_an_agent_at_work_alone(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -349,6 +350,9 @@ fn undoing_a_finish_leaves_an_agent_at_work_alone(cx: &mut TestAppContext) {
     press_on(&view, true, cx);
     until(&view, cx, |ws, _| ws.messages().iter().any(|(title, _)| title == "Not undone"));
     assert_eq!(git(shop, &["branch", "--show-current"]), "main");
+    set_status(&view, pane, Status::Idle, cx);
+    press_on(&view, true, cx);
+    until(&view, cx, |_, _| git(shop, &["branch", "--show-current"]) == "login");
 }
 
 /// "main has new commits" and "Conflicts with main" lead on: what is new comes in and goes out with it,

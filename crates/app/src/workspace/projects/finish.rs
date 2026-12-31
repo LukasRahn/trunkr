@@ -8,7 +8,7 @@ use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::GitState;
 use trunkr_core::sftp::visible_name;
-use trunkr_git::finish::{Base, Merged};
+use trunkr_git::finish::{Base, Merged, Was};
 use trunkr_git::pulls::RowPull;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, Removed, RepoAt};
@@ -35,6 +35,18 @@ pub(super) struct Finishing {
     merged: Merged,
     /// How the branch it went into stands here by now.
     base: Base,
+}
+
+/// What it takes to undo a "Finish" in the project's own folder.
+#[derive(Clone)]
+struct Undo {
+    /// The project's folder, and the one that was finished.
+    own: String,
+    folder: String,
+    disk: Disk,
+    was: Was,
+    /// How often folders had gone elsewhere as they were called so.
+    went: usize,
 }
 
 /// How the branch `name` stands.
@@ -293,25 +305,38 @@ impl Workspace {
                 Base::Stays(why) if !gone => said.why(format!("{name} was not updated: {why}")),
                 _ => said,
             };
-            let went = ws.projects.went.len();
+            let undo = Undo { own, folder, disk, was, went: ws.projects.went.len() };
             let undo = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                // It may have got another name since.
-                let [own, folder] = [&own, &folder].map(|it| ws.projects.called_now(it, went));
-                let works = ws.spot_in(&folder).is_some_and(|spot| ws.works_at(spot, cx));
-                if works || ws.is_removing(&folder) {
-                    return ws.say(Message::failed("Not undone", WORKS_THERE), cx);
-                }
-                let (root, was) = (on_disk(&folder).1, was.clone());
-                let back = move |git: &Git| git.bring_back(&root, &root, &was, &Watch::default());
-                ws.in_background_on(&disk, window, cx, back, move |ws, done, _, cx| {
-                    ws.checkout_moved(&own, &folder, cx);
-                    if let Err(why) = done {
-                        ws.say(Message::failed("Not undone", why), cx);
-                    }
-                });
+                ws.undo_finish(undo.clone(), window, cx)
             };
             ws.say(said.sign(crate::icons::GIT_MERGED).action("Undo", undo), cx);
         });
+    }
+
+    /// The branch that was finished is checked out again, in the folder as it is called now.
+    fn undo_finish(&mut self, undo: Undo, window: &mut Window, cx: &mut Context<Self>) {
+        let [own, folder] =
+            [&undo.own, &undo.folder].map(|it| self.projects.called_now(it, undo.went));
+        let works = self.spot_in(&folder).is_some_and(|spot| self.works_at(spot, cx));
+        if works || self.is_removing(&folder) {
+            return self.not_undone(undo, WORKS_THERE.to_owned(), cx);
+        }
+        let (root, was, disk) = (on_disk(&folder).1, undo.was.clone(), undo.disk.clone());
+        let back = move |git: &Git| git.bring_back(&root, &root, &was, &Watch::default());
+        self.in_background_on(&disk, window, cx, back, move |ws, done, _, cx| {
+            ws.checkout_moved(&own, &folder, cx);
+            if let Err(why) = done {
+                ws.not_undone(undo, why, cx);
+            }
+        });
+    }
+
+    /// Its Undo went with the message that had it: this one has it again.
+    fn not_undone(&mut self, undo: Undo, why: String, cx: &mut Context<Self>) {
+        let again = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            ws.undo_finish(undo.clone(), window, cx)
+        };
+        self.say(Message::failed("Not undone", why).action("Try again", again), cx);
     }
 
     /// Another branch, or another commit, is checked out in `folder` of the project on `project`.
