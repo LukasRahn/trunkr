@@ -118,7 +118,7 @@ fn until_says(view: &Entity<Workspace>, wanted: &[(String, String)], cx: &mut Vi
 
 /// Presses the button of the newest message: its first, or the one beside that.
 fn press_on(view: &Entity<Workspace>, first: bool, cx: &mut VisualTestContext) {
-    draw(cx);
+    crate::workspace::messages::tests::a_moment(cx);
     let id = cx.update(|_, cx| view.read(cx).last_message()).expect("no message");
     let key = if first { "message-action" } else { "message-or" };
     click(format!("button:{key}-{id}").leak(), cx);
