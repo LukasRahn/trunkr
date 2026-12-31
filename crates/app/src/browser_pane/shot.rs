@@ -43,6 +43,13 @@ const AWAY: f32 = 20_000.0;
 /// How long its console may take to answer: a page in an endless script says nothing more.
 const CONSOLE: Duration = Duration::from_secs(1);
 
+/// Whether the page has the width it was given, once it had a moment for it: `other` if not.
+const HAS_WIDTH: &str = "(async () => {
+    const other = () => Math.abs(innerWidth - WIDE) > 2;
+    for (let n = 0; n < 15 && other(); n++) await new Promise(done => setTimeout(done, 20));
+    return other() ? 'other' : '';
+})()";
+
 /// The page is made ready and measured by a script in a world of the app's own.
 const READY: &str = include_str!("shot.js");
 /// Two frames after the window has the height it was given, which takes a while on a busy computer; the
@@ -182,15 +189,26 @@ pub(super) async fn steps(
     site: &Site,
     (wide, zoom, scale): (f32, f32, f32),
 ) -> Option<Shot> {
-    let place = |high: f32| {
+    let place_at = |high: f32, zoom_now: f32| {
         let at: Bounds<Pixels> =
             Bounds::new(point(px(AWAY / scale), px(0.0)), size(px(wide), px((high * zoom).ceil())));
-        page.place(Some((physical(at, scale), f64::from(zoom))), true, &[]);
+        page.place(Some((physical(at, scale), f64::from(zoom_now))), true, &[]);
     };
+    let place = |high: f32| place_at(high, zoom);
     place(FIRST);
     page.mute(true);
     page.navigate(&site.server.url_of(&site.name), site.server.zone());
     until(events, |e| matches!(e, PageEvent::Loaded(Ok(())))).await?;
+    // On a busy computer the engine can lose the zoom it had before the page came: it goes on
+    // saying it has it, and only another one brings it back.
+    let has_width = HAS_WIDTH.replace("WIDE", &(wide / zoom).to_string());
+    for _ in 0..5 {
+        if ask(page, &has_width).await? != "other" {
+            break;
+        }
+        place_at(FIRST, 1.0);
+        place(FIRST);
+    }
     let (whole, mut around) = measured(&ask(page, READY).await?)?;
     let high = whole.clamp(24.0, HIGHEST);
     around.below = whole > HIGHEST;

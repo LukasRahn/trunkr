@@ -625,7 +625,12 @@ mod tests {
         // 760 CSS pixels high, drawn at 1.25: a part of it only at its whole width, without a
         // scroll bar.
         let (wide, high) = picture.dimensions();
-        assert!(!shot.around.below && (shot.high - 950.0).abs() <= 2.0, "{}", shot.high);
+        assert!(
+            !shot.around.below && (shot.high - 950.0).abs() <= 2.0,
+            "{} {:?}",
+            shot.high,
+            shot.around
+        );
         assert_eq!(wide, 500);
         assert!(high.abs_diff(950) <= 2, "{high}");
         assert_eq!(picture.get_pixel(250, 100).0, [0, 0, 255]);
