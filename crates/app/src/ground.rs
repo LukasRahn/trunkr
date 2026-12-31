@@ -133,7 +133,7 @@ impl Ground {
         window: &mut Window,
     ) {
         for part in parts {
-            window.with_content_mask(Some(ContentMask { bounds: bounds_of(*part) }), |window| {
+            inside(bounds_of(*part), window, |window| {
                 if let Some(lit) = &self.lit {
                     // The rim lies outside `area`, so what lies beside the picture in its texture
                     // never shines in.
@@ -179,7 +179,7 @@ impl Ground {
             point(logical(right), logical(bottom)),
         );
         for part in parts {
-            window.with_content_mask(Some(ContentMask { bounds: bounds_of(*part) }), |window| {
+            inside(bounds_of(*part), window, |window| {
                 let mut y = top;
                 let mut head = printed.head.as_ref();
                 while y < bottom {
@@ -211,6 +211,14 @@ impl Ground {
     }
 }
 
+/// What `paint` paints shows in `area` alone, and nothing is painted where none of that shows: on
+/// whole pixels a clip of no height is a line.
+pub fn inside(area: Bounds<Pixels>, window: &mut Window, paint: impl FnOnce(&mut Window)) {
+    if !window.content_mask().bounds.intersect(&area).is_empty() {
+        window.with_content_mask(Some(ContentMask { bounds: area }), paint);
+    }
+}
+
 /// `own` over `area` with its `corners`, as `trunkr_ui::fill_layer` lays it as an element.
 pub fn paint_fill(own: &Fill, area: Bounds<Pixels>, corners: Corners<Pixels>, window: &mut Window) {
     paint_fill_of(own, area, (area, corners), window);
@@ -226,7 +234,7 @@ pub fn paint_fill_of(
 ) {
     let (across, stops) = match own {
         Fill::Colour(c) => {
-            return window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+            return inside(area, window, |window| {
                 window.paint_quad(fill(whole, hsla(*c)).corner_radii(corners));
             });
         }
@@ -252,8 +260,7 @@ pub fn paint_fill_of(
             linear_color_stop(hsla(pair[0]), along(a.x, a.y)),
             linear_color_stop(hsla(pair[1]), along(b.x, b.y)),
         );
-        let mask = ContentMask { bounds: Bounds::from_corners(a, b) };
-        window.with_content_mask(Some(mask), |window| {
+        inside(Bounds::from_corners(a, b), window, |window| {
             window.paint_quad(fill(whole, gradient).corner_radii(corners));
         });
     }
@@ -375,8 +382,7 @@ pub fn shine(
             let room = rect_of(area.dilate(px(SHINE)));
             let holes = if open { vec![rect_of(area)] } else { Vec::new() };
             for part in around(room, &holes) {
-                let mask = ContentMask { bounds: bounds_of(part) };
-                window.with_content_mask(Some(mask), |window| {
+                inside(bounds_of(part), window, |window| {
                     window.paint_drop_shadows(
                         area,
                         Corners::all(radius),
@@ -397,4 +403,41 @@ pub fn shine(
 pub fn of_page(t: &ChromeTheme, cx: &App) -> Hsla {
     let image = crate::theme::background(cx).is_some();
     hsla(if image { t.ground } else { Rgba::hexa(0, 0.0) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, TestAppContext, relative};
+
+    /// A fill of three colours, twice as high as the room it shows in.
+    struct Cut;
+
+    impl Render for Cut {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let stops = [0xff0000, 0x00ff00, 0x0000ff].map(Rgba::hex).to_vec();
+            let own = Fill::Gradient { across: false, stops };
+            let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+                paint_fill(&own, area, Corners::default(), window);
+            };
+            let high = canvas(|_, _, _| (), paint).absolute().w_full().h(relative(2.4));
+            div().size_full().child(div().h(px(50.3)).relative().overflow_hidden().child(high))
+        }
+    }
+
+    /// WHEN a part of a fill is scrolled out of its room THEN no line of it shows outside.
+    #[gpui::test]
+    fn what_is_out_of_sight_leaves_no_line(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Cut);
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let ends = |q: &gpui::Quad| {
+                let clip = q.content_mask.bounds;
+                (clip.origin.y + clip.size.height).0 / scale
+            };
+            let ends: Vec<f32> = window.drawn_scene().quads.iter().map(ends).collect();
+            assert!(!ends.is_empty() && ends.iter().all(|end| *end <= 51.0), "{ends:?}");
+        });
+    }
 }

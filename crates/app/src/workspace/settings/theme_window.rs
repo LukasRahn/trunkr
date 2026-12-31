@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, App, Bounds, ContentMask, Corners, ElementId, Global, Hsla, Pixels, Window,
-    canvas, div, fill, point, prelude::*, px, size,
+    AnimationExt, App, Bounds, Corners, ElementId, Global, Hsla, Pixels, Window, canvas, div, fill,
+    point, prelude::*, px, size,
 };
 use trunkr_core::chrome::Rgba;
 use trunkr_core::palette::Rgb;
@@ -127,7 +127,7 @@ fn within(
             origin: area.origin + point(px(left), px(y)),
             size: size(px(wide - left - right), px(tall)),
         };
-        window.with_content_mask(Some(ContentMask { bounds }), &paint);
+        crate::ground::inside(bounds, window, &paint);
     };
     band(top, high - top - low, 0.0, 0.0);
     for line in 0..top as usize {

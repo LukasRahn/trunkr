@@ -15,6 +15,9 @@ pub type Area = [f32; 4];
 const STAIR: f32 = 1.5;
 /// The highest piece an edge is made of.
 const HIGHEST: f32 = 24.0;
+/// How far within the circle the looks meet: under the middle of the line on its edge, which hides
+/// the steps there.
+const SEAM: f32 = 0.75;
 /// How many steps a soft edge has: from one to the next no eye sees a line, however dark it is on one
 /// side and light on the other.
 const SOFT_STEPS: f32 = 150.0;
@@ -70,7 +73,7 @@ impl Front {
             return;
         }
         match *self {
-            Front::Round { x, y, r } => cut_round(area, (x, y, r), out),
+            Front::Round { x, y, r } => cut_round(area, (x, y, (r - SEAM).max(0.0)), out),
             Front::Level { y, deep } => {
                 let (from, to) = if deep < 0.0 { (y + deep, y) } else { (y, y + deep) };
                 let step = ((to - from) / SOFT_STEPS).max(1.0);
@@ -100,7 +103,8 @@ impl Front {
 }
 
 /// What of `area` lies outside of the circle, in bands: low ones where the edge runs level, high ones
-/// where it is steep.
+/// where it is steep. They are the circle's and the same for every area, so what lies over each other
+/// ends in one place.
 fn cut_round(area: Area, (x, y, r): (f32, f32, f32), out: &mut Vec<(Area, f32)>) {
     let [left, top, right, foot] = area;
     let near = (x.clamp(left, right) - x).hypot(y.clamp(top, foot) - y);
@@ -125,21 +129,23 @@ fn cut_round(area: Area, (x, y, r): (f32, f32, f32), out: &mut Vec<(Area, f32)>)
     if top < over {
         out.push(([left, top, right, over], 1.0));
     }
-    let end = foot.min(under);
-    let mut at = top.max(over);
-    while at < end {
+    let mut at = over;
+    while at < foot.min(under) {
         // From the band's middle on a step of its height leaves the edge by no more than STAIR.
         let off = (at - y).abs().max(1.0);
         let next = at + (2.0 * STAIR * r / off).clamp(2.0 * STAIR, HIGHEST);
         // One that comes near the end takes the rest.
-        let next = if end - next < STAIR { end } else { next };
-        let middle = (at + next) / 2.0 - y;
-        let half = (r * r - middle * middle).max(0.0).sqrt();
-        if x - half > left {
-            out.push(([left, at, right.min(x - half), next], 1.0));
-        }
-        if x + half < right {
-            out.push(([left.max(x + half), at, right, next], 1.0));
+        let next = if under - next < STAIR { under } else { next };
+        let (from, to) = (at.max(top), next.min(foot));
+        if to > from {
+            let middle = (at + next) / 2.0 - y;
+            let half = (r * r - middle * middle).max(0.0).sqrt();
+            if x - half > left {
+                out.push(([left, from, right.min(x - half), to], 1.0));
+            }
+            if x + half < right {
+                out.push(([left.max(x + half), from, right, to], 1.0));
+            }
         }
         at = next;
     }
@@ -281,12 +287,35 @@ mod tests {
                     };
                     let on = pieces.iter().filter(inside).count();
                     assert!(on <= 1, "twice at {px}, {py}");
-                    let far = front.far(px, py);
+                    let far = front.far(px, py) + SEAM;
                     assert!(far.abs() < 2.5 || (on == 1) == (far > 0.0), "{px}, {py}: {far}");
                     open += on as f32 * 100.0;
                 }
             }
             assert!((size(&pieces) - open).abs() < 16_000.0);
+        }
+    }
+
+    #[test]
+    fn what_lies_over_each_other_ends_in_one_place() {
+        let front = Front::Round { x: 700.0, y: 520.0, r: 333.0 };
+        let (whole, part) = ([0.0, 0.0, 1600.0, 1000.0], [351.0, 187.3, 1101.5, 871.9]);
+        let shows = |area: Area| {
+            let mut pieces = Vec::new();
+            front.cut(area, &mut pieces);
+            move |x: f32, y: f32| {
+                let has = |([l, t, r, b], _): &(Area, f32)| {
+                    (*l..*r).contains(&x) && (*t..*b).contains(&y)
+                };
+                pieces.iter().any(has)
+            }
+        };
+        let (under, over) = (shows(whole), shows(part));
+        for y in 188..871 {
+            for x in 352..1101 {
+                let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                assert_eq!(under(x, y), over(x, y), "{x}, {y}");
+            }
         }
     }
 
@@ -297,7 +326,8 @@ mod tests {
             let mut pieces = Vec::new();
             front.cut(line, &mut pieces);
             assert_eq!(pieces.len(), 2, "{pieces:?}");
-            assert!((size(&pieces) - 601.0).abs() < 2.0, "{pieces:?}");
+            let open = 1000.0 - 2.0 * (200.0 - SEAM);
+            assert!((size(&pieces) - open).abs() < 2.0 * STAIR, "{pieces:?}");
         }
         let mut pieces = Vec::new();
         front.cut([450.0, 450.0, 550.0, 550.0], &mut pieces);
