@@ -189,8 +189,8 @@ pub fn follow(config: &mut Map<String, Value>, moves: &Moves) -> bool {
     let mut kept = Kept::load(config);
     let was = kept.clone();
     kept.move_folders(|folder| moves.now(folder), moves.windows);
-    let projects = config.get_mut("ui").and_then(|ui| ui.get_mut("projects")?.as_object_mut());
-    let Some(projects) = projects else { return any };
+    let Some(ui) = config.get_mut("ui").and_then(Value::as_object_mut) else { return any };
+    let Some(projects) = ui.get_mut("projects").and_then(Value::as_object_mut) else { return any };
     let chosen = projects.get("chosen").and_then(Place::from_json);
     let chosen = chosen.map(|place| moves.place(&place).to_json());
     let chooses = chosen.is_some() && chosen.as_ref() != projects.get("chosen");
@@ -198,8 +198,9 @@ pub fn follow(config: &mut Map<String, Value>, moves: &Moves) -> bool {
         projects.insert("chosen".to_owned(), chosen);
     }
     let keeps = kept != was;
-    if keeps && let Value::Object(now) = kept.to_json() {
+    if keeps && let (Value::Object(now), more) = Kept::apart(kept.to_json()) {
         projects.extend(now);
+        ui.insert(Kept::MORE.to_owned(), more);
     }
     any | keeps | chooses
 }
@@ -578,7 +579,7 @@ mod tests {
                     "names": {code(".worktrees/fix"): "Header", "/code/shop-old": "Old"},
                     "hosts": {code(".worktrees/fix"): code("")},
                     "chosen": {"project": code(""), "folder": code(".worktrees/fix")},
-                }},
+                }, "projectsMore": {"drafts": [{"folder": code("/try")}]}},
             })
         };
         let mut now = config("shop").as_object().unwrap().clone();

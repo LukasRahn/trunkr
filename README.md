@@ -21,14 +21,14 @@ of the work and the testing happens on Windows.
   worktree gets the files and the command you say once, and "Finish" tidies it up after the merge. A
   project note tells Claude Code and OpenCode at their start what the project is, and Codex can ask
   for it. On a server it reaches Claude Code alone.
-- **Just start.** An agent or a terminal opens without a project. One click makes it one later.
+- **Just start.** An agent or a terminal opens without a project. Make it one later, whenever you like.
 - **Agents.** Trunkr finds the coding agents you have installed and starts them in terminals, as
   they are. For Claude Code, Codex, OpenCode, Gemini CLI and Qoder the sidebar and the pane show
   who works, who needs you and who is done. An agent can show as a chat instead, where you see what
   a turn changed and write to it on a line.
 - **Accounts.** Claude Code, Codex and OpenCode can each have several accounts, and you pick one
   per agent you start. When a plan reaches its limit, the agent goes on with the same conversation
-  under the next account that has room. You have 10 seconds to stop that, and can switch it off.
+  under the account with the most room. You have 10 seconds to stop that, and can switch it off.
   Without such an account it goes on once the limit resets, if you say so.
 - **Git.** One button always does the next step: commit, push, pull or open a pull request. Tick the
   files that go in, and let Claude write the message if you like. Browse the history, switch

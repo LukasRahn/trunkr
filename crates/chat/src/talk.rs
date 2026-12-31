@@ -743,6 +743,7 @@ mod tests {
     #[test]
     fn one_that_goes_on_hears_it_first_and_nothing_twice() {
         let (mut talk, slow) = restarted(true);
+        assert!(!talk.goes_on(), "what is from before waits for the user");
         talk.come_back(Some(says("restarted")), 9_000, 20_000);
         talk.adopt(slow);
         // It has not said yet what it has read.

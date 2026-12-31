@@ -157,7 +157,7 @@ impl Why {
     pub const ALL: [(Why, &'static str, &'static str); 13] = [
         (Why::Twice, "twice", "Trunkr stopped hard twice within half an hour"),
         (Why::Setting, "setting", "Waits for your go"),
-        (Why::Limit, "limit", "Its plan is used up"),
+        (Why::Limit, "limit", "It stopped at its plan's limit"),
         (Why::SignedOut, "signed-out", "Signed out"),
         (Why::Account, "account", "Its account cannot be used"),
         (Why::Folder, "folder", "Its folder is not there"),

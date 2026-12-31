@@ -130,7 +130,7 @@ use trunkr_core::layout::{self, Dir, PaneId, Rect, TabKey, Tabs, Toward, drag_pa
 use trunkr_core::palette::ThemeId;
 use trunkr_core::pane_drop::DropZone;
 use trunkr_core::picker::{ActionState, Flag};
-use trunkr_core::projects::Place;
+use trunkr_core::projects::{self as kept_projects, Place};
 use trunkr_core::session;
 use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_core::sidebar::{PanelDrag, SidebarDrag};
@@ -1636,8 +1636,9 @@ impl Workspace {
         for (key, value) in self.side.ui() {
             ui[key] = value;
         }
-        if let Some(kept) = self.projects.to_save() {
+        if let Some((kept, more)) = self.projects.to_save() {
             ui["projects"] = kept;
+            ui[kept_projects::Kept::MORE] = more;
         }
         if let Some((key, kept)) = self.projects.worktrees_to_save() {
             ui[key] = kept;
@@ -2394,7 +2395,10 @@ impl Workspace {
             None => waits,
         };
         let again = on.is_none();
-        self.comes_along(id, waited.as_ref().filter(|_| again), cx);
+        // One that waits for the user since a restart still does after its folder got another name.
+        if rests.is_none() || again || self.waits_since_restart(id).is_none() {
+            self.comes_along(id, waited.as_ref().filter(|_| again), cx);
+        }
         // Whatever starts here, no other start is waited for any more.
         if on.is_some() {
             self.failover.remove(&id);

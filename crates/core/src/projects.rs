@@ -325,9 +325,26 @@ fn keep_names(all: &mut Vec<(String, String)>, names: (String, String)) {
     all.drain(..all.len().saturating_sub(NAMES_KEPT));
 }
 
+/// What of [`Kept`] stands beside `ui.projects`, under [`Kept::MORE`]: a version before 0.74.0 does
+/// not know it, and writes `ui.projects` as a whole.
+const OF_MORE: [&str; 4] = ["setups", "drafts", "never", "heard"];
+
 impl Kept {
+    pub const MORE: &str = "projectsMore";
+
+    /// `kept` as [`Kept::to_json`] gives it, without what goes under [`Kept::MORE`], and that.
+    pub fn apart(mut kept: Value) -> (Value, Value) {
+        let mut more = Map::new();
+        if let Some(kept) = kept.as_object_mut() {
+            more.extend(OF_MORE.into_iter().filter_map(|key| kept.remove_entry(key)));
+        }
+        (kept, more.into())
+    }
+
     pub fn load(config: &Config) -> Kept {
-        let kept = config.get("ui").and_then(|ui| ui.get("projects"));
+        let ui = config.get("ui");
+        let kept = ui.and_then(|ui| ui.get("projects"));
+        let more = ui.and_then(|ui| ui.get(Kept::MORE)).or(kept);
         let list = |key: &str| {
             let list = kept.and_then(|kept| kept.get(key)?.as_array()).into_iter().flatten();
             list.filter_map(Value::as_str).map(str::to_owned).collect()
@@ -340,10 +357,10 @@ impl Kept {
         let hosts = kept.and_then(|kept| kept.get("hosts")?.as_object()).into_iter().flatten();
         let pictures = kept.and_then(|kept| kept.get("pictures")?.as_object());
         let pictures = pictures.into_iter().flatten();
-        let setups = kept.and_then(|kept| kept.get("setups")?.as_object()).into_iter().flatten();
+        let setups = more.and_then(|more| more.get("setups")?.as_object()).into_iter().flatten();
         let pair = |pair: &Value| Some((pair[0].as_str()?.into(), pair[1].as_str()?.into()));
         let pairs = |key: &str| -> Vec<(String, String)> {
-            let all = kept.and_then(|kept| kept.get(key)?.as_array());
+            let all = more.and_then(|more| more.get(key)?.as_array());
             all.into_iter().flatten().filter_map(pair).collect()
         };
         Kept {
@@ -356,7 +373,7 @@ impl Kept {
             hosts: hosts.filter_map(name).collect(),
             pictures: pictures.filter_map(name).collect(),
             setups: setups.map(|(id, setup)| (id.clone(), Setup::from_json(setup))).collect(),
-            drafts: Drafts::load(kept),
+            drafts: Drafts::load(more),
             never: pairs("never"),
             heard: pairs("heard"),
         }
@@ -1834,6 +1851,11 @@ mod tests {
         kept.heard_of(names(7));
         let load = |kept: &Kept| Kept::load(&config(json!({"ui": {"projects": kept.to_json()}})));
         assert_eq!(load(&kept), kept);
+        // It stands beside the rest, which an older version writes anew without it.
+        let (rest, more) = Kept::apart(kept.to_json());
+        assert_eq!((rest.get("never"), rest.get("heard")), (None, None));
+        let both = config(json!({"ui": {"projects": rest, "projectsMore": more}}));
+        assert_eq!(Kept::load(&both), kept);
         (0..60).for_each(|n| kept.never_again(names(n)));
         assert_eq!((kept.never.len(), &kept.never[49]), (NAMES_KEPT, &names(59)));
         let odd = config(json!({"ui": {"projects": {"never": [["a"], 3, "ab", ["a", "b"]]}}}));

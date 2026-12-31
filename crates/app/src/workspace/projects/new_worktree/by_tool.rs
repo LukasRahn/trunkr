@@ -396,8 +396,8 @@ impl Workspace {
                 "{there}. Nothing runs there. Your own session stays where it is."
             )));
         };
-        // The pane that asked is closed: the user agreed to it all the same.
-        if !self.panes.contains_key(&asked.pane) {
+        // The pane that asked is closed, or in a window of its own: the user agreed to it all the same.
+        if self.tabs.tab_of(asked.pane).is_none() {
             let claude = agents::find(CLAUDE).map_or(Start::Nothing, Start::Agent);
             let pane = self.start_in((claude, account.as_deref()), &place, false, window, cx);
             if let Some((pane, line)) = pane.zip(agent_line(&continue_line(&path, true))) {

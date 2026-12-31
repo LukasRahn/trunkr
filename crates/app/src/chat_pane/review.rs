@@ -70,7 +70,7 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("escape", CloseChanges, c),
         // The chord that opens it.
-        KeyBinding::new("secondary-d", LeaveChanges, c),
+        KeyBinding::new("ctrl-d", LeaveChanges, c),
         KeyBinding::new("alt-left", PrevFile, c),
         KeyBinding::new("alt-right", NextFile, c),
         KeyBinding::new("shift-f7", PrevChange, c),

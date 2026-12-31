@@ -283,13 +283,14 @@ impl Projects {
         self.watch.is_adopting(folder)
     }
 
-    /// `ui.projects` as the session saves it; `None` while there is nothing to save.
-    pub(super) fn to_save(&self) -> Option<Value> {
-        let mut kept = self.keeps.then(|| self.kept.to_json())?;
+    /// `ui.projects` as the session saves it, and what stands beside it ([`Kept::MORE`]); `None` while
+    /// there is nothing to save.
+    pub(super) fn to_save(&self) -> Option<(Value, Value)> {
+        let (mut kept, more) = Kept::apart(self.keeps.then(|| self.kept.to_json())?);
         if let Some(chosen) = &self.chosen {
             kept["chosen"] = chosen.to_json();
         }
-        Some(kept)
+        Some((kept, more))
     }
 
     /// What this device keeps of the projects on servers, and where; `None` while there is none.

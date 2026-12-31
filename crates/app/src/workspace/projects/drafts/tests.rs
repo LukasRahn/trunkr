@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
-use serde_json::{Value, json};
+use serde_json::json;
 use trunkr_core::projects::folder_name;
 use trunkr_ui::motion::{Mode, Motion};
 use trunkr_ui::{Choice, ChoiceKind, DialogOptions, open_dialog};
@@ -214,7 +214,8 @@ fn it_offers_itself_once(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(at, None, Modifiers::none());
     click("offer-close", cx);
     assert!(!look(cx), "it asks again");
-    let kept = change(&view, cx, |ws, _, _| ws.projects.to_save().unwrap_or(Value::Null));
+    let kept = change(&view, cx, |ws, _, _| ws.projects.to_save().map(|(_, more)| more));
+    let kept = kept.expect("nothing is kept");
     assert_eq!(kept["drafts"][0]["declined"], true, "{kept}");
 }
 

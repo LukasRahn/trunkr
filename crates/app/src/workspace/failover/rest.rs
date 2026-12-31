@@ -109,7 +109,7 @@ impl Workspace {
         // One that is on its way to another account goes on under the one it has.
         let going_on = match self.failover.get(&pane) {
             Some(Phase::Moving { say, .. }) => *say == Say::Continue,
-            _ => false,
+            _ => self.is_to_go_on(pane),
         };
         let say = if works || going_on { Say::Continue } else { Say::Nothing };
         let programs: Vec<_> = view.pid().and_then(peer::root).into_iter().collect();
@@ -121,6 +121,10 @@ impl Workspace {
         let typing = self.has_keys(pane, window, cx);
         ending.programs.extend(peer::trees(&programs, ending.since));
         ending.starts.extend(self.stop_start(pane));
+        // What was promised to it holds: its start takes that up again from where it is kept.
+        if let Some(p) = self.panes.get_mut(&pane) {
+            p.limit.goes_on = None;
+        }
         self.leave_switch(pane, cx);
         self.rest_chat(pane, cx);
         ending.chats.extend(self.leaves_chat(pane, cx));
@@ -261,6 +265,7 @@ impl Workspace {
         self.keep_keys(pane, typing, window, cx);
         if let Some(p) = self.panes.get_mut(&pane).filter(|_| met.is_some()) {
             p.limit.wait_at(met);
+            self.watch_limit(pane, cx);
         }
         cx.notify();
     }

@@ -7,6 +7,7 @@ use trunkr_core::projects::{Draft, OTHER_TABS};
 use trunkr_core::sftp::visible_name;
 use trunkr_ui::{MenuItem, motion, open_dropdown, open_menu};
 
+use super::super::projects::what_starts;
 use super::menus::own_folder;
 use super::*;
 use crate::workspace::projects::{JustStart, shown_folder};
@@ -82,7 +83,8 @@ impl Workspace {
             .children(self.keyed(RowIs::Begin, None, inset, rail))
             .child(tile(icon(icons::PLUS, 14.0).text_color(hsla(t.text_faint))))
             .child(name("Just start".into(), &Cut::default(), false, t));
-        let says = keys.labeled("An agent in a new folder of its own", KeyAction::JustStart);
+        let starts = format!("{} in a new folder of its own", what_starts(cx));
+        let says = keys.labeled(&starts, KeyAction::JustStart);
         let row = rail.tip("just-start-tip", vec![Said::always(says)], row);
         div().opacity(self.begin_shows(rail)).child(row).into_any_element()
     }

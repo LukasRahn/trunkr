@@ -78,6 +78,23 @@ pub struct Release {
     pub notes: &'static [ReleaseNote],
 }
 
+/// The notes that name keys, which are others on a Mac.
+const JUST_START: &str = if cfg!(target_os = "macos") {
+    "Shift+Cmd+N. Make it a project later, whenever you like."
+} else {
+    "Ctrl+Shift+N. Make it a project later, whenever you like."
+};
+const SEARCH: &str = if cfg!(target_os = "macos") {
+    "Both are in Cmd+K. The new agent reads how far the old one came."
+} else {
+    "Both are in Ctrl+K. The new agent reads how far the old one came."
+};
+const TERMINALS: &str = if cfg!(target_os = "macos") {
+    "To paste with a right-click, switch it on in Settings › Terminal. Cmd+1 to 9 goes to a tab."
+} else {
+    "To paste with a right-click, switch it on in Settings › Terminal. Alt+1 to 9 goes to a tab."
+};
+
 /// The bundled release notes, newest first; the release bump adds the new entry here. Notes are
 /// about what the app does for the user, 2-5 per release (0.70.0 has more, as the first one under
 /// the app's name), English like the rest of the UI.
@@ -91,12 +108,14 @@ pub const CHANGELOG: &[Release] = &[
             ReleaseNote {
                 kind: NoteKind::Feature,
                 title: "Just start: an agent or a terminal without a project",
-                body: Some("Ctrl+Shift+N. Make it a project later, with one click."),
+                body: Some(JUST_START),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
                 title: "After a restart or a crash your agents go on by themselves",
-                body: Some("Each in its own conversation. What you had not sent yet is there too."),
+                body: Some(
+                    "Each in its own conversation. What you had not sent in a chat is there too.",
+                ),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
@@ -107,7 +126,8 @@ pub const CHANGELOG: &[Release] = &[
                 kind: NoteKind::Feature,
                 title: "See and discuss what a turn changed, right in the chat",
                 body: Some(
-                    "Click the files at its end or press Ctrl+D. Notes on lines go to the agent.",
+                    "In a chat, click the files at a turn's end or press Ctrl+D. Notes on lines go to \
+                     the agent.",
                 ),
             },
             ReleaseNote {
@@ -130,14 +150,12 @@ pub const CHANGELOG: &[Release] = &[
             ReleaseNote {
                 kind: NoteKind::Feature,
                 title: "Find an earlier conversation, or go on with another agent",
-                body: Some("Both are in Ctrl+K. The new agent reads how far the old one came."),
+                body: Some(SEARCH),
             },
             ReleaseNote {
                 kind: NoteKind::Improvement,
                 title: "Terminals: a scroll bar with your prompts, a right-click menu, your own font",
-                body: Some(
-                    "Tabs answer to Alt+1 to 9, and Ctrl+C reaches a program that was kept running.",
-                ),
+                body: Some(TERMINALS),
             },
         ],
     },

@@ -120,6 +120,12 @@ impl Workspace {
         }
     }
 
+    /// Whether the agent of pane `id` is still to go on, or was only just told to.
+    pub(in crate::workspace) fn is_to_go_on(&self, id: PaneId) -> bool {
+        let step = self.comes_back.who.get(&id).map(|comes| comes.step);
+        matches!(step, Some(Step::InLine | Step::Told(_)))
+    }
+
     /// The same in words, and since when (`mono_ms`). Not while its plan's limit is known to hold:
     /// that has words of its own (`Workspace::limit_line`).
     pub(in crate::workspace) fn waits_words(&self, id: PaneId) -> Option<(&'static str, u64)> {
@@ -164,6 +170,8 @@ impl Workspace {
         match comes.step {
             Step::InLine | Step::Told(_) if terminal => Some(Line::GoesOn),
             Step::Goes if terminal && !comes.known => Some(Line::GoesOn),
+            // It is looked up whether it goes on under another account.
+            Step::Waits(Why::Limit) if self.failover.contains_key(&id) => None,
             Step::Waits(why) if !self.says_it_itself(id, why, cx) => Some(Line::Waits(why)),
             _ => None,
         }

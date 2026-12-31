@@ -212,7 +212,7 @@ impl Review {
     }
 
     /// Puts the card away. What was typed into it stays as a note.
-    pub(super) fn keep(&mut self, cx: &mut App) {
+    pub(in crate::chat_pane) fn keep(&mut self, cx: &mut App) {
         let Some(card) = self.card.take() else { return };
         if card.text(cx) != card.before.trim() && self.save(&card, cx).is_err() {
             // The list is full: it stays at hand here.

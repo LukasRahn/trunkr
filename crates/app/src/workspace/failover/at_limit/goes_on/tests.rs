@@ -5,6 +5,7 @@ use trunkr_pulse::{Key, PulseInfo, Status};
 use super::super::super::super::limits::tests::{begin, end, reset};
 use super::super::super::super::pulse::tests::{click_on, draw, set_info};
 use super::super::super::super::send::tests::CLAUDE;
+use super::super::super::rest::Ending;
 use super::super::super::tests::{Cx, SID, leaf_account, news, runs, until};
 use super::super::tests::{claude, meet, sign_in, window};
 use super::*;
@@ -131,6 +132,24 @@ fn a_new_start_of_the_pane_changes_nothing(cx: &mut TestAppContext) {
     let line = again(cx);
     assert!(matches!(line, Some(Line::Promised { .. })), "{line:?}");
     assert_eq!(promised(cx), 1);
+
+    // As its folder gets another name.
+    two.starts.lock().unwrap().clear();
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            let rested = ws.rest_pane(1, &mut Ending::now(), window, cx).unwrap();
+            ws.wake_panes(vec![rested], |folder| folder.to_owned(), cx, |_, _, _| ());
+        })
+    });
+    until(cx, "the start after the rename", |_| !two.starts.lock().unwrap().is_empty());
+    cx.run_until_parked();
+    let line = says(&view, 1, cx);
+    assert!(matches!(line, Some(Line::Promised { .. })), "{line:?}");
+    assert_eq!(promised(cx), 1);
+    // Its clock runs.
+    pass(HOUR, cx);
+    let Some(Line::Promised { text }) = says(&view, 1, cx) else { panic!("it is off") };
+    assert!(text.ends_with("in 1 h"), "{text}");
 }
 
 /// WHEN the promise is taken back, or the agent works or ends before its time THEN nothing is sent,

@@ -26,7 +26,7 @@ use trunkr_ui::{
 };
 
 use super::messages::Message;
-use super::projects::JustStart;
+use super::projects::{JustStart, what_starts};
 use super::settings::{self, card, heading, note_row, row_box};
 use super::{AddProject, AddServerProject, CloneRepository, Workspace};
 use crate::agents::Agents;
@@ -392,7 +392,7 @@ impl FirstSteps {
                 .debug_selector(move || format!("first-steps-basic-{i}"))
                 .when(on, |d| d.bg(hsla(t.bg_active)))
                 .when(!on, |d| d.hover(|s| s.bg(hsla(t.hover_on(t.bg_elev)))))
-                .child(two_lines(name, line, t));
+                .child(two_lines(name, *line, t));
             let light = cx.listener(move |this, _: &Pressed, _, cx| {
                 this.basic = i;
                 cx.notify();
@@ -486,7 +486,7 @@ impl FirstSteps {
         let way = |id: &'static str,
                    glyph,
                    name: &'static str,
-                   line,
+                   line: SharedString,
                    action: fn() -> Box<dyn gpui::Action>| {
             let row = row_box()
                 .id(id)
@@ -501,25 +501,28 @@ impl FirstSteps {
             .into_any_element()
         };
         let here = concat!("A folder on ", trunkr_core::here!());
+        let starts = format!("{} in a new folder. Make it a project later", what_starts(cx));
         let rows = vec![
-            way(
-                "first-steps-start",
-                icons::BOLT,
-                "Just start",
-                "An agent in a new folder. Make it a project later",
-                || Box::new(JustStart::default()),
-            ),
-            way("first-steps-folder", icons::FOLDER, "Add a folder", here, || Box::new(AddProject)),
+            way("first-steps-start", icons::BOLT, "Just start", starts.into(), || {
+                Box::new(JustStart::default())
+            }),
+            way("first-steps-folder", icons::FOLDER, "Add a folder", here.into(), || {
+                Box::new(AddProject)
+            }),
             way(
                 "first-steps-clone",
                 icons::BRANCH,
                 "Clone a repository",
-                "From an address",
+                "From an address".into(),
                 || Box::new(CloneRepository),
             ),
-            way("first-steps-server", icons::SERVER, "Folder on a server", "Over SSH", || {
-                Box::new(AddServerProject)
-            }),
+            way(
+                "first-steps-server",
+                icons::SERVER,
+                "Folder on a server",
+                "Over SSH".into(),
+                || Box::new(AddServerProject),
+            ),
         ];
         let there = self.project(cx).is_some().then(|| {
             div()
@@ -594,12 +597,10 @@ fn shows_window(window: &Window) -> bool {
 }
 
 /// A row's name and the line under it.
-fn two_lines(name: &'static str, line: &'static str, t: &ChromeTheme) -> Div {
-    div()
-        .flex_1()
-        .min_w(px(0.0))
-        .child(div().text_size(px(tokens::UI_FONT_MD)).child(name))
-        .child(div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child(line))
+fn two_lines(name: &'static str, line: impl Into<SharedString>, t: &ChromeTheme) -> Div {
+    div().flex_1().min_w(px(0.0)).child(div().text_size(px(tokens::UI_FONT_MD)).child(name)).child(
+        div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child(line.into()),
+    )
 }
 
 fn signed_in(cx: &App) -> bool {

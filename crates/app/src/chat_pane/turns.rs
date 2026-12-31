@@ -94,6 +94,13 @@ struct Sheet {
 }
 
 impl ChatView {
+    /// What is being written in the sheet stays as a note.
+    pub(super) fn keep_open_note(&mut self, cx: &mut Context<Self>) {
+        if let Some(sheet) = &self.turns.open {
+            sheet.view.update(cx, |view, cx| view.keep(cx));
+        }
+    }
+
     /// What `turn` did, read again only when something of it is another.
     pub(super) fn did(&self, turn: u64) -> Rc<Did> {
         let chat = self.talk.chat();
@@ -531,9 +538,9 @@ mod tests {
         assert!(!there(&mut chat, "chat-review"));
         let here = chat.with(|view, window, cx| view.composer.focus_handle(cx).is_focused(window));
         assert!(here, "the keys are the field's again");
-        chat.keys("secondary-d");
+        chat.keys("ctrl-d");
         assert!(there(&mut chat, "chat-review"));
-        chat.keys("secondary-d");
+        chat.keys("ctrl-d");
         assert!(!there(&mut chat, "chat-review"));
     }
 
@@ -566,7 +573,7 @@ mod tests {
     #[gpui::test]
     fn the_keys_go_on_from_the_last_note(cx: &mut TestAppContext) {
         let mut chat = worked(cx);
-        chat.keys("secondary-d f7 enter");
+        chat.keys("ctrl-d f7 enter");
         chat.cx.simulate_input("one");
         chat.keys("secondary-enter f7 enter");
         chat.cx.simulate_input("two");
@@ -599,7 +606,7 @@ mod tests {
         let more = json!({"filePath": "src/long.rs", "structuredPatch": patch});
         calls(&mut chat, "Edit", input, "Updated", more);
         ends(&mut chat);
-        chat.keys("secondary-d end down n");
+        chat.keys("ctrl-d end down n");
         chat.cx.simulate_input("here");
         chat.keys("secondary-enter");
         let at = chat.with(|view, _, cx| {
@@ -641,7 +648,7 @@ mod tests {
                 edits(&mut chat, "src/cart.rs", "  3", "  4");
                 ends(&mut chat);
             }
-            chat.keys("secondary-d");
+            chat.keys("ctrl-d");
             if writes {
                 chat.keys("f7 n");
                 chat.cx.simulate_input("wait");

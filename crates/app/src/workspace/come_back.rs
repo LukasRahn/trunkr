@@ -903,7 +903,7 @@ impl Workspace {
                 (sub as usize, 0)
             }
         };
-        let at = if self.failover_holds(id, cx) {
+        let at = if self.failover_holds(id, cx) || pane.limit.is_met() {
             At::Limit
         } else if state == AgentState::NeedsYou || self.question_of(id).is_some() {
             // Whether it may work in the folder, and who is signed in, it asks at each start.

@@ -136,7 +136,7 @@ impl Workspace {
     /// Whether the agent of pane `pane` goes on after its limit without a word of ours.
     fn goes_on_itself(&self, pane: PaneId, cx: &App) -> bool {
         if let Some(chat) = self.chat_in(pane, cx) {
-            return chat.read(cx).has_queue();
+            return chat.read(cx).queue_goes_on();
         }
         let id = self.agent_of(pane, cx).map(|def| def.id);
         let view = || self.panes.get(&pane).map(|p| p.view.read(cx));
@@ -384,7 +384,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Duration> {
-        if chat.read(cx).has_queue() {
+        if chat.read(cx).queue_goes_on() {
             // What waits there goes out by itself.
             self.unpromise(pane, cx);
             return None;
@@ -485,7 +485,8 @@ impl Workspace {
         };
         let Some(at) = at else {
             let text = format!("{what}. Reset time unknown");
-            return Some(Line::Waits { text, offer: None, queue: itself });
+            let queue = itself && self.chat_in(pane, cx).is_some();
+            return Some(Line::Waits { text, offer: None, queue });
         };
         if itself {
             let at = time(own.unwrap_or(at), now);

@@ -29,9 +29,9 @@ const fn in_empty(key: ChatKey) -> ChatKey {
 
 /// All of them, in the order the page lists them.
 pub fn chat_keys(mac: bool) -> [ChatKey; 10] {
-    let now = if mac { "Cmd+Enter" } else { "Ctrl+Enter" };
+    // The two that Cmd would take to the pane on a Mac are Ctrl's there too.
+    let (now, changes) = ("Ctrl+Enter", "Ctrl+D");
     let find = if mac { "Cmd+F" } else { "Ctrl+F" };
-    let changes = if mac { "Cmd+D" } else { "Ctrl+D" };
     [
         key("New line", "Shift+Enter"),
         hinted("Send without waiting for the turn", now, "sends now"),

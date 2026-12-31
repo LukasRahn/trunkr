@@ -418,6 +418,8 @@ impl ChatView {
     /// Its program ends, as another start takes its place; what was said, the draft and the queue
     /// stay. Two programs in one conversation would tear it apart.
     pub(crate) fn rest(&mut self, cx: &mut Context<Self>) {
+        // A note being written goes with the others where its folder gets another name.
+        self.keep_open_note(cx);
         if let Some(running) = self.running.take() {
             self.leaves = Some(running.gone());
         }
@@ -778,6 +780,11 @@ impl ChatView {
     /// Whether messages wait here for the agent, which gets them once it takes any.
     pub(crate) fn has_queue(&self) -> bool {
         !self.talk.queue().is_empty()
+    }
+
+    /// Whether what waits here goes out by itself: what was kept over a restart does not.
+    pub(crate) fn queue_goes_on(&self) -> bool {
+        self.talk.goes_on()
     }
 
     /// Sends `text` as a message that is not typed here; it waits its turn while the agent works.

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, Focusable, SharedString, Subscription,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, SharedString, Subscription,
     WeakEntity, Window, div, prelude::*, px,
 };
 use trunkr_core::agents::AgentDef;
@@ -18,11 +18,13 @@ use trunkr_core::projects::{
     Checkout, GitState, NEW_WORK, Place, Project, Setup, Topic, listing_key,
 };
 use trunkr_core::sftp::visible_name;
+use trunkr_core::shell::PaneLaunch;
 use trunkr_git::branches::{Branch, Branches};
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git, NewBranch, NewWorktree};
 use trunkr_git::worktrees::{Entry, Named, bases, free_branch, named};
 use trunkr_pulse::Agent;
+use trunkr_pulse::handoff::with_first_words;
 use trunkr_pulse::send::agent_line;
 use trunkr_ui::text_input_actions::Enter;
 use trunkr_ui::{
@@ -1071,8 +1073,33 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<PaneId> {
         let start = (opens.start, opens.account.as_deref());
-        let pane = self.start_in(start, place, front, window, cx)?;
-        if let Some(line) = opens.line.clone() {
+        let mut line = opens.line.clone();
+        let launch = self.launch_in(start, place, cx)?;
+        // One whose prompt nobody knows hears it on its start line.
+        let told = match opens.start {
+            Start::Agent(def) if !launch.chat && !def.prompt_ready => {
+                let own = launch.start_command.clone().unwrap_or_default();
+                let words = line.as_deref().filter(|_| self.launcher.may_run(&own));
+                words.and_then(|words| with_first_words(def, &own, words)).map(|full| (own, full))
+            }
+            _ => None,
+        };
+        let pane = match told {
+            Some((own, full)) => {
+                line = None;
+                let launch = PaneLaunch { start_command: Some(full.clone()), ..launch };
+                let pane = self.start_once(&[full], window, cx, |ws, window, cx| {
+                    ws.start_at(launch, place, front, window, cx)
+                });
+                // The words were this start's: a later one is the agent alone.
+                if let Some(p) = self.panes.get_mut(&pane) {
+                    p.agent.place.runs_once = p.launch.start_command.replace(own);
+                }
+                pane
+            }
+            None => self.start_at(launch, place, front, window, cx),
+        };
+        if let Some(line) = line {
             self.arm_brief(pane, opens.name.clone(), line, None, cx);
         }
         Some(pane)
@@ -1150,19 +1177,41 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PaneId> {
-        let launch = match start {
+        let launch = self.launch_in((start, account), place, cx)?;
+        Some(self.start_at(launch, place, front, window, cx))
+    }
+
+    /// How `start` starts in `place`; `None`: nothing does.
+    fn launch_in(
+        &self,
+        (start, account): (Start, Option<&str>),
+        place: &Place,
+        cx: &App,
+    ) -> Option<PaneLaunch> {
+        match start {
             Start::Agent(def) => {
                 let account = self.account_to_start(def, account);
-                self.agent_in(def, account.as_deref(), place, cx)
+                Some(self.agent_in(def, account.as_deref(), place, cx))
             }
-            Start::Terminal => self.terminal_in(Some(place)),
-            Start::Nothing => return None,
-        };
+            Start::Terminal => Some(self.terminal_in(Some(place))),
+            Start::Nothing => None,
+        }
+    }
+
+    /// `launch` in a tab of its own in `place`: `front` as in [`Self::start_in`].
+    fn start_at(
+        &mut self,
+        launch: PaneLaunch,
+        place: &Place,
+        front: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
         if front {
             self.open_tab_at(launch, Some(place.clone()), window, cx);
-            return Some(self.active);
+            return self.active;
         }
-        Some(self.open_tab_behind(launch, Some(place.clone()), window, cx))
+        self.open_tab_behind(launch, Some(place.clone()), window, cx)
     }
 }
 
@@ -1233,6 +1282,32 @@ pub(in crate::workspace::projects) mod tests {
     /// The end of the path of the shop's worktree `name`.
     fn in_worktrees(name: &str) -> String {
         format!("shop.worktrees{}{name}", std::path::MAIN_SEPARATOR)
+    }
+
+    /// WHEN an agent whose prompt nobody knows starts with a message THEN that is on its start line, for
+    /// this start alone, and none is waited for.
+    #[gpui::test]
+    fn an_agent_without_a_known_prompt_hears_it_at_its_start(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        let (view, cx) = on(shop, TERMINAL, cx);
+        let starts = crate::workspace::failover::tests::noted_starts(&view, cx);
+        let codex = trunkr_core::agents::find("codex").unwrap();
+        let opens = Opens {
+            start: Start::Agent(codex),
+            account: None,
+            line: Some("Read the brief".into()),
+            name: "fix".into(),
+        };
+        change(&view, cx, |ws, window, cx| {
+            let pane = ws.open_there(&opens, &Place::here(shop, shop), true, window, cx).unwrap();
+            assert!(!ws.brief_pending(pane));
+            let own = ws.panes[&pane].launch.start_command.clone().unwrap();
+            assert!(own.starts_with("codex") && !own.contains("brief"), "{own}");
+        });
+        until(&view, cx, |_| !starts.lock().unwrap().is_empty());
+        let lines = starts.lock().unwrap()[0].lines.clone();
+        assert!(lines.last().is_some_and(|line| line.ends_with("\"Read the brief\"")), "{lines:?}");
     }
 
     /// The dialog closes at once, a row under the project says what git does, and then the user is in

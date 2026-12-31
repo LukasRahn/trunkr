@@ -40,11 +40,7 @@ const SHOT_BYTES: usize = 3_500_000;
 /// A picture file larger than this is not read.
 const SHOT_FILE: u64 = 40_000_000;
 
-const NOW_TIP: &str = if cfg!(target_os = "macos") {
-    "Cmd+Enter in an empty field"
-} else {
-    "Ctrl+Enter in an empty field"
-};
+const NOW_TIP: &str = "Ctrl+Enter in an empty field";
 
 /// A picture that goes along with the next message.
 pub(super) struct Shot {
@@ -272,7 +268,8 @@ impl ChatView {
                 cx.stop_propagation();
                 self.open_rail(None, window, cx);
             }
-            "d" if held.secondary() && !held.alt && !held.shift => {
+            // With Cmd these two are the pane's on a Mac.
+            "d" if held.control && !held.platform && !held.alt && !held.shift => {
                 cx.stop_propagation();
                 self.last_changes(window, cx);
             }
@@ -309,7 +306,7 @@ impl ChatView {
                 cx.stop_propagation();
                 self.next_mode(cx);
             }
-            "enter" if here && held.secondary() && !held.alt && !held.shift => {
+            "enter" if here && held.control && !held.platform && !held.alt && !held.shift => {
                 cx.stop_propagation();
                 self.submit(true, window, cx);
             }

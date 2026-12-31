@@ -1,5 +1,5 @@
 //! A pane's agent met its plan's limit ([`super::super::limits`]): it goes on by itself under the
-//! next account that has room (`trunkr_pulse::failover::next`). A line under the pane's terminal
+//! account with the most room (`trunkr_pulse::failover::next`). A line under the pane's terminal
 //! counts down to that. Cancel, or a key typed into the pane, takes it away for good, and so does
 //! the agent when it works again or ends. Where no account can take over, a message says when the limit
 //! resets, and the agent is left as it is: some go on by themselves then.

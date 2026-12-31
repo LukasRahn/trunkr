@@ -111,7 +111,13 @@ impl Workspace {
             pane.refusal.is_none()
                 && (ended || self.agent_of(*id, cx).is_some() && pane.agent.remembered.is_some())
         };
-        panes.iter().any(over) && self.ends_in(&panes, cx) == Ends::default()
+        // One that waits at its plan's limit, or has yet to go on after a restart, is not done.
+        let waits = |id: &PaneId| {
+            self.rests_for_now(*id) || self.panes.get(id).is_some_and(|pane| pane.limit.is_met())
+        };
+        panes.iter().any(over)
+            && !panes.iter().any(waits)
+            && self.ends_in(&panes, cx) == Ends::default()
     }
 
     /// Asks once, then closes them; one alone closes as its own × would close it.
@@ -292,6 +298,17 @@ mod tests {
             cx.update(|_, cx| view.update(cx, |ws, cx| ws.tabs_to_close(Which::Finished, 1, cx)))
         };
         assert_eq!(closes(cx), [1, 3]);
+        // One that stands at its plan's limit is not done.
+        let limit = |stands: bool, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |ws, _| {
+                    ws.panes.get_mut(&4).unwrap().limit.wait_at(stands.then_some(None))
+                })
+            })
+        };
+        limit(true, cx);
+        assert_eq!(closes(cx), [1]);
+        limit(false, cx);
         cx.dispatch_action(CloseFinished);
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");

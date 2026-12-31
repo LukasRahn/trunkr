@@ -739,7 +739,7 @@ pub fn row_of(id: &str) -> &'static Row {
 }
 
 /// The settings by their name in the config, each with the row that shows it.
-const SETTING_ROWS: [(&str, &str); 26] = [
+const SETTING_ROWS: [(&str, &str); 29] = [
     ("fontSize", "set-font-size"),
     ("zoomScope", "set-zoom"),
     ("fullscreenWheel", "set-wheel"),
@@ -762,6 +762,9 @@ const SETTING_ROWS: [(&str, &str); 26] = [
     (crate::sound::KEY, "set-sounds"),
     ("resumeAgentSessions", "set-resume-sessions"),
     ("goOnAfterRestart", "set-go-on"),
+    ("failover", "set-failover"),
+    ("continueAtReset", "set-continue"),
+    (crate::awake::KEY, "set-awake"),
     ("restorePortForwards", "set-pf-restore"),
     ("discordPresence", "set-discord-presence"),
     ("discordShowWorkspace", "set-discord-workspace"),
