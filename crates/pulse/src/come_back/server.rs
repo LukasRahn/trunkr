@@ -37,8 +37,9 @@ pub fn runs_on(line: &str) -> bool {
     let line =
         ["2>&1", "1>&2", "&>", ">&"].iter().fold(line.to_lowercase(), |l, to| l.replace(to, " "));
     let line = line.replace("||", ";");
-    let commands = line.split(['\n', ';', '&']).filter(|command| !command.trim().is_empty());
-    commands.last().is_some_and(|piped| piped.split('|').any(command_runs_on))
+    let mut commands = line.rsplit(['\n', ';', '&']);
+    let last = commands.find(|command| !command.trim().is_empty());
+    last.is_some_and(|piped| piped.split('|').any(command_runs_on))
 }
 
 fn command_runs_on(command: &str) -> bool {
