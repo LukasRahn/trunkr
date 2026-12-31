@@ -9,9 +9,12 @@ use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::{self as index, row_of};
 use trunkr_core::sound::{self, Sound};
+use trunkr_pulse::come_back::{GO_ON_KEY, GoOn};
 use trunkr_ui::{Button, IconButton, IconKind, Size, Tip, hsla};
 
-use super::rows::{ROW_INDENT, card, check, heading, icheck, label_block, row_box, spot};
+use super::rows::{
+    ROW_INDENT, card, check, heading, icheck, label_block, off_while, row_box, seg, spot,
+};
 use super::{Cat, SettingsPanel, config_of, page_failed, set_setting, setting, setting_value};
 use crate::icons;
 use crate::workspace::Workspace;
@@ -69,11 +72,28 @@ impl SettingsPanel {
             set_setting(cx, "resumeAgentSessions", json!(on))
         });
         switches.push(resume.under(live).into_any_element());
+        switches.push(go_on_row(live && on, t, cx));
         div()
             .children(self.agents.clone())
             .child(heading(index::NEEDS_YOU, false, t))
             .child(card(switches, t))
     }
+}
+
+/// Whether agents that were at work go on by themselves after a restart. It takes their
+/// conversations: `resumes`.
+fn go_on_row(resumes: bool, t: &ChromeTheme, cx: &App) -> AnyElement {
+    let now = GoOn::of(crate::config::settings(cx));
+    let options = GoOn::ALL.map(|(go, label)| (label, go == now));
+    let pick = seg("set-go-on", &options, t, |i, cx| {
+        if let Some((go, _)) = GoOn::ALL.get(i) {
+            set_setting(cx, GO_ON_KEY, json!(go.id()))
+        }
+    });
+    let r = row_of("set-go-on");
+    let label = label_block(r.label, r.desc, r.tip.map(|tip| ("set-go-on", tip)), t);
+    let row = row_box().justify_between().gap(px(tokens::SPACE_XL)).pl(px(ROW_INDENT));
+    spot("set-go-on", off_while(resumes, row.child(label).child(div().flex_none().child(pick))))
 }
 
 /// What agent status, and all that goes by it, says where Claude Code's hook does not run.
