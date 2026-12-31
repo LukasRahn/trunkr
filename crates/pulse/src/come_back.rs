@@ -319,9 +319,11 @@ pub fn fate(
     go_on: GoOn,
     twice: bool,
 ) -> Fate {
-    // Where it broke off, that is the end it speaks of: the agent has yet to get done.
-    let broke = entry.waits.is_some_and(Why::broke_off);
-    let over = (record.said == Said::Over && !broke).then_some(record.at);
+    // Where it broke off, or came to its limit, that is the end it speaks of: the agent has yet to
+    // get done.
+    let broke = entry.at == At::Limit || entry.waits.is_some_and(Why::broke_off);
+    let over = (record.said == Said::Over).then_some(record.at);
+    let over = over.filter(|at| !broke || *at > ended.at);
     let done = match entry.at {
         At::Runs if entry.kept => over.is_some_and(|at| at > ended.at.max(entry.since)),
         // What it waited for ended with the app, and so did it.
@@ -336,7 +338,8 @@ pub fn fate(
     }
     match entry.at {
         At::Asks => return Fate::Asked,
-        At::Limit => return Fate::Waits(Why::Limit),
+        At::Limit if go_on != GoOn::Never => return Fate::Waits(Why::Limit),
+        At::Limit => return Fate::Idle,
         At::Works | At::Runs => {}
     }
     match (go_on, entry.waits.filter(|why| why.stands())) {
@@ -503,6 +506,11 @@ mod tests {
         for why in [Why::Failed, Why::Offline, Why::SignedOut] {
             assert_eq!(of(Some(why)), Fate::GoesOn);
         }
+        let full = |record, go| fate(&entry(At::Limit), crash(), record, go, false);
+        assert_eq!(full(over, GoOn::Itself), Fate::Waits(Why::Limit));
+        assert_eq!(full(over, GoOn::Never), Fate::Idle);
+        let later = Record { said: Said::Over, at: 111 * MIN };
+        assert_eq!(full(later, GoOn::Itself), Fate::Idle, "its terminal ran on");
     }
 
     /// WHEN an agent says that it could not reach anybody THEN that is no connection, and no other
