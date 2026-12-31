@@ -45,8 +45,10 @@ pub(super) enum ReadingOut {
 /// How wide the words run: a line longer than this is hard to read.
 const COLUMN: f32 = 760.0;
 const TEXT: f32 = 15.0;
-/// Up to so many blocks are measured at once, for a bar that is right from the start.
+/// Up to so many blocks are measured at once, for a bar that is right from the start. Of more than
+/// that, one that was not drawn yet counts as so high.
 const MEASURED: usize = 1500;
+const BLOCK: f32 = 44.0;
 /// A text of up to this many bytes is read at once, a longer one off the UI's thread.
 const AT_ONCE: usize = 40_000;
 /// A picture is no taller than this, and drawn from no more pixels a side.
@@ -81,13 +83,16 @@ pub(super) struct Reading {
     list: ListState,
     /// How wide the list is, as it was drawn last: it is not asked while it lays out its rows.
     wide: Rc<Cell<Pixels>>,
+    /// The width the blocks not drawn yet have their height for.
+    guessed: Pixels,
     texts: Rc<RefCell<Texts>>,
     pick: Option<Pick>,
     dragging: bool,
     query: String,
     hits: Vec<Hit>,
-    /// The hit that is to come into view once it is laid out.
-    lead_to: Option<usize>,
+    /// The hit that is to come into view once it is laid out, and how often that is tried still:
+    /// what comes to be drawn over it may be higher than it counted for.
+    lead_to: Option<(usize, u8)>,
     pictures: HashMap<String, Shown>,
     /// Where to go once the text is read.
     then: Option<Spot>,
@@ -113,6 +118,7 @@ impl Reading {
             parts: Rc::default(),
             list: ListState::new(0, ListAlignment::Top, px(400.0)),
             wide: Rc::default(),
+            guessed: px(0.0),
             texts: Rc::default(),
             pick: None,
             dragging: false,
@@ -161,7 +167,7 @@ impl Reading {
             let list = ListState::new(now, ListAlignment::Top, px(400.0));
             self.list = match now <= MEASURED {
                 true => list.measure_all(),
-                false => list.with_uniform_item_height(px(40.0)),
+                false => list,
             };
         } else if was == now {
             self.list.remeasure_items(head..now - tail);
@@ -172,6 +178,7 @@ impl Reading {
             (self.pick, self.dragging) = (None, false);
         }
         self.parts = Rc::new(parts);
+        self.guessed = px(0.0);
         self.forget_pictures(cx);
         self.look();
         match self.then.take() {
@@ -267,6 +274,7 @@ impl Reading {
         match key {
             RowKey::Up => self.list.scroll_by(px(-STEP)),
             RowKey::Down => self.list.scroll_by(px(STEP)),
+            RowKey::Last => self.list.scroll_to_end(),
             key if read_on_list(&self.list, key) => {}
             _ => return false,
         }
@@ -474,29 +482,30 @@ impl Reading {
         let Some((ix, piece, range)) = self.hits.get(n).cloned() else { return };
         let at = ((0, ix as u64), piece);
         self.pick = Some(Pick { from: (at, range.start), to: (at, range.end) });
-        self.list.scroll_to_reveal_item(ix);
-        self.lead_to = Some(n);
+        let view = self.list.viewport_bounds();
+        let block = self.list.bounds_for_item(ix);
+        if !block.is_some_and(|b| b.top() < view.bottom() && b.bottom() > view.top()) {
+            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.0) });
+        }
+        self.lead_to = Some((n, 3));
         cx.notify();
     }
 
-    /// Once the block of the hit is laid out: the hit itself in view, in a block larger than that.
-    fn lead_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((ix, piece, range)) = self.lead_to.take().and_then(|n| self.hits.get(n)) else {
-            return;
-        };
+    /// Once the block of the hit is laid out: the hit itself in view, with some of what stands over
+    /// and under it.
+    fn lead_on(&mut self, cx: &mut Context<Self>) {
+        let Some((n, tries)) = self.lead_to.take() else { return };
+        let Some((ix, piece, range)) = self.hits.get(n) else { return };
         let at = ((0, *ix as u64), *piece);
         let view = self.list.viewport_bounds();
         let Some(word) = self.texts.borrow().place(at, range.start) else { return };
         let air = px(56.0).min(view.size.height / 4.0);
-        let by = if word.top() < view.top() + air {
-            word.top() - view.top() - air
-        } else if word.bottom() > view.bottom() - air {
-            word.bottom() - view.bottom() + air
-        } else {
+        if word.top() >= view.top() + air && word.bottom() <= view.bottom() - air {
             return;
-        };
-        self.list.scroll_by(by);
-        cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        self.list.scroll_by(word.top() - view.top() - view.size.height / 4.0);
+        self.lead_to = tries.checked_sub(1).map(|tries| (n, tries));
+        cx.notify();
     }
 
     // ---- pictures ------------------------------------------------------------------------------
@@ -784,7 +793,12 @@ impl Render for Reading {
         self.texts.borrow_mut().begin();
         let t = crate::theme::paper(cx).chrome;
         if self.lead_to.is_some() {
-            cx.on_next_frame(window, |this, window, cx| this.lead_on(window, cx));
+            cx.on_next_frame(window, |this, _, cx| this.lead_on(cx));
+        }
+        // A list forgets those heights where it gets another width.
+        if self.parts.len() > MEASURED && self.guessed != self.wide.get() {
+            self.guessed = self.wide.get();
+            let _ = self.list.clone().with_uniform_item_height(px(BLOCK));
         }
         let (list, was, view) = (self.list.clone(), self.wide.clone(), cx.entity_id());
         let rest = std::mem::take(&mut self.settles).then(|| self.rest.clone());
@@ -801,6 +815,17 @@ impl Render for Reading {
                 }
             },
         );
+        let nothing = (self.parts.is_empty() && self.read.is_none()).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_faint))
+                .child("Nothing to show yet")
+        });
         div()
             .id("reading")
             .debug_selector(|| "file-reading".into())
@@ -815,5 +840,123 @@ impl Render for Reading {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::let_loose))
             .child(ListScroll::new("reading-list", &self.list, cx.processor(Self::row)))
             .child(wide.absolute().size_0())
+            .children(nothing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use gpui::{Entity, VisualTestContext};
+
+    use super::super::doc::FileDoc;
+    use super::super::tests::{Host, hosted, keys_to, settle, some, stands};
+    use super::*;
+
+    const PLAN: &str = "# Plan\n\n- [ ] Doors\n- [x] Seats\n\n## Later\n\nThe doors again.\n";
+
+    fn opened(host: &Entity<Host>, path: &str, cx: &mut VisualTestContext) -> Entity<FileDoc> {
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        cx.update(|window, cx| panel.update(cx, |p, cx| p.open_file(path.into(), window, cx)));
+        settle(cx);
+        assert_eq!(stands(host, cx), (some("Alpha"), some(path), 0));
+        keys_to(host, true, cx);
+        cx.update(|_, cx| panel.read(cx).doc.clone())
+    }
+
+    fn press(doc: &Entity<FileDoc>, out: ReadingOut, cx: &mut VisualTestContext) {
+        let page = doc.read_with(cx, |doc, _| doc.read_page().cloned()).expect("it is read");
+        page.update(cx, |_, cx| cx.emit(out));
+        settle(cx);
+    }
+
+    fn done(doc: &Entity<FileDoc>, cx: &VisualTestContext) -> Option<(usize, usize)> {
+        doc.read_with(cx, |doc, cx| doc.read_page().map(|page| page.read(cx).tasks()))
+    }
+
+    const SWITCH: &str = if cfg!(target_os = "macos") { "cmd-e" } else { "ctrl-e" };
+
+    /// WHEN a Markdown file is opened, THEN it shows as it reads; a box that is ticked is saved, but
+    /// for something else that is not, which the user saves.
+    #[gpui::test]
+    fn a_box_is_ticked_in_the_file(cx: &mut gpui::TestAppContext) {
+        let (host, cx, dirs) = hosted(cx);
+        let file = dirs[0].path().join("plan.md");
+        fs::write(&file, PLAN).unwrap();
+        let doc = opened(&host, "plan.md", cx);
+        assert_eq!(done(&doc, cx), Some((1, 2)));
+        press(&doc, ReadingOut::Tick(2), cx);
+        assert_eq!(done(&doc, cx), Some((2, 2)));
+        assert_eq!(fs::read_to_string(&file).unwrap(), PLAN.replace("[ ]", "[x]"));
+        assert!(!doc.read_with(cx, |doc, _| doc.is_dirty()));
+        // Words of the user's own are theirs to save.
+        cx.simulate_keystrokes(SWITCH);
+        settle(cx);
+        assert_eq!(done(&doc, cx), None);
+        cx.simulate_input("My ");
+        cx.simulate_keystrokes(SWITCH);
+        settle(cx);
+        press(&doc, ReadingOut::Tick(3), cx);
+        assert_eq!(done(&doc, cx), Some((1, 2)));
+        assert_eq!(fs::read_to_string(&file).unwrap(), PLAN.replace("[ ]", "[x]"));
+        assert!(doc.read_with(cx, |doc, _| doc.is_dirty()));
+    }
+
+    /// WHEN a Markdown file is empty, as a new one is, THEN it is there to be written.
+    #[gpui::test]
+    fn an_empty_file_is_there_to_be_written(cx: &mut gpui::TestAppContext) {
+        let (host, cx, dirs) = hosted(cx);
+        fs::write(dirs[0].path().join("new.md"), "").unwrap();
+        let doc = opened(&host, "new.md", cx);
+        cx.simulate_input("# Doors");
+        settle(cx);
+        assert_eq!(doc.read_with(cx, |doc, cx| doc.text_now(cx)), "# Doors");
+        cx.simulate_keystrokes(SWITCH);
+        settle(cx);
+        assert_eq!(done(&doc, cx), Some((0, 0)));
+    }
+
+    /// WHEN something is looked for in a file as it is read, THEN each place counts, and the one
+    /// stepped to is marked.
+    #[gpui::test]
+    fn a_word_is_found_in_what_is_read(cx: &mut gpui::TestAppContext) {
+        let (host, cx, dirs) = hosted(cx);
+        fs::write(dirs[0].path().join("plan.md"), PLAN).unwrap();
+        let doc = opened(&host, "plan.md", cx);
+        cx.dispatch_action(super::super::doc::FindInFile);
+        cx.simulate_input("doors");
+        settle(cx);
+        let stands = |cx: &mut VisualTestContext| {
+            doc.read_with(cx, |doc, cx| {
+                let page = doc.read_page().unwrap().read(cx);
+                (page.count(), page.picked(), page.span().map(|(from, _)| from.0))
+            })
+        };
+        assert_eq!(stands(cx), (2, some("Doors"), Some(1)));
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(stands(cx), (2, some("doors"), Some(4)));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(stands(cx).0, 0);
+    }
+
+    /// WHEN a link of the file is pressed, THEN the file it names opens at the heading, and one that
+    /// is not there is said.
+    #[gpui::test]
+    fn a_link_leads_to_the_file_beside_it(cx: &mut gpui::TestAppContext) {
+        let (host, cx, dirs) = hosted(cx);
+        fs::create_dir(dirs[0].path().join("docs")).unwrap();
+        fs::write(dirs[0].path().join("docs/plan.md"), PLAN).unwrap();
+        fs::write(dirs[0].path().join("readme.md"), "[Later](docs/plan.md#later)").unwrap();
+        let doc = opened(&host, "readme.md", cx);
+        let to = |to: &str| ReadingOut::Follow(To::File(to.into(), None), "Later".into());
+        press(&doc, to("docs/none.md"), cx);
+        assert_eq!(stands(&host, cx).1, some("readme.md"));
+        press(&doc, to("docs/plan.md#later"), cx);
+        assert_eq!(stands(&host, cx).1, some("docs/plan.md"));
+        press(&doc, to("../readme.md"), cx);
+        assert_eq!(stands(&host, cx).1, some("readme.md"));
     }
 }

@@ -466,14 +466,21 @@ impl Paper<'_> {
         // As wide as the longest text in it, within reason: a column of numbers stays narrow.
         let wide = |i: usize| texts(i).map(|c| c.text.chars().count()).max().unwrap_or(0);
         let wide: Vec<f32> = (0..count).map(|i| wide(i).clamp(4, 40) as f32).collect();
-        // Where a few columns leave the room, a word that is not long stays whole.
+        // A word that is not long stays whole: a table of many columns is wider than its room then,
+        // and moves sideways in it.
+        let many = count > 5;
         let word = |i: usize| {
             let words = texts(i).flat_map(|c| c.text.split_whitespace());
-            words.map(|word| word.chars().count()).max().unwrap_or(0).min(24 / count)
+            let most = if many { 12 } else { 24 / count };
+            words.map(|word| word.chars().count()).max().unwrap_or(0).min(most)
         };
-        let least =
-            |i: usize| if count > 5 { 0.0 } else { word(i) as f32 * self.size * 0.7 + 20.0 };
+        let least = |i: usize| match many {
+            true if self.whole => 0.0,
+            true => (word(i) as f32 * self.size * 0.7 + 20.0).max(wide[i] * 5.0),
+            false => word(i) as f32 * self.size * 0.7 + 20.0,
+        };
         let least: Vec<f32> = (0..count).map(least).collect();
+        let moves = ("table", self.part.get());
         let line = |cells: &[Rich], bold: bool, last: bool| {
             div()
                 .flex()
@@ -501,8 +508,22 @@ impl Paper<'_> {
             .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
             .overflow_hidden()
-            .child(line(head, true, rows.is_empty()))
-            .children(rows.iter().enumerate().map(|(i, r)| line(r, false, i + 1 == rows.len())))
+            .child(
+                div()
+                    .id(moves)
+                    .when(!self.whole, |d| d.overflow_x_scroll().restrict_scroll_to_axis())
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w(px(least.iter().sum()))
+                            .child(line(head, true, rows.is_empty()))
+                            .children(
+                                rows.iter()
+                                    .enumerate()
+                                    .map(|(i, r)| line(r, false, i + 1 == rows.len())),
+                            ),
+                    ),
+            )
     }
 
     fn code_block(&self, lang: &str, text: &str, cx: &App) -> Div {
@@ -529,7 +550,9 @@ impl Paper<'_> {
             .child(
                 div()
                     .id(("code", part))
-                    .when(!self.whole, |d| d.overflow_x_scroll().whitespace_nowrap())
+                    .when(!self.whole, |d| {
+                        d.overflow_x_scroll().restrict_scroll_to_axis().whitespace_nowrap()
+                    })
                     .px(px(tokens::SPACE_MD))
                     .py(px(10.0))
                     .text_size(px(self.size - 1.0))

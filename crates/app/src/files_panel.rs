@@ -318,7 +318,7 @@ fn level_rows(
         }
     }
     if list.truncated {
-        rows.push(Row::Note { text: "… more items (list truncated)", depth });
+        rows.push(Row::Note { text: "the rest is not shown", depth });
     }
 }
 

@@ -326,7 +326,7 @@ impl FileDoc {
     }
 
     /// The Markdown file that shows as it is read.
-    fn read_page(&self) -> Option<&Entity<Reading>> {
+    pub(super) fn read_page(&self) -> Option<&Entity<Reading>> {
         self.page.as_ref().filter(|_| self.reading && self.face.is_text())
     }
 
@@ -419,7 +419,8 @@ impl FileDoc {
         self.drawing = None;
         self.drop_page(cx);
         self.drop_face(face, cx);
-        self.reading = self.has_faces();
+        // One that is empty, as a new one is, is there to be written.
+        self.reading = self.has_faces() && !self.text_now(cx).trim().is_empty();
         if self.reading {
             self.draw_face(false, cx);
         }
