@@ -1000,6 +1000,7 @@ mod tests {
     mod finding;
     mod pulls;
     mod renames;
+    mod talk;
     mod whole;
     mod worktrees;
 

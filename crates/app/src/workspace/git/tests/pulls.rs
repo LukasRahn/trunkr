@@ -13,7 +13,9 @@ const APP: &str = "https://github.com/jane/app.git";
 #[derive(Default)]
 pub(super) struct Hub {
     pub(super) pull: Option<Value>,
-    calls: Vec<String>,
+    /// What was written at it.
+    pub(super) talk: Value,
+    pub(super) calls: Vec<String>,
     /// The end of the log of every job.
     pub(super) log: String,
     /// Why nothing is answered.
@@ -52,6 +54,11 @@ impl Hub {
                 String::new()
             }
             ["run", "view"] => self.log.clone(),
+            ["api", "graphql"] if call.args.iter().any(|arg| arg.contains("TrunkrTalk")) => {
+                let nothing = json!({"body": "", "author": {"login": "jane"}});
+                let talk = if self.talk.is_null() { &nothing } else { &self.talk };
+                json!({"data": {"repository": {"pullRequest": talk}}}).to_string()
+            }
             // What the rows of the sidebar ask, for each of their branches.
             ["api", "graphql"] => {
                 let asked = call.args.iter().filter_map(|arg| arg.split_once('='));

@@ -1594,6 +1594,11 @@ impl GitPanel {
         (self.pulls.read(cx).says(), self.log.read(cx).says())
     }
 
+    /// What was written at the pull request: its description, then each review and comment.
+    pub(crate) fn talk_says(&self, cx: &App) -> Vec<String> {
+        self.pulls.read(cx).talk_says()
+    }
+
     /// What the diff shows, row by row; `None` while none is open.
     pub(crate) fn diff_says(&self, cx: &App) -> Option<Vec<String>> {
         let doc = self.doc.read(cx);

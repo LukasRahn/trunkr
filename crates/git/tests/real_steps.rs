@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use trunkr_git::brief::Writes;
 use trunkr_git::changes::NO_IDENTITY;
 use trunkr_git::graph::Oid;
 use trunkr_git::ignore::Ignore;
@@ -498,6 +499,38 @@ fn whoever_writes_the_message_sees_the_ticked_changes_and_no_secret() {
     let brief = fresh.git.brief(&fresh.at, &shown, &Watch::default()).unwrap();
     assert!(brief.changes.contains("+first words") && !brief.changes.contains("more words"));
     assert_eq!(brief.subjects, Vec::<String>::new());
+}
+
+/// WHEN a pull request is to be written THEN whoever does hears all commits of the branch, the oldest
+/// first, what they change together, and the text the repository wants, and no secret.
+#[test]
+fn whoever_writes_the_pull_request_sees_all_that_it_brings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = Checkout::new(tmp.path());
+    let main = open.commit("Before");
+    plain(&open.dir, &["update-ref", "refs/remotes/origin/main", &main]);
+    plain(&open.dir, &["switch", "-qc", "feat/login"]);
+    let brief = || open.git.pull_brief(&open.at, "origin", "main", "feat/login", &Watch::default());
+    assert_eq!(brief(), Err("There is nothing to write about".into()));
+    open.write("a.txt", "first try\n");
+    open.write(".env", "TOKEN=a-token\n");
+    open.commit("Sign in\n\nWith a password.");
+    fs::create_dir(open.dir.join(".github")).unwrap();
+    open.write(".github/pull_request_template.md", "## Why\n");
+    open.write("a.txt", "second try\n");
+    open.commit("Sign in with a key");
+    open.write("a.txt", "not committed\n");
+    let brief = brief().unwrap();
+    let Writes::Pull { commits, template } = &brief.writes else { panic!("{:?}", brief.writes) };
+    assert_eq!(commits, &["Sign in\n\nWith a password.", "Sign in with a key"]);
+    assert_eq!(template.as_deref(), Some("## Why"));
+    let text = &brief.changes;
+    for part in ["new .env (not shown)\n", "changed a.txt\n", "\n+second try\n"] {
+        assert!(text.contains(part), "{part:?} is missing in {text}");
+    }
+    for part in ["a-token", "first try", "not committed"] {
+        assert!(!text.contains(part), "{part:?} is in {text}");
+    }
 }
 
 /// The steps of a press are heard as they begin, so that the button can say which one runs.

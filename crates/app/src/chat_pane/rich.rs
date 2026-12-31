@@ -203,6 +203,12 @@ impl<'a> Paper<'a> {
 }
 
 impl Paper<'_> {
+    /// Long lines of code and wide tables stay within its width.
+    pub(crate) fn wraps(mut self) -> Self {
+        self.whole = true;
+        self
+    }
+
     pub(super) fn run(&self, len: usize, colour: gpui::Hsla) -> TextRun {
         TextRun {
             len,

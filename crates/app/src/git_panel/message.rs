@@ -13,8 +13,8 @@ use crate::workspace::git_on;
 
 /// The room under the text for "Write", and what is left of it where that is not: the field is as
 /// high with it as without.
-const FOOT: f32 = 26.0;
-const NO_FOOT: f32 = 8.0;
+pub(super) const FOOT: f32 = 26.0;
+pub(super) const NO_FOOT: f32 = 8.0;
 
 impl GitPanel {
     pub(super) fn is_amending(&self) -> bool {

@@ -1,6 +1,7 @@
-//! "Write" in the message's field: Claude writes the message from the ticked changes. Only on a press,
-//! and only where a Claude Code is installed and the checkout is on this PC. How it is started, and
-//! that it can do nothing but write, is [`trunkr_pulse::commit_message`]'s.
+//! "Write" in the message's field: Claude writes the message from the ticked changes, and in the form of
+//! a pull request its title and text ([`super::pull_request`]). Only on a press, and only where a
+//! Claude Code is installed and the checkout is on this PC. How it is started, and that it can do
+//! nothing but write, is [`trunkr_pulse::commit_message`]'s.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,7 +21,7 @@ use crate::icons::{self, icon};
 use crate::workspace::git_on;
 
 /// Writes a message for the changes, or says why there is none.
-type Writer = Arc<dyn Fn(&Brief, &Watch) -> Result<String, String> + Send + Sync>;
+pub(super) type Writer = Arc<dyn Fn(&Brief, &Watch) -> Result<String, String> + Send + Sync>;
 
 #[cfg(test)]
 struct OtherWriter(Writer);
@@ -65,13 +66,29 @@ fn by_claude(program: PathBuf, env: Vars) -> Writer {
     })
 }
 
+/// Whether there is a Claude Code to write on this PC.
+pub(super) fn is_there(cx: &App) -> bool {
+    other_writer(cx).is_some() || agents::found(cx).iter().any(|(def, _)| def.id == "claude")
+}
+
 impl GitPanel {
     /// Whether there is anybody to write a message here.
     pub(super) fn has_writer(&self, open: &Open, cx: &App) -> bool {
-        let there = other_writer(cx).is_some()
-            || agents::found(cx).iter().any(|(def, _)| def.id == "claude");
         let plain = open.at.disk == Disk::Here && open.operation.is_none() && !self.is_amending();
-        there && plain
+        is_there(cx) && plain
+    }
+
+    /// Who writes, or why nobody does.
+    pub(super) fn writer(&self, cx: &App) -> Result<Writer, String> {
+        if let Some(other) = other_writer(cx) {
+            return Ok(other);
+        }
+        let found = match self.workspace.upgrade() {
+            Some(ws) => ws.read(cx).claude_alone()?,
+            None => None,
+        };
+        let (program, env) = found.ok_or("Claude Code is gone")?;
+        Ok(by_claude(program, env))
     }
 
     fn is_writing(&self) -> bool {
@@ -98,20 +115,10 @@ impl GitPanel {
         cx.notify();
         let Some(open) = self.open().filter(|_| !was_here) else { return };
         let (at, ticked) = (open.at.clone(), open.ticked.clone());
-        let writer = match (other_writer(cx), self.workspace.upgrade()) {
-            (Some(other), _) => Ok(Some(other)),
-            (None, Some(ws)) => ws
-                .read(cx)
-                .claude_alone()
-                .map(|found| found.map(|(program, env)| by_claude(program, env))),
-            (None, None) => return,
-        };
+        let writer = self.writer(cx);
         self.word = None;
         let writer = match writer {
-            Ok(Some(writer)) => writer,
-            Ok(None) => {
-                return self.failed("Write", "Claude Code is gone".into(), true, window, cx);
-            }
+            Ok(writer) => writer,
             Err(why) => return self.failed("Write", why, true, window, cx),
         };
         let watch = Watch::default();
@@ -160,25 +167,34 @@ impl GitPanel {
         if !writes && (open.ticked.count() == 0 || !self.has_writer(open, cx)) {
             return None;
         }
-        let (says, tip) = match writes {
-            true => ("Writing\u{2026}", "Click to stop"),
-            false => ("Write", "Claude writes the message from the ticked files"),
-        };
-        let mark = match writes {
-            true => motion::spinner("git-writes", 14.0, hsla(t.text_dim), cx).into_any_element(),
-            false => icon(icons::AGENT, 14.0).text_color(hsla(t.text_dim)).into_any_element(),
-        };
         let press = cx.listener(|this, _: &Pressed, window, cx| this.press_write(window, cx));
-        let button = small(t).child(mark).child(says);
-        let button = pressable("git-write", button, tokens::RADIUS_XS, press);
-        Some(Tip::new("git-write-tip", tip, button))
+        let tip = "Claude writes the message from the ticked files";
+        Some(button("git-write", writes, tip, t, press, cx))
     }
 }
 
-fn small(t: &ChromeTheme) -> Stateful<gpui::Div> {
+/// "Write", and while it writes the way to stop it. `tip`: what it writes.
+pub(super) fn button(
+    id: &'static str,
+    writes: bool,
+    tip: &'static str,
+    t: &ChromeTheme,
+    press: impl Fn(&Pressed, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Tip {
+    let (says, tip) = if writes { ("Writing\u{2026}", "Click to stop") } else { ("Write", tip) };
+    let mark = match writes {
+        true => motion::spinner((id, 1u32), 14.0, hsla(t.text_dim), cx).into_any_element(),
+        false => icon(icons::AGENT, 14.0).text_color(hsla(t.text_dim)).into_any_element(),
+    };
+    let button = small(id, t).child(mark).child(says);
+    Tip::new((id, 2u32), tip, pressable(id, button, tokens::RADIUS_XS, press))
+}
+
+fn small(id: &'static str, t: &ChromeTheme) -> Stateful<gpui::Div> {
     div()
-        .id("git-write")
-        .debug_selector(|| "git-write".into())
+        .id(id)
+        .debug_selector(move || id.into())
         .flex()
         .items_center()
         .gap(px(6.0))

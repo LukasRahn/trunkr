@@ -194,7 +194,7 @@ fn job(page: &str, repository: &Repository) -> Option<Job> {
 
 /// `2026-12-25T10:03:00Z` in seconds of the unix clock. `None` for the year 1, which stands for "not
 /// yet".
-fn seconds(time: &str) -> Option<i64> {
+pub(crate) fn seconds(time: &str) -> Option<i64> {
     let part = |range: std::ops::Range<usize>| time.get(range)?.parse::<i64>().ok();
     let (year, month, day) = (part(0..4)?, part(5..7)?, part(8..10)?);
     let (hour, minute, second) = (part(11..13)?, part(14..16)?, part(17..19)?);
@@ -463,7 +463,7 @@ fn quote(log: &Log) -> Vec<String> {
 }
 
 /// The first `most` characters, with "…" where there are more.
-fn shorter(text: &str, most: usize) -> String {
+pub(crate) fn shorter(text: &str, most: usize) -> String {
     match text.char_indices().nth(most) {
         Some((end, _)) => format!("{}\u{2026}", &text[..end]),
         None => text.to_owned(),

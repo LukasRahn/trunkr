@@ -1,5 +1,6 @@
-//! What somebody who is to write a commit's message has to know: the ticked changes as text, cut at a
-//! sensible size, and the subjects of the last commits, for their language and style.
+//! What somebody who is to write a commit's message, or a pull request's title and text, has to know:
+//! the changes as text, cut at a sensible size, and the subjects of the last commits, for their
+//! language and style.
 //!
 //! A file whose name says that it holds a secret is named and not shown.
 
@@ -15,18 +16,33 @@ use crate::service::{Disk, Git, RepoAt, failure, not_run};
 use crate::ticks::{Tick, Ticked};
 
 /// How much of one file is told, and of all together, in bytes.
-const ONE: usize = 8 * 1024;
+pub(crate) const ONE: usize = 8 * 1024;
 const ALL: usize = 60 * 1024;
 /// How many files are shown, and how many named.
-const SHOWN: usize = 120;
-const NAMED: usize = 400;
+pub(crate) const SHOWN: usize = 120;
+pub(crate) const NAMED: usize = 400;
 /// The names in one call, in bytes: Windows takes a line of 32 KB at most.
-const NAMES: usize = 16 * 1024;
+pub(crate) const NAMES: usize = 16 * 1024;
 /// How many of the last commits show the style.
 const SUBJECTS: &str = "--max-count=10";
 
+/// What is to be written.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Writes {
+    #[default]
+    Commit,
+    /// The title and the text of a pull request.
+    Pull {
+        /// The messages of its commits, the oldest first.
+        commits: Vec<String>,
+        /// The text the repository wants one to begin with.
+        template: Option<String>,
+    },
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Brief {
+    pub writes: Writes,
     /// Each file with what happens to it, then the diffs.
     pub changes: String,
     /// Of the last commits, the newest first.
@@ -102,7 +118,7 @@ fn word(entry: &Entry, tick: Tick) -> &'static str {
 }
 
 /// The start of `text`, `max` bytes at most, up to the end of a line.
-fn cut(text: &str, max: usize) -> &str {
+pub(crate) fn cut(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
@@ -111,7 +127,7 @@ fn cut(text: &str, max: usize) -> &str {
 }
 
 /// Adds a file's text to `out`, cut at its share and at what is left of all.
-fn add(out: &mut String, text: &str) -> bool {
+pub(crate) fn add(out: &mut String, text: &str) -> bool {
     let room = ALL.saturating_sub(out.len());
     let part = cut(text, ONE.min(room));
     out.push_str(part);
@@ -122,7 +138,7 @@ fn add(out: &mut String, text: &str) -> bool {
 }
 
 /// `git diff` of several files as one text each. A line of a file always has a mark in front.
-fn by_file(diff: &str) -> Vec<&str> {
+pub(crate) fn by_file(diff: &str) -> Vec<&str> {
     let mut starts: Vec<usize> =
         diff.match_indices("\ndiff --git ").map(|(at, _)| at + 1).collect();
     if diff.starts_with("diff --git ") {
@@ -220,10 +236,10 @@ impl Git {
             }
         }
         let subjects = if oid.is_empty() { Vec::new() } else { self.last_subjects(at)? };
-        Ok(Brief { changes, subjects })
+        Ok(Brief { writes: Writes::Commit, changes, subjects })
     }
 
-    fn last_subjects(&self, at: &RepoAt) -> Result<Vec<String>, String> {
+    pub(crate) fn last_subjects(&self, at: &RepoAt) -> Result<Vec<String>, String> {
         let args = [
             "log",
             "--no-show-signature",
