@@ -929,12 +929,15 @@ pub(crate) mod tests {
         let moved = vec![Moved { bucket, notes: 3, asked: false }];
         let memory = Some(MemoryState { moved, ..MemoryState::default() });
         let asks = SyncState { memory, ..cx.update(|_, cx| state(cx).unwrap().clone()) };
+        let up = std::time::Instant::now();
         cx.cx.update(|cx| on_event(cx, Event::State(Box::new(asks.clone()))));
         assert_eq!(dialogs(cx), 1);
-        // It comes unbidden (#926): a key in its first moment answers nothing.
+        // It comes unbidden (#926): a key in its first moment answers nothing. On a busy computer that
+        // moment may be over before the key is there.
         cx.simulate_keystrokes("enter");
+        let first = up.elapsed() < trunkr_ui::GUARD;
         cx.run_until_parked();
-        assert_eq!(dialogs(cx), 1, "answered in its first moment");
+        assert!(dialogs(cx) == 1 || !first, "answered in its first moment");
         std::thread::sleep(trunkr_ui::GUARD);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
