@@ -82,7 +82,7 @@ enum Holder {
 
 impl Servers {
     /// How long until the next look; `None`: nothing is left to look for.
-    fn wait(&mut self, seen: bool) -> Option<Duration> {
+    fn wait(&mut self, seen: bool, now: Instant) -> Option<Duration> {
         if let Some(soon) = SOON.get(self.looks) {
             self.looks += 1;
             return Some(*soon);
@@ -90,6 +90,8 @@ impl Servers {
         if self.shown.is_empty() && self.taken.is_empty() {
             return None;
         }
+        // The slow looks are for what shows. Of the others the next word is news again.
+        self.nothing.extend(self.asks.drain().map(|pane| (pane, now)));
         Some(if seen { EVERY } else { EVERY_UNSEEN })
     }
 
@@ -169,9 +171,10 @@ impl Workspace {
             loop {
                 let wait = ws.update(cx, |ws, cx| {
                     let seen = cx.active_window().is_some();
-                    let wait = first.take().or_else(|| ws.servers.wait(seen));
+                    let now = cx.background_executor().now();
+                    let wait = first.take().or_else(|| ws.servers.wait(seen, now));
                     if wait.is_none() {
-                        ws.servers.found_nothing(cx.background_executor().now());
+                        ws.servers.found_nothing(now);
                     }
                     wait
                 });
@@ -253,7 +256,9 @@ impl Workspace {
         };
         let mut taken = HashMap::new();
         for (&pane, was) in &self.servers.taken {
-            if let Some(by) = holder(was.port) {
+            // One that is being ended goes by `free_port`, which has the command run again then.
+            let by = holder(was.port).or_else(|| was.ends.then(|| was.by.clone()));
+            if let Some(by) = by {
                 taken.insert(pane, Taken { by, ..was.clone() });
             }
         }
@@ -417,7 +422,6 @@ impl Workspace {
             Holder::Pane(pane) if !taken.ends => Some(pane),
             _ => None,
         };
-        let whole = self.server_room(id) == Room::Whole;
         let there = held_by.map(|pane| {
             let ws = cx.weak_entity();
             let go = Button::new(("taken-there", id), "Go there")
@@ -430,8 +434,7 @@ impl Workspace {
         });
         let end = held_by.filter(|pane| !self.runs_agent(*pane, cx)).map(|pane| {
             let ws = cx.weak_entity();
-            let label = if whole { "End it and try again" } else { "End and retry" };
-            let end = Button::new(("taken-end", id), label).size(Size::Compact).on_press(
+            let end = Button::new(("taken-end", id), "End and retry").size(Size::Compact).on_press(
                 move |_, _, cx| {
                     let _ = ws.update(cx, |ws, cx| ws.free_port(id, pane, cx));
                 },
@@ -649,8 +652,8 @@ mod tests {
     const FAILED: &str = "PS C:\\web> npm run dev\r\nError: listen EADDRINUSE: address already in use \
                           :::5173\r\nPS C:\\web> ";
 
-    /// WHEN a pane's server ends as its port is taken THEN a line there says who has it, and "End it
-    /// and try again" presses Ctrl+C there and runs the same command again once the port is free.
+    /// WHEN a pane's server ends as its port is taken THEN a line there says who has it, and "End and
+    /// retry" presses Ctrl+C there and runs the same command again once the port is free.
     #[gpui::test]
     fn a_taken_port_is_freed_on_a_click(cx: &mut TestAppContext) {
         let (view, cx) = two(cx);
@@ -681,6 +684,40 @@ mod tests {
         });
         after(NOW, cx);
         assert_eq!(sent(&view, 1, cx), "\r");
+    }
+
+    /// WHEN another look sees the port free before the ending does THEN the command is run again all
+    /// the same.
+    #[gpui::test]
+    fn a_look_meanwhile_does_not_stop_the_retry(cx: &mut TestAppContext) {
+        let (view, cx) = two(cx);
+        listens(&[(5173, Some(20))], &[20], cx);
+        prints(&view, 1, FAILED, cx);
+        after(SOON[0], cx);
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.free_port(1, 2, cx)));
+        listens(&[], &[], cx);
+        let none = Seen { servers: Vec::new(), busy: Vec::new() };
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.servers_seen(&none, &HashMap::new(), cx)));
+        after(ENDS_IN / 20, cx);
+        assert_eq!(sent(&view, 1, cx), "\x1b[A", "it was not run again");
+    }
+
+    /// WHEN a pane that named what is not there names a server later THEN that one shows as soon as
+    /// any, though another pane's shows all the while.
+    #[gpui::test]
+    fn what_was_not_there_does_not_hold_up_the_next(cx: &mut TestAppContext) {
+        let (view, cx) = two(cx);
+        listens(&[(5173, Some(20))], &[20], cx);
+        prints(&view, 2, "http://localhost:5173/\r\n", cx);
+        prints(&view, 1, "see http://localhost:9999/\r\n", cx);
+        for wait in SOON {
+            after(wait, cx);
+        }
+        after(AGAIN, cx);
+        listens(&[(5173, Some(20)), (4000, Some(10))], &[10, 20], cx);
+        prints(&view, 1, "http://localhost:4000/\r\n", cx);
+        after(SOON[0], cx);
+        assert!(cx.update(|_, cx| view.read(cx).has_server(1)), "it waits for the slow looks");
     }
 
     /// WHEN the pane is too narrow for the words and the ways side by side THEN the ways stand under

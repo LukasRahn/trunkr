@@ -109,6 +109,7 @@ pub fn stands_above(line: &str, before: &str) -> bool {
 
 /// The port that the end of a terminal's text says is taken, by the words the common servers and
 /// runtimes say it in. A server that goes on to the next port by itself says so, and lacks nothing.
+/// Only the last command counts: with a prompt at the end, what stands behind the one before it.
 pub fn taken(text: &str) -> Option<u16> {
     const TAKEN: [&str; 5] = [
         "in use",
@@ -119,7 +120,9 @@ pub fn taken(text: &str) -> Option<u16> {
     ];
     const GOES_ON: [&str; 5] =
         ["trying another", "trying port", "using available port", "using port", "instead"];
-    let lines = text.lines().rev().map(str::trim).filter(|line| !line.is_empty()).take(LINES);
+    let mut lines = text.lines().rev().map(str::trim).filter(|line| !line.is_empty()).peekable();
+    let prompt = lines.next_if(|line| line.ends_with(PROMPT_ENDS));
+    let lines = lines.take(LINES).take_while(|line| prompt.is_none_or(|p| !line.starts_with(p)));
     let lines: Vec<String> = lines.map(str::to_lowercase).collect();
     let says = |line: &str, words: &[&str]| words.iter().any(|word| line.contains(word));
     if lines.iter().any(|line| says(line, &GOES_ON)) {
@@ -151,6 +154,9 @@ fn port_in(line: &str) -> Option<u16> {
         .or_else(|| words.iter().find_map(of_address))
         .or_else(|| words.iter().copied().filter_map(bare).find(|n| !errors.contains(n)))
 }
+
+/// What the prompts of the shells end in.
+const PROMPT_ENDS: [char; 6] = ['>', '$', '#', '%', '\u{276f}', '\u{279c}'];
 
 /// How many of the last lines say why a command ended: a runtime prints where it happened after it.
 const LINES: usize = 40;
@@ -244,5 +250,16 @@ mod tests {
         ] {
             assert_eq!(taken(text), None, "{text}");
         }
+    }
+
+    /// WHEN another command ran since THEN what it says counts, not what the one before it said.
+    #[test]
+    fn only_the_last_commands_port_is_taken() {
+        let failed = "PS C:\\web> npm run dev\n> vite\n\nError: Port 5173 is already in use\n\n";
+        assert_eq!(taken(&format!("{failed}PS C:\\web> ")), Some(5173));
+        let went_on = format!("{failed}PS C:\\web> curl http://localhost:3000/\nhello\n");
+        assert_eq!(taken(&format!("{went_on}PS C:\\web> ")), None);
+        let zsh = "\u{276f} npm run dev\nPort 3000 is in use\n\nweb on main\n\u{276f}";
+        assert_eq!(taken(zsh), Some(3000));
     }
 }
