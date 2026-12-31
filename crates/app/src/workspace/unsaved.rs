@@ -530,6 +530,7 @@ mod tests {
             _ => "or-too",
         };
         // Read before it is answered: no second click of the press before.
+        draw(cx);
         cx.executor().advance_clock(trunkr_ui::PRESS_REST);
         click(format!("button:message-{key}-{id}"), cx);
     }
