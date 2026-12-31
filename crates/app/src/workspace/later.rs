@@ -182,7 +182,7 @@ impl Workspace {
         });
         let item = item.lead(move || mark.draw_own(tokens::ICON, t.text_faint, &t));
         let this = cx.weak_entity();
-        item.under(format!("{place} \u{b7} {back}")).or("Show", move |_, cx| {
+        item.under(format!("{back} \u{b7} {place}")).or("Show", move |_, cx| {
             let _ = this.update(cx, |ws, cx| ws.set_put(id, None, cx));
         })
     }

@@ -567,7 +567,7 @@ impl EarlierList {
                 .pt(px(tokens::SPACE_MD))
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_dim))
-                .child(icons::icon(icons::FOLDER, 14.0).flex_none())
+                .child(icons::icon(icons::FOLDER, 14.0).flex_none().text_color(hsla(t.text_dim)))
                 .child(cut_text("earlier-gone", says))
         });
         let all = div().size_full().flex().flex_col().child(head);
