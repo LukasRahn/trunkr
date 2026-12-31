@@ -62,7 +62,7 @@ pub(super) const TOOL_GROUPS: [(&str, &[Tool]); 6] = [
             (
                 "create_project",
                 "Create a project",
-                "Makes one of its tab, a folder or a new one. A clone always asks.",
+                "Allow is for its own tab and your folders. Clones ask.",
             ),
             (
                 "create_worktree",
