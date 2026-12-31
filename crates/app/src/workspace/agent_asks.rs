@@ -19,12 +19,13 @@ use gpui::{
 };
 use trunkr_askpass::peer;
 use trunkr_core::agent_tools::{
-    ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, HAND_OFF, InCodex,
-    NOTHING_STARTED, OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, PAGE_PICTURE,
-    READ_PAGE, RUN_IN_PANE, SSH_RUN_SECS, SSH_TEST_COMMAND, SSH_TEST_SECS, START_FORWARD,
-    STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, UNKNOWN_PANE, allowed, context_list,
-    opens_on_allow, output_text, ssh_command_whole, ssh_host_user, ssh_login, ssh_profile_there,
-    ssh_profiles_text, ssh_run_outcome, ssh_run_status, ssh_test_outcome,
+    ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_PROJECT, CREATE_WORKSPACE, CREATE_WORKTREE,
+    ForwardAsk, HAND_OFF, InCodex, NOTHING_STARTED, OPEN_FILE, OPEN_FOLDER, OPEN_URL,
+    OPEN_WORKSPACE, Outcome, PAGE_PICTURE, READ_PAGE, RUN_IN_PANE, SSH_RUN_SECS, SSH_TEST_COMMAND,
+    SSH_TEST_SECS, START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk,
+    UNKNOWN_PANE, allowed, context_list, opens_on_allow, output_text, ssh_command_whole,
+    ssh_host_user, ssh_login, ssh_profile_there, ssh_profiles_text, ssh_run_outcome,
+    ssh_run_status, ssh_test_outcome,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
@@ -47,7 +48,7 @@ use trunkr_ui::{
 use super::about::about_held;
 use super::agent_place::Opened;
 use super::conversation::STILL_THERE;
-use super::projects::shown_folder;
+use super::projects::{Asked, AskedWorktree, NewProject, Of, shown_folder};
 use super::{Message, Pane, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
 use crate::launch::is_there;
@@ -57,6 +58,7 @@ use trunkr_pulse::bell::{Kind, Target};
 use trunkr_pulse::{Agent, Key, PulseInfo};
 
 mod keys;
+mod projects;
 
 /// A press on an ask this soon after it was first drawn is not for it: a double click or a held
 /// Enter meant for the one before.
@@ -205,6 +207,18 @@ enum Card {
         ssh: bool,
         logins: Vec<Line>,
     },
+    /// A project, as `plan` has it; the call stops waiting for what comes of it at `until`.
+    CreateProject {
+        plan: Box<NewProject>,
+        until: Instant,
+    },
+    /// A worktree in one of the user's projects, and an agent that starts in it with the brief: the
+    /// file it is in, and all of it.
+    CreateWorktree {
+        plan: Box<AskedWorktree>,
+        brief: Option<(PathBuf, String)>,
+        until: Instant,
+    },
     /// Pane `target` (`name`) of the asking pane's tab, closed as from its × (#627). `command`:
     /// what the asking agent started in it with `run_in_pane`, while it is still its to read and
     /// nobody typed into it; such a card is a notice that closes the pane after [`CLOSE_NOTICE`]
@@ -346,8 +360,9 @@ const ASKS_NAME: &str = "The user named this pane themselves: Trunkr asks them w
     rename it.";
 const KEEPS_NAME: &str = "The user keeps this pane's name.";
 /// What `update_workspace_about` hears in a tab of no project (#1091).
-const NO_PROJECT: &str = "This tab is in no project, and only a project has a note: the user \
-    can add its folder as one (Add project).";
+const NO_PROJECT: &str = "This tab is in no project, and only a project has a note. Once its work \
+    is something the user will come back to, create_project with `from` \"session\" offers to make \
+    it one.";
 /// What it hears in a project another account's sync brought in that the user has not kept.
 const ABOUT_HELD: &str = "Not saved: this project came in through another account's Settings \
     Sync and the user has not kept it yet.";
@@ -681,7 +696,7 @@ fn good_theme(id: &str, cx: &App) -> Option<trunkr_core::theme_file::Palette> {
 /// The tool card `card` asks for, where a setting can let it through without a click (#621).
 /// None for what always asks: `ssh_run`, which logs in over SSH with what Trunkr keeps (#510),
 /// a new port forward, which lasts, syncs to the user's other devices and logs in (#690), a new
-/// SSH profile, which lasts and syncs (#706), a site of the web, whose address the agent wrote, and
+/// SSH profile, which lasts and syncs (#706), a repository cloned from an address the agent wrote, a site of the web, whose address the agent wrote, and
 /// a pane the agent did not start or the user typed into since (#627). What lasts with nothing on
 /// screen to show it, logs in, ends a tab, or shows the agent the whole window (#1025) or a page
 /// goes through on its tool's own sealed Allow only ([`needs_seal`]). Every card is named, no
@@ -698,6 +713,8 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         Card::OpenWorkspace { .. } => OPEN_WORKSPACE,
         Card::ClosePane { command: Some(_), .. } => CLOSE_PANE,
         Card::CreateWorkspace { .. } => CREATE_WORKSPACE,
+        Card::CreateProject { plan, .. } if !matches!(plan.of, Of::Clone(_)) => CREATE_PROJECT,
+        Card::CreateWorktree { .. } => CREATE_WORKTREE,
         Card::CloseTab { .. } => CLOSE_TAB,
         Card::PortForward { .. } => START_FORWARD,
         Card::StopForward { mine: true, .. } => STOP_FORWARD,
@@ -705,6 +722,7 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         Card::SwitchFolder { .. } => SWITCH_FOLDER,
         Card::WindowPicture => trunkr_core::agent_tools::WINDOW_PICTURE,
         Card::ClosePane { command: None, .. }
+        | Card::CreateProject { .. }
         | Card::StopForward { mine: false, .. }
         | Card::OpenUrl(_)
         | Card::AddForward { .. }
@@ -742,7 +760,8 @@ fn tools_for_agent(cx: &App) -> serde_json::Value {
 const TOOLS_NOTE: &str = "Tools in without_card run at once, as the user allowed in Settings; \
     those in ask show the user a card first. Even an allowed call asks when it logs in over SSH \
     (that needs the tool's own Allow and a server the user agreed to on a card), when open_url \
-    names a site that is not on this computer (but a claude.ai artifact), or when \
+    names a site that is not on this computer (but a claude.ai artifact), when create_project \
+    clones, or when \
     close_pane or stop_port_forward reaches a pane or forward you did not start, or a pane the \
     user typed into or kept. ssh_run asks once per server while this pane is open; \
     test_ssh_profile asks each time unless ssh_run is allowed there. send_to_pane asks for a pane \
@@ -819,6 +838,8 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
         | Card::ClosePane { .. }
         | Card::CloseTab { .. }
         | Card::HandOff { .. }
+        | Card::CreateProject { .. }
+        | Card::CreateWorktree { .. }
         | Card::StopForward { .. }
         | Card::SetTheme { .. }
         | Card::AddSsh(_)
@@ -896,7 +917,7 @@ const KEPT_ON_SERVER: &str = " What ran on an SSH profile that keeps its session
 
 /// Which of `names` is `wanted`: exactly, else in any case. `Err`: none (`false`) or more than
 /// one (`true`), which is the user's to pick from. An empty name is nobody's.
-fn named(names: &[String], wanted: &str) -> Result<usize, bool> {
+pub(super) fn named(names: &[String], wanted: &str) -> Result<usize, bool> {
     let lower = wanted.to_lowercase();
     let at = |exact: bool| -> Vec<usize> {
         let same = |n: &str| if exact { n == wanted } else { n.to_lowercase() == lower };
@@ -1104,6 +1125,10 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             all.extend(lines.iter().cloned());
             (format!("Add saved tab {}?", create.name), all, "Add")
         }
+        Card::CreateProject { plan, .. } => projects::project_text(plan),
+        Card::CreateWorktree { plan, brief, .. } => {
+            projects::worktree_text(plan, brief.as_ref().map(|(_, brief)| brief.as_str()))
+        }
         Card::OpenWorkspace { name, folder, runs, logins, .. } => {
             let mut lines = plain(vec![folder.clone()]);
             if !runs.is_empty() {
@@ -1273,6 +1298,7 @@ fn asks_in_short(card: &Card) -> String {
         Card::RunOnServer { command, name, .. } => {
             format!("Run {} on {}?", first(command), visible_name(name))
         }
+        Card::CreateProject { plan, .. } => projects::project_in_short(plan),
         Card::SshRun(run) if !run.test => {
             format!("Run {} on {}?", first(&run.command), visible_name(&run.name))
         }
@@ -1285,9 +1311,22 @@ fn question_key(pane: PaneId) -> String {
     format!("question-{pane}")
 }
 
+const NO_BRIEF: &str = "Trunkr could not keep the brief.";
+
+/// The file `brief` is in from now on, among those of the Handoff button. `None`: it could not be
+/// written.
+fn keep_brief(brief: &str, cx: &App) -> Option<PathBuf> {
+    let dir = crate::config::data_dir(cx)?.join(trunkr_pulse::handoff::HANDOFFS_DIR);
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let path = dir.join(format!("{}.md", &id[..8]));
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::write(&path, format!("{brief}\n")).ok()?;
+    Some(path)
+}
+
 /// A hand-off's brief whose agent never started: nobody reads it.
 fn drop_brief(card: &Card) {
-    if let Card::HandOff { path, .. } = card {
+    if let Card::HandOff { path, .. } | Card::CreateWorktree { brief: Some((path, _)), .. } = card {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -1406,6 +1445,26 @@ impl Workspace {
                     return self.refuse(pane, &reply, UNKNOWN_PANE);
                 }
                 return self.ask_workspace(pane, name, folder, &panes, reply, cx);
+            }
+            ToolRequest::CreateProject { ask, until, reply, .. } => {
+                if gone {
+                    return self.refuse(pane, &reply, UNKNOWN_PANE);
+                }
+                return self.ask_create_project(pane, ask, until, reply, window, cx);
+            }
+            ToolRequest::CreateWorktree { ask, until, reply, .. } => {
+                if gone {
+                    return self.refuse(pane, &reply, UNKNOWN_PANE);
+                }
+                return self.ask_create_worktree(pane, ask, until, reply, window, cx);
+            }
+            ToolRequest::ListProjects { reply, .. } => {
+                let outcome = match gone {
+                    true => Outcome::error(UNKNOWN_PANE),
+                    false => self.projects_for_agent(pane, cx),
+                };
+                let _ = reply.try_send(outcome);
+                return;
             }
             ToolRequest::OpenWorkspace { name, reply, .. } => {
                 if gone {
@@ -2254,8 +2313,17 @@ impl Workspace {
                 }
                 return;
             }
+            // Nor does the row of a tab that is to stay as it is offer it from then on.
+            let session = match &ask.card {
+                Card::CreateProject { plan, .. } => matches!(plan.of, Of::Session(_)),
+                _ => false,
+            };
+            if session {
+                self.offer_no_more(pane, cx);
+            }
             if let Some(reply) = &ask.reply {
-                let _ = reply.try_send(Outcome::ok("The user declined."));
+                let says = if session { projects::NOT_AGAIN } else { "The user declined." };
+                let _ = reply.try_send(Outcome::ok(says));
             }
             return;
         }
@@ -2316,6 +2384,15 @@ impl Workspace {
             }
             return;
         }
+        // The call hears of a project or a worktree once that is made.
+        let agreed = agreed_by(&ask);
+        let asked = |until| {
+            let (reply, clicked) = (ask.reply.clone(), !ask.auto);
+            Asked { pane, reply, until, agreed, clicked }
+        };
+        if self.make_for_agent(&ask.card, asked, window, cx) {
+            return;
+        }
         // A profile pointed elsewhere since the card came up is not what the user agreed to
         // (#663): an agent can edit the config meanwhile.
         let done = match servers_of(&ask.card, cx) == ask.servers {
@@ -2332,7 +2409,6 @@ impl Workspace {
         if let (Ok(_), false, Some(servers)) = (&done, ask.auto, &ask.servers) {
             super::settings::trust_servers(servers, cx);
         }
-        let agreed = agreed_by(&ask);
         // Switching on: the call hears what came of it once it is known (#639).
         if let (Card::PortForward { id, name, listens, until, .. }, Ok(_), Some(reply)) =
             (&ask.card, &done, &ask.reply)
@@ -2563,40 +2639,7 @@ impl Workspace {
                 if cwd.as_ref().is_some_and(|cwd| !is_there(cwd)) {
                     return Err("Not started: its folder is gone".into());
                 }
-                let account = self.account_beside(pane, "claude", cx);
-                let apart = cwd.as_ref().is_some_and(|cwd| self.elsewhere(pane, cwd).is_some());
-                let follow = trunkr_pulse::handoff::continue_line(path, apart);
-                let done = "Started by an agent, with its summary".to_owned();
-                // Named for its task, the brief's first line (#1186), as the message about it is: its
-                // session's title, which Claude Code makes of the brief, does not replace an agent's
-                // name.
-                let task = brief.lines().next().unwrap_or_default().trim_start_matches('#');
-                let task = trunkr_core::agent_tools::title_pane_name(task);
-                // The click's answer: the message about the pane says why (#394).
-                let (id, opened) = self
-                    .open_successor(
-                        pane,
-                        account,
-                        cwd.clone(),
-                        task.as_deref(),
-                        done,
-                        &follow,
-                        window,
-                        cx,
-                    )
-                    .map_err(|why| format!("Not started: {why}"))?;
-                // The asking agent's helper (#761): it reads it, sends it more work, waits for it.
-                let cwd = cwd.clone().or_else(|| self.pane_folder(pane)).unwrap_or_default();
-                let command = "claude".to_owned();
-                if let Some(task) = task {
-                    self.name_pane_by(id, &task, "agent", None);
-                }
-                let given = self.pane_handle(id, cx);
-                let helper =
-                    Started { by: pane, command, cwd, helper: true, given, ..Default::default() };
-                let at = opened.tells("beside you", &helper.given);
-                self.started.insert(id, helper);
-                self.opened_by(id, pane, window, cx);
+                let at = self.start_successor(pane, path, brief, cwd.clone(), window, cx)?;
                 Ok(format!("a new agent starts {at} and gets the brief once it is ready."))
             }
             Card::PortForward { id, fingerprint, name, .. } => {
@@ -2686,6 +2729,8 @@ impl Workspace {
             }
             // Answered in `answer`: what came of it is the run's, heard once it ended.
             Card::SshRun(_) => Ok(String::new()),
+            // Answered before, too: made in the background.
+            Card::CreateProject { .. } | Card::CreateWorktree { .. } => Ok(String::new()),
             // Answered in `answer`, with the other panes that hold the same command.
             Card::Held(_) => Ok(String::new()),
             // Answered in `answer`: what came of it is the send's, heard once it went.
@@ -3234,32 +3279,70 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        use trunkr_pulse::handoff::HANDOFFS_DIR;
-        if !crate::pulse::enabled(cx) {
-            let why = "Trunkr's Agent status is off: it could not tell when a new agent is ready.";
+        if let Err(why) = self.can_hand_off(pane, cx) {
             return self.refuse(pane, &reply, why);
-        }
-        if !self.panes.contains_key(&pane) || self.tabs.tab_of(pane).is_none() {
-            return self.refuse(pane, &reply, "Only a terminal pane in a tab can hand off.");
         }
         let cwd = match named.then(|| self.hand_off_folder(pane, &cwd)).transpose() {
             Ok(folder) => folder.unwrap_or(cwd),
             Err(why) => return self.refuse(pane, &reply, why),
         };
-        let dir = crate::config::data_dir(cx).map(|d| d.join(HANDOFFS_DIR));
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        let path = dir.map(|dir| dir.join(format!("{}.md", &id[..8])));
-        let written = path.as_ref().is_some_and(|path| {
-            path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
-                && std::fs::write(path, format!("{brief}\n")).is_ok()
-        });
-        let Some(path) = path.filter(|_| written) else {
-            return self.refuse(pane, &reply, "Trunkr could not keep the brief.");
+        let Some(path) = keep_brief(brief, cx) else {
+            return self.refuse(pane, &reply, NO_BRIEF);
         };
         let place = self.elsewhere(pane, &cwd).map(|spot| self.spot_words(pane, spot));
         let cwd = (!cwd.as_os_str().is_empty()).then_some(cwd);
         let card = Card::HandOff { path, brief: brief.to_owned(), cwd, place };
         self.put_card(pane, card, Some(reply), cx);
+    }
+
+    /// Whether pane `pane`'s agent can hand off; `Err`: why not, in words for it.
+    fn can_hand_off(&self, pane: PaneId, cx: &App) -> Result<(), &'static str> {
+        if !crate::pulse::enabled(cx) {
+            return Err(
+                "Trunkr's Agent status is off: it could not tell when a new agent is ready.",
+            );
+        }
+        if !self.panes.contains_key(&pane) || self.tabs.tab_of(pane).is_none() {
+            return Err("Only a terminal pane in a tab can hand off.");
+        }
+        Ok(())
+    }
+
+    /// The agent that goes on from the brief in `path`, in `cwd` or where pane `pane`'s agent works,
+    /// as that one's helper: where it is, for the asking agent. `Err`: why it did not start.
+    pub(super) fn start_successor(
+        &mut self,
+        pane: PaneId,
+        path: &Path,
+        brief: &str,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let account = self.account_beside(pane, "claude", cx);
+        let apart = cwd.as_ref().is_some_and(|cwd| self.elsewhere(pane, cwd).is_some());
+        let follow = trunkr_pulse::handoff::continue_line(path, apart);
+        let done = "Started by an agent, with its summary".to_owned();
+        // Named for its task, the brief's first line (#1186), as the message about it is: its
+        // session's title, which Claude Code makes of the brief, does not replace an agent's name.
+        let task = brief.lines().next().unwrap_or_default().trim_start_matches('#');
+        let task = trunkr_core::agent_tools::title_pane_name(task);
+        // The click's answer: the message about the pane says why (#394).
+        let (id, opened) = self
+            .open_successor(pane, account, cwd.clone(), task.as_deref(), done, &follow, window, cx)
+            .map_err(|why| format!("Not started: {why}"))?;
+        // The asking agent's helper (#761): it reads it, sends it more work, waits for it.
+        let cwd = cwd.or_else(|| self.pane_folder(pane)).unwrap_or_default();
+        let command = "claude".to_owned();
+        if let Some(task) = task {
+            self.name_pane_by(id, &task, "agent", None);
+        }
+        let given = self.pane_handle(id, cx);
+        let helper = Started { by: pane, command, cwd, helper: true, given, ..Default::default() };
+        let at = opened.tells("beside you", &helper.given);
+        self.started.insert(id, helper);
+        self.opened_by(id, pane, window, cx);
+        Ok(at)
     }
 
     /// `start_port_forward`'s Switch on: the forward as the card showed it, switched on as its
@@ -3742,6 +3825,10 @@ impl Workspace {
             "started_panes": context_list(started),
             "workspaces": context_list(workspaces.collect()),
         });
+        if index.is_some_and(|index| self.project_declined(index)) {
+            context["project_offer"] =
+                "the user said no: do not offer to make this a project".into();
+        }
         // #1091: the project's About and the version `update_workspace_about` takes.
         if trunkr_core::agent_tools::about_on() {
             context["about"] = match self.about_entry_of_pane(pane, cx) {
@@ -4133,12 +4220,14 @@ impl Workspace {
     }
 
     /// What the About server tells its agent at the start (#1091): the line that names pane
-    /// `pane`'s project and its folder on this device, then the About. Nothing for a pane of a
-    /// loose tab, where there is no About, nor of a project another account's sync brought in that
+    /// `pane`'s project and its folder on this device, then the About; for a pane of a loose tab, that
+    /// it can offer to make one of it. Nothing of a project another account's sync brought in that
     /// the user has not kept: its About is not theirs yet, nor is its name told where only a saved
     /// tab in it is the user's own.
     fn about_start(&self, pane: PaneId, cx: &App) -> Outcome {
-        let Some(entry) = self.about_entry_of_pane(pane, cx) else { return Outcome::ok("") };
+        let Some(entry) = self.about_entry_of_pane(pane, cx) else {
+            return Outcome::ok(self.loose_start(pane));
+        };
         let lead = self.project_of_entry(&entry).map(|project| project.id.clone());
         let id = lead.filter(|lead| !about_held(lead, cx)).unwrap_or_else(|| entry.clone());
         let Some(name) = self.entry_name(&id, cx) else { return Outcome::ok("") };
@@ -5183,7 +5272,7 @@ pub(super) mod tests {
 
     /// A request as the listener sends it (`make` gets its reply): the call's receiver, for what it
     /// hears now or after a click.
-    fn asked(
+    pub(in crate::workspace) fn asked(
         view: &Entity<Workspace>,
         make: impl FnOnce(crate::agent_tools::Reply) -> ToolRequest,
         cx: &mut VisualTestContext,
@@ -5202,6 +5291,31 @@ pub(super) mod tests {
         cx: &mut VisualTestContext,
     ) -> Outcome {
         asked(view, make, cx).try_recv().unwrap_or_else(|_| Outcome::ok(CARD_UP))
+    }
+
+    /// What pane `pane`'s card says, while it has one: its title, its lines and its yes.
+    pub(in crate::workspace) fn card_of(
+        view: &Entity<Workspace>,
+        pane: PaneId,
+        cx: &mut VisualTestContext,
+    ) -> Option<(String, Vec<String>, &'static str)> {
+        cx.update(|_, cx| {
+            let ask = view.read(cx).asks.iter().find(|ask| ask.pane == pane)?;
+            let (title, lines, yes) = card_text(&ask.card);
+            Some((title, lines.into_iter().map(|line| line.text).collect(), yes))
+        })
+    }
+
+    /// The tool whose setting could answer pane `pane`'s card.
+    pub(in crate::workspace) fn allowable(
+        view: &Entity<Workspace>,
+        pane: PaneId,
+        cx: &mut VisualTestContext,
+    ) -> Option<&'static str> {
+        cx.update(|_, cx| {
+            let ask = view.read(cx).asks.iter().find(|ask| ask.pane == pane)?;
+            allowable_tool(&ask.card)
+        })
     }
 
     fn cards(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {

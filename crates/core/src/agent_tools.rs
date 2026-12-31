@@ -30,6 +30,12 @@ use crate::ssh_form::{PasswordChange, ProfileDraft, save_profile};
 use crate::ssh_guard::strip_terminal_noise;
 use crate::ssh_tmux::{HOST_KEY_HINT, host_key_refusal};
 
+mod projects;
+pub use projects::{
+    CREATE_PROJECT, CREATE_WORKTREE, LIST_PROJECTS, ProjectAsk, WorktreeAsk, create_project_args,
+    create_worktree_args, loose_start, project_list, worktree_list,
+};
+
 /// The plugin's name and its server's: Claude Code calls a tool here
 /// `mcp__plugin_<plugin>_<server>__<tool>`.
 pub use crate::names::TOOLS_PLUGIN as PLUGIN;
@@ -507,7 +513,7 @@ pub fn tools() -> Value {
     let mut list = json!([{
         "name": OPEN_FOLDER,
         "description": "Offer the user to open a folder in a new Trunkr tab, with a shell in \
-            it. Use it after creating a project folder or repository the user will work in. \
+            it. Only a tab: create_project makes a folder one of the user's projects. \
             Trunkr asks the user first; this waits for their answer (up to about a minute) and says what came of it.",
         "inputSchema": {
             "type": "object",
@@ -573,9 +579,9 @@ pub fn tools() -> Value {
         }
     }, {
         "name": CREATE_WORKSPACE,
-        "description": "Offer the user to create a new Trunkr project on a folder (it stays in \
-            their sidebar), with a tab of a number of panes. On a folder that is a project \
-            already, the tab is added to it as a saved tab. A pane can connect to one of \
+        "description": "Offer the user to save a tab with a layout of panes in a project (a \
+            saved tab: it opens again with all of them). A folder that is no project yet becomes \
+            one with it; for a project alone there is create_project. A pane can connect to one of \
             the user's SSH profiles, given by its name, can run a command at the start, and can \
             have a name of its own. Trunkr asks the user first; this waits for their answer (up to about a minute) and says what came of it. An unknown \
             SSH profile name is refused: list_ssh_profiles has their names. A name a project \
@@ -673,6 +679,7 @@ pub fn tools() -> Value {
     list.as_array_mut().into_iter().for_each(|tools| tools.push(hand_off_tool()));
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(ssh_tools()));
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(place_tools()));
+    list.as_array_mut().into_iter().for_each(|tools| tools.extend(projects::project_tools()));
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(helper_tools()));
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(look_tools(DRAWS_WINDOW)));
     list
@@ -1037,9 +1044,9 @@ fn hand_off_tool() -> Value {
             user wants another agent to take over or to work on part of the task beside you. \
             The new session reads the brief once it is ready. Without `folder` it works in the \
             same folder as you, on the same branch: say in the brief which part and which files \
-            are its own. To let it work beside you without touching the same files, make a \
-            worktree for it first (git worktree add) and give that as `folder`: it then starts \
-            in a tab of its own there. Trunkr asks the user first; this waits for their answer \
+            are its own. To let it work beside you without touching the same files, give a \
+            worktree as `folder`: it then starts in a tab of its own there. create_worktree \
+            makes one, and starts an agent in it at once with `brief`. Trunkr asks the user first; this waits for their answer \
             (up to about a minute) and says what came of it and where the new pane is.",
         "inputSchema": {
             "type": "object",
@@ -1282,6 +1289,7 @@ pub fn is_tool(name: &str) -> bool {
         || [LIST_SSH_PROFILES, SSH_RUN, SWITCH_FOLDER, GET_CONTEXT, OPEN_WORKSPACE].contains(&name)
         || [CLOSE_PANE, CLOSE_TAB, TEST_SSH, ADD_SSH, SEND_TO_PANE, WAIT_FOR_PANE].contains(&name)
         || [SET_THEME, WINDOW_PICTURE].contains(&name)
+        || [CREATE_PROJECT, LIST_PROJECTS, CREATE_WORKTREE].contains(&name)
         || [OPEN_URL, READ_PAGE, PAGE_PICTURE].contains(&name) && Flags::this_build().browser_pane
         || [START_FORWARD, STOP_FORWARD, ADD_FORWARD].contains(&name)
             && Flags::this_build().port_forwards
@@ -1322,14 +1330,17 @@ pub const SSH_ON_SEAL: [&str; 2] = [RUN_IN_PANE, OPEN_WORKSPACE];
 /// The tools only an Allow of their own lets through, which the user gives behind a warning
 /// (#641); the choice for all tools never reaches them. They log in over SSH with what Trunkr
 /// keeps (a port forward, a new saved tab's SSH panes), last with nothing on screen to show it (a
-/// new saved tab syncs, a project's move to another folder), end sessions that are not the
+/// new saved tab or project syncs, a project's move to another folder, a branch in a repository; one
+/// cloned from an address the agent wrote always asks), end sessions that are not the
 /// agent's (a tab), or hand the agent what is not its own to read (`window_picture`, #1025: all
 /// the window shows, other panes and Settings too; `read_page` and `page_picture`: a page the user
 /// may be signed in to). Their Allow is no plain `true`, which an
 /// agent could write into the config itself (#510), but [`allow_seal`] sealed with the
 /// keystore's key, as Settings stores it.
-pub const ALLOW_ALONE: [&str; 7] = [
+pub const ALLOW_ALONE: [&str; 9] = [
     CREATE_WORKSPACE,
+    CREATE_PROJECT,
+    CREATE_WORKTREE,
     CLOSE_TAB,
     START_FORWARD,
     SWITCH_FOLDER,
@@ -1384,32 +1395,34 @@ pub fn server_seal(id: &str, connection: &Value) -> String {
 /// What `initialize` tells the agent about this server, which Claude Code puts into its system
 /// prompt. Needed: Claude Code defers MCP tools, so the agent sees a tool's name and not its
 /// description until it looks it up; without this, real sessions never offered `open_folder`.
-pub const INSTRUCTIONS: &str = "This session runs in a pane of Trunkr. When you \
-    have created a new project folder or repository that the user is going to work in, call \
-    open_folder with its absolute path: Trunkr asks the user whether to open it in a new tab. \
+pub const INSTRUCTIONS: &str = "This session runs in a pane of Trunkr, whose sidebar lists \
+    the user's projects: a folder each. When they want a new one, or you made a folder or \
+    repository they will work in, call create_project. In a tab of no project (get_context, \
+    list_projects), once your work has become something they will come back to, offer it with \
+    `from` \"session\", once: after a no, never again unless they ask. create_worktree gives a \
+    project a worktree; open_folder only opens a tab. \
     To start a command that keeps running (a dev server, a test watcher, a log tail), call \
-    run_in_pane instead of starting it in the background yourself: Trunkr asks the user \
-    whether to run it in a new pane beside yours, where they see its output and can stop it, and \
-    read_output then shows you its last lines. When the user asks for a new project or saved tab \
-    (a folder with a layout of panes, some of them on their SSH servers), call create_workspace; \
-    to open one they have, call open_workspace with its name. Once you \
+    run_in_pane instead of starting it in the background yourself: it runs in a new pane beside \
+    yours, where the user sees its output and can stop it, and read_output shows you its last \
+    lines. create_workspace saves a tab with a layout of panes, some of them on the user's SSH \
+    servers; open_workspace opens a project or saved tab by its name. Once you \
     know your task, call name_pane with a short title for it, 3 to 5 words. To show the user a file of the \
     project, call open_file with its path and line instead of pasting it. To run a command on one \
     of the user's SSH servers, call list_ssh_profiles for their names, then ssh_run: Trunkr \
     logs in with what it has stored and asks the user once per server; test_ssh_profile checks \
-    whether that login works, and add_ssh_profile offers the user to add a server they have no \
+    that login, and add_ssh_profile offers to add a server they have no \
     profile for. What runs longer there \
-    than ssh_run allows (a build, a log tail) goes to run_in_pane with `ssh`. To learn where you \
+    than ssh_run allows goes to run_in_pane with `ssh`. To learn where you \
     are (this tab's project, its branch and folder, its panes, the panes you started), call \
     get_context. When the user wants this project in another folder, call \
     switch_workspace_folder. When the user asks you to close a pane, or you are done with a pane \
     you started whose command has ended (an install, a build, a run that failed), call close_pane \
     with the pane's handle. A pane that still runs something the user may use (a dev server, a \
-    page in a browser pane) you never close on your own: once the user seems done with it and \
-    has not closed it, ask them in the chat and close it on their yes. To close a whole tab \
+    page in a browser pane) you never close on your own: once the user seems done with it, ask \
+    them in the chat and close it on their yes. To close a whole tab \
     for them, call close_tab. To give an agent in a pane you started (hand_off, \
-    run_in_pane) more work, call send_to_pane; wait_for_pane waits until it is done, needs the user or has \
-    ended, and read_output then shows what it wrote.";
+    create_worktree, run_in_pane) more work, call send_to_pane; wait_for_pane waits until it is \
+    done, needs the user or has ended, and read_output then shows what it wrote.";
 
 /// [`INSTRUCTIONS`], and `open_url` and what shows its page in a build with the browser pane.
 pub fn instructions() -> String {
@@ -2472,15 +2485,19 @@ pub fn ssh_profiles_text(profiles: &[Value]) -> String {
 /// inside what the helper reads.
 const MAX_CONTEXT_LIST: usize = 10 * 1024;
 
-/// One list of `get_context`'s answer: `items` while they fit in [`MAX_CONTEXT_LIST`], then
-/// `{"not_listed": n}` for the rest.
+/// One list of `get_context`'s answer: `items` while they fit in [`MAX_CONTEXT_LIST`].
 pub fn context_list(items: Vec<Value>) -> Value {
+    list_within(items, MAX_CONTEXT_LIST)
+}
+
+/// `items` while they fit in `most` bytes, then `{"not_listed": n}` for the rest.
+fn list_within(items: Vec<Value>, most: usize) -> Value {
     let (total, mut size) = (items.len(), 0);
     let mut list: Vec<Value> = items
         .into_iter()
         .take_while(|item| {
             size += Value::String(item.to_string()).to_string().len() + 1;
-            size <= MAX_CONTEXT_LIST
+            size <= most
         })
         .collect();
     let more = total - list.len();
@@ -2685,7 +2702,11 @@ mod tests {
         assert!(r["result"]["capabilities"]["tools"].is_object());
         // The agent learns when to use the tool here, its name included.
         let told = r["result"]["instructions"].as_str().unwrap();
-        assert!(told.contains(OPEN_FOLDER), "{told}");
+        for tool in [OPEN_FOLDER, CREATE_PROJECT, LIST_PROJECTS, CREATE_WORKTREE] {
+            assert!(told.contains(tool), "{told}");
+        }
+        // Claude Code cuts them there.
+        assert!(told.len() < 4000, "{} characters", told.len());
         let future = json!({"protocolVersion": "2099-01-01"});
         let r = reply(&rpc(json!("a"), "initialize", future));
         assert_eq!(r["id"], "a");
@@ -2880,6 +2901,7 @@ mod tests {
         all.push(HAND_OFF);
         all.extend([LIST_SSH_PROFILES, SSH_RUN, TEST_SSH, ADD_SSH]);
         all.extend([SWITCH_FOLDER, GET_CONTEXT, OPEN_WORKSPACE, CLOSE_PANE, CLOSE_TAB]);
+        all.extend([CREATE_PROJECT, LIST_PROJECTS, CREATE_WORKTREE]);
         assert!(instructions().contains(SWITCH_FOLDER) && instructions().contains(GET_CONTEXT));
         assert!(instructions().contains(OPEN_WORKSPACE));
         // #627: a pane by its name, a tab by a name or, with none, the asking pane's own.

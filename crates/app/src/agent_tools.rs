@@ -22,16 +22,17 @@ use trunkr_askpass::tools::{Handler, ToolServer};
 use trunkr_config::atomic::write_atomic;
 use trunkr_config::paths::home_dir;
 use trunkr_core::agent_tools::{
-    ADD_FORWARD, ADD_SSH, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, GET_CONTEXT,
-    HAND_OFF, InCodex, LIST_SSH_PROFILES, NAME_PANE, OPEN_FILE, OPEN_FOLDER, OPEN_URL,
-    OPEN_WORKSPACE, Outcome, PAGE_PICTURE, PLUGIN_DIR, PaneAsk, READ_OUTPUT, READ_PAGE,
-    RUN_IN_PANE, SEND_TO_PANE, SSH_RUN, START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER,
-    SshProfileAsk, TEST_SSH, TOOLS_ON, UNREACHABLE, WAIT_FOR_PANE, add_forward_args, add_ssh_args,
-    close_pane_arg, close_tab_arg, codex_config_state, codex_config_without, create_workspace_args,
-    forward_name_arg, hand_off_args, is_tool, open_file_args, open_folder_path, open_url_arg,
-    page_pane_arg, pane_name_arg, plugin_files, read_output_lines, replace_arg, run_in_pane_args,
-    run_on_server_args, send_to_pane_args, ssh_run_args, ssh_test_args, wait_for_pane_args,
-    with_earlier, workspace_name_arg,
+    ADD_FORWARD, ADD_SSH, CLOSE_PANE, CLOSE_TAB, CREATE_PROJECT, CREATE_WORKSPACE, CREATE_WORKTREE,
+    ForwardAsk, GET_CONTEXT, HAND_OFF, InCodex, LIST_PROJECTS, LIST_SSH_PROFILES, NAME_PANE,
+    OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, PAGE_PICTURE, PLUGIN_DIR, PaneAsk,
+    ProjectAsk, READ_OUTPUT, READ_PAGE, RUN_IN_PANE, SEND_TO_PANE, SSH_RUN, START_FORWARD,
+    STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, TEST_SSH, TOOLS_ON, UNREACHABLE,
+    WAIT_FOR_PANE, WorktreeAsk, add_forward_args, add_ssh_args, close_pane_arg, close_tab_arg,
+    codex_config_state, codex_config_without, create_project_args, create_workspace_args,
+    create_worktree_args, forward_name_arg, hand_off_args, is_tool, open_file_args,
+    open_folder_path, open_url_arg, page_pane_arg, pane_name_arg, plugin_files, read_output_lines,
+    replace_arg, run_in_pane_args, run_on_server_args, send_to_pane_args, ssh_run_args,
+    ssh_test_args, wait_for_pane_args, with_earlier, workspace_name_arg,
 };
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::PaneId;
@@ -240,6 +241,13 @@ pub enum ToolRequest {
         panes: Vec<PaneAsk>,
         reply: Reply,
     },
+    /// Offer to make the project `ask` describes; the call stops waiting for what comes of it at
+    /// `until`.
+    CreateProject { pane: PaneId, ask: ProjectAsk, until: Instant, reply: Reply },
+    /// Offer to create the worktree `ask` describes, once git was asked; `until` as above.
+    CreateWorktree { pane: PaneId, ask: WorktreeAsk, until: Instant, reply: Reply },
+    /// The user's projects, at once.
+    ListProjects { pane: PaneId, reply: Reply },
     /// Offer to open the saved workspace named `name`, once it is found (#616).
     OpenWorkspace { pane: PaneId, name: String, reply: Reply },
     /// Offer to close the pane named `name` in `pane`'s tab, once it is found (#627).
@@ -296,6 +304,9 @@ impl ToolRequest {
             | ToolRequest::AddForward { pane, .. }
             | ToolRequest::HandOff { pane, .. }
             | ToolRequest::CreateWorkspace { pane, .. }
+            | ToolRequest::CreateProject { pane, .. }
+            | ToolRequest::CreateWorktree { pane, .. }
+            | ToolRequest::ListProjects { pane, .. }
             | ToolRequest::OpenWorkspace { pane, .. }
             | ToolRequest::ClosePane { pane, .. }
             | ToolRequest::CloseTab { pane, .. }
@@ -332,6 +343,9 @@ impl ToolRequest {
             | ToolRequest::AddForward { reply, .. }
             | ToolRequest::HandOff { reply, .. }
             | ToolRequest::CreateWorkspace { reply, .. }
+            | ToolRequest::CreateProject { reply, .. }
+            | ToolRequest::CreateWorktree { reply, .. }
+            | ToolRequest::ListProjects { reply, .. }
             | ToolRequest::OpenWorkspace { reply, .. }
             | ToolRequest::ClosePane { reply, .. }
             | ToolRequest::CloseTab { reply, .. }
@@ -939,6 +953,17 @@ fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> 
                     ToolRequest::CreateWorkspace { pane, name, folder, panes, reply }
                 }))
             }
+            CREATE_PROJECT => {
+                let until = Instant::now() + answer.saturating_sub(RUN_MARGIN);
+                let ask = create_project_args(args, Path::is_dir);
+                card(ask.map(|ask| ToolRequest::CreateProject { pane, ask, until, reply }))
+            }
+            CREATE_WORKTREE => {
+                let until = Instant::now() + answer.saturating_sub(RUN_MARGIN);
+                let ask = create_worktree_args(args);
+                card(ask.map(|ask| ToolRequest::CreateWorktree { pane, ask, until, reply }))
+            }
+            LIST_PROJECTS => now(Ok(ToolRequest::ListProjects { pane, reply })),
             OPEN_WORKSPACE => {
                 card(workspace_name_arg(args).map(|name| ToolRequest::OpenWorkspace {
                     pane,

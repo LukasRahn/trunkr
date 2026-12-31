@@ -32,7 +32,7 @@ use crate::config::{self, AppConfig};
 use crate::workspace::settings::ssh::labelled;
 use crate::workspace::{CloneRepository, Message, Workspace};
 
-const CLONE: Words = Words {
+pub(super) const CLONE: Words = Words {
     doing: "Cloning",
     failed: "Not cloned",
     quit: "A clone is running and will be cancelled.",
@@ -543,7 +543,9 @@ pub(super) mod tests {
 
     /// A git whose clones write a file, then wait to be cancelled or to be told how they end:
     /// `None` well, else with that line.
-    fn git(cx: &mut TestAppContext) -> Sender<Option<&'static str>> {
+    pub(in crate::workspace::projects) fn git(
+        cx: &mut TestAppContext,
+    ) -> Sender<Option<&'static str>> {
         let (tell, told): (Sender<Option<&str>>, Receiver<Option<&str>>) = channel();
         let told = Mutex::new(told);
         let run = move |call: &Call| {
@@ -580,7 +582,7 @@ pub(super) mod tests {
     }
 
     /// Lets the clock of the rows run until `done`.
-    pub(in crate::workspace::projects) fn until(
+    pub(in crate::workspace) fn until(
         view: &Entity<Workspace>,
         cx: &mut VisualTestContext,
         done: impl Fn(&Workspace) -> bool,

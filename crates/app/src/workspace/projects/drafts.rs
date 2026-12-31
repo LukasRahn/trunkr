@@ -483,6 +483,7 @@ impl Workspace {
     pub(in crate::workspace) fn offers_project(&self, index: usize) -> bool {
         let ripe = &self.projects.drafting.ripe;
         !ripe.is_empty()
+            && !self.tabs.tab_key(index).is_some_and(|tab| self.asks_to_make(tab))
             && self
                 .draft_of_tab(index)
                 .is_some_and(|draft| !draft.declined && ripe.contains(&draft.folder))

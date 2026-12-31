@@ -2,7 +2,8 @@
 //!
 //! The folder is made here first, which fails where one of that name is: so whatever is in it is
 //! from this call, and goes when git fails or the user cancels. Once git is done the repository is
-//! trusted: git wrote its settings and hooks here itself, and the user asked for it.
+//! trusted: git wrote its settings and hooks here itself, and the user asked for it. One that an agent
+//! asked for is not ([`Git::clone_untrusted`]).
 
 use std::fs;
 use std::io;
@@ -85,6 +86,20 @@ impl Git {
         name: &str,
         watch: &Watch,
     ) -> Result<String, String> {
+        let path = self.clone_untrusted(address, into, name, watch)?;
+        self.trust_clone(&Path::new(into).join(name), &path);
+        Ok(path)
+    }
+
+    /// [`Self::clone_repo`] from an address the user did not type: whether to trust what came of it is
+    /// theirs to say.
+    pub fn clone_untrusted(
+        &self,
+        address: &str,
+        into: &str,
+        name: &str,
+        watch: &Watch,
+    ) -> Result<String, String> {
         if let Some(why) = folder_name_problem(name) {
             return Err(why.into());
         }
@@ -105,16 +120,7 @@ impl Git {
             self.fetch_whole(address, into, path, watch)?;
             Ok(path.to_owned())
         });
-        match done {
-            Ok(path) => {
-                self.trust_clone(&folder, &path);
-                Ok(path)
-            }
-            Err(why) => {
-                remove_made(&folder);
-                Err(why)
-            }
-        }
+        done.inspect_err(|_| remove_made(&folder))
     }
 
     fn fetch_whole(

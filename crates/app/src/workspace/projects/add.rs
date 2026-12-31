@@ -17,6 +17,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::folder_input::{completing, completion, resolve_folder_input};
 use trunkr_core::home::{inside, same_path, short_path};
+use trunkr_core::layout::TabKey;
 use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path};
 use trunkr_core::projects::{
     self, Candidate, CloneAddress, NO_FILES, OFFERED, Place, clone_address, folder_candidates,
@@ -625,7 +626,7 @@ fn usable(folder: &Path) -> Result<(), &'static str> {
 
 /// What a folder is, as the disk and git say.
 #[derive(Debug, PartialEq)]
-enum Found {
+pub(super) enum Found {
     /// Nothing that can be a project, and why.
     Not(&'static str),
     /// `untrusted`: it is a repository the user has not vouched for.
@@ -634,7 +635,7 @@ enum Found {
     Part { folder: String, untrusted: bool, whole: String },
 }
 
-fn look_into(git: &Git, folder: &str, home: &str) -> Found {
+pub(super) fn look_into(git: &Git, folder: &str, home: &str) -> Found {
     if same_path(folder, home, WINDOWS) {
         return Found::Not(HOME);
     }
@@ -875,7 +876,7 @@ impl Workspace {
 
     /// The checkout on `folder`, or the one it lies in, of the project that has the repository in
     /// `whole`.
-    fn checkout_with(&self, folder: &str, whole: &str) -> Option<Place> {
+    pub(super) fn checkout_with(&self, folder: &str, whole: &str) -> Option<Place> {
         let built = &self.projects.built;
         let is = |path: &str, other: &str| same_path(path, other, WINDOWS);
         let has = |p: &&projects::Project| {
@@ -953,12 +954,25 @@ impl Workspace {
             adding.untrusted.extend(untrusted.then_some(id));
             return Ok(());
         };
-        let from = self.leaves_loose(Some(making.tab));
-        let id = self.add_entry_named(folder, &making.name, cx)?;
-        adding.place = Some(Place::here(folder, folder));
-        self.name_folder_after(&id);
-        self.arrives(&id, from, cx);
+        adding.place = Some(self.add_as(folder, &making.name, Some(making.tab), cx)?);
         Ok(())
+    }
+
+    /// `folder` as the project `name`, which comes out of the row of the `tab` it is made of.
+    pub(super) fn add_as(
+        &mut self,
+        folder: &str,
+        name: &str,
+        tab: Option<TabKey>,
+        cx: &mut Context<Self>,
+    ) -> Result<Place, &'static str> {
+        let from = self.leaves_loose(tab);
+        let id = self.add_entry_named(folder, name, cx)?;
+        if tab.is_some() {
+            self.name_folder_after(&id);
+        }
+        self.arrives(&id, from, cx);
+        Ok(Place::here(folder, folder))
     }
 
     /// The folder of a tab as the project the user named.

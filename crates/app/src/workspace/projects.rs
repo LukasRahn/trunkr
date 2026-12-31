@@ -35,6 +35,7 @@ use crate::config::AppConfig;
 use crate::launch::NOT_HERE;
 
 mod add;
+mod by_agent;
 mod change_server;
 mod clone;
 mod commands;
@@ -51,10 +52,12 @@ mod topics;
 mod watch;
 
 pub(crate) use add::{bindings, subfolders};
+pub(super) use by_agent::{Asked, NewProject, Of};
 pub(crate) use commands::{ShowProject, ShowWorktree};
 pub(crate) use drafts::JustStart;
 pub(super) use drafts::what_starts;
 pub(crate) use make::MakeProject;
+pub(super) use new_worktree::AskedWorktree;
 pub(super) use pending::Pending;
 pub(crate) use picture::{Picture, tile};
 pub(super) use there::{There, agents_there, from_disk, on_disk};
@@ -659,6 +662,8 @@ pub(super) mod tests {
     use trunkr_git::service::Git;
     use trunkr_git::trust::TrustStore;
     use trunkr_pulse::Status;
+
+    pub(in crate::workspace) use super::clone::tests::until;
 
     /// A git that knows one repository: `folders`, its main checkout first, the others its
     /// worktrees on the branches "fix-1", "fix-2" and so on.

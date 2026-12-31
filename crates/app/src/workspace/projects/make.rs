@@ -65,7 +65,7 @@ impl Workspace {
 
     /// The name the field begins with: a draft's is what its agent works on, any other folder has
     /// one the user gave it.
-    fn project_name_for(&self, pane: PaneId, folder: &str) -> String {
+    pub(super) fn project_name_for(&self, pane: PaneId, folder: &str) -> String {
         let index = self.tab_index_of_pane(pane);
         let given = index.and_then(|index| self.tabs.given_title(index)).map(str::to_owned);
         let topic = given.or_else(|| self.topic_of_pane(pane));
@@ -73,12 +73,12 @@ impl Workspace {
         self.free_project_name(&name)
     }
 
-    fn is_draft(&self, folder: &str) -> bool {
+    pub(super) fn is_draft(&self, folder: &str) -> bool {
         self.projects.kept.drafts.iter().any(|draft| same_path(&draft.folder, folder, WINDOWS))
     }
 
     /// `name`, or with a number where one of that name is there already.
-    fn free_project_name(&self, name: &str) -> String {
+    pub(super) fn free_project_name(&self, name: &str) -> String {
         let taken: Vec<&str> = self.projects.built.iter().map(|p| p.name.as_str()).collect();
         projects::free_name(&visible_name(name), &taken)
     }
@@ -157,6 +157,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some((index, place)) = self.tabs.index_of_key(tab).zip(place) else { return };
+        if let Some((project, _)) = self.spot_of_place(&place) {
+            let name = self.projects.built[project].name.clone();
+            self.made_meanwhile(tab, &name);
+        }
         if self.spot_of_tab(index) != self.spot_of_place(&place) {
             self.tabs.set_place(index, Some(place));
             self.refresh_projects(cx);

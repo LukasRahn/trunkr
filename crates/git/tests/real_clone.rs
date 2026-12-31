@@ -49,6 +49,12 @@ fn a_clone_is_there_whole_and_trusted_and_a_failed_one_leaves_nothing() {
     assert!(git.is_trusted(&root));
     assert_eq!(git.list_worktrees(&root, &[]).unwrap().len(), 1);
 
+    // One nobody agreed to trust: whole too, and git is asked nothing in it.
+    let other = git.clone_untrusted(from.to_str().unwrap(), into.to_str().unwrap(), "api", &watch);
+    let other = git.resolve_root(&other.unwrap()).unwrap();
+    assert!(into.join("api").join("a.txt").is_file() && !git.is_trusted(&other));
+    assert!(git.list_worktrees(&other, &[]).is_err());
+
     // What is there already is not this call's: neither written to nor removed.
     fs::create_dir(into.join("mine")).unwrap();
     fs::write(into.join("mine").join("notes.txt"), "keep").unwrap();
