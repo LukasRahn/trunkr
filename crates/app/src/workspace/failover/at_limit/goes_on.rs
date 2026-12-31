@@ -7,8 +7,8 @@
 //!
 //! A promise outlives the app. One whose time came while the app was closed or the computer slept
 //! counts a few seconds more, so that the user can still stop it. It is off once the agent works
-//! again or ends, and when the user picks another account or begins another conversation. The user's own words in the prompt are
-//! never sent along: then a message says that it did not go on.
+//! again or ends, and when the user picks another account or begins another conversation. The user's
+//! own words in the prompt are never sent along: then a message says that it did not go on.
 //!
 //! Some go on by themselves: OpenCode tries again, a chat sends what waits in it, and Claude Code
 //! can say on its screen that it will. Nothing is offered there.
