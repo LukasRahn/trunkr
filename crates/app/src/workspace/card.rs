@@ -165,11 +165,11 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// A browser pane's card: the globe and the page's title, the page under them.
+    /// A browser pane's card: its sign and the page's title, the page under them.
     fn render_browser_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         let title = self.pane_label(id, cx);
         let body = self.render_browser_body(id);
-        self.render_plain_card(id, icons::GLOBE, title, body, cx)
+        self.render_plain_card(id, self.browser_glyph(id), title, body, cx)
     }
 
     /// A browser's or a block's pane card: the frame, a terminal's header with `glyph` and `title`

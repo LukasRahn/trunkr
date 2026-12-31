@@ -790,7 +790,7 @@ impl Workspace {
     /// own, else a server's or a shell's.
     pub(crate) fn pane_mark(&self, id: PaneId, cx: &App) -> PaneMark {
         let glyph = if self.is_browser(id) {
-            icons::GLOBE
+            self.browser_glyph(id)
         } else if let Some(block) = self.block_of(id) {
             super::block_pane::block_glyph(block)
         } else if let Some(agent) = self.agent_mark_of(id, cx) {

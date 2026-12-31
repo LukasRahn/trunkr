@@ -87,6 +87,12 @@ fn what_is_read_again_changes_nothing() {
     // One that tells no time was written now.
     let news = pages.note(&claude("a"), &[Told { at: None, ..told("Map", "4", 0) }], 999);
     assert_eq!(pages.page(&news.pages[0]).unwrap().newest().at, 999);
+    // Nor does it of an agent nobody has a name for.
+    let nobody = Writer { agent: String::new(), conversation: None, folder: "/x".into() };
+    pages.note(&nobody, &all[..1], 0);
+    let before = pages.clone();
+    assert_eq!(pages.note(&nobody, &all[..1], 999), News::default());
+    assert_eq!(pages, before);
 }
 
 /// WHEN the user names a page, keeps it or takes it away THEN the agent's next word changes none of

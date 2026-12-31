@@ -28,6 +28,7 @@ use trunkr_core::shell::PaneLaunch;
 
 use super::{Boot, Message, Workspace};
 use crate::browser_pane::{self, BrowserEvent, BrowserPane, Holes};
+use crate::icons;
 
 // The picker's "Browser pane" and the pane menu's "Browser beside": one beside the active pane.
 actions!(workspace, [SplitBrowser]);
@@ -69,6 +70,14 @@ impl Workspace {
     /// Whether `pane` is a browser pane.
     pub(super) fn is_browser(&self, pane: PaneId) -> bool {
         self.tabs.leaf(pane).is_some_and(is_browser_leaf)
+    }
+
+    /// The sign of browser pane `pane`: the web's, or that of a page an agent wrote.
+    pub(super) fn browser_glyph(&self, pane: PaneId) -> &'static [u8] {
+        match self.tabs.leaf(pane).is_some_and(crate::browser_pane::looks_own) {
+            true => icons::PAGES,
+            false => icons::GLOBE,
+        }
     }
 
     /// The ports the terminals on this computer name as a server's: a dev server says there where
@@ -680,11 +689,8 @@ mod tests {
         let real = data.path().canonicalize().unwrap();
         let real = std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
         let folder = real.join(crate::page_store::FOLDER);
-        std::fs::create_dir_all(&folder).unwrap();
-        let [one, two] = ["one.html", "two.html"].map(|name| folder.join(name));
-        for page in [&one, &two] {
-            std::fs::write(page, "<p>Hi").unwrap();
-        }
+        let write = |title| crate::page_store::write_page(&folder, "a{}\n", title, "<p>Hi");
+        let [one, two] = ["One", "Two"].map(|title| write(title).unwrap());
         cx.update(|_, cx| cx.set_global(AppConfig(crate::config::load_isolated(data.path()))));
         for page in [&one, &one, &two] {
             view.update_in(cx, |ws, window, cx| ws.open_page_way(1, page, Beside, window, cx));
