@@ -226,7 +226,8 @@ impl Workspace {
                     addresses: changed.iter().map(Readdress::undo).collect(),
                 };
                 let back = Wish { called, there, back: Some(back), ..wish };
-                let said = Message::news(format!("Renamed to {name}"), line);
+                let said =
+                    Message::news(format!("Renamed to {name}"), line).sign(crate::icons::PENCIL);
                 let undo = said.action("Undo", move |ws, window, cx| {
                     ws.rename_repository(back.clone(), window, cx)
                 });

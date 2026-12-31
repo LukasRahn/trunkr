@@ -141,7 +141,7 @@ impl Workspace {
     /// `said`, with the way back for all of `gone`.
     pub(super) fn with_undo(said: Message, gone: Vec<Gone>) -> Message {
         let gone = RefCell::new(gone);
-        said.action(UNDO, move |ws, window, cx| {
+        said.sign(crate::icons::TRASH).action(UNDO, move |ws, window, cx| {
             // git makes one worktree after the other: two at once get into each other's way.
             let turn = Arc::new(Mutex::new(()));
             for gone in gone.take() {

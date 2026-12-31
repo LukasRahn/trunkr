@@ -343,9 +343,9 @@ impl Workspace {
                 }
                 BrowserEvent::Downloaded { name, state } => {
                     let message = match state {
-                        State::Done => Message::news("Downloaded", name),
+                        State::Done => Message::news("Downloaded", name).sign(crate::icons::DOWN),
                         State::Failed(_) => Message::failed("Download failed", name),
-                        _ => Message::news("Keep this file?", name),
+                        _ => Message::news("Keep this file?", name).sign(crate::icons::DOWN),
                     };
                     this.say(message.pane(id), cx);
                 }
@@ -574,6 +574,30 @@ mod tests {
             assert!(ws.is_browser(ws.active));
             assert_eq!(ws.session_state().0["tabs"][0]["tree"]["browser"], browser);
         });
+    }
+
+    /// WHEN the user clicks into the address of an empty browser pane beside the active pane THEN
+    /// that pane is the active one, and its address has the keys.
+    #[gpui::test]
+    fn a_click_into_an_address_makes_its_pane_the_active_one(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        view.update_in(cx, |ws, window, cx| {
+            assert!(ws.tabs.split(1, Dir::Row, 2, &PaneLaunch::default()));
+            ws.tabs.set_browser(2, json!({"url": ""}));
+            ws.activate(2, window, cx);
+        });
+        cx.run_until_parked();
+        let pane = view.update(cx, |ws, _| ws.browsers.panes[&2].view.clone());
+        pane.update(cx, |pane, cx| pane.loads_for_test(cx));
+        view.update_in(cx, |ws, window, cx| ws.activate(1, window, cx));
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |ws, _| ws.active), 1);
+        // The one that has a page to come, which is the new pane's.
+        let at = cx.debug_bounds("bp-address-box").expect("no address").center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |ws, _| ws.active), 2);
+        assert!(cx.update(|window, cx| pane.read(cx).has_keys(window, cx)));
     }
 
     /// Where a page goes is the leaf's new address, without what could be a secret (#509); a

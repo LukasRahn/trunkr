@@ -67,6 +67,27 @@ impl ChatView {
         self.talk.receive(&up.to_string(), epoch_now_ms());
         self.changed(cx);
     }
+
+    /// Its agent says `lines`, one after the other.
+    pub(crate) fn hears_lines(&mut self, lines: &[Value], cx: &mut gpui::Context<Self>) {
+        for line in lines {
+            self.talk.receive(&line.to_string(), epoch_now_ms());
+        }
+        self.changed(cx);
+    }
+
+    /// Its turn ends at the plan's limit, which resets at `secs` (seconds since the epoch).
+    pub(crate) fn meets_limit(&mut self, secs: u64, cx: &mut gpui::Context<Self>) {
+        let words = json!([{"type": "text", "text": "You've hit your session limit"}]);
+        let lines = [
+            json!({"type": "rate_limit_event",
+                "rate_limit_info": {"status": "rejected", "resetsAt": secs}}),
+            json!({"type": "assistant", "error": "rate_limit", "is_api_error_message": true,
+                "message": {"id": "limit", "content": words}}),
+            json!({"type": "result", "subtype": "success", "is_error": true, "result": ""}),
+        ];
+        self.hears_lines(&lines, cx);
+    }
 }
 
 impl Standing<'_> {

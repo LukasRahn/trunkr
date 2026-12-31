@@ -997,7 +997,8 @@ impl Workspace {
             card: None,
         };
         let called = wish.called.as_ref().map_or(name, |(_, called)| visible_name(called));
-        let said = Message::news(format!("Renamed to {called}"), after.line());
+        let said =
+            Message::news(format!("Renamed to {called}"), after.line()).sign(crate::icons::PENCIL);
         let undo = said
             .action("Undo", move |ws, window, cx| ws.rename_folder(back.clone(), None, window, cx));
         self.say(undo, cx);

@@ -724,6 +724,8 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         Card::ShowPage(ask) if ask.picture => PAGE_PICTURE,
         Card::ShowPage(_) => READ_PAGE,
         Card::ShowFile { .. } => OPEN_FILE,
+        // The branch, the folder and what the project's setup puts there last as `create_worktree`'s.
+        Card::HandOff { apart: Some(_), .. } => CREATE_WORKTREE,
         Card::HandOff { .. } => HAND_OFF,
         Card::OpenWorkspace { .. } => OPEN_WORKSPACE,
         Card::ClosePane { command: Some(_), .. } => CLOSE_PANE,
@@ -777,7 +779,7 @@ const TOOLS_NOTE: &str = "Tools in without_card run at once, as the user allowed
     those in ask show the user a card first. Even an allowed call asks when it logs in over SSH \
     (that needs the tool's own Allow and a server the user agreed to on a card), when open_url \
     names a site that is not on this computer (but a claude.ai artifact), when create_project \
-    clones, or when \
+    clones, when hand_off makes a worktree (that needs create_worktree's Allow), or when \
     close_pane or stop_port_forward reaches a pane or forward you did not start, or a pane the \
     user typed into or kept. ssh_run asks once per server while this pane is open; \
     test_ssh_profile asks each time unless ssh_run is allowed there. send_to_pane asks for a pane \
@@ -4861,8 +4863,8 @@ impl Workspace {
             .py(px(14.0))
             .bg(hsla(t.bg_elev))
             .border_1()
-            .border_color(hsla(t.border_active))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .border_color(hsla(t.border))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
             .shadow(vec![shadow(tokens::SHADOW_POPOVER)]);
         let card = match from {
             Some((who, room)) => card

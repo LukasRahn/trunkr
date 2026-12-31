@@ -13,6 +13,7 @@ use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::agent_session::{Say, Thread};
 use trunkr_pulse::carry::Move;
+use trunkr_pulse::come_back::Entry;
 use trunkr_pulse::state::{AgentState, shown_state};
 
 use super::{Check, Continue, Phase, Stays};
@@ -100,6 +101,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Rested> {
+        let work = self.work_of(pane, cx).map(|work| Entry { kept: false, ..work });
         let p = self.panes.get(&pane)?;
         let view = p.view.read(cx);
         let info = view.pulse().filter(|_| self.agent_of(pane, cx).is_some());
@@ -140,7 +142,7 @@ impl Workspace {
         p.agent.place = place;
         p.agent.waits.clone_from(&waits);
         let view = p.view.entity_id();
-        self.failover.insert(pane, Phase::Resting { folder });
+        self.failover.insert(pane, Phase::Resting { folder, work });
         self.keep_keys(pane, typing, window, cx);
         Some(Rested { pane, view, thread, check, say, waits, met })
     }
@@ -168,7 +170,7 @@ impl Workspace {
         let p = self.panes.get_mut(&pane)?;
         p.agent.waits.clone_from(&waits);
         let view = p.view.entity_id();
-        self.failover.insert(pane, Phase::Resting { folder: None });
+        self.failover.insert(pane, Phase::Resting { folder: None, work: None });
         Some(Rested { pane, view, thread, check, say, waits, met: None })
     }
 
@@ -191,7 +193,15 @@ impl Workspace {
     /// Whether pane `pane` rests, and the folder its shell comes back in where it did not start there.
     pub(in crate::workspace) fn rest_over(&self, pane: PaneId) -> Option<Option<PathBuf>> {
         match self.failover.get(&pane)? {
-            Phase::Resting { folder } => Some(folder.clone()),
+            Phase::Resting { folder, .. } => Some(folder.clone()),
+            _ => None,
+        }
+    }
+
+    /// What the agent of pane `pane` was at that rests.
+    pub(in crate::workspace) fn rested_from(&self, pane: PaneId) -> Option<&Entry> {
+        match self.failover.get(&pane)? {
+            Phase::Resting { work, .. } => work.as_ref(),
             _ => None,
         }
     }
@@ -199,7 +209,7 @@ impl Workspace {
     /// The folders the panes at rest come back in have the names `now` gives them.
     pub(in crate::workspace) fn move_rested(&mut self, now: &dyn Fn(&Path) -> PathBuf) {
         for phase in self.failover.values_mut() {
-            if let Phase::Resting { folder: Some(folder) } = phase {
+            if let Phase::Resting { folder: Some(folder), .. } = phase {
                 *folder = now(folder);
             }
         }
