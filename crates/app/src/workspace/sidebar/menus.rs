@@ -92,7 +92,7 @@ fn start_row(
     place: Option<&Place>,
     cx: &Context<Workspace>,
 ) -> MenuItem {
-    MenuItem::item(label, starts(def, account, place, cx)).lead(agent_lead(def.id, cx))
+    MenuItem::item(label, starts(def, account, place, cx)).lead(agent_lead(def.id))
 }
 
 /// `row` starts `def` under account `id` (`None`: its own login): its right end says `account`, for
@@ -174,7 +174,7 @@ impl Workspace {
         let place = place.cloned();
         let start = starts(def, None, place.as_ref(), cx);
         let list = self.accounts_list(def.name, vec![def], false, place, cx);
-        let list = list.lead(agent_lead(def.id, cx)).chooses(start);
+        let list = list.lead(agent_lead(def.id)).chooses(start);
         with_room(list, def, Some(id.as_str()).filter(|id| !id.is_empty()), Some(default), cx)
     }
 
@@ -248,9 +248,9 @@ impl Workspace {
             let act: Act = Box::new(move |_, window, cx| {
                 let head = name.as_deref().map(|name| format!("Not found on {name}"));
                 let head = head.unwrap_or("Not found there".into());
-                let rows = others.iter().map(|(def, _)| {
-                    MenuItem::item(def.name, |_, _| {}).lead(agent_lead(def.id, cx))
-                });
+                let rows = others
+                    .iter()
+                    .map(|(def, _)| MenuItem::item(def.name, |_, _| {}).lead(agent_lead(def.id)));
                 let rows = std::iter::once(MenuItem::Caption(head.into()))
                     .chain(rows.map(MenuItem::disabled))
                     .collect();

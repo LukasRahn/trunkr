@@ -505,7 +505,7 @@ impl BrowserPane {
                     cx.notify();
                 });
             };
-            mark.lead(MenuItem::item(name.clone(), pick), cx).current(self.pick.to == Some(id))
+            mark.lead(MenuItem::item(name.clone(), pick)).current(self.pick.to == Some(id))
         };
         self.pick.agents.iter().map(item).collect()
     }

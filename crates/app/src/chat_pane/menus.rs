@@ -449,10 +449,10 @@ impl ChatView {
 
     /// The other agents here as small marks; one is only looked at, nothing starts by itself.
     fn hands(&self, cx: &Context<Self>) -> Option<Vec<MenuItem>> {
-        let t = *trunkr_ui::chrome(cx);
         let others: Vec<&'static trunkr_core::agents::AgentDef> = self.others(cx).collect();
         let mark = |def: &'static trunkr_core::agents::AgentDef| {
-            let art = move || icons::agent_mark(def.id, 15.0, icons::agent_colour(def.id, &t));
+            let art =
+                |t: &ChromeTheme| icons::agent_mark(def.id, 15.0, icons::agent_colour(def.id, t));
             MarkChoice::new(
                 def.name,
                 art,
@@ -461,10 +461,9 @@ impl ChatView {
         };
         let mut marks: Vec<MarkChoice> = others.iter().take(4).map(|def| mark(def)).collect();
         if others.len() > 4 {
-            let t = t.text_dim;
             marks.push(MarkChoice::new(
                 "Others",
-                move || icons::icon(icons::MORE, 15.0).text_color(hsla(t)).into_any_element(),
+                |t| icons::icon(icons::MORE, 15.0).text_color(hsla(t.text_dim)).into_any_element(),
                 self.does(cx, |this, window, cx| this.open_picker(None, window, cx)),
             ));
         }

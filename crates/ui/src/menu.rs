@@ -135,7 +135,8 @@ pub enum MenuItem {
     Separator,
 }
 
-type Draw = Rc<dyn Fn() -> AnyElement>;
+/// Draws in the theme it is given, the one that shows: that may change while the menu is open.
+type Draw = Rc<dyn Fn(&ChromeTheme) -> AnyElement>;
 
 /// What stands before a row's label.
 #[derive(Clone)]
@@ -158,7 +159,7 @@ impl MarkChoice {
     /// `art` draws the mark, about 15 px large.
     pub fn new(
         label: impl Into<SharedString>,
-        art: impl Fn() -> AnyElement + 'static,
+        art: impl Fn(&ChromeTheme) -> AnyElement + 'static,
         on_select: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         MarkChoice { art: Rc::new(art), label: label.into(), on_select: Rc::new(on_select) }
@@ -223,7 +224,10 @@ impl SubmenuHandle {
 impl MenuItem {
     /// What the menu is about; `art` draws its mark, about 22 px large. [`Self::under`] adds the
     /// faint line.
-    pub fn title(name: impl Into<SharedString>, art: impl Fn() -> AnyElement + 'static) -> Self {
+    pub fn title(
+        name: impl Into<SharedString>,
+        art: impl Fn(&ChromeTheme) -> AnyElement + 'static,
+    ) -> Self {
         MenuItem::Title { art: Rc::new(art), name: name.into(), under: None }
     }
 
@@ -382,7 +386,7 @@ impl MenuItem {
     }
 
     /// As [`Self::icon`], for what has colours of its own: `icon` draws it, 16 px at most.
-    pub fn lead(self, icon: impl Fn() -> AnyElement + 'static) -> Self {
+    pub fn lead(self, icon: impl Fn(&ChromeTheme) -> AnyElement + 'static) -> Self {
         self.with_lead(Lead::Drawn(Rc::new(icon)))
     }
 
@@ -980,7 +984,9 @@ fn before_label(
     }
     let art = lead.map(|lead| match lead {
         Lead::Icon(data) => icon(data, ICON).text_color(colour).into_any_element(),
-        Lead::Drawn(draw) => div().when(faded, |d| d.opacity(0.5)).child(draw()).into_any_element(),
+        Lead::Drawn(draw) => {
+            div().when(faded, |d| d.opacity(0.5)).child(draw(&look.t)).into_any_element()
+        }
     });
     Some(
         div()
@@ -1073,7 +1079,7 @@ fn title(look: Look, art: &Draw, name: &SharedString, under: Option<&SharedStrin
         .size(px(TITLE_TILE))
         .rounded(crate::rpx(tokens::RADIUS_SM))
         .bg(hsla(t.hover_on(t.bg_elev)))
-        .child(art());
+        .child(art(&t));
     let name = cut_text("menu-title-name", name.clone())
         .beside(look.column)
         .text_size(px(tokens::UI_FONT_MD))
@@ -1367,7 +1373,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
                         close(window, cx);
                         go(window, cx);
                     })
-                    .child((one.art)());
+                    .child((one.art)(&look.t));
                 let tip =
                     ElementId::NamedInteger(format!("{prefix}-mark-tip-{i}").into(), n as u64);
                 Tip::new(tip, one.label.clone(), face).beside(look.column)
@@ -1598,7 +1604,7 @@ mod tests {
     fn the_ends_of_a_row_are_chosen_with_left_and_right() {
         let item = MenuItem::item("Open here", |_, _| {}).or("Default app", |_, _| {});
         let mark = |name: &'static str| {
-            MarkChoice::new(name, || gpui::div().into_any_element(), |_, _| {})
+            MarkChoice::new(name, |_| gpui::div().into_any_element(), |_, _| {})
         };
         let marks = MenuItem::marks("Hand to", vec![mark("a"), mark("b")]);
         let MenuItem::Item { on_select, other: Some((_, other)), .. } = &item else { panic!() };

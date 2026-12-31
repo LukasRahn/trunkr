@@ -289,11 +289,11 @@ impl TerminalView {
         let Some(first) = agents.first else { return items };
         items.push(match agents.others.as_slice() {
             [(id, name, mark)] => {
-                mark.lead(MenuItem::item("To agent", to(*id)).right(name.clone()), cx)
+                mark.lead(MenuItem::item("To agent", to(*id)).right(name.clone()))
             }
             others => {
                 let rows = others.iter().map(|(id, name, mark)| {
-                    mark.lead(MenuItem::item(name.clone(), to(*id)), cx).current(*id == first)
+                    mark.lead(MenuItem::item(name.clone(), to(*id))).current(*id == first)
                 });
                 let list = MenuItem::submenu("To agent", rows.collect()).chooses(to(first));
                 list.icon(icons::AGENT)

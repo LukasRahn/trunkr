@@ -1384,7 +1384,7 @@ impl Workspace {
             });
             let icon: PaneMark = icon;
             let item = item
-                .lead(move || icon.draw_own(tokens::ICON, t.text_dim, &t))
+                .lead(move |t| icon.draw_own(tokens::ICON, t.text_dim, t))
                 .mark(shape, if read { t.text_faint } else { colour })
                 .right(age(ms))
                 .tip(tip);
@@ -1421,7 +1421,7 @@ impl Workspace {
         let off = self.waiting_for_later();
         if !off.is_empty() {
             items.push(MenuItem::Caption("Later".into()));
-            items.extend(off.into_iter().map(|(id, back)| self.later_row(id, back, &t, cx)));
+            items.extend(off.into_iter().map(|(id, back)| self.later_row(id, back, cx)));
         }
         if !news.is_empty() {
             items.push(MenuItem::Caption("Earlier".into()));

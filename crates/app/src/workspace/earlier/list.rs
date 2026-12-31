@@ -434,7 +434,7 @@ impl EarlierList {
         let row = &self.rows[shown.row];
         let ws = self.ws.upgrade();
         let open = ws.as_ref().and_then(|ws| ws.read(cx).pane_in_talk(row.thread()));
-        let lead = find(row.thread().agent.name()).map(|def| icons::agent_lead(def.id, cx)());
+        let lead = find(row.thread().agent.name()).map(|def| icons::agent_lead(def.id)(t));
         let words: Vec<&str> = query.split_whitespace().collect();
         let small = |text: String| {
             let line = div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap();

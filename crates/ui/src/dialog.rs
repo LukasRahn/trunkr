@@ -293,10 +293,13 @@ impl DialogView {
         on_close(index, window, cx);
     }
 
-    /// A guarded dialog's press that is too soon, or the click that brings the window forward,
-    /// which reaches what lies under it (#926).
+    /// A guarded dialog's press that is too soon, the click that brings the window forward,
+    /// which reaches what lies under it (#926), or one while the look before a change of theme
+    /// still lies over it.
     fn held(&self, window: &Window) -> bool {
-        self.guard.is_some_and(|since| !window.is_window_active() || since.elapsed() < GUARD)
+        self.guard.is_some_and(|since| {
+            !window.is_window_active() || since.elapsed() < GUARD || !window.is_as_drawn_for(GUARD)
+        })
     }
 
     /// Whether what is typed is still meant for something else: the card has the keyboard, and does

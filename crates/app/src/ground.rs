@@ -49,41 +49,16 @@ impl Ground {
         style: &Style,
         before: Option<Rc<Ground>>,
     ) -> Option<Rc<Ground>> {
-        if style.ground.is_none() && style.light.is_empty() && style.pattern.is_none() {
-            return None;
-        }
         let same = |b: &Rc<Ground>| {
             (b.colour, &b.fill, &b.lights) == (chrome.ground, &style.ground, &style.light)
                 && b.pattern == style.pattern
         };
-        if let Some(before) = before.filter(same) {
-            return Some(before);
-        }
-        let lit = (!style.light.is_empty()).then(|| {
-            let bytes = theme_ground::Ground::of(chrome, style).picture(PICTURE);
-            picture(PICTURE.0 + 2, PICTURE.1 + 2, bytes)
-        });
-        Some(Rc::new(Ground {
-            colour: chrome.ground,
-            fill: style.ground.clone(),
-            lights: style.light.clone(),
-            lit: lit.flatten(),
-            detail: PICTURE,
-            pattern: style.pattern,
-            printed: RefCell::default(),
-        }))
+        before.filter(same).or_else(|| Ground::made(chrome, style, PICTURE, style.pattern))
     }
 
     /// The same for a small picture of a window: less of the lights' detail, and the pattern as a
     /// window that far away shows it.
     pub fn small(chrome: &ChromeTheme, style: &Style) -> Option<Rc<Ground>> {
-        if style.ground.is_none() && style.light.is_empty() && style.pattern.is_none() {
-            return None;
-        }
-        let lit = (!style.light.is_empty()).then(|| {
-            let bytes = theme_ground::Ground::of(chrome, style).picture(SMALL);
-            picture(SMALL.0 + 2, SMALL.1 + 2, bytes)
-        });
         let pattern = style.pattern.map(|pattern| {
             let pitch = (pattern.pitch * 0.4).max(3.0);
             let kind = match pattern.kind {
@@ -92,12 +67,28 @@ impl Ground {
             };
             Pattern { kind, pitch, width: pitch * pattern.width / pattern.pitch, ..pattern }
         });
+        Ground::made(chrome, style, SMALL, pattern)
+    }
+
+    fn made(
+        chrome: &ChromeTheme,
+        style: &Style,
+        detail: (u32, u32),
+        pattern: Option<Pattern>,
+    ) -> Option<Rc<Ground>> {
+        if style.ground.is_none() && style.light.is_empty() && pattern.is_none() {
+            return None;
+        }
+        let lit = (!style.light.is_empty()).then(|| {
+            let bytes = theme_ground::Ground::of(chrome, style).picture(detail);
+            picture(detail.0 + 2, detail.1 + 2, bytes)
+        });
         Some(Rc::new(Ground {
             colour: chrome.ground,
             fill: style.ground.clone(),
             lights: style.light.clone(),
             lit: lit.flatten(),
-            detail: SMALL,
+            detail,
             pattern,
             printed: RefCell::default(),
         }))

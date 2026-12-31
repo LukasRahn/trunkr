@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, ScrollHandle, SharedString, Window,
     actions, div, prelude::*, px,
 };
-use trunkr_core::chrome::tokens;
+use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_ui::icons;
 use trunkr_ui::{
@@ -236,9 +236,8 @@ impl Gallery {
                     .detach();
             }
         };
-        let t = *chrome(cx);
-        let mark = move || PaneMark::Agent("claude").draw_own(22.0, t.text, &t);
-        let agent = || row::agent_lead("claude", cx);
+        let mark = |t: &ChromeTheme| PaneMark::Agent("claude").draw_own(22.0, t.text, t);
+        let agent = || row::agent_lead("claude");
         let items = vec![
             MenuItem::title("Fix the login", mark).under("Claude Code \u{b7} Opus \u{b7} Work"),
             MenuItem::Tiles(vec![

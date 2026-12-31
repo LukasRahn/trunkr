@@ -149,7 +149,7 @@ impl Workspace {
                     let goes = goes.clone();
                     let _ = this.update(cx, |ws, cx| ws.continue_with(pane, goes, window, cx));
                 };
-                let row = MenuItem::item(def.name, act).lead(agent_lead(def.id, cx));
+                let row = MenuItem::item(def.name, act).lead(agent_lead(def.id));
                 // A name too long for the menu is whole in the tip.
                 let row = if one || name == OWN_LOGIN { row } else { row.tip(name.clone()) };
                 rows.push(super::sidebar::menus::with_room(row, def, id.as_deref(), says, cx));

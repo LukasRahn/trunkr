@@ -168,19 +168,13 @@ impl Workspace {
     }
 
     /// Pane `id`'s row among those in the bell's list: a click goes there, and shows it at once.
-    pub(super) fn later_row(
-        &self,
-        id: PaneId,
-        back: String,
-        t: &ChromeTheme,
-        cx: &Context<Self>,
-    ) -> MenuItem {
-        let (mark, t, this) = (self.pane_mark(id, cx), *t, cx.weak_entity());
+    pub(super) fn later_row(&self, id: PaneId, back: String, cx: &Context<Self>) -> MenuItem {
+        let (mark, this) = (self.pane_mark(id, cx), cx.weak_entity());
         let place = self.place_label(id, cx);
         let item = MenuItem::item(self.pane_label(id, cx), move |window, cx| {
             let _ = this.update(cx, |ws, cx| ws.show_pane_of(&leaf_id(id), window, cx));
         });
-        let item = item.lead(move || mark.draw_own(tokens::ICON, t.text_faint, &t));
+        let item = item.lead(move |t| mark.draw_own(tokens::ICON, t.text_faint, t));
         let this = cx.weak_entity();
         item.under(format!("{back} \u{b7} {place}")).or("Show", move |_, cx| {
             let _ = this.update(cx, |ws, cx| ws.set_put(id, None, cx));

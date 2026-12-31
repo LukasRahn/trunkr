@@ -1080,7 +1080,8 @@ fn heads(name: Div) -> Div {
 
 /// The way to the Library, at the foot.
 fn library_row(shows: bool, t: &ChromeTheme, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    row("library-row", shows.then_some(t.bg_active), t)
+    let fill = shows.then(|| tab_fill(true, t, cx)).flatten();
+    row("library-row", fill, t)
         .debug_selector(|| "library-row".into())
         .cursor_pointer()
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {

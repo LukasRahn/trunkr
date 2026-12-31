@@ -244,7 +244,7 @@ impl Workspace {
                     let _ = this.update(cx, |ws, cx| ws.ask_account(pane, id, window, cx));
                 }
             };
-            let item = MenuItem::item(label, pick).lead(icons::agent_lead(agent, cx)).current(is);
+            let item = MenuItem::item(label, pick).lead(icons::agent_lead(agent)).current(is);
             let item = if own { item.tip(own_login::which(name_of)) } else { item };
             // A full one can be picked all the same.
             items.push(match left {

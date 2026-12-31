@@ -11,7 +11,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
     App, Background, Bounds, ContentMask, Corners, Edges, Global, Hsla, MonochromeSprite, Path,
@@ -74,16 +73,14 @@ const SYSTEM_LASTS: u64 = 1500;
 const HURRIES: f64 = 180.0;
 /// A wave whose first frame comes later than this is not begun: the window was hidden.
 const LATE: f64 = 1000.0;
-/// By then every wave is over, whatever its speed.
-const OVER: Duration = Duration::from_millis(4500);
 /// More of them at once are not told apart: the first one goes.
 const MOST: usize = 3;
 
-/// The theme changes to the one of the colours `new`: called before its first frame. Whether a wave
-/// goes through a window for it, so that what the old look is made of has to stay until it is [`over`].
-pub fn begin(new: &ChromeTheme, changed: bool, cx: &mut App) -> bool {
+/// The theme changes to the one of the colours `new`: called before its first frame. What only the old
+/// look has is let go after this: a window it still shows in keeps it as long (`Window::retouch`).
+pub fn begin(new: &ChromeTheme, changed: bool, cx: &mut App) {
     let origin = cx.default_global::<Next>().0.take().filter(|_| changed);
-    let Some(origin) = origin.filter(|_| motion::moving(cx)) else { return false };
+    let Some(origin) = origin.filter(|_| motion::moving(cx)) else { return };
     let base = if matches!(origin, Origin::System { .. }) { SYSTEM_LASTS } else { LASTS };
     let was_dark = !crate::theme::palette(cx).chrome.is_light();
     let ms = motion::ms(cx, base) as f64 * slower();
@@ -94,12 +91,6 @@ pub fn begin(new: &ChromeTheme, changed: bool, cx: &mut App) -> bool {
             let _ = handle.update(cx, |_, window, cx| start(origin, ms, colours, window, cx));
         }
     });
-    true
-}
-
-/// After this every wave of now is over: what only the old look drew can go.
-pub fn over() -> Duration {
-    OVER.mul_f64(slower())
 }
 
 /// To look at a wave frame by frame, a debug build runs it so many times slower.
@@ -925,5 +916,28 @@ mod tests {
         }
         cx.update(|_, cx| motion::set(cx, Motion { mode: Mode::Off, ..Motion::default() }));
         assert!(!take(ThemeId::Light, Some(click), cx), "nothing moves");
+    }
+
+    /// WHEN a picture is let go while an older look still shows it THEN it stays until that is gone.
+    #[gpui::test]
+    fn a_picture_the_old_look_shows_stays_as_long_as_it(cx: &mut TestAppContext) {
+        let frame = || image::Frame::new(image::RgbaImage::new(4, 4));
+        let picture = std::sync::Arc::new(gpui::RenderImage::new(vec![frame()]));
+        struct Pictured(std::sync::Arc<gpui::RenderImage>);
+        impl Render for Pictured {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(gpui::img(self.0.clone()).size(px(4.0)))
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Pictured(picture.clone()));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(window.has_image_atlas_entry(&picture), "it was drawn");
+            window.retouch(Some(Box::new(|_, _| true)));
+            cx.drop_image(picture.clone(), Some(window));
+            assert!(window.has_image_atlas_entry(&picture));
+            window.retouch(None);
+            assert!(!window.has_image_atlas_entry(&picture));
+        });
     }
 }
