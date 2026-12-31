@@ -583,6 +583,57 @@ fn a_text_of_another_agent_starts_nobody_who_waits(cx: &mut TestAppContext) {
     });
 }
 
+/// WHEN a chat's turn is over and what it started runs on THEN it is at work, unless the user stopped
+/// that turn: after a restart it stays stopped.
+#[gpui::test]
+fn a_chat_the_user_stopped_is_not_at_work(cx: &mut TestAppContext) {
+    let (_root, data, folder) = shop();
+    let key = Arc::new(trunkr_secrets::SafeStorage::with_random_key());
+    let (view, chat, cx) = started(data.path(), &folder, &key, cx);
+    let mut turn = |ends: serde_json::Value| {
+        let calls = json!([{"type": "tool_use", "id": "t1", "name": "Agent", "input": {}}]);
+        let starts = json!({"type": "system", "subtype": "task_started", "task_id": "a1",
+            "tool_use_id": "t1", "task_type": "local_agent", "description": "Count files",
+            "is_backgrounded": true});
+        let says = json!({"type": "assistant", "message": {"id": "m1", "content": calls}});
+        change(&view, cx, |_, _, cx| {
+            chat.update(cx, |chat, cx| {
+                chat.stands(cx);
+                chat.hears_lines(&[says, starts, ends], cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| view.read(cx).at(1, cx))
+    };
+    let done = json!({"type": "result", "subtype": "success", "result": ""});
+    assert_eq!(turn(done), Some((At::Runs, 1, 0)));
+    let stopped = json!({"type": "result", "subtype": "error_during_execution",
+        "terminal_reason": "aborted_streaming", "is_error": true});
+    assert_eq!(turn(stopped), None);
+}
+
+/// WHEN the app ends while the programs of its panes rest for their folder's new name THEN it is
+/// known who was at work, and they go on after the next start.
+#[gpui::test]
+fn an_agent_at_rest_for_its_folders_name_was_at_work(cx: &mut TestAppContext) {
+    let (view, cx, world) = window(2, cx);
+    says_it(&view, 1, world.info(Status::Working, Key::Thinking, 1), cx);
+    says_it(&view, 2, world.info(Status::Done, Key::Done, 2), cx);
+    let at_work = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).at_work(cx));
+    let before = at_work(cx);
+    assert_eq!(
+        before.iter().map(|e| (&*e.pane, e.at)).collect::<Vec<_>>(),
+        [("pane-1", At::Works)]
+    );
+    change(&view, cx, |ws, window, cx| {
+        let mut ending = crate::workspace::failover::rest::Ending::now();
+        for pane in [1, 2] {
+            assert!(ws.rest_pane(pane, &mut ending, window, cx).is_some());
+        }
+    });
+    assert_eq!(at_work(cx), before);
+}
+
 /// WHEN a pane that waits for its turn, or for the user, closes THEN nothing starts for it and
 /// nobody asks about it.
 #[gpui::test]

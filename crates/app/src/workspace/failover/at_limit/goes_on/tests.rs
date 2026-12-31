@@ -2,7 +2,9 @@ use gpui::TestAppContext;
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::{Key, PulseInfo, Status};
 
+use super::super::super::super::chat_unsent::tests::{shop, started};
 use super::super::super::super::limits::tests::{begin, end, reset};
+use super::super::super::super::projects::tests::change;
 use super::super::super::super::pulse::tests::{click_on, draw, set_info};
 use super::super::super::super::send::tests::CLAUDE;
 use super::super::super::rest::Ending;
@@ -228,7 +230,7 @@ fn a_promise_is_kept_after_a_restart(cx: &mut TestAppContext) {
     let promise = |from: &str, sid: &str, at: u64, cx: &mut Cx| {
         let thread = Thread::new(Agent::Claude, sid).unwrap();
         let waits = Pending { thread, from: from.into(), event: "claude:x".into(), provider: None };
-        cx.update(|_, cx| agents::promise(Promise { waits, at }, cx));
+        cx.update(|_, cx| agents::promise(Promise { waits, at, queue: false }, cx));
     };
     let start = |cx: &mut Cx| {
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.resume_switches(window, cx)));
@@ -255,6 +257,62 @@ fn a_promise_is_kept_after_a_restart(cx: &mut TestAppContext) {
     pass(Duration::from_secs(9), cx);
     assert_eq!(typed(&view, cx), "");
     assert_eq!(hears(&view, 3, cx), "\r");
+}
+
+/// WHEN a chat waits at its limit with messages that go out then, and the app starts again before,
+/// THEN they still do, and Cancel is there; taken back, or where agents rest after a restart, nothing
+/// goes out.
+#[gpui::test]
+fn what_waits_in_a_chat_goes_out_after_a_restart_too(cx: &mut TestAppContext) {
+    let (_root, data, folder) = shop();
+    let key = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
+    cx.update(|cx| cx.set_global(crate::pulse::PulseSettings(json!({"enabled": true}))));
+    let until = epoch_now_ms() + 2 * 60 * MINUTE;
+    let its = |ws: &mut Workspace| {
+        ws.panes.get_mut(&1).unwrap().agent.remembered = Thread::new(Agent::Claude, SID);
+    };
+    let (view, chat, first) = started(data.path(), &folder, &key, cx);
+    change(&view, first, |ws, _, cx| {
+        its(ws);
+        chat.update(cx, |chat, cx| {
+            chat.stands(cx);
+            assert!(chat.tell("the cart", cx) && chat.tell("then the mails", cx));
+            chat.meets_limit(until / 1000, cx);
+            assert!(chat.queue_goes_on());
+        });
+    });
+    // It has said by then that its turn is over.
+    first.run_until_parked();
+    change(&view, first, |ws, _, cx| {
+        ws.panes.get_mut(&1).unwrap().limit.wait_at(Some(Some(until)));
+        assert!(!ws.promise_always(1, cx), "it goes on by itself");
+        ws.unwritten_chats(cx).expect("nothing to write").save();
+    });
+    let Some(Line::Waits { text, offer: None, queue: true }) = says(&view, 1, first) else {
+        panic!("{:?}", says(&view, 1, first))
+    };
+    assert!(text.starts_with("Limit reached. What waits goes out at"), "{text}");
+
+    let (view, chat, second) = started(data.path(), &folder, &key, cx);
+    let resumes = |go_on: &str, cx: &mut Cx| {
+        change(&view, cx, |ws, window, cx| {
+            set_setting(cx, trunkr_pulse::come_back::GO_ON_KEY, json!(go_on));
+            its(ws);
+            ws.resume_switches(window, cx);
+        });
+        cx.run_until_parked();
+        says(&view, 1, cx)
+    };
+    let line = resumes("itself", second);
+    let Some(Line::Promised { text }) = line else { panic!("{line:?}") };
+    assert!(text.starts_with("What waits goes out at ") && text.ends_with("in 2 h"), "{text}");
+    // Taken back there is nothing to go out, and nobody promised more.
+    second.update(|_, cx| chat.update(cx, |chat, cx| chat.empties(cx)));
+    let line = says(&view, 1, second);
+    assert!(matches!(line, Some(Line::Waits { offer: Some(_), .. })), "{line:?}");
+    assert_eq!(promised(second), 1);
+    resumes("never", second);
+    assert_eq!(promised(second), 0);
 }
 
 /// WHEN "Always" is ticked THEN the next one goes on without a click, and says so in place of asking.

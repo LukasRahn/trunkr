@@ -14,6 +14,9 @@ const NAMES: u64 = 5000;
 const NEAR: u64 = 2000;
 /// Where a message the agent has read is looked for: among this many of the last entries.
 const LATE: usize = 400;
+/// What waits for the plan's limit goes out this long after the reset, in milliseconds: clocks
+/// differ, and one refused again takes a message with it.
+pub const MARGIN: u64 = 15_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
@@ -388,14 +391,15 @@ impl Talk {
         }
     }
 
-    /// The time goes on: past the plan's limit, what waited for that goes out.
+    /// The time goes on: a little past the plan's limit, what waited for that goes out.
     pub fn tick(&mut self, now: u64) -> bool {
         if self.waits_for_models() {
             self.now = now;
             self.look();
             return !self.waits_for_models();
         }
-        let over = self.chat().limit.as_ref().and_then(|l| l.until).is_some_and(|at| at <= now);
+        let until = self.chat().limit.as_ref().and_then(|l| l.until);
+        let over = until.is_some_and(|at| at.saturating_add(MARGIN) <= now);
         if over {
             if self.held == Some(Hold::Failed) {
                 self.held = None;
@@ -872,9 +876,10 @@ mod tests {
         talk.engine.chat_mut().limit = Some(Limit { until: Some(100) });
         talk.receive("failed", 1);
         assert!(!talk.free() && talk.goes_on());
-        assert!(!talk.tick(99));
+        // Not at the reset itself: the service's clock may be behind.
+        assert!(!talk.tick(99 + MARGIN));
         assert_eq!((talk.engine.take_out(), waits(&talk)), (vec!["a".to_owned()], vec!["b"]));
-        assert!(talk.tick(100));
+        assert!(talk.tick(100 + MARGIN));
         assert_eq!(talk.engine.take_out(), ["b"]);
     }
 

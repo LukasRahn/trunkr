@@ -361,7 +361,8 @@ impl Codex {
             // The window that is full says when it goes on.
             let full = self.windows.iter().filter(|(_, used)| *used >= 100);
             let until = full.filter_map(|(at, _)| *at).max();
-            self.chat.limit = Some(Limit { until });
+            // Refused past its own reset it is not over: nobody knows when it is.
+            self.chat.limit = Some(Limit { until: until.filter(|at| *at > self.now) });
         }
         if info.as_str() == Some("unauthorized") || status == Some(401) {
             self.chat.signed_out = true;

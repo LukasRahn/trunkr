@@ -312,6 +312,24 @@ const cases = {
     is(world.note().agents.map((a) => a.waits), ['limit', 'limit'], 'who waits')
   },
 
+  /** What waits in a chat for the end of a limit goes out after a restart too: once the plan has room
+   *  again, in its order, once each, and nothing else is said. */
+  async waiting(world) {
+    const resets = Math.floor(Date.now() / 1000) + 60
+    fs.writeFileSync(path.join(world.home, 'breaks'), `limit ${resets}`)
+    world.start(`${field}${types('look at the cart')}${types('then the mails')}${types('and the tests')}wait "What waits goes out" 20s\npause 1s\npicture limit\npause 200s\n`)
+    await until('the limit', () => /^ok .*picture limit/m.test(read(path.join(world.last, 'script.txt'))))
+    is(world.said('chat'), ['look at the cart'], 'the chat heard')
+    await nap(2000)
+    await world.cut()
+    world.start('wait "What waits goes out" 40s\npicture waits\npause 200s\n')
+    await until('all of it', () => world.said('chat').length >= 3, 120_000)
+    await nap(5000)
+    is(world.said('chat'), ['look at the cart', 'then the mails', 'and the tests'], 'the chat heard')
+    const [first] = world.heard().filter((h) => h.text === 'then the mails')
+    holds(first.at >= resets * 1000, 'it went out too early')
+  },
+
   /** Both wait for the user: they come back waiting, with the question, and hear nothing. */
   async question(world) {
     world.start(`${field}${types('ask me')}click "Mails"\npause 1s\n${types('push it')}pause 200s\n`)
@@ -384,6 +402,18 @@ const cases = {
   async stopped(world) {
     world.start(`${field}${types('work on the cart')}pause 1s\nkeys escape\npause 400ms\nkeys escape\npause 200s\n`)
     await until('the turn', () => world.said('chat').length && world.at()['pane-1'] === 'works')
+    await until('its end', () => !world.note().agents.length)
+    await nap(1000)
+    await world.cut()
+    world.start('wait "Message Claude Code" 60s\npause 12s\npicture stopped\n')
+    await world.done()
+    is(world.told('chat'), [], 'told')
+  },
+
+  /** So does one beside which something of its own ran on. */
+  async 'stopped-beside'(world) {
+    world.start(`${field}${types('check the shop and work on the cart')}pause 2s\nkeys escape\npause 400ms\nkeys escape\npause 200s\n`)
+    await until('the turn', () => world.at()['pane-1'] === 'works')
     await until('its end', () => !world.note().agents.length)
     await nap(1000)
     await world.cut()
