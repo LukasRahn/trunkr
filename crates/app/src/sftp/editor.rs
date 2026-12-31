@@ -80,6 +80,7 @@ impl Editor {
         let input = cx.new(|cx| {
             let mut input = TextInput::new(true, "", cx);
             input.set_tab_width(4, cx);
+            input.set_code(cx);
             input
         });
         let sub = cx.subscribe(&input, |this, input, e: &TextFieldEvent, cx| {

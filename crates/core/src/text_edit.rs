@@ -52,6 +52,33 @@ fn grapheme_class(g: &str) -> Class {
     g.chars().next().map_or(Class::Space, class)
 }
 
+/// What a line can be moved in with.
+const INDENT: [char; 2] = [' ', '\t'];
+
+/// What `text` moves its lines in with: a tab, or so many blanks as most of its lines go further in
+/// than the one before.
+pub fn indent_unit(text: &str) -> &'static str {
+    const UNITS: [&str; 4] = ["  ", "    ", "        ", "   "];
+    let (mut tabs, mut votes, mut last) = (0, [0; UNITS.len()], 0);
+    for line in text.lines().take(2000).filter(|line| !line.trim().is_empty()) {
+        if line.starts_with('\t') {
+            tabs += 1;
+            continue;
+        }
+        let blanks = line.len() - line.trim_start_matches(' ').len();
+        let further = UNITS.iter().position(|unit| blanks.checked_sub(last) == Some(unit.len()));
+        if let Some(unit) = further {
+            votes[unit] += 1;
+        }
+        last = blanks;
+    }
+    let most = votes.iter().max().copied().unwrap_or(0);
+    match votes.iter().position(|votes| *votes == most) {
+        Some(unit) if most > 0 && most >= tabs => UNITS[unit],
+        _ => "\t",
+    }
+}
+
 /// The index in `rows` (a text's lines, or the rows it wraps into) of the one the caret shows in at
 /// `offset`.
 pub fn row_of(rows: &[Range<usize>], offset: usize) -> usize {
@@ -276,6 +303,71 @@ impl EditBuffer {
     /// Typing or pasting: replaces the selection.
     pub fn insert(&mut self, text: &str) {
         self.replace(None, text);
+    }
+
+    /// A line break, the new line as far in as the one it leaves is up to the caret.
+    pub fn break_line(&mut self) {
+        let at = self.selection().start;
+        let start = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line = &self.text[start..at];
+        let indent = line.len() - line.trim_start_matches(INDENT).len();
+        let new = format!("\n{}", &line[..indent]);
+        self.edit(self.selection(), &new, None);
+    }
+
+    /// Tab in code that is moved in by `unit`: on to the next stop, or all lines of a selection
+    /// that goes over several.
+    pub fn move_in(&mut self, unit: &str) {
+        let sel = self.selection();
+        if self.text[sel.clone()].contains('\n') {
+            return self.each_line(|line| match line.is_empty() {
+                true => String::new(),
+                false => format!("{unit}{line}"),
+            });
+        }
+        if unit.starts_with('\t') {
+            return self.insert(unit);
+        }
+        let start = self.text[..sel.start].rfind('\n').map_or(0, |i| i + 1);
+        let column = self.text[start..sel.start].graphemes(true).count();
+        self.edit(sel, &" ".repeat(unit.len() - column % unit.len()), None);
+    }
+
+    /// Shift+Tab: the caret's line, or all of the selection's, one `unit` less far in.
+    pub fn move_out(&mut self, unit: &str) {
+        self.each_line(|line| {
+            let body = line.trim_start_matches(INDENT);
+            let indent = &line[..line.len() - body.len()];
+            let less = indent.strip_suffix(unit).or_else(|| indent.strip_suffix('\t'));
+            format!("{}{body}", less.unwrap_or(indent.trim_end_matches(' ')))
+        });
+    }
+
+    /// `change` over every line the selection is in, as one step; they stay selected, or the caret
+    /// where it is in its line.
+    fn each_line(&mut self, change: impl Fn(&str) -> String) {
+        let sel = self.selection();
+        let start = self.text[..sel.start].rfind('\n').map_or(0, |i| i + 1);
+        // A selection up to a line's start leaves that line out.
+        let several = self.text[sel.clone()].contains('\n');
+        let left_out = several && self.text[..sel.end].ends_with('\n');
+        let last = if left_out { sel.end - 1 } else { sel.end };
+        let end = self.text[last..].find('\n').map_or(self.text.len(), |i| last + i);
+        let old = &self.text[start..end];
+        let new = old.split('\n').map(change).collect::<Vec<_>>().join("\n");
+        if new == old {
+            return;
+        }
+        let after = end - self.head.min(end);
+        self.edit(start..end, &new, None);
+        let end = start + new.len();
+        (self.anchor, self.head) = match several {
+            true => (start, end),
+            false => {
+                let at = end.saturating_sub(after).max(start);
+                (at, at)
+            }
+        };
     }
 
     /// The IME (or typing) commits `new` over `range`, else over the marked text, else over the
@@ -613,7 +705,53 @@ pub fn utf16_to_byte(text: &str, units: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{EditBuffer, utf16_to_byte};
+    use super::{EditBuffer, indent_unit, utf16_to_byte};
+
+    #[test]
+    fn a_new_line_starts_where_the_old_one_did() {
+        let mut b = EditBuffer::new("fn a() {\n    one", true);
+        b.break_line();
+        b.insert("two");
+        assert_eq!(b.text(), "fn a() {\n    one\n    two");
+        // Before the first word the rest keeps its place.
+        b.set_cursor(11, false);
+        b.break_line();
+        assert_eq!(b.text(), "fn a() {\n  \n    one\n    two");
+        b.undo();
+        assert_eq!(b.text(), "fn a() {\n    one\n    two");
+    }
+
+    #[test]
+    fn tab_goes_by_what_the_text_is_moved_in_with() {
+        assert_eq!(indent_unit("a:\n  b:\n    c\n  d"), "  ");
+        assert_eq!(indent_unit("fn a() {\n    b {\n        c\n    }\n}"), "    ");
+        assert_eq!(indent_unit("a {\n\tb\n\tc\n}\n/*\n * d\n */"), "\t");
+        assert_eq!(indent_unit(""), "\t");
+        let mut b = EditBuffer::new("a\nbcd", true);
+        b.set_cursor(3, false);
+        b.move_in("    ");
+        assert_eq!(b.text(), "a\nb   cd");
+    }
+
+    #[test]
+    fn several_lines_move_in_and_out_as_one() {
+        let mut b = EditBuffer::new("a\n\n  b\nc", true);
+        b.set_cursor(0, false);
+        b.set_cursor(7, true);
+        b.move_in("  ");
+        assert_eq!((b.text(), b.selection()), ("  a\n\n    b\nc", 0..10));
+        b.move_out("  ");
+        b.move_out("  ");
+        assert_eq!((b.text(), b.selection()), ("a\n\nb\nc", 0..4));
+        b.undo();
+        b.undo();
+        assert_eq!(b.text(), "  a\n\n    b\nc");
+        // One line: the caret stays at its letter.
+        let mut b = EditBuffer::new("\tab", true);
+        b.set_cursor(2, false);
+        b.move_out("\t");
+        assert_eq!((b.text(), b.cursor()), ("ab", 1));
+    }
 
     fn at(text: &str, cursor: usize) -> EditBuffer {
         let mut b = EditBuffer::new(text, false);
