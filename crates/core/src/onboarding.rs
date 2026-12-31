@@ -87,7 +87,7 @@ pub struct Release {
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
     Release {
-        version: "0.74.2",
+        version: "0.74.3",
         notes: &[
             ReleaseNote {
                 kind: NoteKind::Feature,
