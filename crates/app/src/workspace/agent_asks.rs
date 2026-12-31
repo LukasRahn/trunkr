@@ -4867,8 +4867,8 @@ impl Workspace {
             .py(px(14.0))
             .bg(hsla(t.bg_elev))
             .border_1()
-            .border_color(hsla(t.border_active))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .border_color(hsla(t.border))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
             .shadow(vec![shadow(tokens::SHADOW_POPOVER)]);
         let card = match from {
             Some((who, room)) => card

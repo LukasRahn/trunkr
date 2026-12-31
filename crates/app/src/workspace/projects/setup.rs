@@ -497,6 +497,7 @@ mod tests {
     use std::path::PathBuf;
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
+    use trunkr_ui::motion::{self, Mode, Motion};
 
     use super::*;
     use crate::agents::Agents;
@@ -613,6 +614,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let shop = shop(&root, cx);
         let (view, cx) = on(&shop, "nothing", cx);
+        // A message is gone at once.
+        cx.update(|_, cx| motion::set(cx, Motion { mode: Mode::Off, ..Motion::default() }));
         runs(&view, "echo no such package& exit 3", cx);
         if !cfg!(windows) {
             runs(&view, "echo no such package; exit 3", cx);

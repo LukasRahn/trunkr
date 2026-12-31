@@ -649,7 +649,7 @@ impl Workspace {
             .bg(fill)
             .border_1()
             .border_color(line)
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
             .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
             .child(title)
             .child(body)

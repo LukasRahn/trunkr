@@ -4,8 +4,10 @@
 //! one; what answers a click is a flash. It never asks for a yes, its texts are cleaned and cut,
 //! and a click only goes where the app itself pointed it ([`Target`]).
 //!
-//! They stand in one column at the top right under the tab strip ([`Workspace::column_top`]), also
-//! on a page and over Settings or a dialog, so an Undo is always in the same place. The one exception
+//! They stand at the top right under the tab strip ([`Workspace::column_top`]), also on a page and
+//! over Settings or a dialog, so an Undo is always in the same place: one card, and with more of
+//! them a pile, the newest in front and an edge of each other under it. The pointer on it spreads
+//! them out below each other ([`Laid`]). The one exception
 //! is an agent's notice whose time runs ([`Workspace::notice_counts`]), as it must be readable all
 //! that time: where something is in front of the panes, or it would lie on the row somebody types in
 //! ([`Workspace::typing_rows`]), it is one line in the title bar, left of the bell
@@ -14,6 +16,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -25,12 +28,13 @@ use gpui::{
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{self, PaneId};
+use trunkr_core::motion::Tween;
 use trunkr_pulse::Channel;
 use trunkr_pulse::bell::{self, Bell, Card, Column, Kind, Room, Stack, Target};
 use trunkr_pulse::display::{Notice, age};
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::wait::wait_kind_of;
-use trunkr_ui::motion::{self, Curve, Side};
+use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{
     Button, ButtonVariant, HoverLook, MarkShape, MenuFamily, MenuItem, Pressed, Size, Tip,
     cut_text, hovering, hsla, mono_ms, open_dropdown, shadow, ui_font,
@@ -44,7 +48,7 @@ use crate::{find_bar, icons};
 
 /// A message's width and the least it takes beside the side panel, its room from the edge, and the
 /// one to what is over it.
-pub(super) const WIDTH: f32 = 320.0;
+pub(super) const WIDTH: f32 = 344.0;
 const LEAST: f32 = 220.0;
 const EDGE: f32 = 12.0;
 /// How far from the window's right edge they stand: [`EDGE`] from that of the panes.
@@ -52,8 +56,22 @@ const RIGHT: f32 = 8.0 + EDGE;
 pub(super) const GAP: f32 = Column::GAP;
 /// How high the head of a document over the panes is, with its buttons.
 const DOC_HEAD: f32 = 40.0;
-/// A message's way in.
+/// The way in of the update's card.
 pub(super) const MESSAGE_IN_MS: u64 = 180;
+/// A message comes in from the right and leaves there: how long that takes, and how far.
+const IN_MS: u64 = 380;
+const OUT_MS: u64 = 220;
+const IN_FROM: f32 = 40.0;
+const SLIDE_IN: Curve = Curve::new(0.2, 0.9, 0.3, 1.0);
+const SLIDE_OUT: Curve = Curve::new(0.42, 0.0, 1.0, 1.0);
+/// A pile spreads out and closes up, and the next one comes to its front.
+const SPREAD_MS: u64 = 200;
+/// How far each one behind looks out under the one before it, and is narrower on both sides.
+const PEEK: f32 = 8.0;
+const PEEK_IN: f32 = 10.0;
+/// The tile with the sign of what a message is about, and the sign in it.
+const TILE: f32 = 34.0;
+const SIGN: f32 = 18.0;
 /// The bell's swing when an agent comes to need the user (#687).
 const BELL_MS: u64 = 900;
 /// A line this long may not fit its three rows, one with a button beside it: it shows whole on hover.
@@ -98,13 +116,19 @@ pub struct Message {
     action: Option<(&'static str, Run)>,
     or: Vec<(&'static str, Run)>,
     key: Option<&'static str>,
+    sign: Option<&'static [u8]>,
 }
 
 impl Message {
     fn new(kind: Kind, title: impl Into<String>, line: impl Into<String>) -> Self {
         let (title, line) = (title.into(), line.into());
         let (why, target, action, or, key) = (None, Target::None, None, Vec::new(), None);
-        Message { kind, title, line, why, brief: false, target, action, or, key }
+        Message { kind, title, line, why, brief: false, target, action, or, key, sign: None }
+    }
+
+    /// The icon of what it is about, for news: without one it is the bell ([`sign_of`]).
+    pub fn sign(self, icon: &'static [u8]) -> Self {
+        Message { sign: Some(icon), ..self }
     }
 
     pub fn news(title: impl Into<String>, line: impl Into<String>) -> Self {
@@ -212,6 +236,8 @@ pub(super) struct Messages {
     top: Cell<Option<f32>>,
     /// Which of them stands where from there down.
     column: Rc<RefCell<Column>>,
+    /// How they lay in the last frame.
+    laid: RefCell<Laid>,
     /// Where the bell was drawn last: for its list by key, and its place over Settings.
     bell_at: Rc<Cell<Bounds<Pixels>>>,
     /// When the next one goes, and what waits for that.
@@ -234,6 +260,175 @@ impl Messages {
     pub(super) fn line_at(&self) -> &Rc<Cell<Bounds<Pixels>>> {
         &self.line_at
     }
+}
+
+/// How the messages lay in the last frame: a pile, spread out, or on the way from one to the other.
+struct Laid {
+    /// 0 as a pile, 1 spread out.
+    spread: Tween,
+    /// Those that could be read, from the top down.
+    whole: Vec<Drawn>,
+    /// Those that lie or lay behind another one: they do not come in from the right again.
+    behind: HashSet<Shown>,
+    /// The one that came to the front when the one before it went.
+    risen: Option<Shown>,
+    /// Those that are on their way out.
+    leaving: Vec<Leaving>,
+}
+
+impl Default for Laid {
+    fn default() -> Self {
+        let spread = Tween::at(1.0, Curve::EASE_OUT);
+        let (whole, behind, leaving) = (Vec::new(), HashSet::new(), Vec::new());
+        Laid { spread, whole, behind, risen: None, leaving }
+    }
+}
+
+/// A message by its id and when it came up.
+type Shown = (u64, u64);
+
+/// A message as it was drawn last, for its way out.
+#[derive(Clone)]
+struct Drawn {
+    shown: Shown,
+    kind: Kind,
+    sign: Option<&'static [u8]>,
+    title: SharedString,
+    said: String,
+    /// Where it stood in the window, and how high it was.
+    top: f32,
+    high: f32,
+}
+
+/// A message that went, or that another one covers now. Nothing of it can be pressed.
+struct Leaving {
+    was: Drawn,
+    since: u64,
+    /// It fades where it is, under the one that comes over it; else it goes to the right.
+    covered: bool,
+}
+
+impl Laid {
+    /// Takes how they lie now: `whole` can be read, `edges` lie behind the first of those. What is
+    /// neither and could be read in the last frame leaves, over `ms`; with 0 it is just gone.
+    fn take(&mut self, whole: Vec<Drawn>, edges: &[Shown], now: u64, ms: u64) {
+        let is = |d: &Drawn, (id, _): Shown| d.shown.0 == id;
+        // Alone until now, and a newer one came over it.
+        let alone = self.whole.len() == 1;
+        for was in self.whole.drain(..) {
+            let covered = edges.iter().any(|&edge| is(&was, edge));
+            let there = whole.iter().any(|d| is(d, was.shown));
+            if ms > 0 && !there && (!covered || alone) {
+                self.leaving.push(Leaving { was, since: now, covered });
+            }
+        }
+        // A covered one is there until the one over it has come in.
+        let lasts = |l: &Leaving| if l.covered { ms * IN_MS / OUT_MS } else { ms };
+        self.leaving.retain(|l| now.saturating_sub(l.since) < lasts(l));
+        let up = |shown: &Shown| edges.contains(shown) || whole.iter().any(|d| d.shown == *shown);
+        self.behind.extend(edges);
+        self.behind.retain(up);
+        self.risen.take_if(|risen| !up(risen));
+        self.whole = whole;
+    }
+}
+
+/// The sign of a message and its colour: the state's own for what an agent did, a warning for a
+/// failure, what it is about for other news.
+fn sign_of(kind: Kind, own: Option<&'static [u8]>, t: &ChromeTheme) -> (&'static [u8], Rgba) {
+    let icon = match kind {
+        Kind::NeedsYou => icons::NAV_HELP,
+        Kind::Done => icons::CHECK,
+        Kind::Failed => icons::ALERT,
+        Kind::News => own.unwrap_or(icons::BELL),
+    };
+    let colour = match kind {
+        Kind::News => t.text_dim,
+        _ => mark_of(kind, t).1,
+    };
+    (icon, colour)
+}
+
+/// The sign in its tile, in a tone of its own colour.
+fn tile(kind: Kind, own: Option<&'static [u8]>, t: &ChromeTheme) -> Div {
+    let (icon, colour) = sign_of(kind, own, t);
+    let ground = colour.mix(t.bg_elev, 0.16);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(TILE))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+        .bg(hsla(ground))
+        .child(icons::icon(icon, SIGN).text_color(hsla(colour.visible_on(ground))))
+}
+
+/// Where the messages stand: what is in it has its place from its top left.
+fn messages_box(left: Pixels, top: f32, wide: f32) -> Div {
+    div()
+        .absolute()
+        .left(left)
+        .top(px(top))
+        .w(px(wide))
+        .font_family(ui_font())
+        .line_height(relative(tokens::LINE_HEIGHT))
+        .text_size(px(tokens::UI_FONT_SM))
+}
+
+/// How a message comes to where it is: from the right, to the front of its pile, or not at all.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    In,
+    Up,
+    None,
+}
+
+/// A message's card, empty.
+fn sheet(t: &ChromeTheme) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .bg(hsla(t.bg_elev))
+        .border_1()
+        .border_color(hsla(t.border))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
+        .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
+}
+
+/// What stands in a card: the tile, then the words.
+fn beside_tile(tile: Div) -> Div {
+    let row = div().flex().items_center().gap(px(12.0)).pl(px(13.0)).pr(px(10.0)).py(px(12.0));
+    row.child(tile.self_start())
+}
+
+/// `was` on its way out, `top` px down in the column.
+fn leaving(l: &Leaving, top: f32, t: &ChromeTheme, cx: &App) -> AnyElement {
+    let was = &l.was;
+    let words = |d: Div| d.min_w(px(0.0)).overflow_hidden();
+    let title = words(div()).whitespace_nowrap().text_ellipsis().text_size(px(tokens::UI_FONT_MD));
+    let title = title.font_weight(FontWeight::SEMIBOLD).child(was.title.clone());
+    let dim = if was.title.is_empty() { t.text } else { t.text_dim };
+    let line = words(div()).line_clamp(3).text_color(hsla(dim)).child(was.said.clone());
+    let text = div().flex().flex_col().flex_1().min_w(px(0.0));
+    let text = text.when(!was.title.is_empty(), |d| d.child(title)).child(line);
+    let el = sheet(t)
+        .absolute()
+        .left_0()
+        .top(px(top))
+        .h(px(was.high))
+        .overflow_hidden()
+        .text_color(hsla(t.text))
+        .child(beside_tile(tile(was.kind, was.sign, t)).pr(px(CLOSE + 10.0)).child(text));
+    let name = if l.covered { "message-under" } else { "message-out" };
+    let id = SharedString::from(format!("{name}-{}-{}", was.shown.0, l.since));
+    if l.covered {
+        let fades = motion::animation(cx, IN_MS, SLIDE_IN);
+        return el.with_animation(id, fades, |el, d| el.opacity(1.0 - d)).into_any_element();
+    }
+    let goes = motion::animation(cx, OUT_MS, SLIDE_OUT);
+    let out = |el: Div, d: f32| el.left(px(IN_FROM * d)).opacity(1.0 - d);
+    el.with_animation(id, goes, out).into_any_element()
 }
 
 /// The mark of `kind`: a state's own, a square for a failure, a grey dot for other news.
@@ -305,7 +500,7 @@ impl Workspace {
         card.action = m.action.map(|(label, run)| (label.to_owned(), run));
         card.or = m.or.into_iter().map(|(label, run)| (label.to_owned(), run)).collect();
         card.key = m.key.map(str::to_owned);
-        card.entry = entry;
+        (card.sign, card.entry) = (m.sign, entry);
         cx.notify();
         self.show_message(card, now)
     }
@@ -395,6 +590,7 @@ impl Workspace {
     /// message of the one closed before goes: its Undo would bring this one back.
     pub(super) fn say_closed(&mut self, what: &str, name: String, cx: &mut Context<Self>) {
         let undo = Message::news(what, name)
+            .sign(icons::TABS)
             .action("Undo", |ws, window, cx| ws.reopen_tab(&ReopenTab, window, cx));
         self.offer_undo(undo, cx);
     }
@@ -565,12 +761,35 @@ impl Workspace {
         } else {
             self.messages_in_column(t, window, cx)
         };
-        if shown.is_none() {
+        let shown = shown.or_else(|| {
+            let (_, wide) = self.messages_column(window);
             self.messages.at.set(Default::default());
             self.messages.top.set(None);
-        }
+            let mut laid = self.messages.laid.borrow_mut();
+            // Another place has them, or none for now: they are not gone.
+            if !self.messages.stack.visible().is_empty() || waits {
+                *laid = Laid::default();
+                return None;
+            }
+            laid.take(Vec::new(), &[], mono_ms(), motion::ms(cx, OUT_MS));
+            let first = laid.leaving.iter().map(|l| l.was.top).reduce(f32::min)?;
+            // Once more when the last one is out: nothing of it stays.
+            window.on_next_frame(|window, _| window.refresh());
+            let out = laid.leaving.iter().map(|l| leaving(l, l.was.top - first, t, cx));
+            let left = px(self.messages_column(window).0);
+            let out = messages_box(left, first, wide).children(out.collect::<Vec<_>>());
+            Some(self.over_what_is_open(out, cx))
+        });
         self.hold_messages(waits, window, cx);
         shown
+    }
+
+    /// `el` over an open list or dialog too.
+    fn over_what_is_open(&self, el: Div, cx: &App) -> AnyElement {
+        if self.veils(cx) {
+            return gpui::deferred(el).with_priority(trunkr_ui::OVER_DIALOGS).into_any_element();
+        }
+        el.into_any_element()
     }
 
     /// Whether a message is the title bar's: an agent's notice counts down while something is in
@@ -611,17 +830,20 @@ impl Workspace {
         pane.into_iter().chain(self.overlay.read(cx).caret_row(window)).collect()
     }
 
-    /// The messages in their column, the newest last, as many as there is room for beside the
-    /// questions that stand there too. Where they have no place beside the questions, or an agent's
-    /// notice would lie on a row somebody types in, one is a line in the title bar.
+    /// The messages at the top right, as many as there is room for beside the questions that stand
+    /// there too: one card, or a pile that the pointer spreads out, the newest on top. While an
+    /// agent's notice counts down they are always spread out, the newest last. Where they have no
+    /// place beside the questions, or a notice would lie on a row somebody types in, one is a line
+    /// in the title bar.
     fn messages_in_column(
         &mut self,
         t: &ChromeTheme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let now = mono_ms();
         let room = Stack::<Run>::ROOM.saturating_sub(self.asks_stacked()).max(1);
-        self.messages.stack.set_room(Room::Column(room), mono_ms());
+        self.messages.stack.set_room(Room::Column(room), now);
         let (left, wide) = self.messages_column(window);
         // From where the column begins: a question answered over them leaves them where they are.
         let begins = px(self.column_top(left, left + wide, window, cx));
@@ -630,41 +852,136 @@ impl Workspace {
         };
         let at = self.messages.at.get();
         let pointed = !at.is_empty() && column(at).contains(&window.mouse_position());
-        let ids: Vec<u64> = self.messages.stack.visible().iter().map(|card| card.id).collect();
-        self.messages.column.borrow_mut().settle(&ids, pointed);
-        if ids.is_empty() {
-            return None;
+        let counts = self.notice_counts();
+        let mut ids: Vec<u64> = self.messages.stack.visible().iter().map(|card| card.id).collect();
+        if !counts {
+            ids.reverse();
         }
-        let Some((top, waits)) = self.messages_top(left, wide, pointed, window, cx) else {
+        self.messages.column.borrow_mut().settle(&ids, pointed);
+        let front = *ids.first()?;
+        let mut spots = self.messages.column.borrow().spots().to_vec();
+        let high = self.messages.column.borrow().high();
+        // As a pile: as high as the one in front, and what looks out under it.
+        let one = spots.iter().find(|s| s.id == front).map_or(0.0, |s| s.high);
+        let pile_high = one + (ids.len() - 1) as f32 * PEEK;
+        let can_pile = ids.len() > 1 && !counts;
+        let place = |high: f32| self.messages_top(left, wide, high, pointed, window, cx);
+        // Spread out under the pointer, unless they would have to go elsewhere for that.
+        let spread = place(high);
+        let pile = if can_pile { place(pile_high) } else { None };
+        let is_same = spread.map(|(top, _)| top) == pile.map(|(top, _)| top);
+        let piled = can_pile && !(pointed && is_same);
+        if piled {
+            // On each other they leave no room empty: the one in front stands at the top.
+            let mut column = self.messages.column.borrow_mut();
+            column.settle(&ids, false);
+            spots = column.spots().to_vec();
+        }
+        let Some((top, waits)) = (if piled { pile } else { spread }) else {
             return self.message_in_line(t, window, cx);
         };
-        let high = self.messages.column.borrow().high();
-        let lies = Bounds::new(gpui::point(px(left), px(top)), gpui::size(px(wide), px(high)));
+        let lies = if piled { pile_high } else { high };
+        let lies = Bounds::new(gpui::point(px(left), px(top)), gpui::size(px(wide), px(lies)));
         let covers = |rows: &[Bounds<Pixels>]| rows.iter().any(|row| row.intersects(&lies));
-        let makes_way = !pointed && self.notice_counts();
+        let makes_way = !pointed && counts;
         if makes_way && covers(&self.typing_rows(window, cx)) {
             return self.message_in_line(t, window, cx);
         }
+        self.messages.top.set(Some(top));
+        self.messages.stack.pile(piled, now);
         // One that was in the title bar stands here with the others now, and stays when they go.
         self.messages.lined.set(None);
-        // Each in its own place: an older one that comes back stands last while the pointer is over
-        // them.
+
         let shown = self.messages.stack.visible();
-        let mut cards: Vec<AnyElement> = Vec::new();
-        for spot in self.messages.column.borrow().spots() {
-            let at = shown.iter().position(|card| card.id == spot.id);
-            cards.push(match at {
-                Some(at) => self.message_card(at, shown[at], t, cx),
-                None => div().h(px(spot.high)).into_any_element(),
-            });
+        let card = |id: u64| shown.iter().position(|card| card.id == id);
+        let edges_of = |ids: &[u64]| -> Vec<Shown> {
+            let behind = ids.iter().filter_map(|&id| card(id)).map(|at| shown[at]);
+            behind.map(|card| (card.id, card.at)).collect()
+        };
+        let mut laid = self.messages.laid.borrow_mut();
+        let was_pile = laid.spread.value(now) == 0.0;
+        let was_many = laid.whole.len() > 1;
+        if piled && !was_many {
+            // The one that was there is covered at once: nothing was spread out before.
+            laid.spread = Tween::at(0.0, Curve::EASE_OUT);
+        } else {
+            let to = if piled { 0.0 } else { 1.0 };
+            laid.spread.retarget(to, now, motion::ms(cx, SPREAD_MS));
         }
+        let open = laid.spread.value(now);
+        let first = card(front).map(|at| (shown[at].id, shown[at].at));
+        // The one before it went, from a pile: it comes up from under that.
+        let is_new = laid.whole.first().is_some_and(|was| was.shown.0 != front);
+        if was_pile && is_new && first.is_some_and(|first| laid.behind.contains(&first)) {
+            laid.risen = first;
+        }
+
+        let mix = |a: f32, b: f32| a + (b - a) * open;
+        let (mut whole, mut cards) = (Vec::new(), Vec::new());
+        let mut down = 0.0;
+        for spot in &spots {
+            let place = down;
+            down += spot.high + GAP;
+            let Some(at) = card(spot.id) else { continue };
+            let nth = ids.iter().position(|&id| id == spot.id).unwrap_or(0);
+            if nth > 0 && open == 0.0 {
+                continue;
+            }
+            // Behind another one its lower edge is where the pile shows it.
+            let behind = (one + nth as f32 * PEEK - spot.high).max(0.0);
+            let y = if nth == 0 { place } else { mix(behind, place) };
+            let way = match (shown[at].id, shown[at].at) {
+                it if laid.risen == Some(it) => Way::Up,
+                it if laid.behind.contains(&it) => Way::None,
+                _ => Way::In,
+            };
+            let more = if piled && nth == 0 { ids.len() - 1 } else { 0 };
+            let (el, words) = self.message_card(at, shown[at], (way, more), t, cx);
+            let (title, said) = words;
+            let (kind, sign, id) = (shown[at].kind, shown[at].sign, (shown[at].id, shown[at].at));
+            let drawn = Drawn { shown: id, kind, sign, title, said, top: top + y, high: spot.high };
+            whole.push(drawn);
+            let el = div().absolute().left_0().right_0().top(px(y)).child(el);
+            cards.push(if nth == 0 { el } else { el.opacity(open) });
+        }
+        // The one in front lies over the others while they are on their way.
+        if open < 1.0 && !cards.is_empty() {
+            cards.rotate_left(1);
+        }
+        // Of the others an edge each, the last one first.
+        let edges = (1..ids.len()).rev().filter(|_| can_pile && open < 1.0).map(|nth| {
+            let side = px(nth as f32 * PEEK_IN);
+            let edge = sheet(t).absolute().left(side).right(side).w_auto().top_0();
+            let edge = edge.debug_selector(move || format!("message-edge-{nth}")).occlude();
+            // A step nearer to the text's colour each: seen in a dark theme as in a light one.
+            let ground = t.bg_elev.mix(t.text, 1.0 - 0.08 * nth as f32);
+            edge.h(px(one + nth as f32 * PEEK)).bg(hsla(ground)).shadow(vec![]).opacity(1.0 - open)
+        });
+        let edges: Vec<_> = edges.collect();
+        let hidden = if open == 0.0 { edges_of(&ids[1..]) } else { Vec::new() };
+        laid.take(whole, &hidden, now, motion::ms(cx, OUT_MS));
+        if piled {
+            let all = edges_of(&ids[1..]);
+            laid.behind.extend(all);
+        }
+        let out = |covered: bool| {
+            let those = laid.leaving.iter().filter(move |l| l.covered == covered);
+            those.map(|l| leaving(l, l.was.top - top, t, cx)).collect::<Vec<_>>()
+        };
+        let (covered, gone) = (out(true), out(false));
+        let tall = mix(pile_high, high);
+        let moves = laid.spread.moving(now) || !laid.leaving.is_empty();
+        drop(laid);
+
         let (at, beside) = (self.messages.at.clone(), self.panes_area());
         let panes = self.panes_area_cell();
         // Where they lie, for the agents' questions under them (`message_gone`), the browser pages
-        // they cover (`cards_over`), and whether the pointer is over them: they close up once it
-        // left them. A cursor that came to lie under a notice asks for the next frame, which moves
-        // it.
+        // they cover (`cards_over`), and whether the pointer is over them: they spread out under it
+        // and close up once it left them. A cursor that came to lie under a notice asks for the next
+        // frame, which moves it.
         let ws = cx.weak_entity();
+        let opens = piled && !pointed;
+        let closes = waits || (can_pile && !piled);
         let probe = gpui::canvas(
             move |area, _, _| area,
             move |_, area, window, cx| {
@@ -672,12 +989,13 @@ impl Workspace {
                     let rows = ws.read(cx).typing_rows(window, cx);
                     makes_way && rows.iter().any(|row| row.intersects(&area))
                 });
-                if at.replace(area) != area || panes.get() != beside || typed {
+                if at.replace(area) != area || panes.get() != beside || typed || moves {
                     window.on_next_frame(|window, _| window.refresh());
                 }
-                if waits {
+                if opens || closes {
                     window.on_mouse_event(move |e: &MouseMoveEvent, _, window, _| {
-                        if !column(area).contains(&e.position) {
+                        let over = column(area).contains(&e.position);
+                        if (over && opens) || (!over && closes) {
                             window.refresh();
                         }
                     });
@@ -685,26 +1003,14 @@ impl Workspace {
             },
         );
         // It takes no mouse of its own: beside the cards the panes keep their clicks.
-        let column = div()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(wide))
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap(px(GAP))
-            .font_family(ui_font())
-            .line_height(relative(tokens::LINE_HEIGHT))
-            .text_size(px(tokens::UI_FONT_SM))
+        let column = messages_box(px(left), top, wide)
+            .h(px(tall))
             .child(probe.absolute().top_0().left_0().size_full())
-            .children(cards);
-        Some(match self.veils(cx) {
-            true => {
-                gpui::deferred(column).with_priority(trunkr_ui::OVER_DIALOGS).into_any_element()
-            }
-            false => column.into_any_element(),
-        })
+            .children(edges)
+            .children(covered)
+            .children(cards)
+            .children(gone);
+        Some(self.over_what_is_open(column, cx))
     }
 
     /// The title bar's room for a message: its free stretch left of the bell, but for what the
@@ -728,6 +1034,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // It leaves the column for the bar: it is not gone.
+        *self.messages.laid.borrow_mut() = Laid::default();
         // The bar's first frame is not drawn yet: nothing is lost for that.
         if self.messages.bell_at.get().is_empty() {
             window.on_next_frame(|window, _| window.refresh());
@@ -771,8 +1079,8 @@ impl Workspace {
             *t
         };
         let id = card.id;
-        let (shape, colour) = mark_of(card.kind, t);
-        let mark = trunkr_ui::mark(shape, colour.visible_on(t.ground), t.ground, 9.0);
+        let (icon, colour) = sign_of(card.kind, card.sign, t);
+        let sign = icons::icon(icon, 14.0).text_color(hsla(colour.visible_on(t.ground)));
         let join = |parts: [&str; 2], by: &str| {
             parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(by)
         };
@@ -820,7 +1128,7 @@ impl Workspace {
             .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
                 ws.click_message(id, window, cx);
             }))
-            .child(div().flex_none().child(mark))
+            .child(div().flex_none().child(sign))
             .child(words.min_w(px(0.0)))
             .children(self.message_button(card, None, cx))
             .child(self.message_close(card, 0, CLOSE_IN_LINE, t, cx))
@@ -886,8 +1194,9 @@ impl Workspace {
     }
 
     /// A press on message `id`, on its button or its ×, takes it away and returns it. In the title
-    /// bar the next one comes up in its place, its button under the pointer: a second click right after
-    /// is not for that one. The column leaves the room of one that went empty ([`Column`]).
+    /// bar and in a pile that has no room to spread out the next one comes up in its place, its button
+    /// under the pointer: a second click right after is not for that one. The column leaves the room of
+    /// one that went empty ([`Column`]).
     fn press_message(
         &mut self,
         id: u64,
@@ -898,7 +1207,7 @@ impl Workspace {
         if clicked && self.message_under_rest(window, cx) && trunkr_ui::press_rests(window, cx) {
             return None;
         }
-        if clicked && !self.messages.line_at.get().is_empty() {
+        if clicked && (!self.messages.line_at.get().is_empty() || self.messages.stack.piled()) {
             trunkr_ui::rest_pointer(window, cx);
         }
         self.take_message(id, cx)
@@ -970,40 +1279,48 @@ impl Workspace {
         div().relative().min_w(px(0.0)).child(words).children(probe)
     }
 
+    /// Message `card` whole, and its title and line as it says them. `more` others lie behind it.
     fn message_card(
         &self,
         index: usize,
         card: &Card<Run>,
+        (way, more): (Way, usize),
         t: &ChromeTheme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, (SharedString, String)) {
         let id = card.id;
         let goes = card.target != Target::None;
         let pointed = hsla(t.active_frame());
-        let (shape, colour) = mark_of(card.kind, t);
-        let mark = trunkr_ui::mark(shape, colour, t.bg_elev, 9.0);
         let (title, home, line) = self.words_of(card, cx);
         let untitled = title.is_empty();
         // What happens, then where, as in the title bar.
         let said = [&*line, home.as_deref().unwrap_or_default()];
         let said = said.into_iter().filter(|part| !part.is_empty());
         let said = said.collect::<Vec<_>>().join(" \u{b7} ");
+        let words = (title.clone(), said.clone());
         let title = cut_text(("message-title", id), title)
-            .h(px(20.0))
+            .h(px(18.0))
             .text_size(px(tokens::UI_FONT_MD))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text));
+        // How many lie behind it, beside its title.
+        let behind = (more > 0).then(|| {
+            let chip = div().debug_selector(|| "message-more".into()).flex_none().px(px(7.0));
+            let chip = chip.rounded(trunkr_ui::rpx(9.0)).bg(hsla(t.hover_on(t.bg_elev)));
+            chip.text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_dim))
+        });
+        let behind = behind.map(|chip| chip.child(format!("+{more}")));
         let close = self.message_close(card, index, CLOSE, t, cx);
-        let words = div().line_clamp(3).text_ellipsis().child(said.clone());
-        let line = self.read_whole(card, &line, 2.0, words);
+        let line_words = div().line_clamp(3).text_ellipsis().child(said.clone());
+        let line = self.read_whole(card, &line, 2.0, line_words);
         let wide = card.action.as_ref().is_some_and(|(l, _)| l.chars().count() >= WIDE_BUTTON);
         let is_beside = card.action.is_some() && card.or.is_empty() && !wide;
         let fits = if is_beside { LINE_FITS_BESIDE } else { LINE_FITS };
         let long = said.chars().count() > fits;
-        let more: Vec<&str> =
+        let tips: Vec<&str> =
             long.then_some(&*said).into_iter().chain(card.why.as_deref()).collect();
-        let line = if !more.is_empty() {
-            let tip = Tip::new(("message-line", id), more.join("\n"), line);
+        let line = if !tips.is_empty() {
+            let tip = Tip::new(("message-line", id), tips.join("\n"), line);
             // Under the line it would lie on the buttons there.
             let tip = if card.or.is_empty() { tip } else { tip.beside(&self.messages.at) };
             tip.min_w(px(0.0)).into_any_element()
@@ -1013,38 +1330,61 @@ impl Workspace {
         let action = self.message_button(card, None, cx);
         let or = (0..card.or.len()).filter_map(|or| self.message_button(card, Some(or), cx));
         let or: Vec<Button> = or.collect();
-        // Several buttons stand under the line, which would have no room beside them, and so does a
-        // wide one; where the message is narrow, in rows.
+        // One short button stands beside the words, always in the same place. Several stand under
+        // them, the first one first, and so does a wide one; where the message is narrow, in rows.
         let (beside, under) = if or.is_empty() && !wide {
             (action, None)
         } else {
             // As far as below the ×, which stands at the top.
-            let row = div().flex().flex_wrap().items_center().justify_end().mr(px(-CLOSE - 10.0));
-            (None, Some(row.gap(px(8.0)).pt(px(4.0)).children(or).children(action)))
+            let row = div().flex().flex_wrap().items_center().mr(px(-CLOSE - 12.0));
+            (None, Some(row.gap(px(8.0)).pt(px(9.0)).children(action).children(or)))
         };
         let tall = under.is_some();
         let column = self.messages.column.clone();
         let high = gpui::canvas(
-            move |area, _, _| column.borrow_mut().drawn(id, area.size.height.into()),
+            move |area, window, _| {
+                // What stands under it goes by that.
+                if column.borrow_mut().drawn(id, area.size.height.into()) {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
             |_, _, _, _| {},
         );
-        let el = div()
+        let (named, unnamed) = if untitled { (None, behind) } else { (behind, None) };
+        let text = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .justify_center()
+            .min_w(px(0.0))
+            .min_h(px(TILE))
+            .when(!untitled, |d| {
+                let head = div().flex().items_center().gap(px(8.0)).min_w(px(0.0));
+                d.child(head.child(title).children(named))
+            })
+            .when(!said.is_empty(), |d| {
+                let colour = if untitled { t.text } else { t.text_dim };
+                d.child(div().text_color(hsla(colour)).child(line))
+            })
+            .children(under);
+        let inside = beside_tile(tile(card.kind, card.sign, t))
+            .child(text)
+            .children(unnamed)
+            .children(beside.map(|button| div().flex_none().child(button)))
+            // In the corner where the words are more than a line or two.
+            .child(close.ml(px(-8.0)).when(tall, |d| d.self_start().mt(px(-5.0))));
+        let up = motion::animation(cx, SPREAD_MS, Curve::EASE_OUT);
+        let key = |name: &str| SharedString::from(format!("message-{name}-{id}-{}", card.at));
+        let inside = match way {
+            Way::Up => {
+                inside.with_animation(key("up"), up, |el, d| el.opacity(d)).into_any_element()
+            }
+            _ => inside.into_any_element(),
+        };
+        let el = sheet(t)
             .id(("message", id))
             .debug_selector(move || format!("message-{index}"))
-            .relative()
             .occlude()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .pl(px(12.0))
-            .pr(px(8.0))
-            .py(px(8.0))
-            .bg(hsla(t.bg_elev))
-            .border_1()
-            .border_color(hsla(t.border_active))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-            .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
             .when(goes, |d| d.cursor_pointer().hover(move |s| s.border_color(pointed)))
             // A press never moves the keyboard here: its button goes with the message.
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
@@ -1054,37 +1394,19 @@ impl Workspace {
             }))
             // Its border is outside of what a child fills.
             .child(high.absolute().top(px(-1.0)).bottom(px(-1.0)).left_0().w(px(1.0)))
-            // The mark in the middle of the title's line.
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .self_start()
-                    .items_center()
-                    .w(px(9.0))
-                    .h(px(20.0))
-                    .child(mark),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .when(!untitled, |d| d.child(title))
-                    .when(!said.is_empty(), |d| {
-                        let colour = if untitled { t.text } else { t.text_dim };
-                        d.child(div().text_color(hsla(colour)).child(line))
-                    })
-                    .children(under),
-            )
-            .children(beside.map(|button| div().flex_none().child(button)))
-            .child(close.when(tall, |d| d.self_start()))
+            .child(inside)
             .children(card.key.as_deref().and_then(|key| self.question_place(key)));
         // Each message comes in once; a new one about the same pane comes in anew.
-        let entrance = SharedString::from(format!("message-in-{id}-{}", card.at));
-        motion::card_in(el, entrance, MESSAGE_IN_MS, Side::Above, Curve::EASE, cx)
-            .into_any_element()
+        let el = match way {
+            Way::In => {
+                let comes = motion::animation(cx, IN_MS, SLIDE_IN);
+                let comes_in =
+                    |el: gpui::Stateful<Div>, d: f32| el.opacity(d).left(px(IN_FROM * (1.0 - d)));
+                el.with_animation(key("in"), comes, comes_in).into_any_element()
+            }
+            _ => el.into_any_element(),
+        };
+        (el, words)
     }
 
     /// How far from the window's right edge what lies over the window at the top right stands: beside
@@ -1174,14 +1496,15 @@ impl Workspace {
         found.into_iter().find(|bar| card.contains(&bar.center()))
     }
 
-    /// How far down the messages stand: where their column begins ([`Self::column_top`]), under the
-    /// agents' questions and the update card. While the pointer is over them they stay where they
-    /// are; whether they stand elsewhere once it left. `None` where those leave them no place: one
-    /// would hide the other.
+    /// How far down the messages stand, `high` px of them: where their column begins
+    /// ([`Self::column_top`]), under the agents' questions and the update card. While the pointer is
+    /// over them they stay where they are; whether they stand elsewhere once it left. `None` where
+    /// those leave them no place: one would hide the other.
     fn messages_top(
         &self,
         left: f32,
         wide: f32,
+        high: f32,
         pointed: bool,
         window: &Window,
         cx: &App,
@@ -1195,14 +1518,12 @@ impl Workspace {
         let taken: Vec<(f32, f32)> =
             there.map(|b| (f32::from(b.top()), f32::from(b.bottom()))).collect();
         let from = self.column_top(left, left + wide, window, cx);
-        let high = self.messages.column.borrow().high();
         let floor = f32::from(window.viewport_size().height) - EDGE;
         // With nothing there the window alone is too low: they begin where they always do.
         let begins = || clear(from, high, &taken).then_some(from);
         let wants = free_top(from, high, floor, &taken).or_else(begins);
         let stays = self.messages.top.get().filter(|&top| pointed && clear(top, high, &taken));
         let top = stays.or(wants)?;
-        self.messages.top.set(Some(top));
         Some((top, wants != Some(top) || self.messages.column.borrow().holds_room()))
     }
 
@@ -1542,6 +1863,18 @@ mod tests {
     fn at(selector: &'static str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
         draw(cx);
         cx.debug_bounds(selector)
+    }
+
+    /// The pointer goes to `to`, and what that changes is drawn.
+    fn point_at(to: Point<Pixels>, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_move(to, None, gpui::Modifiers::none());
+        draw(cx);
+        draw(cx);
+    }
+
+    /// Far from every message.
+    fn point_away(cx: &mut VisualTestContext) {
+        point_at(point(px(5.0), px(5.0)), cx);
     }
 
     fn menu_open(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
@@ -1987,6 +2320,69 @@ mod tests {
         cx.update(|_, cx| assert_eq!(view.read(cx).active, 2, "it leads elsewhere"));
     }
 
+    /// WHEN more than one message is there THEN they lie as a pile, the newest in front with how many
+    /// lie behind it, and an edge of each of those; the pointer on it, or on an edge, spreads them out
+    /// below the one in front, which stays where it is, and they close up once it left. A message
+    /// alone is no pile.
+    #[gpui::test]
+    fn messages_lie_as_a_pile_until_the_pointer_is_on_them(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        tell(&view, Message::failed("One", "Something happened"), cx);
+        let alone = at("message-0", cx).expect("the message");
+        assert!(at("message-edge-1", cx).is_none() && at("message-more", cx).is_none());
+        tell(&view, Message::failed("Two", "Something happened"), cx);
+        tell(&view, Message::failed("Three", "Something happened"), cx);
+        let front = at("message-2", cx).expect("the newest");
+        assert_eq!(front, alone, "it stands elsewhere");
+        let hidden = |cx: &mut VisualTestContext| {
+            at("message-0", cx).is_none() && at("message-1", cx).is_none()
+        };
+        assert!(hidden(cx), "the others show whole");
+        assert!(at("message-more", cx).is_some(), "how many there are is not said");
+        let [one, two] = [1, 2].map(|n| at(format!("message-edge-{n}").leak(), cx).expect("edge"));
+        assert!(front.bottom() < one.bottom() && one.bottom() < two.bottom());
+        assert!(front.left() < one.left() && one.left() < two.left());
+
+        let edge = point(two.center().x, two.bottom() - px(2.0));
+        for on in [front.center(), edge] {
+            point_at(on, cx);
+            assert_eq!(at("message-2", cx), Some(front), "it moved under the pointer");
+            let [below, last] = [1, 0].map(|n| at(format!("message-{n}").leak(), cx).expect("one"));
+            assert!(front.bottom() < below.top() && below.bottom() < last.top());
+            assert!(at("message-edge-1", cx).is_none() && at("message-more", cx).is_none());
+            // Down over all of them they stay.
+            point_at(last.center(), cx);
+            assert!(!hidden(cx), "they closed up under the pointer");
+            point_away(cx);
+            assert!(hidden(cx) && at("message-2", cx) == Some(front), "they did not close up");
+        }
+        // The next one comes to the front.
+        click_on("message-close-2", cx);
+        point_away(cx);
+        assert_eq!(at("message-1", cx).map(|b| b.origin), Some(front.origin));
+        assert!(at("message-edge-1", cx).is_some() && at("message-edge-2", cx).is_none());
+    }
+
+    /// WHEN several messages lie as a pile THEN each has its whole time in front.
+    #[gpui::test]
+    fn a_message_behind_another_loses_no_time(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        for n in 1..=2 {
+            tell(&view, Message::failed(format!("File {n}"), "Not saved"), cx);
+        }
+        // Ten seconds each.
+        let titles = |cx: &mut VisualTestContext| -> Vec<String> {
+            draw(cx);
+            let shown = cx.update(|_, cx| view.read(cx).messages());
+            shown.into_iter().map(|(title, _)| title).collect()
+        };
+        cx.executor().advance_clock(Duration::from_secs(11));
+        assert_eq!(titles(cx), ["File 1"], "both went at once");
+        cx.executor().advance_clock(Duration::from_secs(60));
+        assert!(titles(cx).is_empty());
+    }
+
     /// Two messages with a button each, and a hasty second click where the first
     /// one's was presses nothing: the second message stays where it is.
     #[gpui::test]
@@ -1999,26 +2395,26 @@ mod tests {
                 .action("Undo", move |_, _, _| pressed.borrow_mut().push(name));
             tell(&view, undo, cx);
         }
-        let below = at("message-1", cx).expect("two messages");
-        let first = at("message-0", cx).expect("the first").center();
-        cx.simulate_mouse_move(first, None, gpui::Modifiers::none());
-        let id = cx.update(|_, cx| view.read(cx).messages.stack.visible()[0].id);
+        let first = at("message-1", cx).expect("the newest");
+        point_at(first.center(), cx);
+        let below = at("message-0", cx).expect("two messages");
+        let id = cx.update(|_, cx| view.read(cx).messages.stack.visible()[1].id);
         let button = at(format!("button:message-action-{id}").leak(), cx).expect("its button");
         for _ in 0..2 {
             cx.simulate_click(button.center(), gpui::Modifiers::none());
             draw(cx);
         }
-        assert_eq!(*pressed.borrow(), ["one"]);
-        assert_eq!(at("message-0", cx), Some(below), "the second one moved");
+        assert_eq!(*pressed.borrow(), ["two"]);
+        assert_eq!(at("message-0", cx), Some(below), "the other one moved");
         // The button that went with its message had not taken the keyboard along.
         let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).focus_handle().clone());
         assert!(cx.update(|window, _| pane.is_focused(window)), "the keyboard went elsewhere");
         // The next one comes in under it, and with the pointer away they close up.
         tell(&view, Message::news("three", "Discarded"), cx);
-        assert_eq!(at("message-0", cx), Some(below), "the second one moved for the third");
-        cx.simulate_mouse_move(point(px(5.0), px(5.0)), None, gpui::Modifiers::none());
-        draw(cx);
-        assert!(at("message-0", cx).expect("the second").top() < below.top());
+        assert_eq!(at("message-0", cx), Some(below), "the other one moved for the third");
+        assert!(at("message-1", cx).expect("the third").top() > below.bottom());
+        point_away(cx);
+        assert_eq!(at("message-1", cx).expect("the third").top(), first.top());
     }
 
     /// WHEN several messages with a button wait for the one line in the title bar and the user
@@ -2092,7 +2488,7 @@ mod tests {
 
     /// WHEN an Undo's time ends while the pointer is on a question's line, and an older question that
     /// had given way comes back THEN the line under the pointer is still the same, and a click there
-    /// goes to its pane. The older one stands first again once the pointer left.
+    /// goes to its pane. The older one lies behind the others again once the pointer left.
     #[gpui::test]
     fn a_message_that_comes_back_moves_none_under_the_pointer(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 1);
@@ -2109,26 +2505,29 @@ mod tests {
             shown.into_iter().map(|(title, _)| title).collect()
         };
         assert_eq!(titles(cx), ["Pane 3", "Pane 4", "shop"], "the Undo has no place");
-        let first = at("message-0", cx).expect("three messages");
-        cx.simulate_mouse_move(first.center(), None, gpui::Modifiers::none());
-        draw(cx);
-        cx.executor().advance_clock(Duration::from_secs(60));
-        draw(cx);
+        let front = at("message-2", cx).expect("three messages");
+        // The pointer goes over the pile and down to the second one.
+        let second = |cx: &mut VisualTestContext| {
+            point_at(front.center(), cx);
+            let second = at("message-1", cx).expect("they did not spread out");
+            point_at(second.center(), cx);
+            cx.executor().advance_clock(Duration::from_secs(60));
+            draw(cx);
+            second
+        };
+        let under = second(cx);
         assert_eq!(titles(cx), ["Pane 2", "Pane 3", "Pane 4"], "it did not come back");
-        assert_eq!(at("message-1", cx), Some(first), "another one stands there");
-        assert!(at("message-0", cx).expect("the older one").top() > first.bottom());
-        cx.simulate_mouse_move(point(px(5.0), px(5.0)), None, gpui::Modifiers::none());
-        draw(cx);
-        assert_eq!(at("message-0", cx).expect("the older one").top(), first.top());
+        assert_eq!(at("message-2", cx), Some(under), "another one stands there");
+        assert!(at("message-0", cx).expect("the older one").top() > under.bottom());
+        point_away(cx);
+        assert_eq!(at("message-2", cx).expect("the newest").top(), front.top());
+        assert!(at("message-0", cx).is_none(), "the older one is in front");
         // The same again, and a click.
         tell(&view, Message::news("shop", "Removed").action("Undo", |_, _, _| {}), cx);
-        cx.simulate_mouse_move(first.center(), None, gpui::Modifiers::none());
+        let under = second(cx);
+        cx.simulate_click(under.center(), gpui::Modifiers::none());
         draw(cx);
-        cx.executor().advance_clock(Duration::from_secs(60));
-        draw(cx);
-        cx.simulate_click(first.center(), gpui::Modifiers::none());
-        draw(cx);
-        cx.update(|_, cx| assert_eq!(view.read(cx).active, 3, "it went elsewhere"));
+        cx.update(|_, cx| assert_eq!(view.read(cx).active, 4, "it went elsewhere"));
     }
 
     /// The messages and the agents' questions stand beside the side panel, so its
@@ -2432,6 +2831,7 @@ mod tests {
         assert_eq!(lines(&view, cx), ["Message 2", "Message 3", "Message 4"]);
         let kept = cx.update(|_, cx| view.read(cx).messages.bell.news().len());
         assert_eq!(kept, 4, "the bell lacks one");
+        point_at(at("message-2", cx).expect("the newest").center(), cx);
         click_on("message-0", cx);
         assert_eq!(lines(&view, cx), ["Message 3", "Message 4"]);
     }
