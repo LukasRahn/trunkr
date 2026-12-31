@@ -61,10 +61,25 @@ impl BrowserPane {
             let tip = "Back to the chat (Esc)";
             return bar_button("own-back", icons::BACK, tip.into(), true, t.text, t, back);
         }
-        let glyph = icon(icons::BACK, 14.0).text_color(hsla(t.text_dim));
-        let button = Button::new("own-back", "Back to the chat").leading(glyph).size(Size::Compact);
-        let button = button.variant(ButtonVariant::Text).on_press(back);
-        Tip::new("own-back-tip", "Esc", button).flex_none().into_any_element()
+        let chip = div()
+            .id("own-back")
+            .debug_selector(|| "own-back".into())
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(24.0))
+            .pl(px(4.0))
+            .pr(px(8.0))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+            .font_family(ui_font())
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text))
+            .whitespace_nowrap()
+            .hover(|s| s.bg(hsla(t.hover)))
+            .child(icon(icons::BACK, 14.0).flex_none().text_color(hsla(t.text_dim)))
+            .child("Back to the chat");
+        let chip = pressable("own-back", chip, tokens::RADIUS_XS, back);
+        Tip::new("own-back-tip", "Esc", chip).flex_none().into_any_element()
     }
 
     /// Which conversation the page is from: a click goes to its answer. One no pane has can be opened.

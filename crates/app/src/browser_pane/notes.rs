@@ -67,8 +67,10 @@ pub(super) struct Notes {
 struct Open {
     id: usize,
     field: Entity<TextField>,
-    /// Where its pin is, in the page's own measure.
+    /// Where its pin is, in the page's own measure; `None`: it does not show.
     at: Option<[f64; 2]>,
+    /// The page said where. Until then nobody sees the card, but it takes the letters typed.
+    placed: bool,
     _typed: Subscription,
 }
 
@@ -270,7 +272,7 @@ impl BrowserPane {
         });
         let keys = field.focus_handle(cx);
         if let Some(notes) = self.notes() {
-            notes.open = Some(Open { id, field, at: None, _typed: typed });
+            notes.open = Some(Open { id, field, at: None, placed: false, _typed: typed });
         }
         self.keys_to_page.set(false);
         self.release_keys();
@@ -344,6 +346,9 @@ impl BrowserPane {
             let said = said.await.and_then(|said| pins(&said));
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(notes) = this.notes() else { return };
+                if let Some(open) = &mut notes.open {
+                    open.placed = true;
+                }
                 for said in said.into_iter().flatten() {
                     if let Some(note) = notes.list.iter_mut().find(|note| note.id == said.id) {
                         note.lost = !said.here;
@@ -666,14 +671,13 @@ impl BrowserPane {
             .child(open.field.clone())
     }
 
-    /// Where in the stage the open note's card lies, once it is known where its pin is: under that,
-    /// over it where there is no room. One whose element is not here lies at the top.
+    /// Where in the stage the open note's card lies, once the page said where its pin is: under that,
+    /// over it where there is no room. One whose pin does not show lies at the top.
     pub(super) fn note_card_at(&self) -> Option<Bounds<Pixels>> {
         let own = self.own.as_ref().filter(|_| LIES_UNDER && self.popup.is_none())?;
-        let open = own.notes.open.as_ref()?;
+        let open = own.notes.open.as_ref().filter(|open| open.placed)?;
         let seat = own.seat.get();
         let room = seat.room;
-        let lost = own.notes.at_of(open.id).is_some_and(|at| own.notes.list[at].lost);
         let wide = CARD.min(f32::from(room.width) - 2.0 * EDGE).max(0.0);
         let most = [f32::from(room.width) - wide - EDGE, f32::from(room.height) - CARD_H - EDGE];
         let at = match open.at {
@@ -684,8 +688,7 @@ impl BrowserPane {
                 let top = if below > most[1] { y - OFF - CARD_H } else { below };
                 [x - 20.0, top]
             }
-            None if lost => [EDGE, EDGE],
-            None => return None,
+            None => [EDGE, EDGE],
         };
         let at = point(px(at[0].min(most[0]).max(EDGE)), px(at[1].min(most[1]).max(EDGE)));
         Some(Bounds::new(at, size(px(wide), px(CARD_H))))
@@ -697,8 +700,11 @@ impl BrowserPane {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let at = self.note_card_at()?;
-        let open = self.own.as_ref()?.notes.open.as_ref()?;
+        let own = self.own.as_ref().filter(|_| LIES_UNDER && self.popup.is_none())?;
+        let open = own.notes.open.as_ref()?;
+        let placed = self.note_card_at();
+        let at =
+            placed.unwrap_or(Bounds::new(point(px(EDGE), px(EDGE)), size(px(CARD), px(CARD_H))));
         let card = div()
             .debug_selector(|| "own-note-card".into())
             .occlude()
@@ -721,6 +727,10 @@ impl BrowserPane {
             .text_color(hsla(t.text))
             .child(self.note_head(open, t, cx))
             .child(self.note_field(open, cx));
+        // The field has the keyboard, so it is in every frame, or the keyboard would go elsewhere.
+        if placed.is_none() {
+            return Some(card.opacity(0.0).into_any_element());
+        }
         Some(trunkr_ui::motion::fade_in(card, ("own-note-in", open.id), cx).into_any_element())
     }
 }

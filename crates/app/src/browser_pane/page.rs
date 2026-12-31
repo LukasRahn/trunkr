@@ -593,6 +593,15 @@ impl Page {
         });
     }
 
+    /// Sets the zoom anew where the engine lost it: only another one brings it back.
+    pub fn zoom_again(&self) {
+        let Some((_, zoom)) = self.placed.get() else { return };
+        self.with(|l| unsafe {
+            l.controller.SetZoomFactor(1.0)?;
+            l.controller.SetZoomFactor(zoom)
+        });
+    }
+
     /// Silences the page, or gives it its sound back.
     pub fn mute(&self, muted: bool) {
         self.with(|l| unsafe { l.webview.cast::<ICoreWebView2_8>()?.SetIsMuted(muted) });

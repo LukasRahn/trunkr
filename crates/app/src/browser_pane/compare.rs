@@ -87,6 +87,11 @@ impl Compare {
     pub fn focus(&self) -> &FocusHandle {
         &self.focus
     }
+
+    /// The pictures it shows, which the window is to forget with it.
+    pub fn images(self) -> Vec<Arc<RenderImage>> {
+        self.sides.into_iter().flatten().map(|side| side.image).collect()
+    }
 }
 
 impl BrowserPane {

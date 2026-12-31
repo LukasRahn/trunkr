@@ -96,7 +96,7 @@ use crate::icons::{self, PaneMark, icon};
 
 pub use bar::bind_keys;
 pub use data::{Project, forget};
-pub(crate) use own::{Home, decoded, own_file};
+pub(crate) use own::{Home, decoded, looks_own, own_file};
 pub(crate) use pick::PickAgent;
 pub(crate) use says::Words;
 
@@ -563,6 +563,7 @@ impl BrowserPane {
         #[cfg(page)]
         this.listen_to_loads(window, cx);
         this.note_own(window, cx);
+        this._subscriptions.push(cx.on_release(|this, cx| this.leave_own(cx)));
         this
     }
 
@@ -1213,6 +1214,7 @@ impl BrowserPane {
     /// (#691), this pane's or a new one; one that is gone says so instead.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(url) = self.asked.as_ref().map(|asked| asked.url.clone()) else { return };
+        self.note_own(window, cx);
         if self.dress_first(window, cx) {
             return;
         }
@@ -1225,6 +1227,10 @@ impl BrowserPane {
         };
         match served {
             Ok((_page, _zone)) => {
+                #[cfg(test)]
+                if let Some(own) = &self.own {
+                    own.fake.asked.borrow_mut().push(("load", own.file.clone().into()));
+                }
                 #[cfg(page)]
                 self.with_page(|p| match self.own {
                     Some(_) => p.navigate_own(&_page, _zone),

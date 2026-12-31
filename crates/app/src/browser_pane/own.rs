@@ -153,6 +153,14 @@ pub(super) fn called(url: &str) -> Option<String> {
     page::is_file_name(file).then(|| words_of(file))
 }
 
+/// Whether the address in a pane's leaf is that of such a page, for its sign: read off the address,
+/// as the pane may sleep.
+pub(crate) fn looks_own(leaf: &Value) -> bool {
+    let url = leaf.get("browser").and_then(|browser| browser.get("url")?.as_str());
+    let parts = url.filter(|url| url.starts_with("file:")).and_then(|url| url.rsplit_once('/'));
+    parts.is_some_and(|(folder, file)| folder.ends_with(PAGES) && page::is_file_name(file))
+}
+
 /// The addresses of the pages' folder: as the data folder is written and as the disk has it.
 struct PagesAt(Vec<String>);
 
@@ -187,8 +195,7 @@ impl BrowserPane {
     pub(super) fn note_own(&mut self, window: &Window, cx: &mut Context<Self>) {
         let url = self.bar_url().to_owned();
         let Some(file) = own_file(&url, cx) else {
-            self.own = None;
-            return;
+            return self.leave_own(cx);
         };
         let pages = store(cx);
         let own = self.own.get_or_insert_with(Box::default);
@@ -203,11 +210,28 @@ impl BrowserPane {
         let same = same.filter(|page| page.number_of(&file).is_some());
         let now = same.or_else(|| list.with_file(&file, own.talk.as_deref())).cloned();
         let other = now.as_ref().map(|page| &page.id) != own.page.as_ref().map(|page| &page.id);
+        let compared = own.compare.take_if(|_| own.file != file);
         (own.page, own.file) = (now, file);
         own.news &= own.is_older();
+        let gone: Vec<_> = compared.into_iter().flat_map(|compare| compare.images()).collect();
+        if !gone.is_empty() {
+            cx.defer(move |cx| gone.into_iter().for_each(|image| cx.drop_image(image, None)));
+        }
         if other {
             own.notes = Notes::default();
             self.find_notes(cx);
+        }
+    }
+
+    /// The page it shows is no agent's any more, or the pane goes.
+    pub(super) fn leave_own(&mut self, cx: &mut App) {
+        let Some(own) = self.own.take() else { return };
+        // The window keeps its pictures for the run else.
+        let before = own.before.map(|before| before.image);
+        let compared = own.compare.into_iter().flat_map(|compare| compare.images());
+        let images: Vec<_> = before.into_iter().chain(compared).collect();
+        if !images.is_empty() {
+            cx.defer(move |cx| images.into_iter().for_each(|image| cx.drop_image(image, None)));
         }
     }
 
@@ -415,11 +439,15 @@ impl BrowserPane {
     pub(super) fn render_before(&self, cx: &App) -> Option<AnyElement> {
         let own = self.own.as_ref()?;
         let (before, seat) = (own.before.as_ref()?, own.seat.get());
+        // The engine draws a page without its scroll bar.
+        let its = before.image.size(0);
+        let wide = f32::from(seat.high) * its.width.0 as f32 / its.height.0.max(1) as f32;
+        let wide = px(wide).min(seat.wide);
         let picture = div()
             .absolute()
             .top(seat.page.y)
             .left(seat.page.x)
-            .w(seat.wide)
+            .w(wide)
             .h(seat.high)
             .debug_selector(|| "own-before".into())
             .child(img(before.image.clone()).size_full().object_fit(ObjectFit::Fill));
@@ -448,6 +476,27 @@ impl BrowserPane {
         }
         self.notes_find_places(window, cx);
         self.hear_own(window, cx);
+        #[cfg(windows)]
+        self.keep_zoom(cx);
+    }
+
+    /// On a busy computer the engine can lose the zoom a page got before it came, and go on saying it
+    /// has it: the page is laid out as wide as without one then.
+    #[cfg(windows)]
+    fn keep_zoom(&self, cx: &mut Context<Self>) {
+        let now = self.ask_own("now", Value::Null, cx);
+        cx.spawn(async move |this, cx| {
+            let Some(now) = now.await.and_then(|now| self::now(&now)) else { return };
+            let _ = this.update(cx, |this, _| {
+                let Some(own) = &this.own else { return };
+                let seat = own.seat.get();
+                let wide = f64::from(seat.wide) / seat.zoom.max(0.01);
+                if seat.zoom != 1.0 && now.wide > 0.0 && (now.wide - wide).abs() > 3.0 {
+                    this.with_page(|page| page.zoom_again());
+                }
+            });
+        })
+        .detach();
     }
 
     /// Gives the file of the page asked for the look there is now, before it loads. Whether the load

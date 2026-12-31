@@ -1055,6 +1055,7 @@ mod tests {
     #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
     fn only_the_users_click_on_an_answer_is_heard() {
         use super::super::says::script;
+        use trunkr_core::own_page;
         let real = Real::on(ANSWERS);
         let hear = script("hear", &Value::Null);
         let said = real.begins(&hear);
@@ -1074,10 +1075,11 @@ mod tests {
         let said = real.begins(&hear);
         assert!(said.take().is_none(), "it wants a mail");
         let now = script("now", &Value::Null);
-        assert_eq!(real.run(&now).as_deref(), Some(r#"{"place":[0,0],"wrote":false}"#));
+        let wrote = || own_page::now(&real.run(&now).unwrap()).unwrap().wrote;
+        assert!(!wrote());
         real.run("document.querySelector('[name=mail]').focus(); ''");
         real.call("Input.insertText", json!({"text": "me"}));
-        assert_eq!(real.run(&now).as_deref(), Some(r#"{"place":[0,0],"wrote":true}"#));
+        assert!(wrote());
         real.press(20.0, 140.0);
         let answer = json!({"say": "Order", "fields": [["size", "M"], ["mail", "me"]],
             "button": 2, "mouse": true});

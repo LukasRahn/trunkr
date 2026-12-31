@@ -4,7 +4,7 @@
 //   "hear"  the next thing the user does here for the app, once they do: an answer they click on
 //           (`data-say`), a click on a note's pin, Esc; "null" once somebody else asks
 //   "took"  marks the button with number `arg` as the one that was taken
-//   "now"   how far the page is scrolled, and whether the user wrote something on it
+//   "now"   how far the page is scrolled, how wide it is, and whether the user wrote something on it
 //   "place" scrolls to `arg`, and ends once that is drawn
 //   "look"  gives the page the style sheet `arg`
 // Only a click the engine calls the user's counts. What a page can make up (`submit`, `change`) is not
@@ -26,7 +26,7 @@
     return "null";
   }
   if (act === "now") {
-    return JSON.stringify({ place: [scrollX, scrollY], wrote: kept.wrote });
+    return JSON.stringify({ place: [scrollX, scrollY], wide: innerWidth, wrote: kept.wrote });
   }
   if (act === "place") {
     const frame = () => Promise.race([new Promise((done) => requestAnimationFrame(done)), rest(100)]);

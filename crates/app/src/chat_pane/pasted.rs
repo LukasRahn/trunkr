@@ -116,9 +116,7 @@ impl ChatView {
     pub(super) fn add_pasted(&mut self, text: String, cx: &mut Context<Self>) {
         let id = self.next_id();
         let shows = Shows::of(&text);
-        // Notes are on no clipboard: they are the user's words from the first.
-        let changed = shows.notes.is_some();
-        self.pasted.push(Pasted { id, text, shows, changed, at: Rc::default() });
+        self.pasted.push(Pasted { id, text, shows, changed: false, at: Rc::default() });
         self.note_face(cx);
         cx.notify();
     }
@@ -129,10 +127,12 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The cross on it. What the user wrote into it is not on the clipboard any more: it asks.
+    /// The cross on it. What the user wrote into it is not on the clipboard any more, and notes never
+    /// were: it asks. Those of a message from before still stand there.
     pub(super) fn remove_pasted(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pasted) = self.pasted.iter().find(|pasted| pasted.id == id) else { return };
-        if !pasted.changed {
+        let notes = pasted.notes().is_some() && !self.brought.contains(&id);
+        if !pasted.changed && !notes {
             self.close_card(window, cx);
             return self.drop_pasted(id, cx);
         }

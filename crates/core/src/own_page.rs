@@ -95,6 +95,8 @@ pub struct Say {
 pub struct Now {
     /// How far it is scrolled, to the right and down.
     pub place: [f64; 2],
+    /// How wide the page is laid out.
+    pub wide: f64,
     /// They wrote something on it that is nowhere else.
     pub wrote: bool,
 }
@@ -130,7 +132,8 @@ pub fn heard(json: &str) -> Option<Heard> {
 pub fn now(json: &str) -> Option<Now> {
     let it = read(json)?;
     let place = numbers(it.get("place")?)?;
-    Some(Now { place, wrote: it.get("wrote") == Some(&Value::Bool(true)) })
+    let wide = it.get("wide").and_then(Value::as_f64).unwrap_or(0.0);
+    Some(Now { place, wide, wrote: it.get("wrote") == Some(&Value::Bool(true)) })
 }
 
 /// The pin of a note, as the script says it.
@@ -264,8 +267,8 @@ mod tests {
         }
         let long = format!(r#"{{"say":"{}","button":1}}"#, "x".repeat(ANSWER_MAX));
         assert_eq!(heard(&long), None);
-        let at = now(r#"{"place":[0,812.5],"wrote":true}"#);
-        assert_eq!(at, Some(Now { place: [0.0, 812.5], wrote: true }));
+        let at = now(r#"{"place":[0,812.5],"wide":640,"wrote":true}"#);
+        assert_eq!(at, Some(Now { place: [0.0, 812.5], wide: 640.0, wrote: true }));
         assert_eq!(now(r#"{"place":[0,1e30]}"#), None);
     }
 

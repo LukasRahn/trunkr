@@ -348,8 +348,16 @@ mod tests {
 
         let back = |t: &mut Beside, by| {
             let pane = pane.clone();
+            t.cx.update(|_, cx| pane.read(cx).page_was_asked());
             t.cx.update(|window, cx| pane.update(cx, |p, cx| p.steps_version(by, window, cx)));
             t.draws();
+            // Each is loaded, not only named.
+            let asked = t.cx.update(|_, cx| pane.read(cx).page_was_asked());
+            let shown = t.shown(&pane).0;
+            let loads = |(act, file): &(&str, serde_json::Value)| {
+                *act == "load" && file.as_str().is_some_and(|file| shown.ends_with(file))
+            };
+            assert!(asked.iter().any(loads), "{shown} is not loaded: {asked:?}");
         };
         back(&mut t, -1);
         t.writes("<h1>Pay</h1> louder still", 7);
