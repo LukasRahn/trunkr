@@ -341,10 +341,12 @@ fn drop_lock(lock: &Path) {
     }
 }
 
-/// git's messages are matched here and shown in an English app. A system without that locale falls
-/// back to its plain one, which is English too.
+/// git's messages are matched here and shown in an English app. Its letters are UTF-8, by which a
+/// search finds "Über" for "über": Linux has the plain locale of that kind everywhere, but the
+/// American one only where somebody made it.
+const LOCALE: &str = if cfg!(target_os = "linux") { "C.UTF-8" } else { "en_US.UTF-8" };
 pub(crate) const ENGLISH: [(&str, &str); 3] =
-    [("LANGUAGE", "en"), ("LC_ALL", "en_US.UTF-8"), ("LANG", "en_US.UTF-8")];
+    [("LANGUAGE", "en"), ("LC_ALL", LOCALE), ("LANG", LOCALE)];
 
 /// What gh gets of its environment besides its own (its sign-in, a proxy). A git it starts finds no
 /// repository, so neither one's settings nor its hooks: `GIT_DIR` names a folder that is not there.
@@ -700,7 +702,7 @@ mod tests {
         for var in REPO_ENV {
             assert!(envs.contains(&(OsStr::new(var), None)), "{var} reaches git");
         }
-        for (var, value) in [("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "en_US.UTF-8")] {
+        for (var, value) in [("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", LOCALE)] {
             assert!(envs.contains(&(OsStr::new(var), Some(OsStr::new(value)))), "{var}");
         }
         let args: Vec<_> = cmd.get_args().collect();

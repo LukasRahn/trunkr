@@ -198,7 +198,7 @@ pub(crate) struct PagesCard {
     removed: Vec<Page>,
     fresh: bool,
     /// When Delete was pressed last.
-    pressed: u64,
+    pressed: Option<u64>,
     /// Where the focus was before the list took it.
     restore: Option<WeakFocusHandle>,
     _events: [Subscription; 3],
@@ -251,7 +251,7 @@ impl PagesCard {
             renaming: None,
             removed: Vec::new(),
             fresh: false,
-            pressed: 0,
+            pressed: None,
             restore,
             _events: events,
         };
@@ -506,7 +506,7 @@ impl PagesCard {
     /// page at most.
     fn delete(&mut self, _: &text::Delete, _: &mut Window, cx: &mut Context<Self>) {
         let now = mono_ms();
-        let held = now - std::mem::replace(&mut self.pressed, now) < HELD_MS;
+        let held = self.pressed.replace(now).is_some_and(|before| now - before < HELD_MS);
         if self.navigated && self.input.read(cx).caret_at_end() {
             cx.stop_propagation();
             if let Some(at) = self.selected.filter(|_| !held) {

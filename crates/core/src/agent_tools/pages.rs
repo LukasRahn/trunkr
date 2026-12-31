@@ -174,6 +174,10 @@ mod tests {
     /// is left.
     #[test]
     fn a_large_page_goes_by_its_file() {
+        // Where no page can show there is no such tool.
+        if !crate::flags::page_support() {
+            return;
+        }
         let call = |html: String| {
             let args = json!({"title": "A", "html": html});
             let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",

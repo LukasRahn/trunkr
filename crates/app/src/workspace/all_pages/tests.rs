@@ -228,6 +228,7 @@ fn a_page_gets_a_name_of_the_users(cx: &mut TestAppContext) {
 #[cfg(page)]
 #[gpui::test]
 fn a_page_opens_beside_or_in_a_tab(cx: &mut TestAppContext) {
+    trunkr_core::flags::set_page_support(true);
     cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
     let (view, cx, _two, data) = window(cx);
     let shown = |view: &Entity<Workspace>, pane, cx: &mut Cx| {

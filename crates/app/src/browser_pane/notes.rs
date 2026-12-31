@@ -576,7 +576,8 @@ impl BrowserPane {
             .child(div().flex_none().child(discard));
         let row = row.children(notes.points.then(|| close("Done (Esc)", cx)));
         let field = notes.open.as_ref().filter(|_| !LIES_UNDER).map(|open| {
-            strip(t).child(self.note_head(open, t, cx)).child(self.note_field(open, cx))
+            let field = strip(t).debug_selector(|| "own-note-card".into());
+            field.child(self.note_head(open, t, cx)).child(self.note_field(open, cx))
         });
         Some(match field {
             None => row,
