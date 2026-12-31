@@ -964,6 +964,8 @@ enum Look {
     Folder,
     /// The project it is about, as the sidebar has it: its picture and its name.
     Project,
+    /// Of what another agent starts with: all of it on a ground of its own, its first line in front.
+    Brief,
 }
 
 impl Line {
@@ -1168,9 +1170,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             let gives = "The agent can read it and send it messages.";
             let which = if place.is_some() { "another agent" } else { "an agent beside it" };
             let mut lines = vec![at, gives.into()];
-            let mut said = brief.lines().map(visible_name).filter(|l| !l.trim().is_empty());
-            lines.extend(said.next().map(|first| Line::row("Brief", &first)));
-            lines.extend(said.map(Line::from));
+            lines.extend(brief_lines(brief));
             (format!("Start {which}?"), lines, "Start")
         }
         // What it forwards, then where it logs in (#740).
@@ -1284,6 +1284,15 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             ("Show the agent this window?".to_owned(), plain(vec![shows]), "Show")
         }
     }
+}
+
+/// The lines of an agent's `brief`, whole and as they are.
+fn brief_lines(brief: &str) -> impl Iterator<Item = Line> {
+    let said = brief.lines().map(visible_name).filter(|line| !line.trim().is_empty());
+    said.enumerate().map(|(at, line)| {
+        let line = if at == 0 { Line::row("Brief", &line) } else { Line::from(line) };
+        Line { look: Look::Brief, ..line }
+    })
 }
 
 /// What `card` asks in one short line, where the card itself is not: "Run npm run dev?".
@@ -4547,6 +4556,7 @@ impl Workspace {
                     return tip.w_full().min_w(px(0.0)).into_any_element();
                 }
                 (_, name) if line.look == Look::Project => row
+                    .mt(px(4.0))
                     .mb(px(6.0))
                     .flex()
                     .items_center()
@@ -4577,9 +4587,10 @@ impl Workspace {
                 None => row.into_any_element(),
             }
         };
-        // What will run stands together on a ground of its own.
+        // What will run stands together on a ground of its own, and so does what an agent is told.
+        let block = |look: Look| matches!(look, Look::Command | Look::Brief);
         let lines: Vec<AnyElement> = lines
-            .chunk_by(|a, b| a.look == Look::Command && b.look == Look::Command)
+            .chunk_by(|a, b| a.look == b.look && block(a.look))
             .map(|part| match part[0].look {
                 Look::Command => div()
                     .debug_selector(move || format!("agent-ask-command-{pane}"))
@@ -4595,6 +4606,22 @@ impl Workspace {
                     .line_height(relative(1.45))
                     .text_color(hsla(t.text))
                     .children(part.iter().map(|line| div().child(line.text.clone())))
+                    .into_any_element(),
+                Look::Brief => div()
+                    .my(px(6.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .bg(hsla(t.bg))
+                    .border_1()
+                    .border_color(hsla(t.border))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                    .text_size(px(tokens::UI_FONT_SM))
+                    .line_height(relative(1.45))
+                    .text_color(hsla(t.text_dim))
+                    .children(part.iter().map(|line| match line.parts() {
+                        (Some(_), first) => div().text_color(hsla(t.text)).child(first.to_owned()),
+                        (None, text) => div().child(text.to_owned()),
+                    }))
                     .into_any_element(),
                 _ => line(&part[0]),
             })

@@ -28,6 +28,8 @@ use crate::workspace::{Message, Workspace};
 /// The line of a message about a project that no click of the user's made.
 const BY_AGENT: &str = "An agent made this project";
 const NO_ROOM: &str = "There is no folder on this computer to put it in.";
+/// Where the agent stands once a project is made that is not of its own tab.
+const STAYS: &str = "Your own session stays where it is; open_workspace opens a tab there.";
 
 /// What a project is made of.
 #[derive(Clone, Debug, PartialEq)]
@@ -345,12 +347,9 @@ impl Workspace {
             ),
             Of::New => format!(
                 "the project \"{name}\" is made. Its new folder is \"{folder}\", empty and no git \
-                 repository. Your own session stays where it is."
+                 repository. {STAYS}"
             ),
-            _ => format!(
-                "the project \"{name}\" is made, on \"{folder}\". Your own session stays where it \
-                 is.{trust}"
-            ),
+            _ => format!("the project \"{name}\" is made, on \"{folder}\". {STAYS}{trust}"),
         })
     }
 
@@ -436,8 +435,7 @@ impl Workspace {
         self.tell_place(name.clone(), "Cloned", place, cx);
         let trust = of_trust(true);
         asked.tell(Ok(format!(
-            "it is cloned into \"{folder}\" and is the project \"{name}\" now. Your own session \
-             stays where it is.{trust}"
+            "it is cloned into \"{folder}\" and is the project \"{name}\" now. {STAYS}{trust}"
         )));
     }
 }

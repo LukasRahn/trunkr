@@ -10,7 +10,7 @@ use trunkr_core::agent_tools::{Outcome, WorktreeAsk};
 use trunkr_core::agents;
 use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
-use trunkr_core::projects::{GitState, Project, folder_name};
+use trunkr_core::projects::{GitState, Project, Topic, folder_name};
 use trunkr_core::sftp::visible_name;
 use trunkr_git::branches::Branch;
 use trunkr_git::run::Watch;
@@ -319,7 +319,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let name = visible_name(&new.branch);
-        let Some(place) = self.enter_made(project, &mut new, false, cx) else {
+        // Its branch is no word of the user's: what an agent works on there names its row.
+        let Some(place) = self.enter_made(project, &mut new, Topic::default(), cx) else {
             asked.tell(Err(format!(
                 "it is in \"{}\", but its project was removed from Trunkr",
                 new.path

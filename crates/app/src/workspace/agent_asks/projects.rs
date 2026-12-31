@@ -16,7 +16,7 @@ use trunkr_core::projects::{Checkout, GitState, Project, Trouble, checkout_name}
 use trunkr_core::sftp::visible_name;
 use trunkr_pulse::state::AgentState;
 
-use super::{Card, Line, Look, NO_BRIEF, keep_brief, shown_folder};
+use super::{Card, Line, Look, NO_BRIEF, brief_lines, keep_brief, shown_folder};
 use crate::agent_tools::Reply;
 use crate::workspace::Workspace;
 use crate::workspace::projects::{Asked, AskedWorktree, NewProject, Of, Picture, on_disk};
@@ -73,9 +73,7 @@ pub(super) fn worktree_text(
     let mut lines = vec![project(&plan.of), Line::row("From", &from), into(&plan.folder)];
     if let Some(brief) = brief {
         lines.push("An agent starts in it, which this one can read and message".into());
-        let mut said = brief.lines().map(visible_name).filter(|line| !line.trim().is_empty());
-        lines.extend(said.next().map(|first| Line::row("Brief", &first)));
-        lines.extend(said.map(Line::from));
+        lines.extend(brief_lines(brief));
     }
     (format!("Create worktree {}?", visible_name(&plan.branch)), lines, "Create")
 }
