@@ -548,7 +548,8 @@ mod tests {
     }
 
     /// WHEN notes are written with the keys alone THEN the next change is the one after the lines of
-    /// the last note, in the next file too, and going to a file starts at its first change.
+    /// the last note, in the next file too, and going to a file starts at its first change, to the
+    /// last one with End.
     #[gpui::test]
     fn the_keys_go_on_from_the_last_note(cx: &mut TestAppContext) {
         let mut chat = worked(cx);
@@ -558,13 +559,41 @@ mod tests {
         chat.cx.simulate_input("two");
         chat.keys("secondary-enter alt-left f7 n");
         chat.cx.simulate_input("three");
+        chat.keys("secondary-enter end f7 n");
+        chat.cx.simulate_input("four");
         chat.keys("secondary-enter");
         let notes = chat.with(|view, _, cx| {
             let root = view.ground.folder.to_string_lossy().into_owned();
             let notes = all_notes(cx).of(&root);
             notes.map(|note| format!("{} {}", note.path, note.text)).collect::<Vec<_>>()
         });
-        assert_eq!(notes, ["src/cart.rs one", "src/mail.rs two", "src/cart.rs three"]);
+        assert_eq!(
+            notes,
+            ["src/cart.rs one", "src/mail.rs two", "src/cart.rs three", "src/mail.rs four"]
+        );
+    }
+
+    /// WHEN End goes to the end of a long file THEN the keys go on from the lines in view, not from
+    /// where the file begins.
+    #[gpui::test]
+    fn the_keys_go_on_from_what_is_in_view(cx: &mut TestAppContext) {
+        let mut chat = worked(cx);
+        begins(&mut chat);
+        let lines: Vec<String> = (1..=300).map(|n| format!("+line {n}")).collect();
+        let patch =
+            json!([{"oldStart": 1, "oldLines": 0, "newStart": 1, "newLines": 300, "lines": lines}]);
+        let input = json!({"file_path": "src/long.rs", "old_string": "", "new_string": "line"});
+        let more = json!({"filePath": "src/long.rs", "structuredPatch": patch});
+        calls(&mut chat, "Edit", input, "Updated", more);
+        ends(&mut chat);
+        chat.keys("secondary-d end down n");
+        chat.cx.simulate_input("here");
+        chat.keys("secondary-enter");
+        let at = chat.with(|view, _, cx| {
+            let root = view.ground.folder.to_string_lossy().into_owned();
+            all_notes(cx).of(&root).next().map(|note| note.lines.first)
+        });
+        assert!(at.is_some_and(|at| at > 200), "{at:?}");
     }
 
     /// WHEN a question of the agent's comes while a note is written THEN nothing lies over it, and

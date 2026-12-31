@@ -689,10 +689,14 @@ impl Review {
         match at.and_then(|(file, row)| self.item_of(file, row)).filter(in_view) {
             Some(at) => (at, true),
             None => {
-                // The file gone to begins further down where the list is at its end.
-                let head = self.to.map(|to| self.items.iter().position(|i| *i == Item::Head(to)));
-                let from = head.flatten().unwrap_or(self.list.logical_scroll_top().item_ix);
-                let there = |at: &usize| self.to.is_some() || in_view(at);
+                // The file gone to begins further down where the list is at its end, or on the way.
+                // Of one that begins above what is in view, what is in view counts.
+                let top = self.list.logical_scroll_top().item_ix;
+                let head =
+                    self.to.and_then(|to| self.items.iter().position(|i| *i == Item::Head(to)));
+                let head = head.filter(|head| *head >= top || self.glide.is_some());
+                let from = head.unwrap_or(top);
+                let there = |at: &usize| head.is_some() || in_view(at);
                 let first =
                     (from..self.items.len()).find(|at| there(at) && self.is_line(*at).is_some());
                 (first.unwrap_or(from), false)
@@ -769,9 +773,10 @@ impl Review {
         cx.notify();
     }
 
-    /// To the first row, or the last one.
+    /// To the first file, or the last one, whose name may stand further down than at the top.
     fn jump(&mut self, end: bool, cx: &mut Context<Self>) {
-        (self.glide, self.to, self.pick) = (None, None, None);
+        (self.glide, self.pick, self.stood) = (None, None, None);
+        self.to = if end { self.files.len().checked_sub(1) } else { None };
         match end {
             true => self.list.scroll_to_end(),
             false => self.list.scroll_to(ListOffset::default()),
