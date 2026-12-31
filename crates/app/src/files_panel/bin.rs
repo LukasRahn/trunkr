@@ -129,10 +129,16 @@ impl FilesPanel {
     }
 
     fn bring_back(&mut self, undo: Undo, window: &mut Window, cx: &mut Context<Self>) {
-        let (ops, gone) = (self.ops.clone(), undo.gone.clone());
+        let (ops, gone, root) = (self.ops.clone(), undo.gone.clone(), undo.root.clone());
         let task = cx.background_executor().spawn(async move {
             let _one = ops.lock().unwrap_or_else(PoisonError::into_inner);
-            gone.put_back()
+            // A project renamed or moved meanwhile would get a second folder under its old name.
+            match root {
+                Root::Here(folder) if !folder.is_dir() => {
+                    Err(NotBack::Failed("the project's folder is not there".into()))
+                }
+                _ => gone.put_back(),
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
             let done = task.await;
@@ -255,6 +261,33 @@ mod tests {
         settle(cx);
         assert_eq!(fs::read_to_string(&file).unwrap(), "one\n");
         assert_eq!(stands(&host, cx), (some("Alpha"), some("a.txt"), 0));
+    }
+
+    /// WHEN the project's folder has another name by now, THEN Undo makes no second one.
+    #[gpui::test]
+    fn undo_makes_no_folder_of_the_old_name(cx: &mut gpui::TestAppContext) {
+        let _bin = a_bin();
+        let (host, cx, _dirs) = hosted(cx);
+        let old = tempfile::tempdir().unwrap();
+        let root = old.path().join("shop");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("a.txt"), "one").unwrap();
+        let gone = recycle::recycle(&root.join("a.txt")).unwrap();
+        let undo = Undo { gone, root: Root::Here(root.clone()), path: "a.txt".into(), open: None };
+        fs::rename(&root, old.path().join("store")).unwrap();
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        let bring = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                panel.update(cx, |p, cx| p.bring_back(undo.clone(), window, cx));
+            });
+            settle(cx);
+        };
+        bring(cx);
+        assert!(!root.exists());
+        // Under its name again, the file comes back.
+        fs::rename(old.path().join("store"), &root).unwrap();
+        bring(cx);
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "one");
     }
 
     /// WHEN the open file has unsaved text, THEN deleting it asks about that first.
