@@ -3041,7 +3041,9 @@ impl Workspace {
         name: &str,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
+        let outside = crate::theme_wave::Origin::Outside;
         if id.is_empty() {
+            crate::theme_wave::comes_from(outside, cx);
             crate::theme_files::set_in_use(cx, None);
             let theme = super::settings::config_of(cx).map(crate::theme::from_config);
             let theme = trunkr_core::theme_file::Palette::builtin(theme.unwrap_or_default());
@@ -3052,6 +3054,7 @@ impl Workspace {
         let Some(palette) = good_theme(id, cx) else {
             return Err("Not switched: the theme file is gone or has problems".into());
         };
+        crate::theme_wave::comes_from(outside, cx);
         crate::theme_files::set_in_use(cx, Some(id));
         self.apply_theme(palette, Some(id.to_owned()), cx);
         Ok(format!("the theme is {name} now."))

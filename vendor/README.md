@@ -29,6 +29,10 @@ one.
   none, so a shortcut or a menu entry right after a dialog was lost without a word.
 - `Window::is_covered` says, while a frame is painted, whether something that takes the mouse lies
   over a hitbox in it, or nothing of that shows: an agent's question counts only while it lies free.
+- `Window::retouch` makes what a window shows from the frame it drew, each time one is shown, and
+  `Window::show_again` asks for the drawn one again: a theme's wave of light goes through the window
+  while no view is drawn (`crates/app/src/theme_wave.rs`). `Window::drawn_scene` is what it starts
+  from. A lost graphics card ends it.
 - Each change in the code is marked with a `Trunkr:` comment.
 
 A path crate has no source, so two checks see it differently: `ci/notices/check.sh` lets

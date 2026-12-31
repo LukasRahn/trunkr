@@ -21,6 +21,7 @@ use super::appearance::{ThemePick, ThemeRows, group_of, other_side, short, theme
 use super::rows::spot;
 use super::theme_window::{LittleWindow, Look, look_of};
 use crate::icons::{self, icon};
+use crate::theme_wave;
 
 /// The groups, in their order.
 const GROUPS: [&str; 4] = ["Day and night", "Dark", "Light", "Your theme files"];
@@ -192,7 +193,10 @@ fn theme_tile(
                 .id((SharedString::from(format!("{id}-named")), at))
                 .debug_selector(move || format!("{id}-named-{at}"))
                 .cursor_pointer()
-                .on_click(move |_, _, cx| take(named.clone(), cx))
+                .on_click(move |_, window, cx| {
+                    theme_wave::is_pressed(window, cx);
+                    take(named.clone(), cx);
+                })
                 .pt(px(6.0))
                 .px(px(2.0))
                 .text_size(px(tokens::UI_FONT_SM))
@@ -355,6 +359,7 @@ impl SettingsPanel {
         };
         if key == RowKey::Open {
             cx.stop_propagation();
+            theme_wave::comes_from(theme_wave::Origin::Middle, cx);
             return self.pick_theme(rows.0[at].1.clone(), cx);
         }
         let groups: Vec<usize> =
@@ -386,7 +391,10 @@ impl SettingsPanel {
         let dress = |i: usize, picture: Stateful<Div>| {
             let (pick, take) = (rows.0[i].1.clone(), take.clone());
             let found = self.theme_found.as_ref() == Some(&pick);
-            let press = move |_: &ClickEvent, _: &mut Window, cx: &mut App| take(pick.clone(), cx);
+            let press = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                theme_wave::is_pressed(window, cx);
+                take(pick.clone(), cx);
+            };
             let picture = picture
                 .on_click(press)
                 .when(ringed && i == keys, |d| d.child(list_ring(i, tokens::RADIUS_SM, t)));

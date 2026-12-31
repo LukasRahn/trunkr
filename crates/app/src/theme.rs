@@ -47,7 +47,11 @@ impl Global for ActiveTheme {}
 /// Makes `palette` (of the theme file `file`) the app's theme: new shells start in it and every
 /// window draws in it. The terminals already open are switched by the workspace that owns them.
 /// The file's `style` comes with it, as the themes folder last read it good (#997).
+/// It goes through the windows as a wave where its change has an origin (`theme_wave::comes_from`).
 pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
+    let shown = cx.try_global::<ActiveTheme>().map(|t| (t.palette, t.file.clone()));
+    let changed = shown.is_some_and(|shown| shown != (palette, file.clone()));
+    let waves = crate::theme_wave::begin(&palette.chrome, changed, cx);
     let style = file
         .as_deref()
         .and_then(|id| cx.try_global::<crate::theme_files::ThemeFiles>()?.look.good.get(id))
@@ -58,12 +62,18 @@ pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
     let image = style.background.as_ref().and_then(image_of);
     let before = cx.try_global::<ActiveTheme>().and_then(|t| t.image.clone());
     if let Some(before) = before.filter(|b| image.as_ref().is_none_or(|i| i.id() != b.id())) {
-        free_images(vec![before], cx);
+        after(waves, cx, move |cx| {
+            // The same image may be back by then.
+            let shown = cx.try_global::<ActiveTheme>().and_then(|t| t.image.as_ref());
+            if shown.is_none_or(|shown| shown.id() != before.id()) {
+                free_images(vec![before], cx);
+            }
+        });
     }
     let before = cx.try_global::<ActiveTheme>().and_then(|t| t.ground.clone());
     let ground = crate::ground::Ground::of(&palette.chrome, &style, before.clone());
     if let Some(gone) = before.filter(|b| ground.as_ref().is_none_or(|g| !Rc::ptr_eq(g, b))) {
-        gone.let_go(cx);
+        after(waves, cx, move |cx| gone.let_go(cx));
     }
     let id = file.as_deref().unwrap_or(palette.base.id());
     if trunkr_core::theme_ours::is_retired(id) && !seen(id, cx) {
@@ -73,6 +83,19 @@ pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
     cx.set_global(ActiveTheme { palette, file, style, image, ground });
     trunkr_ui::set_chrome(palette.chrome, cx);
     cx.refresh_windows();
+}
+
+/// Lets go of what only the last theme drew: at once, or while `waves` go through the windows and show
+/// it still, when they are over.
+fn after(waves: bool, cx: &mut App, go: impl FnOnce(&mut App) + 'static) {
+    if !waves {
+        return go(cx);
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(crate::theme_wave::OVER).await;
+        cx.update(go);
+    })
+    .detach();
 }
 
 /// The themes no longer offered that this run showed, by their ids.

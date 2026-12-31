@@ -18,6 +18,7 @@ use trunkr_ui::motion::{self, Motion};
 use super::settings::config_of;
 use super::{Message, Workspace};
 use crate::theme::{ActiveFrame, ActiveTheme};
+use crate::theme_wave::{self, Origin};
 
 /// A gallery theme on screen for a look before its install (#942): nothing of it is saved.
 pub(super) struct Trial {
@@ -113,6 +114,7 @@ impl Workspace {
             let tried = self.open.trial.is_some();
             let ours = |s: &ActiveTheme| (s.file.is_none() || unpicked) && s.palette != theme;
             if !tried && shown.is_none_or(ours) {
+                theme_wave::comes_from(Origin::Outside, cx);
                 self.apply_theme(theme, None, cx);
             }
         }
@@ -228,6 +230,7 @@ impl Workspace {
     pub(super) fn way_back(&mut self, cx: &mut Context<Self>) {
         (self.open.trial, self.open.trying) = (None, None);
         crate::theme_files::set_in_use(cx, None);
+        theme_wave::comes_from(Origin::Middle, cx);
         self.apply_theme(Palette::builtin(ThemeId::Graphite), None, cx);
     }
 

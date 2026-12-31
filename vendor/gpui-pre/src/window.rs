@@ -1310,9 +1310,15 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
     pub(crate) a11y: A11y,
+    /// Trunkr: see [`Window::retouch`]; with it the scene it makes, kept for its room.
+    retouch: Option<(Retouch, Scene)>,
     /// Trunkr: whether painted lines of text are kept ([`Window::record_painted_text`]).
     recording_text: bool,
 }
+
+/// Trunkr: makes what is shown (the second scene, empty before) from the frame as it was drawn (the
+/// first); `false` shows that one. See [`Window::retouch`].
+pub type Retouch = Box<dyn FnMut(&Scene, &mut Scene) -> bool>;
 
 /// Trunkr: a line of text as painted, for a scripted run that clicks on a text or waits for one.
 #[derive(Clone, Debug)]
@@ -1916,6 +1922,8 @@ impl Window {
                                     // Bypass cached view reuse so we don't replay stale
                                     // atlas tile references after a GPU device recovery.
                                     window.refresh();
+                                    // Trunkr: nor does a scene kept from before.
+                                    window.retouch = None;
                                 }
                                 let arena_clear_needed = window.draw(cx);
                                 window.present();
@@ -2228,6 +2236,7 @@ impl Window {
                 accessibility_force_disabled,
                 initial_window_title,
             ),
+            retouch: None,
             recording_text: false,
         })
     }
@@ -3639,7 +3648,13 @@ impl Window {
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
-        self.platform_window.draw(&self.rendered_frame.scene);
+        // Trunkr: what is shown may be made from the drawn frame ([`Window::retouch`]).
+        let drawn = &self.rendered_frame.scene;
+        let shown = self.retouch.as_mut().and_then(|(retouch, scene)| {
+            scene.clear();
+            retouch(drawn, scene).then_some(&*scene)
+        });
+        self.platform_window.draw(shown.unwrap_or(drawn));
         #[cfg(feature = "profiler")]
         self.window_profiler.record_present(
             present_start,
@@ -7065,6 +7080,30 @@ impl Window {
     /// See the [accessibility guide](crate::_accessibility) for an overview.
     pub fn is_a11y_active(&self) -> bool {
         self.a11y.is_active()
+    }
+
+    /// Trunkr: from now on `with` makes every frame that is shown from the one that was drawn, until
+    /// it is `None` or the graphics card was lost. It runs each time a frame is shown, so with
+    /// [`Self::show_again`] something can move over the whole window while no view is drawn. What
+    /// the pointer hits and what the next frame takes over from this one stay as drawn.
+    pub fn retouch(&mut self, with: Option<Retouch>) {
+        self.retouch = with.map(|with| (with, Scene::default()));
+    }
+
+    /// Trunkr: whether [`Self::retouch`] is in use.
+    pub fn is_retouched(&self) -> bool {
+        self.retouch.is_some()
+    }
+
+    /// Trunkr: the scene of the last drawn frame, without what [`Self::retouch`] makes of it.
+    pub fn drawn_scene(&self) -> &Scene {
+        &self.rendered_frame.scene
+    }
+
+    /// Trunkr: called before a frame ([`Self::on_next_frame`]), it shows the last drawn one again
+    /// in it, unless a view asks for a new one.
+    pub fn show_again(&self) {
+        self.needs_present.set(true);
     }
 
     /// Trunkr: keep every line of text painted from the next frame on (or stop), for

@@ -2382,6 +2382,7 @@ impl Workspace {
             log::error!("workspace::SetTheme: there is no theme {:?}", action.id);
             return;
         };
+        crate::theme_wave::comes_from(crate::theme_wave::Origin::Middle, cx);
         self.apply_theme(trunkr_core::theme_file::Palette::builtin(theme), None, cx);
     }
 

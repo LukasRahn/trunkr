@@ -358,7 +358,10 @@ impl FirstSteps {
             Rc::new(move |pick, cx| settings::use_theme(pick, &workspace, cx));
         let dress = |i: usize, tile: Stateful<Div>| {
             let (pick, take) = (rows.0[i].1.clone(), take.clone());
-            let press = move |_: &Pressed, _: &mut Window, cx: &mut App| take(pick.clone(), cx);
+            let press = move |_: &Pressed, window: &mut Window, cx: &mut App| {
+                crate::theme_wave::is_pressed(window, cx);
+                take(pick.clone(), cx);
+            };
             pressable(("first-steps-theme", i), tile, tokens::RADIUS_SM, press).into_any_element()
         };
         let shelf = settings::Shelf {

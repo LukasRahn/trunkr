@@ -54,6 +54,7 @@ mod theme_files;
 mod theme_gallery;
 mod theme_history;
 mod theme_sync;
+mod theme_wave;
 mod timing;
 mod updates;
 mod window_chrome;

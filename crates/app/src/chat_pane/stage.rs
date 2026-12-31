@@ -26,7 +26,7 @@ pub(super) fn lerp(a: f32, b: f32, p: f32) -> f32 {
 }
 
 /// 0 up to `from`, 1 from `to` on, and soft in between.
-pub(super) fn smooth(from: f32, to: f32, x: f32) -> f32 {
+pub(crate) fn smooth(from: f32, to: f32, x: f32) -> f32 {
     let x = part((x - from) / (to - from));
     x * x * (3.0 - 2.0 * x)
 }
@@ -327,11 +327,18 @@ impl Stage {
 
 /// A colour to mix with: its channels from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Ink([f32; 3]);
+pub(crate) struct Ink([f32; 3]);
 
 impl From<Rgba> for Ink {
     fn from(c: Rgba) -> Ink {
         Ink([c.r, c.g, c.b].map(|v| f32::from(v) / 255.0))
+    }
+}
+
+impl From<Hsla> for Ink {
+    fn from(c: Hsla) -> Ink {
+        let c = gpui::Rgba::from(c);
+        Ink([c.r, c.g, c.b])
     }
 }
 
@@ -340,17 +347,17 @@ fn beyond(a: Ink, b: Ink, p: f32) -> Ink {
     Ink(std::array::from_fn(|i| part(lerp(a.0[i], b.0[i], p))))
 }
 
-pub(super) fn mix(a: Ink, b: Ink, p: f32) -> Ink {
+pub(crate) fn mix(a: Ink, b: Ink, p: f32) -> Ink {
     beyond(a, b, part(p))
 }
 
 impl Ink {
-    pub(super) fn a(self, alpha: f32) -> Hsla {
+    pub(crate) fn a(self, alpha: f32) -> Hsla {
         let [r, g, b] = self.0;
         gpui::Rgba { r, g, b, a: part(alpha) }.into()
     }
 
-    fn rgba(self) -> Rgba {
+    pub(crate) fn rgba(self) -> Rgba {
         let [r, g, b] = self.0.map(|v| (v * 255.0).round() as u8);
         Rgba { r, g, b, a: 1.0 }
     }
@@ -359,7 +366,7 @@ impl Ink {
 /// The theme as materials: the ground of a floating card, what can be chosen on it, what is chosen
 /// (raised and lit), and what is sunk into it.
 #[derive(Clone, Copy)]
-pub(super) struct Paints {
+pub(crate) struct Paints {
     pub dark: bool,
     pub elev: Ink,
     pub active: Ink,
@@ -385,7 +392,7 @@ pub(super) struct Paints {
 }
 
 impl Paints {
-    pub(super) fn of(t: &ChromeTheme) -> Paints {
+    pub(crate) fn of(t: &ChromeTheme) -> Paints {
         let dark = !t.is_light();
         let (bg, elev, active) = (Ink::from(t.bg), Ink::from(t.bg_elev), Ink::from(t.bg_active));
         let ground = mix(elev, bg, if dark { 0.10 } else { 0.34 });
