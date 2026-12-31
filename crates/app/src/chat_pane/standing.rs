@@ -25,7 +25,10 @@ pub(super) fn chat(cx: &mut TestAppContext) -> Standing<'_> {
         cx.set_global(crate::config::AppConfig(config));
     });
     cx.executor().allow_parking();
-    let folder = tempfile::tempdir().unwrap();
+    // macOS' temp folder stands behind a link, and a picture is read only where it really is.
+    let temp = std::env::temp_dir();
+    let temp = if cfg!(windows) { temp } else { temp.canonicalize().unwrap() };
+    let folder = tempfile::tempdir_in(temp).unwrap();
     let agent = trunkr_core::agents::find("claude").unwrap();
     let (view, cx) =
         cx.add_window_view(|_, cx| ChatView::new(agent, folder.path().into(), None, 13.0, cx));
