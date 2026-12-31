@@ -15,6 +15,7 @@ use crate::agent_session::Thread;
 
 pub mod note;
 pub mod record;
+pub mod server;
 pub mod words;
 
 use record::{Record, Said};
@@ -75,13 +76,18 @@ impl Ended {
         }
     }
 
-    /// The end of an agent whose terminal runs on without the app: only the computer's ended it.
-    /// `alive`: when it was last seen alive.
+    /// The end of an agent whose terminal runs on without the app, and is gone now: only the
+    /// computer's ended it. `alive`: when it was last seen alive. The time since `boot` says nothing
+    /// of a sign-out, nor of a shutdown that Windows starts fast from.
     pub fn of_kept(self, boot: u64, alive: u64) -> Ended {
-        if boot <= self.at || self.how == How::PowerCut {
-            return Ended { at: self.at.max(alive.min(boot)), ..self };
+        let anew = boot > self.at;
+        let at = self.at.max(if anew { alive.min(boot) } else { alive });
+        match self.how {
+            How::PowerCut => Ended { at, ..self },
+            // It may have gone with the app, as at a kill of all there is.
+            How::Crash if !anew => Ended { at, ..self },
+            _ => Ended { how: How::Computer, at },
         }
-        Ended { how: How::Computer, at: self.at.max(alive.min(boot)) }
     }
 }
 
@@ -339,7 +345,11 @@ mod tests {
     fn a_kept_terminal_ends_with_the_computer() {
         let quit = Ended { how: How::Quit, at: 100 };
         assert_eq!(quit.of_kept(500, 300), Ended { how: How::Computer, at: 300 });
-        assert_eq!(quit.of_kept(50, 0), quit, "the computer runs on: it ended with the app");
+        // Signed out, or shut down and started fast: the computer's own clock runs on.
+        assert_eq!(quit.of_kept(50, 300), Ended { how: How::Computer, at: 300 });
+        let crash = Ended { how: How::Crash, at: 100 };
+        assert_eq!(crash.of_kept(50, 0), crash);
+        assert_eq!(crash.of_kept(500, 0), Ended { how: How::Computer, at: 100 });
         let cut = Ended { how: How::PowerCut, at: 400 };
         assert_eq!(cut.of_kept(500, 450), Ended { how: How::PowerCut, at: 450 });
     }
