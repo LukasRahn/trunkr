@@ -395,6 +395,29 @@ mod tests {
         assert_eq!(t.shown(&pane).1, Some(((4, 5), true)), "what they wrote is on it");
     }
 
+    /// WHEN the file of an older version is gone THEN the pane says so and leads to the newest one.
+    #[gpui::test]
+    fn a_version_that_is_gone_leads_to_the_newest(cx: &mut TestAppContext) {
+        let mut t = beside(cx);
+        let (_, pane) = t.opens();
+        let first = page("Checkout", t.cx).unwrap().versions()[0].file.clone();
+        std::fs::remove_file(t._data.path().join(FOLDER).join(first)).unwrap();
+        t.cx.update(|window, cx| pane.update(cx, |p, cx| p.steps_version(-1, window, cx)));
+        until(t.cx, "a word about it", |cx| {
+            draw(cx);
+            cx.debug_bounds("bp-error").is_some()
+        });
+        assert_eq!(t.shown(&pane).1, Some(((1, 2), false)));
+        t.cx.update(|_, cx| pane.read(cx).page_was_asked());
+        let way = t.cx.debug_bounds("button:bp-remedy-0").expect("no way on");
+        t.cx.simulate_click(way.center(), gpui::Modifiers::none());
+        t.draws();
+        assert_eq!(t.shown(&pane).1, Some(((2, 2), false)));
+        let newest = page("Checkout", t.cx).unwrap().newest().file.clone();
+        let asked = t.cx.update(|_, cx| pane.read(cx).page_was_asked());
+        assert!(asked.contains(&("load", newest.into())), "{asked:?}");
+    }
+
     /// WHEN half the tab is too narrow for a page THEN it has the whole tab, and Esc leads back to the
     /// chat; with something of the user's on it, it stays behind that.
     #[gpui::test]
