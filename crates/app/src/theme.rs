@@ -92,7 +92,7 @@ fn after(waves: bool, cx: &mut App, go: impl FnOnce(&mut App) + 'static) {
         return go(cx);
     }
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(crate::theme_wave::OVER).await;
+        cx.background_executor().timer(crate::theme_wave::over()).await;
         cx.update(go);
     })
     .detach();
@@ -278,6 +278,12 @@ pub fn frame_from_config(config: &Config) -> FrameSize {
 /// Whether the system shows its windows dark.
 pub fn system_is_dark(cx: &App) -> bool {
     matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
+}
+
+/// [`system_is_dark`] before there is a window; `None` where the desktop has not said it yet, as on
+/// Linux.
+pub fn system_at_start(cx: &App) -> Option<bool> {
+    cfg!(any(windows, target_os = "macos")).then(|| system_is_dark(cx))
 }
 
 /// The config's theme. Anything but a known id is Graphite (#5's repair already turns an unknown id

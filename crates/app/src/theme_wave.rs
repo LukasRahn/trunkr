@@ -1,6 +1,6 @@
 //! The new colours of a theme run through the window as a wave of light: a circle from where a tile
-//! was clicked or from the middle, a level front from outside when the system or an agent changed the
-//! theme.
+//! was clicked, from the middle for a key, from above for an agent. When the system turns from day to
+//! night it is a soft level front instead.
 //!
 //! Every view reads its colours while it paints, so two themes never show in one drawn frame. The
 //! wave is laid over the frame instead (gpui's `Window::retouch`): the window is drawn once in its new
@@ -70,15 +70,17 @@ pub fn is_pressed(window: &Window, cx: &mut App) {
 /// How long a wave takes over a window of a common size, and the system's.
 const LASTS: u64 = 760;
 const SYSTEM_LASTS: u64 = 1500;
+/// What is left of a wave takes no longer than this once the user goes on: presses, types or scrolls.
+const HURRIES: f64 = 180.0;
 /// A wave whose first frame comes later than this is not begun: the window was hidden.
 const LATE: f64 = 1000.0;
-/// By then every wave is over, whatever its speed: what only the old look drew can go.
-pub const OVER: Duration = Duration::from_millis(4500);
+/// By then every wave is over, whatever its speed.
+const OVER: Duration = Duration::from_millis(4500);
 /// More of them at once are not told apart: the first one goes.
 const MOST: usize = 3;
 
 /// The theme changes to the one of the colours `new`: called before its first frame. Whether a wave
-/// goes through a window for it, so that what the old look is made of has to stay for [`OVER`].
+/// goes through a window for it, so that what the old look is made of has to stay until it is [`over`].
 pub fn begin(new: &ChromeTheme, changed: bool, cx: &mut App) -> bool {
     let origin = cx.default_global::<Next>().0.take().filter(|_| changed);
     let Some(origin) = origin.filter(|_| motion::moving(cx)) else { return false };
@@ -93,6 +95,11 @@ pub fn begin(new: &ChromeTheme, changed: bool, cx: &mut App) -> bool {
         }
     });
     true
+}
+
+/// After this every wave of now is over: what only the old look drew can go.
+pub fn over() -> Duration {
+    OVER.mul_f64(slower())
 }
 
 /// To look at a wave frame by frame, a debug build runs it so many times slower.
@@ -145,7 +152,11 @@ fn start(origin: Origin, ms: f64, colours: Colours, window: &mut Window, cx: &mu
 
 /// Asks for the next frame until the last wave has left the window.
 fn go_on(water: Rc<RefCell<Water>>, window: &mut Window) {
+    let presses = window.presses();
     window.on_next_frame(move |window, _| {
+        if window.presses() != presses {
+            water.borrow_mut().hurry(mono_ms() as f64);
+        }
         let view = window.viewport_size();
         let scale = window.scale_factor();
         let same = {
@@ -183,6 +194,8 @@ struct Wave {
     begun: Option<f64>,
 }
 
+/// How far a wave is in its first frame, in ms: it shows something already.
+const FIRST: f64 = 8.0;
 /// How far behind the front the last light is gone, in the window's pixels.
 const TAIL: f32 = 130.0;
 /// How deep a level front is, of the window's height.
@@ -191,8 +204,7 @@ const DEEP: f32 = 0.6;
 impl Wave {
     /// How far it is at `now`, from 0 to 1.
     fn at(&self, now: f64) -> f32 {
-        // The first frame is one long: it shows something already.
-        self.begun.map_or(0.0, |begun| ((now - begun + 8.0) / self.ms) as f32)
+        self.begun.map_or(0.0, |begun| ((now - begun + FIRST) / self.ms) as f32)
     }
 
     fn front(&self, now: f64, (wide, tall): (f32, f32), scale: f32) -> Front {
@@ -227,6 +239,18 @@ struct Water {
 }
 
 impl Water {
+    /// The user goes on: what they see has to be what they work in.
+    fn hurry(&mut self, now: f64) {
+        for wave in self.waves.iter_mut().filter(|w| w.begun.is_some()) {
+            let done = wave.at(now) as f64;
+            let ms = HURRIES * slower() / (1.0 - done);
+            if done < 1.0 && ms < wave.ms {
+                // From where it is.
+                (wave.ms, wave.begun) = (ms, Some(now + FIRST - done * ms));
+            }
+        }
+    }
+
     /// Makes what the window shows at `now` from `drawn`, its new look. `false`: that is all of it.
     fn show(&mut self, drawn: &Scene, out: &mut Scene, now: f64) -> bool {
         for wave in &mut self.waves {
@@ -644,10 +668,12 @@ fn round_light(
     };
     // Long behind the front, short ahead of it.
     let (behind, edge, ahead) = if c.dark { (0.60, 0.45, 0.55) } else { (0.26, 0.26, 0.62) };
+    // A day's accent is dark: in a small circle it would lie all over the new day.
+    let grown = if c.dark { 1.0 } else { smooth(50.0 * scale, 320.0 * scale, r) };
     // By day over day there is no dark for it to shine into.
     let ahead = if c.dark || c.spill != c.accent { ahead } else { 0.28 };
-    out.shadows.push(glow(c.accent, behind, 64.0, content_mask, 1));
-    out.shadows.push(glow(c.hues[1], edge, 16.0, content_mask, 1));
+    out.shadows.push(glow(c.accent, behind * grown, 64.0, content_mask, 1));
+    out.shadows.push(glow(c.hues[1], edge * grown, 16.0, content_mask, 1));
     // A shadow falls under all of its circle: it is let through only where the old look still is.
     let blur = 26.0;
     let far = r + 3.0 * soft(blur);
@@ -819,6 +845,12 @@ mod tests {
         out.clear();
         assert!(water.show(&new, &mut out, 1110.0), "the first is over, the second goes on");
         assert_eq!(water.waves.len(), 1);
+        // The user goes on: from where it is it takes no longer than that.
+        water.waves[0].ms = 1000.0;
+        let far = water.waves[0].at(1110.0);
+        water.hurry(1110.0);
+        assert!((water.waves[0].at(1110.0) - far).abs() < 0.001);
+        assert!(water.waves[0].at(1110.0 + HURRIES + 1.0) >= 1.0);
         let mut hidden = super::tests::water(vec![wave(&first, 1000.0)]);
         assert!(!hidden.show(&new, &mut out, 1000.0 + LATE));
     }

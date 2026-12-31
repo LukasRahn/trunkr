@@ -200,12 +200,14 @@
      default_prevented: bool,
      mouse_position: Point<Pixels>,
      mouse_hit_test: HitTest,
-@@ -1303,6 +1310,27 @@
+@@ -1303,6 +1310,29 @@
      #[cfg(feature = "profiler")]
      debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
      pub(crate) a11y: A11y,
 +    /// Trunkr: see [`Window::retouch`]; with it the scene it makes, kept for its room.
 +    retouch: Option<(Retouch, Scene)>,
++    /// Trunkr: see [`Window::presses`].
++    presses: usize,
 +    /// Trunkr: whether painted lines of text are kept ([`Window::record_painted_text`]).
 +    recording_text: bool,
 +}
@@ -228,7 +230,7 @@
  }
  
  #[derive(Clone, Debug, Default)]
-@@ -1894,6 +1922,8 @@
+@@ -1894,6 +1924,8 @@
                                      // Bypass cached view reuse so we don't replay stale
                                      // atlas tile references after a GPU device recovery.
                                      window.refresh();
@@ -237,7 +239,7 @@
                                  }
                                  let arena_clear_needed = window.draw(cx);
                                  window.present();
-@@ -2157,6 +2187,7 @@
+@@ -2157,6 +2189,7 @@
              focus_listeners: SubscriberSet::new(),
              focus_lost_listeners: SubscriberSet::new(),
              focus_lost_path: SmallVec::new(),
@@ -245,16 +247,17 @@
              default_prevented: true,
              mouse_position,
              mouse_hit_test: HitTest::default(),
-@@ -2205,6 +2236,8 @@
+@@ -2205,6 +2238,9 @@
                  accessibility_force_disabled,
                  initial_window_title,
              ),
 +            retouch: None,
++            presses: 0,
 +            recording_text: false,
          })
      }
  
-@@ -2415,6 +2448,12 @@
+@@ -2415,6 +2451,12 @@
          self.refresh();
      }
  
@@ -267,7 +270,7 @@
      /// Remove focus from all elements within this context's window.
      pub fn blur(&mut self, cx: &mut App) {
          self.clear_pending_keystrokes(cx);
-@@ -2570,6 +2609,7 @@
+@@ -2570,6 +2612,7 @@
                  &KeystrokeEvent {
                      keystroke: keystroke.clone(),
                      input_preference,
@@ -275,7 +278,7 @@
                      action: action.map(|action| action.boxed_clone()),
                      context_stack: context_stack.clone(),
                  },
-@@ -2583,6 +2623,7 @@
+@@ -2583,6 +2626,7 @@
          &mut self,
          keystroke: &Keystroke,
          input_preference: InputPreference,
@@ -283,7 +286,7 @@
          context_stack: Vec<KeyContext>,
          cx: &mut App,
      ) {
-@@ -2593,6 +2634,7 @@
+@@ -2593,6 +2637,7 @@
                      &KeystrokeEvent {
                          keystroke: keystroke.clone(),
                          input_preference,
@@ -291,7 +294,7 @@
                          action: None,
                          context_stack: context_stack.clone(),
                      },
-@@ -3606,7 +3648,13 @@
+@@ -3606,7 +3651,13 @@
          let _foreground_turn = profiler::journal::foreground_turn();
          #[cfg(feature = "profiler")]
          let present_start = Instant::now();
@@ -306,7 +309,7 @@
          #[cfg(feature = "profiler")]
          self.window_profiler.record_present(
              present_start,
-@@ -4047,6 +4095,7 @@
+@@ -4047,6 +4098,7 @@
      pub(crate) fn paint_index(&self) -> PaintIndex {
          PaintIndex {
              scene_index: self.next_frame.scene.len(),
@@ -314,7 +317,7 @@
              #[cfg(any(test, feature = "test-support"))]
              debug_bounds_index: self.next_frame.debug_bounds_records.len(),
              mouse_listeners_index: self.next_frame.mouse_listeners.len(),
-@@ -4059,6 +4108,11 @@
+@@ -4059,6 +4111,11 @@
      }
  
      pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
@@ -326,7 +329,7 @@
          // Cached elements still exist in the frame even when their paint methods don't run.
          #[cfg(any(test, feature = "test-support"))]
          for (selector, bounds) in &self.rendered_frame.debug_bounds_records
-@@ -5308,6 +5362,21 @@
+@@ -5308,6 +5365,21 @@
          hitbox
      }
  
@@ -348,7 +351,23 @@
      /// Set a hitbox which will act as a control area of the platform window.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -6074,9 +6143,12 @@
+@@ -5607,6 +5679,15 @@
+         if self.last_input_modality != old_modality {
+             self.refresh();
+         }
++        // Trunkr: see [`Window::presses`].
++        self.presses += usize::from(matches!(
++            &event,
++            PlatformInput::KeyDown(_)
++                | PlatformInput::MouseDown(_)
++                | PlatformInput::ScrollWheel(_)
++                | PlatformInput::Pinch(_)
++                | PlatformInput::Touch(_)
++        ));
+ 
+         // Handlers may set this to false by calling `stop_propagation`.
+         cx.propagate_event = true;
+@@ -6074,9 +6155,12 @@
          let input_preference = self.input_preference(event, cx);
  
          cx.propagate_event = true;
@@ -361,7 +380,7 @@
              self.context_stack(),
              cx,
          );
-@@ -6461,8 +6533,11 @@
+@@ -6461,8 +6545,11 @@
      }
  
      fn focus_node_id_in_rendered_frame(&self, focus_id: Option<FocusId>) -> DispatchNodeId {
@@ -375,7 +394,7 @@
                  self.rendered_frame
                      .dispatch_tree
                      .focusable_node_id(focus_id)
-@@ -7007,6 +7082,66 @@
+@@ -7007,6 +7094,72 @@
          self.a11y.is_active()
      }
  
@@ -395,6 +414,12 @@
 +    /// Trunkr: the scene of the last drawn frame, without what [`Self::retouch`] makes of it.
 +    pub fn drawn_scene(&self) -> &Scene {
 +        &self.rendered_frame.scene
++    }
++
++    /// Trunkr: how often something was pressed, typed or scrolled in this window: what moves over it
++    /// ([`Self::retouch`]) gets out of the way.
++    pub fn presses(&self) -> usize {
++        self.presses
 +    }
 +
 +    /// Trunkr: called before a frame ([`Self::on_next_frame`]), it shows the last drawn one again

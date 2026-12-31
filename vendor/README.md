@@ -32,7 +32,8 @@ one.
 - `Window::retouch` makes what a window shows from the frame it drew, each time one is shown, and
   `Window::show_again` asks for the drawn one again: a theme's wave of light goes through the window
   while no view is drawn (`crates/app/src/theme_wave.rs`). `Window::drawn_scene` is what it starts
-  from. A lost graphics card ends it.
+  from. A lost graphics card ends it. `Window::presses` counts what the user presses, types and
+  scrolls: the wave hurries on then.
 - Each change in the code is marked with a `Trunkr:` comment.
 
 A path crate has no source, so two checks see it differently: `ci/notices/check.sh` lets

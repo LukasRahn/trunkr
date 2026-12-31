@@ -1312,6 +1312,8 @@ pub struct Window {
     pub(crate) a11y: A11y,
     /// Trunkr: see [`Window::retouch`]; with it the scene it makes, kept for its room.
     retouch: Option<(Retouch, Scene)>,
+    /// Trunkr: see [`Window::presses`].
+    presses: usize,
     /// Trunkr: whether painted lines of text are kept ([`Window::record_painted_text`]).
     recording_text: bool,
 }
@@ -2237,6 +2239,7 @@ impl Window {
                 initial_window_title,
             ),
             retouch: None,
+            presses: 0,
             recording_text: false,
         })
     }
@@ -5676,6 +5679,15 @@ impl Window {
         if self.last_input_modality != old_modality {
             self.refresh();
         }
+        // Trunkr: see [`Window::presses`].
+        self.presses += usize::from(matches!(
+            &event,
+            PlatformInput::KeyDown(_)
+                | PlatformInput::MouseDown(_)
+                | PlatformInput::ScrollWheel(_)
+                | PlatformInput::Pinch(_)
+                | PlatformInput::Touch(_)
+        ));
 
         // Handlers may set this to false by calling `stop_propagation`.
         cx.propagate_event = true;
@@ -7098,6 +7110,12 @@ impl Window {
     /// Trunkr: the scene of the last drawn frame, without what [`Self::retouch`] makes of it.
     pub fn drawn_scene(&self) -> &Scene {
         &self.rendered_frame.scene
+    }
+
+    /// Trunkr: how often something was pressed, typed or scrolled in this window: what moves over it
+    /// ([`Self::retouch`]) gets out of the way.
+    pub fn presses(&self) -> usize {
+        self.presses
     }
 
     /// Trunkr: called before a frame ([`Self::on_next_frame`]), it shows the last drawn one again

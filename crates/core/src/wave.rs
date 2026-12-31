@@ -15,8 +15,9 @@ pub type Area = [f32; 4];
 const STAIR: f32 = 1.5;
 /// The highest piece an edge is made of.
 const HIGHEST: f32 = 24.0;
-/// How many steps a soft edge has.
-const SOFT_STEPS: f32 = 28.0;
+/// How many steps a soft edge has: from one to the next no eye sees a line, however dark it is on one
+/// side and light on the other.
+const SOFT_STEPS: f32 = 150.0;
 
 /// Where the new look begins and the old one ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -314,7 +315,7 @@ mod tests {
             assert_eq!((front.left(0.0, whole), front.left(0.0, gone)), (1.0, 0.0));
             let mut pieces = Vec::new();
             front.cut([0.0, 0.0, 100.0, 1000.0], &mut pieces);
-            assert!((10..40).contains(&pieces.len()), "{}", pieces.len());
+            assert!((100..160).contains(&pieces.len()), "{}", pieces.len());
             let mut soft: Vec<_> = pieces.iter().filter(|(_, left)| *left < 1.0).collect();
             soft.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
             assert!(soft.windows(2).all(|p| (p[0].1 < p[1].1) == (deep > 0.0)));
