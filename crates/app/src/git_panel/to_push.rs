@@ -73,6 +73,8 @@ impl GitPanel {
             pressable("git-to-push-more", row, tokens::RADIUS_SM, show)
         });
         let list = list.debug_selector(|| "git-to-push".into());
+        // It is no commit more: a little air says so.
+        let all = all.map(|all| div().pt(px(tokens::SPACE_SM)).child(all));
         Some(list.child(head).children(rows).children(rest).children(all))
     }
 
