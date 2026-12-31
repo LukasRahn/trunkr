@@ -483,7 +483,7 @@ impl Workspace {
     /// no agent's card asks the same.
     pub(in crate::workspace) fn offers_project(&self, index: usize) -> bool {
         let ripe = &self.projects.drafting.ripe;
-        let draft = Some(index).filter(|_| !ripe.is_empty()).and_then(|at| self.draft_of_tab(at));
+        let draft = (!ripe.is_empty()).then_some(index).and_then(|at| self.draft_of_tab(at));
         let Some(draft) = draft.filter(|d| !d.declined && ripe.contains(&d.folder)) else {
             return false;
         };
