@@ -332,7 +332,7 @@ impl Picker {
             let chord = div().text_size(px(tokens::UI_FONT_XS)).child(chord);
             row = row.end(chord.text_color(hsla(t.text_faint)).into_any_element());
         }
-        row = row.lead(self.lead_of(at, entry, &t, cx));
+        row = row.lead(self.lead_of(at, entry, &t));
         if let Target::Pane { id, .. } = &entry.target
             && let Some(&(_, Some(state))) = self.marks.get(id)
         {
@@ -354,7 +354,7 @@ impl Picker {
 
     /// What the row of `entry` begins with: every row has something there, so their texts stand in
     /// one column.
-    fn lead_of(&self, at: usize, entry: &Entry, t: &ChromeTheme, cx: &App) -> AnyElement {
+    fn lead_of(&self, at: usize, entry: &Entry, t: &ChromeTheme) -> AnyElement {
         let icon = |glyph| icons::icon(glyph, tokens::ICON).text_color(hsla(t.text_dim));
         let glyph = match &entry.target {
             _ if matches!(self.rows[at], Row::Last(_)) => icons::PLUS,
@@ -363,7 +363,7 @@ impl Picker {
                 None => icons::SHELL,
             },
             Target::NewAgent { id } => match trunkr_core::agents::find(id) {
-                Some(def) => return icons::agent_lead(def.id, cx)(),
+                Some(def) => return icons::agent_lead(def.id)(t),
                 None => icons::AGENT,
             },
             Target::Project { id } => match self.pictures.get(id) {

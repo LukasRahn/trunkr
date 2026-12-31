@@ -645,7 +645,7 @@ impl GitPanel {
                 let _ = this.update(cx, |this, cx| send(this, pane, window, cx));
             });
             match self.workspace.upgrade() {
-                Some(ws) => ws.read(cx).pane_mark(pane, cx).lead(row, cx),
+                Some(ws) => ws.read(cx).pane_mark(pane, cx).lead(row),
                 None => row,
             }
         };

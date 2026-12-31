@@ -441,7 +441,7 @@ impl Workspace {
                     Box::new(move |ws, window, cx| ws.show_tab_of(first, window, cx)),
                     cx,
                 );
-                let row = self.pane_mark(first, cx).lead(row, cx);
+                let row = self.pane_mark(first, cx).lead(row);
                 match roll_up(own.iter().map(|&id| self.pane_state(id, cx))) {
                     Some(state) => {
                         let colour = trunkr_ui::chrome(cx).state(state.color());

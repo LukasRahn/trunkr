@@ -1323,7 +1323,7 @@ impl Workspace {
             });
             let icon: PaneMark = icon;
             let item = item
-                .lead(move || icon.draw_own(tokens::ICON, t.text_dim, &t))
+                .lead(move |t| icon.draw_own(tokens::ICON, t.text_dim, t))
                 .mark(shape, if read { t.text_faint } else { colour })
                 .right(age(ms))
                 .tip(tip);

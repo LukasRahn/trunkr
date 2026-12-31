@@ -1300,7 +1300,7 @@ impl MemoryPanel {
                 Some(tab) => item.meta(tab),
                 None => item,
             };
-            let item = agent.mark.lead(item, cx);
+            let item = agent.mark.lead(item);
             items.push(if agent.can_send { item } else { item.disabled() });
         }
         items

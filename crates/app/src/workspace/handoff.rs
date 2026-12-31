@@ -96,7 +96,7 @@ impl Workspace {
                 let (id, with) = (id.clone(), with.clone());
                 let _ = this.update(cx, |ws, cx| ws.start_handoff(pane, id, with, window, cx));
             })
-            .lead(icons::agent_lead("claude", cx))
+            .lead(icons::agent_lead("claude"))
         };
         let own = own.into_iter().map(|(id, _)| item(id, None));
         Some(own.chain(others.into_iter().map(|(id, name)| item(id, Some(name)))).collect())

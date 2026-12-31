@@ -840,7 +840,7 @@ impl Workspace {
         {
             let label = format!("{} account", agent.name.trim_end_matches(" Code"));
             let row = self.account_menu(label, agent.id, pane, cx);
-            rows.push(row.lead(icons::agent_lead(agent.id, cx)).right(tag_text(&value)));
+            rows.push(row.lead(icons::agent_lead(agent.id)).right(tag_text(&value)));
         }
         if let Some(value) = self.connection_value(pane) {
             let list = self.connection_list(pane, cx);
@@ -868,7 +868,6 @@ impl Workspace {
     /// leaves out: its agent with the model and the account, else the folder it is in; a page's
     /// address.
     fn menu_title(&self, pane: PaneId, cx: &App) -> MenuItem {
-        let t = *chrome(cx);
         let mark = self.pane_mark(pane, cx);
         let name = self.pane_label(pane, cx);
         let mut said: Vec<String> = Vec::new();
@@ -885,7 +884,7 @@ impl Workspace {
             let page = self.browser_view_of(pane).map(|page| page.read(cx).url().to_owned());
             said.extend(page.or_else(|| self.place_in(pane)).filter(says));
         }
-        let title = MenuItem::title(name, move || mark.draw_own(TITLE_MARK, t.text, &t));
+        let title = MenuItem::title(name, move |t| mark.draw_own(TITLE_MARK, t.text, t));
         match said.is_empty() {
             true => title,
             false => title.under(said.join(" \u{b7} ")),

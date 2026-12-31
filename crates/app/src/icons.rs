@@ -5,9 +5,7 @@
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
-use gpui::{
-    AnyElement, App, Div, Image, ImageFormat, SharedString, Svg, div, img, prelude::*, px, svg,
-};
+use gpui::{AnyElement, Div, Image, ImageFormat, SharedString, Svg, div, img, prelude::*, px, svg};
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::contrast::relative_luminance;
 use trunkr_core::palette::Rgb;
@@ -166,14 +164,13 @@ pub fn agent_colour(id: &str, t: &ChromeTheme) -> Rgba {
 }
 
 /// The mark of the agent `id` in its own colour, as a menu's row leads with it.
-pub fn agent_lead(id: &'static str, cx: &App) -> impl Fn() -> AnyElement + 'static {
-    let colour = agent_colour(id, trunkr_ui::chrome(cx));
-    move || agent_mark(id, tokens::ICON, colour)
+pub fn agent_lead(id: &'static str) -> impl Fn(&ChromeTheme) -> AnyElement + 'static {
+    move |t| agent_mark(id, tokens::ICON, agent_colour(id, t))
 }
 
-/// The same for an entry of a select, which may outlive a change of theme.
+/// The same for an entry of a select.
 pub fn agent_entry(id: &'static str) -> SelectLead {
-    Rc::new(move |cx| agent_lead(id, cx)())
+    Rc::new(move |cx| agent_lead(id)(trunkr_ui::chrome(cx)))
 }
 
 /// An icon for an entry of a select.
@@ -208,10 +205,10 @@ impl PaneMark {
     }
 
     /// `item` with this before its label.
-    pub fn lead(self, item: MenuItem, cx: &App) -> MenuItem {
+    pub fn lead(self, item: MenuItem) -> MenuItem {
         match self {
             PaneMark::Icon(data) => item.icon(data),
-            PaneMark::Agent(id) => item.lead(agent_lead(id, cx)),
+            PaneMark::Agent(id) => item.lead(agent_lead(id)),
         }
     }
 }

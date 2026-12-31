@@ -15,7 +15,9 @@ use gpui::{
     KeyDownEvent, Keystroke, Modifiers, MouseButton, Pixels, Point, SharedString, TestAppContext,
     VisualTestContext, Window, actions, div, point, prelude::*, px,
 };
+use trunkr_core::chrome::Rgba;
 use trunkr_core::motion::{Mode, Motion, Speed};
+use trunkr_core::palette::ThemeId;
 use trunkr_ui::{
     Align, Button, CardOptions, Choice, ChoiceKind, DialogOptions, GUARD, MenuFamily, MenuItem,
     OverlayHost, QUIET, Select, Size, SubmenuHandle, TextInput, Tile, confirm, info_tip,
@@ -1288,7 +1290,7 @@ fn the_labels_line_up_and_the_check_is_at_the_end(cx: &mut TestAppContext) {
         vec![
             plain("Plain"),
             plain("Rename").icon(trunkr_ui::icons::CHECK),
-            MenuItem::submenu("More", vec![plain("Deep")]).lead(|| div().into_any_element()),
+            MenuItem::submenu("More", vec![plain("Deep")]).lead(|_| div().into_any_element()),
         ],
     );
     let behind = labels(cx);
@@ -1311,7 +1313,7 @@ fn a_row_of_pictures_is_reached_by_key_and_pointer(cx: &mut TestAppContext) {
             Tile::new(trunkr_ui::icons::CHECK, name, format!("Split {name}"), choose)
         };
         vec![
-            MenuItem::title("api", || div().into_any_element()).under("Claude Code"),
+            MenuItem::title("api", |_| div().into_any_element()).under("Claude Code"),
             MenuItem::Tiles(vec![tile("Right"), tile("Down"), tile("Browser")]),
             MenuItem::Separator,
             noting(&ran, "Rename"),
@@ -2061,4 +2063,27 @@ fn a_menu_opened_by_enter_hangs_below_its_button(cx: &mut TestAppContext) {
     assert!(near(menu.top(), button.bottom() + px(4.0)), "not just below it: {menu:?}");
     keys(cx, "enter");
     assert!(cx.debug_bounds("menu").is_none(), "no row was marked");
+}
+
+/// WHEN the theme changes while a menu is open THEN its marks take the colours of the new one: one
+/// made for the dark is gone on a light tile.
+#[gpui::test]
+fn a_menus_marks_follow_the_theme(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    let drew: Rc<Cell<Option<Rgba>>> = Rc::default();
+    let seen = drew.clone();
+    let title = MenuItem::title("api", move |t| {
+        seen.set(Some(t.text));
+        div().into_any_element()
+    });
+    open_at(cx, point(px(200.0), px(100.0)), vec![title, MenuItem::item("Rename", |_, _| {})]);
+    for theme in [ThemeId::Light, ThemeId::Graphite] {
+        let colours = *theme.chrome();
+        cx.update(|_, cx| {
+            trunkr_ui::set_chrome(colours, cx);
+            cx.refresh_windows();
+        });
+        cx.run_until_parked();
+        assert_eq!(drew.get(), Some(colours.text));
+    }
 }
