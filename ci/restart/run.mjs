@@ -73,7 +73,7 @@ class World {
     fs.writeFileSync(file, script)
     const env = {}
     for (const [key, value] of Object.entries(process.env)) {
-      if (!/^(CLAUDE|ANTHROPIC|TRUNKR|MANIFOLD|CODEX|OPENCODE|WAYLAND_DISPLAY)/i.test(key)) env[key] = value
+      if (!/^(CLAUDE|ANTHROPIC|TRUNKR|CODEX|OPENCODE|WAYLAND_DISPLAY)/i.test(key)) env[key] = value
     }
     Object.assign(env, { HOME: this.home, TRUNKR_TEST_HOME: this.home, TRUNKR_DISCORD_OFF: '1', RUST_LOG: 'info', XDG_CONFIG_HOME: '' })
     if (windows) Object.assign(env, { USERPROFILE: this.home, APPDATA: path.join(this.home, 'Roaming'), LOCALAPPDATA: path.join(this.home, 'Local') })

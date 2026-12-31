@@ -154,7 +154,7 @@ pub const CHANGELOG: &[Release] = &[
             },
             ReleaseNote {
                 kind: NoteKind::Improvement,
-                title: "Terminals: a scroll bar with your prompts, a right-click menu, your own font",
+                title: "Terminals: prompts on the scroll bar, a right-click menu, your font",
                 body: Some(TERMINALS),
             },
         ],
