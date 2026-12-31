@@ -232,25 +232,21 @@ fn is_away(pane: &crate::workspace::Pane) -> bool {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::Mutex;
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
     use trunkr_config::repair::Platform;
-    use trunkr_core::folder_marks::Mark;
     use trunkr_core::layout::PaneId;
-    use trunkr_core::projects::listing_key;
     use trunkr_git::run::run_git;
     use trunkr_git::service::Git;
     use trunkr_git::trust::TrustStore;
-    use trunkr_process::folder_id::FolderId;
     use trunkr_pulse::Agent;
     use trunkr_pulse::memory::mangle_project_dir;
 
     use super::super::clone::tests::{title, until};
     use super::super::tests::{change, folders, forget_ends, plain, tab, window_in};
-    use super::super::went_to::Seen;
     use crate::launch::NOT_HERE;
     use crate::workspace::Workspace;
     use crate::workspace::failover::tests::{Start, noted_starts, write};
@@ -393,13 +389,19 @@ pub(super) mod tests {
     #[cfg(windows)]
     #[gpui::test]
     fn the_right_folder_gets_what_went_to_a_wrong_one(cx: &mut TestAppContext) {
+        use trunkr_core::folder_marks::Mark;
+        use trunkr_core::projects::listing_key;
+        use trunkr_process::folder_id::FolderId;
+
+        use super::super::went_to::Seen;
+
         let (view, cx, gone) = open(cx);
         let wrong = PathBuf::from(&gone.new).with_file_name("wrong");
         std::fs::create_dir(&wrong).unwrap();
         let wrong = wrong.to_string_lossy().into_owned();
         write(&gone.of(&wrong).join("two.jsonl"), &format!("{}\n", json!({"cwd": wrong})));
         let config = change(&view, cx, |ws, _, cx| {
-            let number = FolderId::of(Path::new(&gone.new)).unwrap().to_text();
+            let number = FolderId::of(gone.new.as_ref()).unwrap().to_text();
             let mark = Mark { number, trusted: false };
             ws.folder_seen(&listing_key(&gone.old, true), Seen::There(Some(mark)), cx);
             ws.launcher.side(Agent::Claude, None).unwrap().claude_config
