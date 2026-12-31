@@ -9,6 +9,7 @@
 //! ([`task`]), and what can go of many ([`tidy`]).
 
 pub mod agent_folder;
+pub mod both;
 pub mod branches;
 pub mod brief;
 pub mod changes;
@@ -44,6 +45,7 @@ pub mod steps;
 pub mod task;
 pub mod ticks;
 pub mod tidy;
+pub mod tree;
 pub mod trust;
 pub mod unpushed;
 pub mod work;

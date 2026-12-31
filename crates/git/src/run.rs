@@ -37,12 +37,15 @@ pub struct Call<'a> {
     /// The file git makes on this disk before all else and takes away at its end. One that has to be
     /// ended leaves it, and with it the word to every later git that this one still runs.
     pub lock: Option<&'a Path>,
+    /// Takes stdout byte for byte, and the answer's text stays empty: a picture is no text. Only of
+    /// a git on this disk; a server's leaves it empty.
+    pub raw: Option<&'a Mutex<Vec<u8>>>,
 }
 
 impl<'a> Call<'a> {
     /// `git <args>` in `cwd`, with nothing on its stdin and nobody watching.
     pub fn new(args: &'a [&'a str], cwd: &'a str, opts: &'a Opts) -> Call<'a> {
-        Call { args, cwd, opts, stdin: None, watch: None, tail: false, lock: None }
+        Call { args, cwd, opts, stdin: None, watch: None, tail: false, lock: None, raw: None }
     }
 }
 
@@ -73,6 +76,9 @@ pub const SCAN: Opts = Opts { timeout: Duration::from_secs(20), env: &[], max_ou
 
 /// One file's diff: past this it is not shown anyway.
 pub const FILE: Opts = Opts { max_out: MIB, ..SCAN };
+
+/// One version of a picture.
+pub const PICTURE: Opts = Opts { max_out: 40 * MIB, ..SCAN };
 
 /// Calls that write the index, refs or the working tree. In a large repository with a virus scan
 /// they outlast [`LOCAL`], and a kill half way leaves a half-filled worktree or a stale
@@ -307,7 +313,15 @@ fn finish(command: Option<Command>, call: &Call) -> Result<Output, Failed> {
     };
     let drained = rest(stdout).and_then(|stdout| Ok((stdout, rest(stderr)?)));
     let (stdout, stderr) = drained.inspect_err(|_| tree.kill())?;
-    Ok(Output { code, stdout: text(&stdout.bytes), stderr: text(&stderr.bytes), cut: stdout.cut })
+    let cut = stdout.cut;
+    let stdout = match call.raw {
+        Some(raw) => {
+            *raw.lock().unwrap_or_else(PoisonError::into_inner) = stdout.bytes;
+            String::new()
+        }
+        None => text(&stdout.bytes),
+    };
+    Ok(Output { code, stdout, stderr: text(&stderr.bytes), cut })
 }
 
 fn is_missing(path: &Path) -> bool {

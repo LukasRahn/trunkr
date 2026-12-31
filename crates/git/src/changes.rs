@@ -33,7 +33,7 @@ const SLOW: Duration = Duration::from_secs(5);
 
 /// `ignore-submodules=dirty`: a repository inside this one has a config of its own, so git must not
 /// look into it. A moved one still shows.
-const STATUS: [&str; 8] = [
+pub(crate) const STATUS: [&str; 8] = [
     "--no-optional-locks",
     "-c",
     "core.quotepath=false",

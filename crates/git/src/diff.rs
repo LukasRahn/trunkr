@@ -73,9 +73,9 @@ pub struct FileDiff {
     pub note: Option<&'static str>,
 }
 
-const TOO_LARGE: &str = "Too large to show";
+pub(crate) const TOO_LARGE: &str = "Too large to show";
 const UNREADABLE: &str = "Could not read this file";
-pub(crate) const BINARY: &str = "Binary file";
+pub const BINARY: &str = "Binary file";
 const EMPTY: &str = "Empty file";
 const FILE_MOVED: &str = "The file changed. Look again";
 
@@ -100,6 +100,20 @@ pub fn untracked_lines(root: &str, file: &str) -> Result<Vec<DiffLine>, &'static
 /// point anywhere, and this would show what it points at. `real_root` is `root` with its links
 /// followed.
 pub(crate) fn new_file(real_root: &Path, root: &Path, file: &str) -> Result<String, &'static str> {
+    let bytes = plain_file(real_root, root, file, MAX_DIFF_BYTES)?;
+    if bytes.contains(&0) {
+        return Err(BINARY);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The plain file `file` of the checkout, no longer than `most`.
+pub(crate) fn plain_file(
+    real_root: &Path,
+    root: &Path,
+    file: &str,
+    most: usize,
+) -> Result<Vec<u8>, &'static str> {
     let path = root.join(file);
     let meta = fs::symlink_metadata(&path).map_err(|_| UNREADABLE)?;
     // The real path too: a folder on the way may have become a link since the list was read.
@@ -107,14 +121,10 @@ pub(crate) fn new_file(real_root: &Path, root: &Path, file: &str) -> Result<Stri
     if !meta.is_file() || !inside.starts_with(real_root) {
         return Err("Not a plain file");
     }
-    if meta.len() > MAX_DIFF_BYTES as u64 {
+    if meta.len() > most as u64 {
         return Err(TOO_LARGE);
     }
-    let bytes = fs::read(&path).map_err(|_| UNREADABLE)?;
-    if bytes.contains(&0) {
-        return Err(BINARY);
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    fs::read(&path).map_err(|_| UNREADABLE)
 }
 
 impl Git {
