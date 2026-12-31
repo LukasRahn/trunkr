@@ -104,11 +104,23 @@ struct Row {
     hay: String,
 }
 
-/// One that is shown: its place among the rows, and the words round what is looked for in it.
+/// The words round what was looked for in a page, and where in them it is.
+type Said = (String, Range<usize>);
+
+/// One that is shown: its place among the rows, and what of it says what is looked for.
 struct Shown {
     row: usize,
     id: String,
-    said: Option<(String, Range<usize>)>,
+    said: Option<Said>,
+}
+
+/// A page that is looked through, by its id and its file; where that lies, or its words where they
+/// were read before.
+struct Looked {
+    id: String,
+    file: String,
+    path: Option<PathBuf>,
+    words: Option<Arc<str>>,
 }
 
 /// How the tiles stand.
@@ -385,10 +397,11 @@ impl PagesCard {
         let store = store(cx).read(cx);
         let known: Vec<usize> = self.shown.iter().map(|shown| shown.row).collect();
         let others = self.within().filter(|(row, _)| !known.contains(row));
-        let others: Vec<(String, String, Option<PathBuf>)> = others
+        let others: Vec<Looked> = others
             .map(|(_, row)| {
-                let file = &row.page.newest().file;
-                (row.page.id.clone(), file.clone(), store.path_of(file))
+                let file = row.page.newest().file.clone();
+                let (path, words) = (store.path_of(&file), self.words.get(&file).cloned());
+                Looked { id: row.page.id.clone(), file, path, words }
             })
             .collect();
         if others.is_empty() {
@@ -396,25 +409,20 @@ impl PagesCard {
         }
         self.looking = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
-            for piece in others.chunks(PIECE) {
-                let said = this.read_with(cx, |card, _| {
-                    let word = |(id, file, path): &(String, String, Option<PathBuf>)| {
-                        let words = card.words.get(file).cloned();
-                        (id.clone(), file.clone(), path.clone(), words)
-                    };
-                    piece.iter().map(word).collect::<Vec<_>>()
-                });
-                let (Ok(said), query) = (said, query.clone()) else { return };
-                let found = cx.background_spawn(async move {
-                    let look = |(id, file, path, words): (String, String, _, Option<Arc<str>>)| {
-                        let words = words.unwrap_or_else(|| words_of(path));
-                        (id, file, found_in(&words, &query), words)
-                    };
-                    said.into_iter().map(look).collect::<Vec<_>>()
-                });
-                let found = found.await;
-                let went_on = this.update(cx, |card, cx| card.are_found(found, cx));
-                if went_on.is_err() {
+            let mut others = others.into_iter();
+            loop {
+                let piece: Vec<Looked> = others.by_ref().take(PIECE).collect();
+                if piece.is_empty() {
+                    break;
+                }
+                let query = query.clone();
+                let look = move |mut one: Looked| {
+                    let words = one.words.get_or_insert_with(|| words_of(one.path.take()));
+                    (found_in(words, &query), one)
+                };
+                let found = async move { piece.into_iter().map(look).collect() };
+                let found = cx.background_spawn(found).await;
+                if this.update(cx, |card, cx| card.are_found(found, cx)).is_err() {
                     return;
                 }
             }
@@ -426,13 +434,9 @@ impl PagesCard {
         cx.notify();
     }
 
-    fn are_found(
-        &mut self,
-        found: Vec<(String, String, Option<(String, Range<usize>)>, Arc<str>)>,
-        cx: &mut Context<Self>,
-    ) {
-        for (id, file, said, words) in found {
-            self.words.insert(file, words);
+    fn are_found(&mut self, found: Vec<(Option<Said>, Looked)>, cx: &mut Context<Self>) {
+        for (said, Looked { id, file, words, .. }) in found {
+            self.words.extend(words.map(|words| (file, words)));
             let row = self.rows.iter().position(|row| row.page.id == id);
             if let Some((row, said)) = row.zip(said) {
                 self.shown.push(Shown { row, id, said: Some(said) });
@@ -1135,7 +1139,7 @@ fn words_of(file: Option<PathBuf>) -> Arc<str> {
 }
 
 /// Where `query` (lower case) is said in `words`: as it is, else each word of it somewhere.
-fn found_in(words: &str, query: &str) -> Option<(String, Range<usize>)> {
+fn found_in(words: &str, query: &str) -> Option<Said> {
     let found = trail::around(words, query).or_else(|| {
         let low = words.to_lowercase();
         let mut each = query.split_whitespace();
@@ -1146,7 +1150,7 @@ fn found_in(words: &str, query: &str) -> Option<(String, Range<usize>)> {
 }
 
 /// `said` from a word or two before `at` on: the line under a tile is short, and has to show it.
-fn near(said: &str, at: Range<usize>) -> (String, Range<usize>) {
+fn near(said: &str, at: Range<usize>) -> Said {
     let before = said[..at.start].char_indices().rev().take(NEAR);
     let blank = before.filter(|(_, c)| *c == ' ').last().map(|(blank, _)| blank);
     let far = said[..at.start].chars().count() > NEAR;
