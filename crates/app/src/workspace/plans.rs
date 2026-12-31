@@ -222,7 +222,7 @@ impl Workspace {
         self.toggle_plans(window, cx);
     }
 
-    fn toggle_plans(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_plans(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.plans.open.is_some() {
             return self.close_plans(window, cx);
         }

@@ -373,6 +373,58 @@ fn codex_starts_again_with_the_word(cx: &mut TestAppContext) {
     assert_eq!(start.lines, [line]);
 }
 
+/// WHEN the user's own words may wait in Codex's prompt THEN it does not start again, which would
+/// take them, and a message says so.
+#[gpui::test]
+fn codex_keeps_what_the_user_wrote(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let home = cx.update(|_, cx| view.read(cx).launcher.codex_home(None).unwrap());
+    let thread = "019b5a00-7777-7222-8333-94445555cccc";
+    let file = begin(thread, &home, &two.work);
+    end(&file, Some(reset(1).0));
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            let pane = ws.panes.get_mut(&2).unwrap();
+            pane.agent.remembered = Thread::new(Agent::Codex, thread);
+            pane.by_line = find("codex");
+            ws.resume_switches(window, cx)
+        })
+    });
+    cx.run_until_parked();
+    click_on("continue-at-2", cx);
+    cx.update(|_, cx| view.read(cx).panes[&2].view.read(cx).type_text("and then the"));
+    pass(HOUR + Duration::from_secs(20), cx);
+    assert!(two.starts.lock().unwrap().is_empty(), "the words went with it");
+    assert_eq!(news(&view, cx)[0].1, "Did not continue: your own text is in its prompt");
+    cx.update(|_, cx| view.read(cx).panes[&2].view.read(cx).type_text("\r"));
+    assert_eq!((says(&view, 2, cx), promised(cx)), (Some(Line::Over), 0));
+    pass(trunkr_ui::PRESS_REST, cx);
+    click_on("continue-now-2", cx);
+    // The two clocks may differ by a moment.
+    pass(Duration::from_secs(1), cx);
+    until(cx, "Codex's new start", |cx| runs(&view, 2, cx));
+    assert_eq!(two.starts.lock().unwrap().len(), 1);
+}
+
+/// WHEN the pane begins another conversation THEN what was promised to the one before is off: that
+/// one would get a word that says nothing to it.
+#[gpui::test]
+fn another_conversation_is_promised_nothing(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    screen(&view, CLAUDE, cx);
+    meet(&view, &two.log(&view, None, cx), "row-1", reset(1).0, cx);
+    click_on("continue-at-1", cx);
+    let on = |id: &str, cx: &mut Cx| {
+        let thread = Thread::new(Agent::Claude, id);
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.set_conversation(1, thread, None, cx)));
+        promised(cx)
+    };
+    assert_eq!(on(SID, cx), 1, "it is the same one");
+    assert_eq!(on("0b1e5a3b-2d4f-4a6e-9b8c-1f0e3d5a7b92", cx), 0);
+    pass(HOUR + Duration::from_secs(60), cx);
+    assert_eq!(typed(&view, cx), "");
+}
+
 /// The words of a time that is left.
 #[test]
 fn what_is_left_is_rounded_up() {

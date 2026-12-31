@@ -777,6 +777,16 @@ impl ChatView {
         self.talk.free()
     }
 
+    /// Whether a key typed now is for the composer, with nothing open over the chat that takes it.
+    pub(crate) fn keys_at_agent(&self, window: &Window, cx: &App) -> bool {
+        let open = self.card.is_some()
+            || self.viewer.is_some()
+            || self.popup.is_some()
+            || self.pick.is_some()
+            || self.rail.reel.open;
+        !open && self.at_composer(window, cx)
+    }
+
     /// Whether messages wait here for the agent, which gets them once it takes any.
     pub(crate) fn has_queue(&self) -> bool {
         !self.talk.queue().is_empty()
