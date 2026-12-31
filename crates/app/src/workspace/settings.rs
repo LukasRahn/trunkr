@@ -57,6 +57,7 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 mod theme_history;
+mod theme_lift;
 mod theme_tiles;
 mod theme_window;
 mod tools;

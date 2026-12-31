@@ -19,6 +19,7 @@ use trunkr_ui::{
 use super::SettingsPanel;
 use super::appearance::{ThemePick, ThemeRows, group_of, other_side, short, theme_rows, use_theme};
 use super::rows::spot;
+use super::theme_lift::{Lift, Side, light_of};
 use super::theme_window::{LittleWindow, Look, look_of};
 use crate::icons::{self, icon};
 use crate::{theme_system, theme_wave};
@@ -96,7 +97,7 @@ fn rounded(left: bool, right: bool) -> Corners<Pixels> {
     }
 }
 
-fn with_corners<E: Styled>(el: E, c: Corners<Pixels>) -> E {
+pub(super) fn with_corners<E: Styled>(el: E, c: Corners<Pixels>) -> E {
     el.rounded_tl(c.top_left)
         .rounded_tr(c.top_right)
         .rounded_bl(c.bottom_left)
@@ -168,13 +169,14 @@ fn theme_tile(
     cx: &mut App,
 ) -> Div {
     let (id, (rows, now)) = (shelf.id, shelf.rows);
-    let pictures: Vec<Tip> = unit
+    let sides = unit
         .rows
         .clone()
         .filter_map(|i| {
             let (name, pick) = &rows[i];
             let look = look_of(pick, cx)?;
             let corners = rounded(i == unit.rows.start, i + 1 == unit.rows.end);
+            let light = light_of(&look.palette.chrome, t);
             let turns = (next == Some(i)).then(|| match look.palette.chrome.is_light() {
                 true => (icons::SUN, "Shows when your computer turns light"),
                 false => (icons::MOON, "Shows when your computer turns dark"),
@@ -186,34 +188,28 @@ fn theme_tile(
                 if i == *now { Some(Mark::On) } else { turns.map(|(sign, _)| Mark::Next(sign)) };
             let picture = dress(i, picture(id, i, look, corners, mark, t));
             let tip = Tip::new((SharedString::from(format!("{id}-tip")), i), says, picture);
-            Some(tip.flex_1().min_w(px(0.0)))
+            Some(Side { window: tip.into_any_element(), light, corners })
         })
         .collect();
+    let lift = Lift { id: format!("{id}-lift-{}", unit.rows.start).into(), sides };
     let on = unit.rows.contains(now);
     let at = unit.rows.start;
     let (take, named) = (shelf.take.clone(), rows[like_window(unit, cx)].1.clone());
-    div()
-        .min_w(px(0.0))
-        .when(unit.rows.len() > 1, |d| d.col_span(2))
-        .child(div().flex().children(pictures))
-        .child(
-            div()
-                .id((SharedString::from(format!("{id}-named")), at))
-                .debug_selector(move || format!("{id}-named-{at}"))
-                .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    theme_wave::is_pressed(window, cx);
-                    take(named.clone(), cx);
-                })
-                .pt(px(6.0))
-                .px(px(2.0))
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(if on { t.text } else { t.text_dim }))
-                .child(cut_text(
-                    (SharedString::from(format!("{id}-name")), at),
-                    unit.title.clone(),
-                )),
-        )
+    div().min_w(px(0.0)).when(unit.rows.len() > 1, |d| d.col_span(2)).child(lift).child(
+        div()
+            .id((SharedString::from(format!("{id}-named")), at))
+            .debug_selector(move || format!("{id}-named-{at}"))
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                theme_wave::is_pressed(window, cx);
+                take(named.clone(), cx);
+            })
+            .pt(px(6.0))
+            .px(px(2.0))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(if on { t.text } else { t.text_dim }))
+            .child(cut_text((SharedString::from(format!("{id}-name")), at), unit.title.clone())),
+    )
 }
 
 /// What a tile's small window is marked with.
