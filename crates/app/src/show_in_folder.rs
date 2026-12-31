@@ -92,7 +92,10 @@ pub(crate) fn open_outside(file: &Path, cx: &App) -> Task<bool> {
         #[cfg(windows)]
         let went = cx.background_executor().spawn(async move { shell::launch(&file) }).await;
         #[cfg(not(windows))]
-        let went = std::io::Result::Ok(cx.update(|cx| cx.open_with_system(&file)));
+        let went = {
+            cx.update(|cx| cx.open_with_system(&file));
+            std::io::Result::Ok(())
+        };
         went.inspect_err(|e| log::error!("a file could not be opened outside: {e}")).is_ok()
     })
 }
