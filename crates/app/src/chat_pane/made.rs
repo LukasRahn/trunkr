@@ -80,7 +80,9 @@ impl ChatView {
             self.go_to(None, cx);
         }
         let there = self.reveal(entry).is_some();
-        if there {
+        if let Some(key) = self.page_in(entry, file) {
+            self.find_page(key, cx);
+        } else if there {
             self.light(entry, cx);
         }
         cx.notify();

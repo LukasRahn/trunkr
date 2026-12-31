@@ -27,6 +27,8 @@ mod marks;
 pub(crate) mod menus;
 mod offers;
 mod own;
+mod page_foot;
+mod page_keys;
 mod pasted;
 mod picker;
 mod picks;
@@ -896,6 +898,7 @@ impl ChatView {
         self.texts.borrow_mut().forget();
         self.dragging = hit.is_some();
         self.pick = hit.map(|at| Pick { from: at, to: at });
+        self.leave_page(cx);
         cx.notify();
     }
 
@@ -1052,15 +1055,19 @@ impl ChatView {
         slot.1.clone()
     }
 
+    /// How wide a row is. Never asked of the list, which is at work on it while it is drawn.
+    fn row_room(&self) -> f32 {
+        let room = f32::from(self.body.get().size.width - px(2.0 * tokens::SPACE_LG));
+        room.clamp(120.0, COLUMN)
+    }
+
     fn row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some((row, _)) = self.shown.get(index).cloned() else {
             return div().into_any_element();
         };
         let t = *chrome(cx);
         let turn = self.turn_of(&row);
-        // Never asked of the list, which is at work on this very row.
-        let room = f32::from(self.body.get().size.width - px(2.0 * tokens::SPACE_LG));
-        let room = room.clamp(120.0, COLUMN);
+        let room = self.row_room();
         let paper = Paper {
             t: &t,
             size: self.size,
@@ -1160,6 +1167,7 @@ impl Render for ChatView {
         let t = *chrome(cx);
         self.texts.borrow_mut().begin();
         self.shelf.places.clear();
+        self.move_pages(window, cx);
         self.stills.begin_frame();
         self.keep_place();
         if std::mem::take(&mut self.stills.moved) {
@@ -1235,6 +1243,7 @@ impl Render for ChatView {
             .capture_action(cx.listener(Self::harder))
             .capture_action(cx.listener(Self::easier))
             .capture_action(cx.listener(Self::paste))
+            .capture_action(cx.listener(Self::page_menu_key))
             .capture_action(cx.listener(|this, _: &text::Backspace, window, cx| {
                 this.rail_takes("backspace", window, cx)
             }))

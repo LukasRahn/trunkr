@@ -112,15 +112,6 @@ impl Pins {
         self.save();
     }
 
-    /// The entries pinned, in order.
-    pub(super) fn entries(&self, chat: &Chat) -> Vec<u64> {
-        if self.all.is_empty() {
-            return Vec::new();
-        }
-        let all = chat.thread.entries().iter().map(|e| e.id);
-        all.filter(|id| self.has(chat, *id)).collect()
-    }
-
     fn save(&self) {
         let Some((file, talk)) = self.file.as_ref().zip(self.talk.as_ref()) else { return };
         let mut all = read(file);
@@ -145,6 +136,12 @@ mod tests {
     use super::*;
     use trunkr_chat::model::Sent;
 
+    /// The entries pinned, in order.
+    fn pinned(pins: &Pins, chat: &Chat) -> Vec<u64> {
+        let all = chat.thread.entries().iter().map(|e| e.id);
+        all.filter(|id| pins.has(chat, *id)).collect()
+    }
+
     fn chat(at: u64) -> Chat {
         let mut chat = Chat::default();
         chat.thread.begin(Some(at));
@@ -163,7 +160,7 @@ mod tests {
         let before = chat(1_000_000);
         pins.toggle(&before, 1);
         pins.follow(Some("talk-1"), Some(dir.path()));
-        assert_eq!(pins.entries(&before), [1]);
+        assert_eq!(pinned(&pins, &before), [1]);
         let file = std::fs::read_to_string(dir.path().join("chat-pins.json")).unwrap();
         assert!(!file.contains("invoices"), "{file}");
 
@@ -171,11 +168,11 @@ mod tests {
         again.follow(Some("talk-1"), Some(dir.path()));
         // The agent's notes have it a second later.
         let after = chat(1_001_000);
-        assert_eq!(again.entries(&after), [1]);
+        assert_eq!(pinned(&again, &after), [1]);
         again.follow(Some("talk-2"), Some(dir.path()));
-        assert!(again.entries(&after).is_empty());
+        assert!(pinned(&again, &after).is_empty());
         again.follow(Some("talk-1"), Some(dir.path()));
         again.toggle(&after, 1);
-        assert!(again.entries(&after).is_empty());
+        assert!(pinned(&again, &after).is_empty());
     }
 }

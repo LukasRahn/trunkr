@@ -250,7 +250,7 @@ async fn take_next(this: &WeakEntity<Tiles>, cx: &mut AsyncWindowContext) -> Opt
     let dressed = page.clone();
     let there = cx.background_spawn(async move { dress_unseen(&dressed, &css) }).await;
     let shot = match there {
-        Ok(()) => shot::take(turn, page, WIDE * FINE, ZOOM * FINE, cx).await,
+        Ok(()) => shot::take(turn, page, WIDE * FINE, ZOOM * FINE, cx).await.ok(),
         Err(_) => None,
     };
     let (sum, its, scale) = (page::sum_in(&file)?.to_owned(), look.sum.clone(), look.scale);
