@@ -283,8 +283,11 @@ impl Workspace {
             if let Some(root) = root {
                 launch.cwd.get_or_insert_with(|| PathBuf::from(root));
             }
-            let Kept { talk, queued, was } = kept.remove(&id).unwrap_or_default();
+            let Kept { talk, queued, was, promise } = kept.remove(&id).unwrap_or_default();
             self.queue_again(id, &queued);
+            if let Some(promise) = promise {
+                Self::promise_again(promise, cx);
+            }
             if let Some(was) = was {
                 self.unsent.moved(was, id);
                 self.picks.moved(was, id);

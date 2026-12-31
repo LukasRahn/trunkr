@@ -592,14 +592,16 @@ mod tests {
             ws.activate(2, window, cx);
         });
         cx.run_until_parked();
+        let pane = view.update(cx, |ws, _| ws.browsers.panes[&2].view.clone());
+        pane.update(cx, |pane, cx| pane.loads_for_test(cx));
         view.update_in(cx, |ws, window, cx| ws.activate(1, window, cx));
         cx.run_until_parked();
-        // The last one drawn is the new pane's.
-        let at = cx.debug_bounds("bp-address").expect("no address").center();
+        assert_eq!(view.update(cx, |ws, _| ws.active), 1);
+        // The one that has a page to come, which is the new pane's.
+        let at = cx.debug_bounds("bp-address-box").expect("no address").center();
         cx.simulate_click(at, gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(view.update(cx, |ws, _| ws.active), 2);
-        let pane = view.update(cx, |ws, _| ws.browsers.panes[&2].view.clone());
         assert!(cx.update(|window, cx| pane.read(cx).has_keys(window, cx)));
     }
 

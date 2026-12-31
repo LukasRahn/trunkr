@@ -1,16 +1,22 @@
 //! Handoff (#290), the pure model: one Claude session writes a brief for its
 //! successor, and a new pane next to it (any account, fresh context) is told to read it. The brief
 //! is `<data folder>/handoffs/<id>.md`; nothing here deletes one, and the old pane is never touched
-//! after the request.
+//! after the request. Where none was written, the end of the conversation is read out into
+//! `<id>-end.md`, and that file goes after a while ([`clear_ends`]).
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use trunkr_core::agents::AgentDef;
 use trunkr_core::pane_names::clamp_pane_name;
 
 /// The briefs' folder in the data folder.
 pub const HANDOFFS_DIR: &str = "handoffs";
+/// What the name of a file with the end of a conversation ends in.
+pub const END_FILE: &str = "-end.md";
+/// How long such a file stays: the new agent reads it first of all, or once its plan has room.
+const END_STAYS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long a handoff waits for the brief and for the agent back at its prompt.
 pub const WAIT_MS: u64 = 5 * 60_000;
 /// How often the wait looks.
@@ -92,6 +98,19 @@ pub fn with_first_words(def: &AgentDef, line: &str, words: &str) -> Option<Strin
 /// The new pane's name: the old one and an arrow, within what a pane name may be.
 pub fn pane_name(old: &str) -> String {
     clamp_pane_name(&format!("{} \u{2192}", old.trim()))
+}
+
+/// Removes the read out ends of conversations from the briefs' folder `dir` that are older than a
+/// week at `now`: what a terminal showed is not kept in the clear for good. What an agent wrote stays.
+pub fn clear_ends(dir: &Path, now: SystemTime) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let end = entry.file_name().to_str().is_some_and(|name| name.ends_with(END_FILE));
+        let written = entry.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok());
+        let age = written.and_then(|at| now.duration_since(at).ok());
+        if end && age.is_some_and(|age| age > END_STAYS) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Whether the brief is there and holds something.
@@ -200,6 +219,21 @@ mod tests {
             let words = take_over_line("Codex", Path::new(bad));
             assert_eq!(with_first_words(find("codex"), "codex", &words), None, "{bad}");
         }
+    }
+
+    /// WHEN the end of a conversation was read out for another agent more than a week ago THEN its
+    /// file goes; a younger one stays, and so does what an agent wrote.
+    #[test]
+    fn a_read_out_end_goes_after_a_week() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["0a1b2c3d-end.md", "0a1b2c3d.md"];
+        names.iter().for_each(|name| fs::write(dir.path().join(name), "x").unwrap());
+        let there = |days: u64| {
+            clear_ends(dir.path(), SystemTime::now() + Duration::from_secs(days * 24 * 60 * 60));
+            names.map(|name| dir.path().join(name).exists())
+        };
+        assert_eq!(there(6), [true, true]);
+        assert_eq!(there(8), [false, true]);
     }
 
     #[test]

@@ -889,6 +889,11 @@ fn main() {
             // What an install of a gallery theme left when the app ended mid-way (#942).
             if let Some(data) = config::data_dir(cx) {
                 theme_gallery::sweep_staging(&data);
+                // What was read out for agents that go on elsewhere, once they have read it.
+                let briefs = data.join(trunkr_pulse::handoff::HANDOFFS_DIR);
+                let now = std::time::SystemTime::now();
+                let clear = async move { trunkr_pulse::handoff::clear_ends(&briefs, now) };
+                cx.background_executor().spawn(clear).detach();
             }
         }
         bind_all_keys(cx);

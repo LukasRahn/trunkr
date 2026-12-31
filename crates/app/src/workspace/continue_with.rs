@@ -20,7 +20,7 @@ use trunkr_core::layout::{self, PaneId};
 use trunkr_core::own_login::OWN_LOGIN;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::agent_session::Thread;
-use trunkr_pulse::handoff::{pane_name, take_over_line, with_first_words};
+use trunkr_pulse::handoff::{END_FILE, pane_name, take_over_line, with_first_words};
 use trunkr_pulse::send::{Route, agent_line};
 use trunkr_pulse::{Agent, codex, context};
 use trunkr_ui::{MenuItem, flash_refused};
@@ -236,7 +236,7 @@ impl Workspace {
     ) {
         let chat = self.successor(pane, &goes, None).is_some_and(|launch| launch.chat);
         let told = trail::told(&said, name).map(|text| {
-            let file = (!chat).then(|| self.brief_file(cx)).flatten().filter(|path| {
+            let file = (!chat).then(|| self.brief_file(END_FILE, cx)).flatten().filter(|path| {
                 let text = trail::told_in_file(&said, name).unwrap_or_default();
                 std::fs::write(path, text).is_ok()
             });
