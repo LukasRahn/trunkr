@@ -42,7 +42,7 @@ pub(super) mod real {
     use super::super::guard::PageEvent;
     use super::super::page::Page;
     use super::super::{physical, pick};
-    use super::shot::{AWAY, DRAWN, FIRST, READY, Site, ask, measured, until};
+    use super::shot::{AWAY, DRAWN, FIRST, HAS_WIDTH, READY, Site, ask, measured, until};
     use super::*;
 
     /// How wide the page is laid out: as in a chat, or as wide as it needs where something of it
@@ -121,7 +121,8 @@ pub(super) mod real {
         let load = async |wide: f32| {
             place(wide, FIRST);
             page.navigate(&site.server.url_of(&site.name), site.server.zone());
-            until(events, |e| matches!(e, PageEvent::Loaded(Ok(())))).await
+            until(events, |e| matches!(e, PageEvent::Loaded(Ok(())))).await?;
+            ask(page, &HAS_WIDTH.replace("WIDE", &wide.to_string())).await
         };
         page.mute(true);
         let (done, bytes) = pick::answer();
@@ -143,8 +144,9 @@ pub(super) mod real {
             ask(page, ROOM).await?;
             (whole, around) = measured(&ask(page, READY).await?)?;
         }
-        place(wide, whole.clamp(24.0, HIGHEST));
-        let more = ask(page, DRAWN).await? == "more";
+        let high = whole.clamp(24.0, HIGHEST);
+        place(wide, high);
+        let more = ask(page, &DRAWN.replace("HIGH", &high.to_string())).await? == "more";
         page.whole(FINE / f64::from(scale), done);
         Some((bytes.await??, whole > HIGHEST || more || around.right.is_some()))
     }
