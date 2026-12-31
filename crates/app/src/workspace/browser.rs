@@ -343,9 +343,9 @@ impl Workspace {
                 }
                 BrowserEvent::Downloaded { name, state } => {
                     let message = match state {
-                        State::Done => Message::news("Downloaded", name),
+                        State::Done => Message::news("Downloaded", name).sign(crate::icons::DOWN),
                         State::Failed(_) => Message::failed("Download failed", name),
-                        _ => Message::news("Keep this file?", name),
+                        _ => Message::news("Keep this file?", name).sign(crate::icons::DOWN),
                     };
                     this.say(message.pane(id), cx);
                 }

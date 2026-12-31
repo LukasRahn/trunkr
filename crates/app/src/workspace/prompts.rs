@@ -266,7 +266,10 @@ impl Workspace {
             }
             cx.notify();
         };
-        self.say(Message::news(title, "Deleted").action("Undo", undo), cx);
+        self.say(
+            Message::news(title, "Deleted").sign(crate::icons::TRASH).action("Undo", undo),
+            cx,
+        );
     }
 
     /// Closes the list as Esc does: the keyboard back where it was.

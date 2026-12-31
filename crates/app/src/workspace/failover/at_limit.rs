@@ -283,7 +283,7 @@ impl Workspace {
         if promised {
             let line = self.promise_line(pane, cx).unwrap_or_default();
             let said = Message::news(title, format!("Limit reached. {line}"));
-            return self.say(said.pane(pane), cx);
+            return self.say(said.sign(crate::icons::GAUGE).pane(pane), cx);
         }
         self.tell_limit(pane, Message::waits(pane, title, line), window, cx);
     }

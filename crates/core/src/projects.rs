@@ -325,7 +325,7 @@ fn keep_names(all: &mut Vec<(String, String)>, names: (String, String)) {
     all.drain(..all.len().saturating_sub(NAMES_KEPT));
 }
 
-/// What of [`Kept`] stands beside `ui.projects`, under [`Kept::MORE`]: a version before 0.74.0 does
+/// What of [`Kept`] stands beside `ui.projects`, under [`Kept::MORE`]: a version before 0.74.2 does
 /// not know it, and writes `ui.projects` as a whole.
 const OF_MORE: [&str; 4] = ["setups", "drafts", "never", "heard"];
 

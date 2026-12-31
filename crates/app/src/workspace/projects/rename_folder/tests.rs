@@ -485,6 +485,12 @@ fn a_note_that_stays_behind_is_told_of(cx: &mut TestAppContext) {
     drop(held);
     std::thread::sleep(trunkr_ui::GUARD);
     let id = cx.update(|_, cx| view.read(cx).last_message()).unwrap() - 1;
+    // It lies behind the other one: the pointer spreads them out.
+    draw(cx);
+    let pile = cx.debug_bounds("message-1").expect("the messages");
+    cx.simulate_mouse_move(pile.center(), None, gpui::Modifiers::none());
+    until(&view, cx, |ws| ws.messages().len() == 2);
+    std::thread::sleep(Duration::from_millis(250));
     click(&format!("button:message-action-{id}"), cx);
     for _ in 0..500 {
         cx.run_until_parked();

@@ -201,6 +201,8 @@ pub struct Card<A> {
     pub or: Vec<(String, A)>,
     /// Shows until [`Stack::drop_key`] or its ×: what it says still holds.
     pub key: Option<String>,
+    /// The icon of what it is about, if it has one of its own.
+    pub sign: Option<&'static [u8]>,
     /// Its row in the bell.
     pub entry: Option<u64>,
     /// When it came up: its entrance starts then.
@@ -226,6 +228,7 @@ impl<A> Card<A> {
             action,
             or,
             key,
+            sign: None,
             entry,
             at: 0,
             clock,
@@ -301,6 +304,8 @@ pub struct Stack<A> {
     /// Those on screen.
     shown: Vec<u64>,
     held: bool,
+    /// They lie on each other: only the newest can be read.
+    piled: bool,
     next: u64,
     room: Room,
 }
@@ -308,7 +313,7 @@ pub struct Stack<A> {
 impl<A> Default for Stack<A> {
     fn default() -> Self {
         let room = Room::Column(Self::ROOM);
-        Stack { cards: Vec::new(), shown: Vec::new(), held: false, next: 0, room }
+        Stack { cards: Vec::new(), shown: Vec::new(), held: false, piled: false, next: 0, room }
     }
 }
 
@@ -424,6 +429,20 @@ impl<A> Stack<A> {
         self.settle(now);
     }
 
+    /// They lie on each other in their column, the newest in front (`piled`), or beside each other
+    /// again. The time of those behind stands: nobody can read them.
+    pub fn pile(&mut self, piled: bool, now: u64) {
+        if self.piled != piled {
+            self.piled = piled;
+            self.settle(now);
+        }
+    }
+
+    /// Whether they lie on each other ([`Self::pile`]).
+    pub fn piled(&self) -> bool {
+        self.piled
+    }
+
     /// Takes the cards whose time is up.
     pub fn expire(&mut self, now: u64) -> Vec<Card<A>> {
         let gone: Vec<_> = self.cards.extract_if(.., |c| !c.clock.visible(now)).collect();
@@ -475,8 +494,10 @@ impl<A> Stack<A> {
         });
         self.shown = by_rank.into_iter().take(most).map(|(_, c)| c.id).collect();
         self.cards.retain(|c| self.shown.contains(&c.id) || !c.gives_way());
+        let front = self.cards.iter().rfind(|c| self.shown.contains(&c.id)).map(|c| c.id);
         for card in &mut self.cards {
-            let waits = !self.shown.contains(&card.id);
+            let behind = self.piled && front != Some(card.id);
+            let waits = behind || !self.shown.contains(&card.id);
             if waits {
                 card.clock.hover(false, now);
             }
@@ -539,11 +560,10 @@ impl Column {
         self.spots.iter().map(|s| s.high).sum::<f32>() + gaps
     }
 
-    /// Message `id` was drawn `high`.
-    pub fn drawn(&mut self, id: u64, high: f32) {
-        if let Some(spot) = self.spots.iter_mut().find(|s| s.id == id) {
-            spot.high = high;
-        }
+    /// Message `id` was drawn `high`. Whether it was another height before.
+    pub fn drawn(&mut self, id: u64, high: f32) -> bool {
+        let spot = self.spots.iter_mut().find(|s| s.id == id);
+        spot.is_some_and(|spot| std::mem::replace(&mut spot.high, high) != high)
     }
 }
 
@@ -719,6 +739,24 @@ mod tests {
 
     fn expired(stack: &mut Stack<()>, now: u64) -> Vec<String> {
         stack.expire(now).into_iter().map(|c| c.title).collect()
+    }
+
+    /// WHEN several lie on each other THEN only the front one's time runs, and each of the others has
+    /// all of its own once it is in front.
+    #[test]
+    fn behind_another_a_messages_time_stands() {
+        let mut stack = Stack::default();
+        stack.show(card(Kind::Done, "a"), 0);
+        stack.pile(true, 0);
+        stack.show(card(Kind::Done, "b"), 1_000);
+        assert_eq!(stack.next_deadline(), Some(7_000), "b's, 6 s from its start");
+        assert_eq!(expired(&mut stack, 7_000), ["b"]);
+        assert_eq!(shown(&stack), ["a"]);
+        assert_eq!(stack.next_deadline(), Some(13_000), "a has its 6 s from now on");
+        // Side by side both run.
+        stack.show(card(Kind::Done, "c"), 8_000);
+        stack.pile(false, 9_000);
+        assert_eq!(expired(&mut stack, 30_000), ["a", "c"]);
     }
 
     /// Three at once: the oldest makes room, the others are in the bell alone. What failed or has
