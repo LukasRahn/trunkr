@@ -992,12 +992,15 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let elsewhere = self.answers_elsewhere();
         self.talk.answer(number, answer, epoch_now_ms());
         if self.talk.engine.agreed() {
             cx.emit(ChatEvent::Asks(ChatAsks::Trusted));
         }
         cx.emit(ChatEvent::Typed);
-        window.focus(&self.composer.focus_handle(cx), cx);
+        if !elsewhere {
+            window.focus(&self.composer.focus_handle(cx), cx);
+        }
         self.changed(cx);
     }
 

@@ -791,7 +791,7 @@ impl Workspace {
 
     /// A message gone from under the pointer sends no hover-out: nothing points at its pane any
     /// more.
-    fn message_gone(&mut self) {
+    pub(super) fn message_gone(&mut self) {
         let visible = self.messages.stack.visible();
         let gone = self.messages.hover.is_some_and(|id| !visible.iter().any(|c| c.id == id));
         self.messages.hover.take_if(|_| gone);

@@ -429,6 +429,18 @@ impl<A> Stack<A> {
         self.cards.len() != before
     }
 
+    /// The page that shows lists the pane `leaf`: that it is done or needs the user is seen there.
+    /// What only a card has stays. Whether a card went.
+    pub fn listed_pane(&mut self, leaf: &str, now: u64) -> bool {
+        let before = self.cards.len();
+        let says = |c: &Card<A>| {
+            matches!(c.kind, Kind::Done | Kind::NeedsYou) && (c.entry.is_some() || c.gives_way())
+        };
+        self.cards.retain(|c| !(is_pane(&c.target, leaf) && says(c)));
+        self.settle(now);
+        self.cards.len() != before
+    }
+
     /// The pointer came on a card or left it: its time stands meanwhile and starts anew.
     pub fn hover(&mut self, id: u64, inside: bool, now: u64) {
         if let Some(card) = self.cards.iter_mut().find(|c| c.id == id) {

@@ -14,6 +14,7 @@ mod come_back;
 mod config;
 mod doc_head;
 mod editor_dialogs;
+mod file_lists;
 mod files_panel;
 mod find_bar;
 mod finder;
@@ -337,6 +338,7 @@ fn key_action(
         A::Sidebar => (Box::new(ToggleSidebar), ws),
         A::Settings => (Box::new(OpenSettings), ws),
         A::Find => (Box::new(Find), term),
+        A::SearchFiles => (Box::new(found::SearchFiles::default()), ws),
         A::NextSession => (Box::new(NextTab), ws),
         A::PrevSession => (Box::new(PrevTab), ws),
         A::NextPane => (Box::new(NextPane), ws),

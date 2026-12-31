@@ -200,7 +200,8 @@ fn the_record_keeps_a_day_whose_transcripts_are_gone() {
     assert_eq!(record.days[&day("2026-09-20")].prompts, 1);
 
     // What was saved reads back as it was.
-    assert_eq!(Record::parse(&record.to_text()).unwrap(), record);
+    let records = Records { claude: record, ..Records::default() };
+    assert_eq!(Records::parse(&records.to_text()).unwrap(), records);
 }
 
 #[test]
@@ -254,11 +255,12 @@ fn a_merge_takes_the_larger_value_and_drops_what_is_out_of_range() {
 #[test]
 fn a_record_that_does_not_read_is_an_error_and_a_bad_day_is_left_out() {
     for bad in ["", "garbage", "[]", "{}", r#"{"days": []}"#] {
-        assert!(Record::parse(bad).is_err(), "{bad}");
+        assert!(Records::parse(bad).is_err(), "{bad}");
     }
     let text = r#"{"readAt": -5, "days": {"2026-09-20": {"prompts": 2, "agentMs": "x",
         "folders": ["/a", 3, ""]}, "20.09.2026": {"prompts": 1}, "2026-09-21": 7}}"#;
-    let record = Record::parse(text).unwrap();
+    let Records { claude: record, codex } = Records::parse(text).unwrap();
+    assert_eq!(codex, Record::default(), "none is on record yet");
     let day20 = Day { prompts: 2, folders: BTreeSet::from(["/a".to_owned()]), ..Day::default() };
     assert_eq!(record, Record { days: BTreeMap::from([(day("2026-09-20"), day20)]), read_at: 0.0 });
 }
@@ -327,11 +329,14 @@ fn a_days_tooltip_says_what_was_done_and_where() {
     assert_eq!(
         tip,
         "Sun 20 Sep 2026\n14 prompts\n2 h 10 min agent time\n12.3M tokens\n\
-         app, more, zeta +1\nClick to see its folders"
+         app, more, zeta +1\nClick to unfold it"
     );
     let one = Day { prompts: 1, tokens: 3.0, ..Day::default() };
-    assert_eq!(tooltip(day("2026-09-21"), Some(&one)), "Mon 21 Sep 2026\n1 prompt\n3 tokens");
-    assert_eq!(tooltip(day("2026-09-21"), None), "Mon 21 Sep 2026\nNo Claude Code");
+    assert_eq!(
+        tooltip(day("2026-09-21"), Some(&one)),
+        "Mon 21 Sep 2026\n1 prompt\n3 tokens\nClick to unfold it"
+    );
+    assert_eq!(tooltip(day("2026-09-21"), None), "Mon 21 Sep 2026\nNo agent worked");
     let agent_times = [0.0, 29_000.0, 45.0 * 60_000.0, 3.0 * 3_600_000.0];
     let said: Vec<String> = agent_times.into_iter().map(agent_time).collect();
     assert_eq!(said, ["< 1 min", "< 1 min", "45 min", "3 h"]);
@@ -368,4 +373,47 @@ fn a_day_s_folders_follow_a_rename() {
     let once = days.clone();
     follow(&mut days, &past, &zone);
     assert_eq!(days, once);
+}
+
+/// WHEN Codex worked on a day too THEN the day counts both: what each of them did is kept for itself,
+/// so that a later read of one takes nothing from the other.
+#[test]
+fn codex_counts_beside_claude_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "11111111-2222-4333-8444-555555555555";
+    let row = |at: &str, kind: &str, payload: Value| {
+        json!({"timestamp": format!("2026-09-20T{at}Z"), "type": kind, "payload": payload})
+            .to_string()
+    };
+    let event = |at: &str, payload: Value| row(at, "event_msg", payload);
+    let meta = json!({"id": id, "cwd": "/code/api", "source": "cli"});
+    let used = json!({"type": "token_count", "info": {"total_token_usage": {"total_tokens": 70}}});
+    let home = codex_homes(dir.path().join(".codex"), &dir.path().join("trunkr"));
+    let rollout = format!("sessions/2026/09/20/rollout-2026-09-20T09-59-00-{id}.jsonl");
+    let rows = [
+        row("09:59:00", "session_meta", meta),
+        event("10:00:00", json!({"type": "task_started"})),
+        event("10:00:00", json!({"type": "user_message", "message": "Sort the orders"})),
+        event("10:01:00", used),
+        event("10:02:00", json!({"type": "task_complete"})),
+        String::new(),
+    ];
+    write(&home[0].folder.join(rollout), &rows);
+    let never = AtomicBool::new(false);
+    let read = |since| codex_days(&home, since, &Utc, &never).unwrap();
+    let folders = BTreeSet::from(["/code/api".to_owned()]);
+    let codex = Day { prompts: 1, agent_ms: 120_000.0, tokens: 70.0, folders };
+    let date = day("2026-09-20");
+    assert_eq!(read(0.0), BTreeMap::from([(date, codex.clone())]));
+    assert_eq!(read(f64::MAX), BTreeMap::new());
+
+    let mut records = Records::default();
+    let claude = Day { prompts: 5, agent_ms: 1.0, tokens: 3.0, folders: ["/a".to_owned()].into() };
+    records.claude.merge(BTreeMap::from([(date, claude)]), NOW, day("2026-09-21"));
+    records.codex.merge(read(0.0), NOW, day("2026-09-21"));
+    records.codex.merge(read(0.0), NOW, day("2026-09-21"));
+    let both = &records.days()[&date];
+    assert_eq!((both.prompts, both.agent_ms, both.tokens), (6, 120_001.0, 73.0));
+    assert_eq!(both.folders.len(), 2);
+    assert_eq!(Records::parse(&records.to_text()).unwrap(), records);
 }

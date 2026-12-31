@@ -7,6 +7,7 @@
 //! connection data. The one exception is the ad-hoc entry, `@user@host:port`: it carries that
 //! destination and nothing else, checked as main checks it before a spawn.
 
+use crate::doc_tabs::DocKind;
 use crate::home::{path_key, same_path, short_path};
 use crate::js::js_space;
 use crate::layout::PaneId;
@@ -64,11 +65,39 @@ pub enum Target {
         agent: String,
         beside: String,
     },
+    /// An open web page, by its pane.
+    WebPage {
+        id: PaneId,
+    },
+    /// An open document. `place`: its checkout, which finds it too.
+    Document {
+        kind: DocKind,
+        place: String,
+    },
+    /// A file of the folder in front: that one's Files key, and the way from there. The line and
+    /// the column are typed behind its name. `fit`: how well it answers, as it was found.
+    File {
+        folder: String,
+        path: String,
+        line: Option<u32>,
+        col: Option<u32>,
+        fit: Fit,
+    },
+    /// An earlier conversation of `agent`'s. `beside`: what was asked in it, which finds it too.
+    Talk {
+        agent: String,
+        beside: String,
+    },
+    /// All the files that answer what is typed.
+    AllFiles,
+    /// What is typed looked for in the files, or in all that was said.
+    InFiles,
+    InTalks,
 }
 
 /// How well an entry answers what was typed, the best first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Fit {
+pub enum Fit {
     /// It is called that.
     Name,
     /// Words of its name begin so.
@@ -113,6 +142,10 @@ impl Entry {
             Target::Setting { .. } => Kind::Setting,
             Target::Action { .. } | Target::NewAgent { .. } => Kind::Action,
             Target::Pane { .. } => Kind::Pane,
+            Target::WebPage { .. } => Kind::WebPage,
+            Target::Document { .. } => Kind::Document,
+            Target::File { .. } | Target::AllFiles | Target::InFiles => Kind::File,
+            Target::Talk { .. } | Target::InTalks => Kind::Talk,
         }
     }
 
@@ -131,6 +164,8 @@ impl Entry {
             Target::Folder { path, .. } => (path, false),
             // Once more after its project's name: "shop header" finds it as "header shop" does.
             Target::SavedTab { .. } | Target::Checkout { .. } => (&self.label, false),
+            Target::Document { place, .. } => (place, false),
+            Target::Talk { beside, .. } => (beside, false),
             _ => ("", false),
         }
     }
@@ -146,6 +181,9 @@ impl Entry {
     fn fit(&self, text: &str) -> Option<Fit> {
         if matches!(self.target, Target::Ssh { reference: SshRef::Adhoc(_), .. }) {
             return Some(Fit::Name);
+        }
+        if let Target::File { fit, .. } = &self.target {
+            return Some(*fit);
         }
         let slashes = |text: &str| text.to_lowercase().replace('\\', "/");
         let typed = slashes(text);
@@ -191,7 +229,7 @@ impl Entry {
 }
 
 /// Whether a word of `name` begins with `word`.
-fn begins_a_word(name: &str, word: &str) -> bool {
+pub(crate) fn begins_a_word(name: &str, word: &str) -> bool {
     let begins = |(at, _): (usize, &str)| {
         name[..at].chars().next_back().is_none_or(|before| !before.is_alphanumeric())
     };
@@ -200,7 +238,7 @@ fn begins_a_word(name: &str, word: &str) -> bool {
 
 /// Whether the letters `typed` begin words of `name`, in their order ("newt": new worktree), or lie
 /// close together in one word that begins with the first of them ("setings").
-fn has_letters(name: &str, typed: &str) -> bool {
+pub(crate) fn has_letters(name: &str, typed: &str) -> bool {
     let typed: Vec<char> = typed.chars().filter(|c| !c.is_whitespace()).collect();
     let words: Vec<Vec<char>> = name
         .split(|c: char| !c.is_alphanumeric())
@@ -233,11 +271,15 @@ fn has_letters(name: &str, typed: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Pane,
+    WebPage,
+    Document,
     Action,
     Setting,
     Project,
     Saved,
     Checkout,
+    File,
+    Talk,
     Folder,
     /// Last: Enter on one connects to it.
     Server,
@@ -254,6 +296,10 @@ impl Kind {
             Kind::Action => "Actions",
             Kind::Setting => "Settings",
             Kind::Pane => "Panes",
+            Kind::WebPage => "Web pages",
+            Kind::Document => "Documents",
+            Kind::File => "Files",
+            Kind::Talk => "Conversations",
         }
     }
 }
@@ -500,10 +546,11 @@ pub enum Scope {
     All,
     Action,
     Ssh,
+    File,
 }
 
-/// `>` narrows to actions, `@` to SSH targets; only at the very start, so `root@host` typed as a
-/// plain search stays one.
+/// `>` narrows to actions, `@` to SSH targets, `/` to files; only at the very start, so `root@host`
+/// typed as a plain search stays one.
 pub fn parse_query(raw: &str) -> (Scope, &str) {
     // JavaScript's trim: a pasted BOM goes, U+0085 stays.
     let q = raw.trim_start_matches(js_space);
@@ -512,6 +559,9 @@ pub fn parse_query(raw: &str) -> (Scope, &str) {
     }
     if let Some(rest) = q.strip_prefix('@') {
         return (Scope::Ssh, rest.trim_matches(js_space));
+    }
+    if let Some(rest) = q.strip_prefix('/') {
+        return (Scope::File, rest.trim_matches(js_space));
     }
     (Scope::All, q.trim_matches(js_space))
 }
@@ -556,7 +606,8 @@ fn by_recency(mut entries: Vec<Entry>, mru: &[String]) -> Vec<Entry> {
 ///   projects, saved tabs, servers, folders and the other panes. No actions: twenty commands would
 ///   bury what a user opens; they are one `>` away. No worktrees but those used recently: agents
 ///   leave dozens.
-/// - A prefix alone (`>` or `@`): that one section, recently used first.
+/// - A prefix alone (`>` or `@`): that one section, recently used first. Of files (`/`) those opened
+///   lately, then others.
 /// - Text: what answers it, over every kind in scope, the best first ([`Fit`]); what has but its
 ///   letters only where nothing does better. Hits stand under their kind's heading, the section
 ///   with the best hit first and best first inside each.
@@ -565,14 +616,26 @@ fn by_recency(mut entries: Vec<Entry>, mru: &[String]) -> Vec<Entry> {
 /// entry is listed twice, and no heading stands without an entry under it.
 pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
     let (scope, text) = parse_query(raw_query);
+    // A whole path that was pasted may be a folder's.
+    let path = (scope == Scope::File).then_some(raw_query.trim_matches(js_space));
+    let is_file = |e: &Entry| matches!(e.target, Target::File { .. });
+    let path = path.filter(|path| {
+        !text.is_empty() && (path.matches('/').count() > 1 || !entries.iter().any(is_file))
+    });
+    let is_there = |e: &Entry| {
+        let folder = matches!(e.kind(), Kind::Folder | Kind::Project | Kind::Checkout);
+        folder && path.is_some_and(|path| e.fit(path).is_some_and(|fit| fit != Fit::Loose))
+    };
     let in_scope: Vec<&Entry> = entries
         .iter()
         .filter(|e| match scope {
             Scope::All => true,
             Scope::Action => e.kind() == Kind::Action,
             Scope::Ssh => e.kind() == Kind::Server,
+            Scope::File => is_file(e) || is_there(e),
         })
         .collect();
+    let text = path.filter(|_| in_scope.iter().any(|e| !is_file(e))).unwrap_or(text);
     let last: &[&str] = match scope {
         Scope::All if text.is_empty() => &["just-start", "add-project"],
         Scope::Ssh => &["add-server"],
@@ -592,6 +655,13 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
         let mut out = match scope {
             Scope::Action => all_of(Kind::Action),
             Scope::Ssh => all_of(Kind::Server),
+            Scope::File => {
+                let (lately, others) =
+                    of(Kind::File).into_iter().partition(|e| mru.contains(&e.key));
+                let mut out = section("Recent", by_recency(lately, mru));
+                out.extend(section(Kind::File.title(), others));
+                out
+            }
             Scope::All => Vec::new(),
         };
         if scope != Scope::All {
@@ -620,7 +690,10 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
         out.extend(section(NEEDS_YOU, blocked));
         out.extend(section("Recent", recent.clone()));
         out.extend(section("Favorites", favs));
-        for kind in [Kind::Project, Kind::Saved, Kind::Server, Kind::Folder, Kind::Pane] {
+        for kind in [Kind::Project, Kind::Saved, Kind::Server, Kind::Folder] {
+            out.extend(section(kind.title(), rest(kind)));
+        }
+        for kind in [Kind::Pane, Kind::WebPage, Kind::Document] {
             out.extend(section(kind.title(), rest(kind)));
         }
         out.extend(last);
@@ -642,7 +715,10 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
     hits.retain(|(_, e)| e.kind() != Kind::Setting || !actions.contains(&e.label.to_lowercase()));
     hits.sort_by_cached_key(|(fit, e)| {
         let at = |text_of: String| words_at(&units(&text_of), text);
-        let tight = at(e.label.clone()).or_else(|| at(e.search_key())).unwrap_or(i64::MIN);
+        // These come in the order they were found in.
+        let found = matches!(e.kind(), Kind::File | Kind::Talk);
+        let tight = found.then_some(0).or_else(|| at(e.label.clone()));
+        let tight = tight.or_else(|| at(e.search_key())).unwrap_or(i64::MIN);
         (*fit, e.kind(), !e.needs_you(), std::cmp::Reverse(tight))
     });
     let mut hits: Vec<Entry> = hits.into_iter().map(|(_, e)| e.clone()).collect();
@@ -715,13 +791,17 @@ pub fn ssh_backspace_fill(
 
 /// Where the selection starts: the first entry, so Ctrl+K and Enter goes to the first agent that
 /// waits. Nowhere where that has but the letters of what was typed: Enter then does nothing, above
-/// all it connects to no server.
+/// all it connects to no server. With nothing found at all it is on what looks for it in the files.
 pub fn start_selection(rows: &[Row], raw_query: &str) -> Option<usize> {
     let text = parse_query(raw_query).1;
     if text.is_empty() {
         return rows.iter().position(|row| row.entry().is_some());
     }
-    let first = rows.iter().position(|row| matches!(row, Row::Entry(_)))?;
+    let found = rows.iter().position(|row| matches!(row, Row::Entry(_)));
+    let Some(first) = found else {
+        let looks = |entry: &Entry| matches!(entry.target, Target::InFiles | Target::InTalks);
+        return rows.iter().position(|row| row.entry().is_some_and(looks));
+    };
     let fit = rows[first].entry().and_then(|entry| entry.fit(text));
     fit.filter(|fit| *fit != Fit::Loose).map(|_| first)
 }
@@ -870,7 +950,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 84] = [
+pub static ACTIONS: [ActionDef; 86] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("go-on", "Waiting agents go on", "restart continue resume all", Needs::Resting, None),
@@ -957,6 +1037,13 @@ pub static ACTIONS: [ActionDef; 84] = [
     act("memory", "Memory panel", "claude notes side panel", Needs::Nothing, None),
     act("project-note", "Project note", "about describe agents memory", Needs::Project, None),
     act("files", "Files panel", "editor side panel", Needs::Nothing, None),
+    act(
+        "find-in-files",
+        "Search in files\u{2026}",
+        "find text grep contents",
+        Needs::Nothing,
+        None,
+    ),
     act("library", "Library", "installed mcp", Needs::Nothing, Some(Flag::Library)),
     act(
         "library-servers",
@@ -1232,6 +1319,7 @@ mod tests {
             Target::Action { .. } | Target::NewAgent { .. } => "action",
             Target::Setting { .. } => "setting",
             Target::Pane { .. } => "pane",
+            _ => "found",
         }
     }
 

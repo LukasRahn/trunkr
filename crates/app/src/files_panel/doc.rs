@@ -23,6 +23,7 @@ use trunkr_core::syntax::{Kind, Lang, highlight};
 use trunkr_core::terminal_paths::text_position;
 use trunkr_core::text_edit::utf16_to_byte;
 use trunkr_core::text_eol::Eol;
+use trunkr_core::text_find::few_words;
 use trunkr_core::theme_file::Palette;
 use trunkr_core::unsaved::{At, Unsaved};
 use trunkr_core::workspace_files::{BOM, FileError, FileText};
@@ -213,9 +214,23 @@ impl FileDoc {
         }
     }
 
-    /// Where the keys go when the file comes in front: to the caret, so that typing edits it.
+    /// Where the keys go when the file comes in front: to the caret, so that typing edits it; with the
+    /// find bar open to that, as what it found is marked and the next letter would go over it.
     pub fn focus(&self, cx: &App) -> FocusHandle {
-        if self.is_written() { self.input.focus_handle(cx) } else { self.focus.clone() }
+        match &self.find {
+            Some(bar) => bar.field.focus_handle(cx),
+            None if self.is_written() => self.input.focus_handle(cx),
+            None => self.focus.clone(),
+        }
+    }
+
+    /// What is marked in the text, if that is a few words on one line.
+    pub fn marked_words(&self, cx: &App) -> Option<String> {
+        if let Some(page) = self.read_page() {
+            return few_words(&page.read(cx).picked()?).map(str::to_owned);
+        }
+        let input = self.input.read(cx);
+        few_words(input.content().get(input.selection())?).map(str::to_owned)
     }
 
     /// Whether what shows is the text to write in.
@@ -894,6 +909,27 @@ impl FileDoc {
         if self.open.is_none() || !(self.is_written() || self.read_page().is_some()) {
             return;
         }
+        self.show_find(cx);
+        let Some(field) = self.find.as_ref().map(|f| f.field.clone()) else { return };
+        window.focus(&field.focus_handle(cx), cx);
+        field.update(cx, |f, cx| f.select_all(cx));
+        let query = field.read(cx).text(cx).to_string();
+        self.run_find(query, cx);
+    }
+
+    /// The find bar on `words`, at the first of them from `line` on.
+    pub fn find_from(&mut self, line: u32, words: &str, cx: &mut Context<Self>) {
+        self.go_to(line, None, cx);
+        self.show_find(cx);
+        let Some(bar) = &mut self.find else { return };
+        // Known already when the field reports the change.
+        bar.query = words.to_owned();
+        bar.field.clone().update(cx, |field, cx| field.set_text(words, cx));
+        self.run_find(words.to_owned(), cx);
+    }
+
+    /// The find bar, empty where there was none.
+    fn show_find(&mut self, cx: &mut Context<Self>) {
         if self.find.is_none() {
             let field = cx.new(|cx| {
                 let opts = TextFieldOptions {
@@ -926,11 +962,6 @@ impl FileDoc {
                 _typed: typed,
             });
         }
-        let Some(field) = self.find.as_ref().map(|f| f.field.clone()) else { return };
-        window.focus(&field.focus_handle(cx), cx);
-        field.update(cx, |f, cx| f.select_all(cx));
-        let query = field.read(cx).text(cx).to_string();
-        self.run_find(query, cx);
     }
 
     /// A typed query (`runFind`): its matches, from the first at or after the caret.

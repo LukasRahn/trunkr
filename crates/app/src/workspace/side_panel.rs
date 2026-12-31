@@ -65,7 +65,7 @@ impl SideTab {
     pub(super) const ALL: [SideTab; 3] = [SideTab::Git, SideTab::Files, SideTab::Memory];
 
     /// As `ui.sidePanelTab` keeps it.
-    fn id(self) -> &'static str {
+    pub(super) fn id(self) -> &'static str {
         match self {
             SideTab::Git => "git",
             SideTab::Files => "files",
@@ -408,6 +408,16 @@ impl SidePanel {
             _ => false,
         };
         self.docs.rows().into_iter().filter(here).collect()
+    }
+
+    /// All that are open, wherever they were opened.
+    pub(super) fn docs(&self) -> Vec<DocRow> {
+        self.docs.rows()
+    }
+
+    /// Where the document was opened; `None`: with a loose tab in front.
+    pub(super) fn place_of(&self, kind: DocKind) -> Option<&Place> {
+        self.docs_at.get(&kind)?.as_ref()
     }
 
     fn mount(&self, tab: SideTab) -> Option<&Mount> {

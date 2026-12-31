@@ -2,7 +2,10 @@
 //! tabs and worktrees, servers, agents, actions and Settings. What it lists and in which order is
 //! `trunkr_core::picker`; this is the card, the keys and the mouse. It lies over the window beside
 //! the workspace's content, so no workspace chord acts while it has the keys. A choice closes it and
-//! hands the workspace an action to run.
+//! hands the workspace an action to run. What it finds beside its own list, files and earlier
+//! conversations, is [`found`].
+
+pub(crate) mod found;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -22,12 +25,14 @@ use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::PaneId;
 use trunkr_core::picker::{
     ActionDef, ActionState, Entry, Favorite, OpenPane, Row, SshGroup, SshProfile, Target,
-    available_actions, build_entries, move_selection, parse_query, push_mru, rows,
-    ssh_backspace_fill, start_selection, without_favorite,
+    available_actions, build_entries, move_selection, parse_query, push_mru, ssh_backspace_fill,
+    start_selection, without_favorite,
 };
 use trunkr_core::projects::Project;
+use trunkr_core::sftp::visible_name;
 use trunkr_core::ssh::{self, Destination, SshRef, parse_destination};
 use trunkr_core::wizard::ssh_ref_json;
+use trunkr_pulse::earlier::Talk;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::text_input_actions::Backspace;
@@ -36,8 +41,11 @@ use trunkr_ui::{
 };
 
 use crate::config::AppConfig;
+use crate::files_panel::file_icon;
 use crate::icons::{self, PaneMark};
+use crate::workspace::doc_icon;
 use crate::workspace::first_steps::ShowFirstSteps;
+use crate::workspace::found::{OpenFile, SearchConversations, SearchFiles, ShowDocument};
 use crate::workspace::library;
 use crate::workspace::page_icon;
 use crate::workspace::projects::{
@@ -60,7 +68,7 @@ actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
 const CONTEXT: &str = "Picker";
 /// PageUp/PageDown step: about one screenful of the 320 px list.
 const PAGE: isize = 8;
-const PLACEHOLDER: &str = "Search\u{2026}  (@ servers, > actions)";
+const PLACEHOLDER: &str = "Search\u{2026}  (/ files, @ servers, > actions)";
 
 /// What the picker is up for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +121,8 @@ pub enum PickerEvent {
     /// The picker is done: Esc, Ctrl+K or a click outside (`None`), or a choice and the action
     /// that opens it.
     Closed(Option<Box<dyn Action>>),
+    /// The same, with an earlier conversation that is to go on, and whether its folder is there.
+    GoOn(Box<Talk>, bool),
 }
 
 pub struct Picker {
@@ -129,6 +139,7 @@ pub struct Picker {
     /// Where the focus was before the picker took it.
     restore: Option<WeakFocusHandle>,
     what: For,
+    found: found::Found,
     /// As the sidebar shows the panes and the projects (#990).
     marks: PaneMarks,
     pictures: Pictures,
@@ -187,6 +198,7 @@ impl Picker {
             scroll: ScrollHandle::new(),
             restore,
             what,
+            found: found::Found::default(),
             marks: HashMap::new(),
             pictures: HashMap::new(),
             button: Rc::default(),
@@ -239,11 +251,8 @@ impl Picker {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
-        let mut all = self.entries.clone();
-        if self.what == For::Everything {
-            all.extend(crate::workspace::found_settings(&query, cx));
-        }
-        self.rows = rows(&all, &query, &self.mru);
+        self.look(&query, cx);
+        self.rows = self.rows_of(&query, cx);
         self.select(start_selection(&self.rows, &query), cx);
     }
 
@@ -295,9 +304,32 @@ impl Picker {
         self.input.update(cx, |input, cx| input.set_text(&fill, cx));
     }
 
-    fn choose_at(&mut self, at: usize, _: &mut Window, cx: &mut Context<Self>) {
+    fn choose_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(at) else { return };
         let Some(entry) = row.entry().cloned() else { return };
+        let query = self.query(cx);
+        let text = || parse_query(&query).1.to_owned();
+        match &entry.target {
+            // The field reports the change, which lists them.
+            Target::AllFiles => {
+                let all = format!("/{}", text());
+                self.input.update(cx, |input, cx| input.set_text(&all, cx));
+                return window.focus(&self.input.focus_handle(cx), cx);
+            }
+            Target::InFiles => {
+                let search = SearchFiles { text: text() };
+                return cx.emit(PickerEvent::Closed(Some(Box::new(search))));
+            }
+            Target::InTalks => {
+                let search = SearchConversations { text: text() };
+                return cx.emit(PickerEvent::Closed(Some(Box::new(search))));
+            }
+            Target::Talk { .. } => {
+                let Some((talk, there)) = self.found.talk(&entry.key) else { return };
+                return cx.emit(PickerEvent::GoOn(Box::new(talk), there));
+            }
+            _ => {}
+        }
         // An ad-hoc destination is built from the typed text and is in no list: its key could
         // never come back, it would only push a real entry out. Nor does a pane's id outlive
         // the run, and what is only found by typing has no place among them.
@@ -306,6 +338,9 @@ impl Picker {
                 entry.target,
                 Target::Ssh { reference: SshRef::Adhoc(_), .. }
                     | Target::Pane { .. }
+                    | Target::WebPage { .. }
+                    | Target::Document { .. }
+                    | Target::File { .. }
                     | Target::Setting { .. }
             );
         if !once {
@@ -321,6 +356,8 @@ impl Picker {
         let tip = match &entry.target {
             // Its row names the project; where it is stands nowhere else.
             Target::Checkout { folder, .. } => shown_folder(folder),
+            Target::File { path, .. } => visible_name(path),
+            Target::Talk { .. } => label.clone(),
             _ if detail.is_empty() => label.clone(),
             _ => detail.clone(),
         };
@@ -362,6 +399,7 @@ impl Picker {
     fn lead_of(&self, at: usize, entry: &Entry, t: &ChromeTheme) -> AnyElement {
         let icon = |glyph| icons::icon(glyph, tokens::ICON).text_color(hsla(t.text_dim));
         let glyph = match &entry.target {
+            Target::InFiles | Target::InTalks => icons::SEARCH,
             _ if matches!(self.rows[at], Row::Last(_)) => icons::PLUS,
             Target::Pane { id, .. } => match self.marks.get(id) {
                 Some((mark, _)) => return mark.draw_own(tokens::ICON, t.text_dim, t),
@@ -381,6 +419,14 @@ impl Picker {
             Target::Ssh { .. } => icons::SERVER,
             Target::Action { id, .. } => action_icon(id).unwrap_or(icons::RIGHT),
             Target::Setting { page, .. } => page_icon(page),
+            Target::WebPage { .. } => icons::GLOBE,
+            Target::File { path, .. } => file_icon(path),
+            Target::Document { kind, .. } => doc_icon(*kind),
+            Target::Talk { agent, .. } => match trunkr_core::agents::find(agent) {
+                Some(def) => return icons::agent_lead(def.id)(t),
+                None => icons::CHAT,
+            },
+            Target::AllFiles => icons::MORE,
         };
         icon(glyph).into_any_element()
     }
@@ -416,9 +462,15 @@ impl Picker {
 
     /// The keys that do what `entry` does, as they are set now.
     fn chord_of(&self, entry: &Entry, cx: &App) -> Option<String> {
-        let Target::Action { id, .. } = entry.target else { return None };
+        let action = match entry.target {
+            Target::Action { id, .. } => KeyAction::from_id(id)?,
+            Target::InFiles => KeyAction::SearchFiles,
+            // What is typed for them.
+            Target::AllFiles => return Some("/".to_owned()),
+            _ => return None,
+        };
         let keys = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
-        keys.chord(KeyAction::from_id(id)?).map(str::to_owned)
+        keys.chord(action).map(str::to_owned)
     }
 
     /// Each open pane's icon and its agent's state, which its row in the list shows (#990), and the
@@ -438,6 +490,37 @@ impl Picker {
     pub(crate) fn mark_of(&self, pane: PaneId) -> Option<(PaneMark, Option<AgentState>)> {
         self.marks.get(&pane).copied()
     }
+
+    /// What the rows say, a heading behind "# ", and the marked one's place.
+    #[cfg(test)]
+    pub(crate) fn lines(&self) -> (Vec<String>, Option<usize>) {
+        let line = |row: &Row| match row {
+            Row::Heading(title) => format!("# {title}"),
+            Row::Entry(entry) | Row::Last(entry) => entry.label.clone(),
+        };
+        (self.rows.iter().map(line).collect(), self.selected)
+    }
+
+    /// Whether something is still to come.
+    #[cfg(test)]
+    pub(crate) fn still_looks(&self, cx: &App) -> bool {
+        self.found.still_looks(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.set_text(text, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_next(&mut self, cx: &mut Context<Self>) {
+        self.step(1, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enter(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_at(at, window, cx);
+    }
 }
 
 impl Render for Picker {
@@ -456,7 +539,12 @@ impl Render for Picker {
         }
         if list.is_empty() {
             let nothing = parse_query(&self.query(cx)).1.is_empty() && self.what != For::Everything;
-            let line = if nothing { "No servers yet" } else { "Nothing found" };
+            let line = match nothing {
+                true => "No servers yet",
+                // Not to be taken for the end of it: a server takes a while.
+                false if self.found.still_looks(cx) => "Searching\u{2026}",
+                false => "Nothing found",
+            };
             let line = div().px(px(8.0)).py(px(6.0)).child(line);
             list.push(
                 line.text_size(px(tokens::UI_FONT_SM))
@@ -598,6 +686,14 @@ fn entry_action(entry: &Entry, what: For) -> Option<Box<dyn Action>> {
             let (name, place) = (entry.label.clone(), entry.detail.clone());
             Some(Box::new(ShowSetting { page, row: *row, name, place }))
         }
+        Target::WebPage { id } => Some(Box::new(ShowPane { id: *id })),
+        Target::Document { kind, .. } => Some(Box::new(ShowDocument { kind: *kind })),
+        Target::File { folder, path, line, col, .. } => {
+            let (folder, path) = (folder.clone(), path.clone());
+            Some(Box::new(OpenFile { folder, path, line: *line, col: *col }))
+        }
+        // The picker itself has what they need.
+        Target::Talk { .. } | Target::AllFiles | Target::InFiles | Target::InTalks => None,
         Target::Ssh { reference, .. } => {
             let (target, name) = (ssh_ref_json(reference), entry.tab_name().to_owned());
             let action: Box<dyn Action> = match what {
@@ -691,7 +787,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "overview" => icons::OVERVIEW,
         "flip-split" => icons::TURN,
         "browser-pane" => icons::GLOBE,
-        "find" => icons::SEARCH,
+        "find" | "find-in-files" => icons::SEARCH,
         "worktree-setup" => icons::WRENCH,
         "clean-up-worktrees" => icons::BROOM,
         "update-worktrees" => icons::FETCH,

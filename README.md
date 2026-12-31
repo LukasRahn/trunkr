@@ -114,7 +114,8 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 
 | Windows, Linux | Mac | Action |
 |---|---|---|
-| Ctrl+K | Cmd+K | Search projects, agents and actions |
+| Ctrl+K | Cmd+K | Search projects, files, agents and actions |
+| Ctrl+Shift+F | Shift+Cmd+F | Search in the files of a project |
 | Ctrl+T / Ctrl+W | Cmd+T / Cmd+W | New tab / close tab |
 | Ctrl+Shift+N | Shift+Cmd+N | Just start, without a project |
 | Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp | the same | Next / previous tab |

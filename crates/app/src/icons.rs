@@ -297,6 +297,13 @@ pub const PROMPT: &[u8] =
 /// A magnifier: Ctrl+K's search (#986).
 pub const SEARCH: &[u8] =
     line_icon!(r#"<circle cx="11" cy="11" r="7"/>"#, r#"<path d="m20 20-4.3-4.3"/>"#);
+/// A large letter and a small one: whether that counts.
+pub const CASE: &[u8] = line_icon!(
+    r#"<path d="m2.500 18 4.750-12h.5l4.750 12"/>"#,
+    r#"<path d="M4.200 14h6.600"/>"#,
+    r#"<circle cx="18" cy="14.500" r="3.500"/>"#,
+    r#"<path d="M21.500 11v7"/>"#
+);
 /// A plug: what connects agents to an app, an MCP server.
 pub const PLUG: &[u8] = line_icon!(
     r#"<path d="M9 3v5M15 3v5M12 17.5V21"/>"#,

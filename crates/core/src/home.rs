@@ -3,6 +3,7 @@
 
 use crate::projects::Project;
 use crate::server_place::{ServerPlace, is_there};
+use crate::sftp::visible_name;
 use crate::workspaces;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -184,6 +185,30 @@ pub fn age(at_ms: u64, now_ms: u64) -> Option<String> {
 /// What Resume brings back, on its row: "3 tabs".
 pub fn resume_hint(tabs: usize) -> String {
     format!("{tabs} tab{}", if tabs == 1 { "" } else { "s" })
+}
+
+/// How much of a message a row takes: more than it shows.
+const SAID_CHARS: usize = 240;
+
+/// The first line of `message` that says something, as a row shows it: without the marks of a
+/// heading, a list, a quote or an emphasis. `None`: it says nothing.
+pub fn said_in_a_line(message: &str) -> Option<String> {
+    let mut code = false;
+    let words = message.lines().find_map(|line| {
+        let line = line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            code = !code;
+            return None;
+        }
+        let line = line.trim_start_matches(['#', '>', '-', '*', '+', '|', ' ']);
+        let says = !code && line.chars().any(char::is_alphanumeric);
+        says.then(|| line.replace("**", "").replace('`', ""))
+    })?;
+    let words = visible_name(words.trim());
+    Some(match words.char_indices().nth(SAID_CHARS) {
+        Some((at, _)) => format!("{}\u{2026}", words[..at].trim_end()),
+        None => words,
+    })
 }
 
 /// `config` with `path` at the front of its recents, once, at most `max`.
@@ -377,6 +402,17 @@ pub fn starts_typing(e: &TypingKey, mac: bool) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_message_is_its_first_line_that_says_something() {
+        let line = |text: &str| said_in_a_line(text);
+        assert_eq!(line("\n## **All tests** pass\n\nMore"), Some("All tests pass".into()));
+        assert_eq!(line("- `cart.rs` adds up again"), Some("cart.rs adds up again".into()));
+        assert_eq!(line("---\n```\ncode\n```\nThat was it"), Some("That was it".into()));
+        assert_eq!((line(""), line("***\n```\nlet a = 1;\n```")), (None, None));
+        let long = line(&"word ".repeat(200)).unwrap();
+        assert!(long.ends_with('\u{2026}') && long.chars().count() <= SAID_CHARS + 1);
+    }
 
     const W: Column = Column::Projects;
     const F: Column = Column::Folders;

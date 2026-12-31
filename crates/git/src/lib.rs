@@ -6,7 +6,8 @@
 //! what is left to do once that is merged ([`finish`]), and the notes on its changes for an agent.
 //! Of many worktrees also which are behind ([`follow`]) and which change the same lines ([`clash`]).
 //! Beside git: what a new worktree gets ([`setup`]), one command of the user's that runs there
-//! ([`task`]), and what can go of many ([`tidy`]).
+//! ([`task`]), and what can go of many ([`tidy`]). And its files by name and by what they hold
+//! ([`search`]).
 
 pub mod agent_folder;
 pub mod both;
@@ -40,6 +41,7 @@ pub mod remote;
 pub mod removal;
 pub mod revert;
 pub mod run;
+pub mod search;
 pub mod service;
 pub mod setup;
 pub mod stash;

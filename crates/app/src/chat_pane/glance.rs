@@ -77,6 +77,17 @@ impl ChatView {
         let entries = self.chat().thread.entries().iter().rev();
         entries.filter_map(|entry| text(&entry.kind)).take(6).collect::<Vec<_>>().join("\n")
     }
+
+    /// The last message of its agent, or as much of it as anybody looks at.
+    pub(crate) fn last_said(&self) -> Option<String> {
+        let mut entries = self.chat().thread.entries().iter().rev();
+        entries.find_map(|entry| match &entry.kind {
+            Kind::Text { text, .. } if !text.trim().is_empty() => {
+                Some(page::without(prefix(text, SAID)).into_owned())
+            }
+            _ => None,
+        })
+    }
 }
 
 fn asked(ask: &Ask) -> Option<Says> {

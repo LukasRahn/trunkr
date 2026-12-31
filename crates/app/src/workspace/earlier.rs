@@ -14,10 +14,12 @@ use gpui::{Action, App, AppContext as _, Context, Entity, Window};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use trunkr_core::agents::{AgentDef, find};
+use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::git_names::worktrees_folder;
-use trunkr_core::home::same_path;
+use trunkr_core::home::{age, same_path};
 use trunkr_core::layout::{PaneId, leaf_id};
 use trunkr_core::path_links::is_under;
+use trunkr_core::picker::{Entry, Target};
 use trunkr_core::projects::{Place, checkout_name};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
@@ -29,6 +31,7 @@ use trunkr_ui::{MenuItem, flash_refused};
 
 pub(super) use list::EarlierList;
 use list::ListEvent;
+pub(crate) use list::read_all;
 
 use super::Workspace;
 use super::failover::Continue;
@@ -49,6 +52,13 @@ pub struct EarlierConversations {
     /// An empty chat, which goes on with what is picked, where it can.
     #[serde(default)]
     pub pane: Option<PaneId>,
+}
+
+/// The list with `text` typed: what was said in any of them.
+#[derive(Clone, Default, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct SearchConversations {
+    pub text: String,
 }
 
 /// The project whose conversations are listed.
@@ -95,11 +105,33 @@ impl Workspace {
             let place = self.tabs.place(self.tab_index_of_pane(pane)?)?;
             self.project_of_place(place).map(str::to_owned)
         });
-        let project = action.project.clone().or(of_pane).or_else(|| self.chosen_project());
+        let project = action.project.clone().or(of_pane);
+        self.list_earlier(project, action.pane, "", window, cx);
+    }
+
+    /// The list on `text`, looked for in all of them.
+    pub(super) fn search_conversations(
+        &mut self,
+        action: &SearchConversations,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open.earlier = None;
+        self.list_earlier(None, None, &action.text, window, cx);
+    }
+
+    fn list_earlier(
+        &mut self,
+        project: Option<String>,
+        pane: Option<PaneId>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = project.or_else(|| self.chosen_project());
         let of = project.and_then(|id| self.conversations_of(&id));
         let (this, homes) = (cx.weak_entity(), self.conversation_homes());
-        let list = cx.new(|cx| EarlierList::new(this, homes, of, window, cx));
-        let pane = action.pane;
+        let list = cx.new(|cx| EarlierList::new(this, homes, of, text, window, cx));
         let closed = move |ws: &mut Self,
                            list: &Entity<EarlierList>,
                            event: &ListEvent,
@@ -128,7 +160,7 @@ impl Workspace {
     }
 
     /// Every folder on this computer an account of an agent's keeps its conversations in.
-    fn conversation_homes(&self) -> Vec<Home> {
+    pub(super) fn conversation_homes(&self) -> Vec<Home> {
         let of = |agent: Agent| {
             let own = std::iter::once(None);
             let accounts = self.launcher.accounts(agent.name()).into_iter().map(|(id, _)| Some(id));
@@ -206,6 +238,18 @@ impl Workspace {
         if let Some((talk, at)) = pick {
             self.goes_on_with(talk, at, pane, window, cx);
         }
+    }
+
+    /// Conversation `talk` was picked elsewhere than in the list. `there`: its folder is on the disk.
+    pub(super) fn picked_talk(
+        &mut self,
+        talk: &Talk,
+        there: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self.where_is(&talk.folder, there);
+        self.goes_on_with(talk, &at, None, window, cx);
     }
 
     /// Conversation `talk`, which was `at` that place, goes on: in `pane`, if that is an empty chat of
@@ -354,5 +398,26 @@ impl Workspace {
     }
 }
 
+/// Conversation `talk` in Ctrl+K; `None` for one that is open, which is there as its pane, and one
+/// that cannot go on. `there`: its folder is on the disk.
+pub(crate) fn talk_entry(talk: &Talk, there: bool, ws: &Workspace) -> Option<Entry> {
+    let thread = &talk.log.thread;
+    let at = ws.where_is(&talk.folder, there);
+    if at.folder.is_none() || ws.pane_in_talk(thread).is_some() {
+        return None;
+    }
+    let agent = thread.agent.name().to_owned();
+    let names = list::names(talk, &at, true, ws);
+    let when = age(talk.at, epoch_now_ms());
+    let detail = [Some(names).filter(|names| !names.is_empty()), when];
+    let name = find(&agent).map_or("", |def| def.name);
+    Some(Entry {
+        key: format!("talk:{agent}:{}", thread.id),
+        label: talk.title.clone(),
+        detail: detail.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} "),
+        target: Target::Talk { beside: format!("{} {name}", talk.asked), agent },
+    })
+}
+
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

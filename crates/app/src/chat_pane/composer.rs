@@ -356,7 +356,7 @@ impl ChatView {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ask = self.render_ask(cx);
+        let ask = self.ask_here(cx);
         let state = self.render_state(t, cx);
         let queue = self.render_queue(t, cx);
         let chips = self.render_chips(t, cx);

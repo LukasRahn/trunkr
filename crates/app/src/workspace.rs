@@ -28,9 +28,10 @@ pub(crate) mod come_back;
 mod context;
 mod continue_with;
 mod conversation;
-mod earlier;
+pub(crate) mod earlier;
 mod failover;
 pub(crate) mod first_steps;
+pub(crate) mod found;
 mod git;
 mod gliding;
 mod handoff;
@@ -94,6 +95,7 @@ pub use settings::{OpenSettings, bindings as settings_bindings};
 pub(crate) use settings::{found_settings, page_failed, page_icon};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
 pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
+pub(crate) use tab_strip::doc_icon;
 
 pub use browser::SplitBrowser;
 pub use earlier::EarlierConversations;
@@ -1251,6 +1253,7 @@ impl Workspace {
                 this.active_back_from_tearoff(cx);
                 this.work_is_seen_again();
                 this.refresh_git(cx);
+                this.note_presence(cx);
             }
         })
         .detach();
@@ -3155,6 +3158,10 @@ impl Workspace {
             picker.set_marks(marks, pictures, cx);
             picker.set_button(pill);
         });
+        if what == For::Everything {
+            let places = self.picker_places(cx);
+            picker.update(cx, |picker, cx| picker.finds_in(places, cx));
+        }
         let events = cx.subscribe_in(&picker, window, Self::picker_closed);
         self.open.picker = Some((picker, events));
         cx.notify();
@@ -3162,7 +3169,7 @@ impl Workspace {
 
     /// A pane row of the picker. The list is from when it opened: the pane may have closed since.
     fn show_pane(&mut self, action: &ShowPane, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panes.contains_key(&action.id) {
+        if self.panes.contains_key(&action.id) || self.is_browser(action.id) {
             self.show_pane_of(&layout::leaf_id(action.id), window, cx);
         } else {
             trunkr_ui::flash_refused(window, cx, "That pane is closed");
@@ -3178,8 +3185,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let PickerEvent::Closed(run) = event;
-        let run = run.as_ref().map(|a| a.boxed_clone());
+        let run = match event {
+            PickerEvent::Closed(run) => run.as_ref().map(|a| a.boxed_clone()),
+            PickerEvent::GoOn(..) => None,
+        };
         let (picker, root) = (picker.clone(), self.focus.clone());
         let back = move |window: &Window, cx: &gpui::App| {
             let picker = picker.read(cx);
@@ -3187,6 +3196,9 @@ impl Workspace {
         };
         self.open.picker = None;
         self.card_closed(back, run, window, cx);
+        if let PickerEvent::GoOn(talk, there) = event {
+            self.picked_talk(talk, *there, window, cx);
+        }
     }
 
     /// A card over the window is done (the picker, the prompt list): `back` says where the
@@ -3708,6 +3720,10 @@ impl Workspace {
             .on_action(cx.listener(Self::swap_down))
             .on_action(cx.listener(Self::toggle_side_panel))
             .on_action(cx.listener(Self::show_side_tab))
+            .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::show_document))
+            .on_action(cx.listener(Self::search_files))
+            .on_action(cx.listener(Self::search_conversations))
             .on_action(cx.listener(Self::write_commit))
             .on_action(cx.listener(Self::git_pull))
             .on_action(cx.listener(Self::git_push))
