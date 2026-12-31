@@ -13,6 +13,7 @@ mod changes;
 mod diff;
 mod discard;
 mod drafts;
+mod find;
 mod graph;
 mod history;
 mod identity;
@@ -22,6 +23,7 @@ mod moved;
 mod next;
 mod notes;
 mod operation;
+mod pictures;
 mod pull_request;
 mod read;
 mod remote;
@@ -1555,6 +1557,21 @@ impl GitPanel {
     pub(crate) fn diff_says(&self, cx: &App) -> Option<Vec<String>> {
         let doc = self.doc.read(cx);
         doc.subject().map(|_| doc.says())
+    }
+
+    /// While its find bar is open: the marked match, and how many there are.
+    pub(crate) fn diff_finds(&self, cx: &App) -> Option<(Option<String>, usize)> {
+        self.doc.read(cx).finds()
+    }
+
+    /// The same of the open log.
+    pub(crate) fn log_finds(&self, cx: &App) -> Option<(Option<String>, usize)> {
+        self.log.read(cx).finds(cx)
+    }
+
+    /// Whether the diff's pictures are looked at from near.
+    pub(crate) fn diff_is_near(&self, cx: &App) -> bool {
+        self.doc.read(cx).looks.is_near()
     }
 }
 

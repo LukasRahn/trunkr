@@ -16,6 +16,7 @@ mod doc_head;
 mod editor_dialogs;
 mod files_panel;
 mod find_bar;
+mod finder;
 mod folder_move;
 mod gallery;
 mod git_panel;
@@ -433,6 +434,10 @@ fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
         if def.action == A::Find {
             // The same chord finds in the open file while the Files editor has the keys.
             keys.push(KeyBinding::new(k, files_panel::doc::FindInFile, Some("FileDoc")));
+            // The same in a diff, in a check's log, and in the bar over them; the history filters.
+            for context in ["GitDiff", "GitLog", "DocFind", "GitHistory"] {
+                keys.push(KeyBinding::new(k, finder::Find, Some(context)));
+            }
         }
         if def.action == A::Paste {
             // In the find bar the chord pastes into its field, not into the shell under it.
@@ -495,6 +500,7 @@ fn bind_all_keys(cx: &mut App) {
     cx.bind_keys(wizard::bindings());
     cx.bind_keys(files_panel::bindings());
     cx.bind_keys(git_panel::bindings());
+    cx.bind_keys(finder::bindings());
     cx.bind_keys(chat_pane::bindings());
     cx.bind_keys(sftp::column_bindings());
     cx.bind_keys(sftp::editor_bindings());

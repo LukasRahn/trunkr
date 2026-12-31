@@ -56,8 +56,8 @@ fn grapheme_class(g: &str) -> Class {
 const INDENT: [char; 2] = [' ', '\t'];
 
 /// What `text` moves its lines in with: a tab, or so many blanks as most of its lines go further in
-/// than the one before.
-pub fn indent_unit(text: &str) -> &'static str {
+/// than the one before. `None`: none of them is moved in.
+pub fn indent_unit(text: &str) -> Option<&'static str> {
     const UNITS: [&str; 4] = ["  ", "    ", "        ", "   "];
     let (mut tabs, mut votes, mut last) = (0, [0; UNITS.len()], 0);
     for line in text.lines().take(2000).filter(|line| !line.trim().is_empty()) {
@@ -74,8 +74,8 @@ pub fn indent_unit(text: &str) -> &'static str {
     }
     let most = votes.iter().max().copied().unwrap_or(0);
     match votes.iter().position(|votes| *votes == most) {
-        Some(unit) if most > 0 && most >= tabs => UNITS[unit],
-        _ => "\t",
+        Some(unit) if most > 0 && most >= tabs => Some(UNITS[unit]),
+        _ => (tabs > 0).then_some("\t"),
     }
 }
 
@@ -723,10 +723,10 @@ mod tests {
 
     #[test]
     fn tab_goes_by_what_the_text_is_moved_in_with() {
-        assert_eq!(indent_unit("a:\n  b:\n    c\n  d"), "  ");
-        assert_eq!(indent_unit("fn a() {\n    b {\n        c\n    }\n}"), "    ");
-        assert_eq!(indent_unit("a {\n\tb\n\tc\n}\n/*\n * d\n */"), "\t");
-        assert_eq!(indent_unit(""), "\t");
+        assert_eq!(indent_unit("a:\n  b:\n    c\n  d"), Some("  "));
+        assert_eq!(indent_unit("fn a() {\n    b {\n        c\n    }\n}"), Some("    "));
+        assert_eq!(indent_unit("a {\n\tb\n\tc\n}\n/*\n * d\n */"), Some("\t"));
+        assert_eq!(indent_unit("a\n\nb"), None);
         let mut b = EditBuffer::new("a\nbcd", true);
         b.set_cursor(3, false);
         b.move_in("    ");

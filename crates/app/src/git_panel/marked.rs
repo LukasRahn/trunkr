@@ -33,6 +33,17 @@ pub(super) struct Marked {
 }
 
 impl Marked {
+    /// `part` of the row `row`.
+    pub(super) fn of(row: usize, part: Range<usize>) -> Marked {
+        let spot = |at| Spot { row, at };
+        Marked { anchor: spot(part.start), head: spot(part.end), held: false }
+    }
+
+    /// Where it begins in the text.
+    pub(super) fn start(&self) -> Spot {
+        self.anchor.min(self.head)
+    }
+
     /// Its two ends in the text's order; `None` while nothing is between them.
     fn ends(&self) -> Option<(Spot, Spot)> {
         let ends = (self.anchor.min(self.head), self.anchor.max(self.head));

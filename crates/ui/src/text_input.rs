@@ -194,6 +194,8 @@ pub struct TextInput {
     numbers: bool,
     /// A new line begins as far in as the one before it.
     keeps_indent: bool,
+    /// What Tab moves its lines in with, once the text says it. Lines that were moved say another.
+    unit: Option<&'static str>,
     /// Long lines go on in the next row, not sideways.
     wrap: bool,
     /// A text to read: it is selected and copied, never changed ([`crate::ReadText`]).
@@ -235,6 +237,7 @@ impl TextInput {
             tabs: 0,
             numbers: false,
             keeps_indent: false,
+            unit: None,
             wrap: false,
             read_only: false,
             highlights: Vec::new(),
@@ -288,6 +291,7 @@ impl TextInput {
     }
 
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.unit = None;
         self.buffer.set_text(text);
         self.changed(true, cx);
     }
@@ -367,13 +371,22 @@ impl TextInput {
     /// Tab (`out`: Shift+Tab) in the text of a file: on to the next stop, or the lines selected
     /// further in or out, by what the text itself is moved in with.
     pub fn indent(&mut self, out: bool, cx: &mut Context<Self>) {
-        let unit = indent_unit(self.buffer.text());
-        if out { self.buffer.move_out(unit) } else { self.buffer.move_in(unit) }
+        self.unit = self.unit.or_else(|| indent_unit(self.buffer.text()));
+        let unit = self.unit.unwrap_or("\t");
+        if out {
+            self.buffer.move_out(unit)
+        } else {
+            self.buffer.move_in(unit)
+        }
         self.changed(true, cx);
     }
 
     fn break_line(&mut self, cx: &mut Context<Self>) {
-        if self.keeps_indent { self.buffer.break_line() } else { self.buffer.insert("\n") }
+        if self.keeps_indent {
+            self.buffer.break_line()
+        } else {
+            self.buffer.insert("\n")
+        }
         self.changed(true, cx);
     }
 
@@ -536,7 +549,8 @@ impl TextInput {
             font.weight = style.font_weight.unwrap_or(font.weight);
             font.style = style.font_style.unwrap_or(font.style);
             let color = style.color.unwrap_or(run.color);
-            runs.push(TextRun { len: b - a, color, font, ..run.clone() });
+            let background_color = style.background_color;
+            runs.push(TextRun { len: b - a, color, font, background_color, ..run.clone() });
             at = b;
         }
         if at < shown_len || runs.is_empty() {
@@ -590,6 +604,17 @@ impl TextInput {
     /// `line` shaped as the last frame drew its rows (a cache hit for one it drew).
     fn shape_row(&self, layout: &Layout, line: &Range<usize>, window: &Window) -> ShapedLine {
         self.shape(line, &layout.font, layout.font_size, layout.color, window)
+    }
+
+    /// Where in the window the row of the byte `at` was drawn last; without a window the first row.
+    pub(crate) fn drawn_at(&self, at: usize, window: Option<&Window>) -> Option<Pixels> {
+        let layout = self.layout.as_ref()?;
+        let row = window.map_or(0, |window| row_of(&self.rows_of(layout, window), at));
+        Some(layout.origin.y + layout.line_height * row as f32)
+    }
+
+    pub(crate) fn index_at(&self, place: Point<Pixels>, window: &Window) -> usize {
+        self.index_for_point(place, window)
     }
 
     /// The text offset under a window position, by the last frame's scroll.
@@ -1493,7 +1518,8 @@ impl Element for TextElement {
             for i in shown.filter(|i| starts(&ranges[*i])) {
                 number += 1;
                 let here = on && row_of(&ranges, cursor) == i;
-                let line = numeral(number.to_string(), hsla(if here { t.text_dim } else { t.text_faint }));
+                let line =
+                    numeral(number.to_string(), hsla(if here { t.text_dim } else { t.text_faint }));
                 let x = whole.left() + margin - line.width;
                 numbers.push((point(x, origin.y + line_height * i as f32), line));
             }
@@ -1591,6 +1617,11 @@ impl Element for TextElement {
             });
         }
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+            for (k, line) in lines.iter().enumerate() {
+                let x = origin.x + prepaint.aside;
+                let at = point(x, origin.y + line_height * (first + k) as f32);
+                let _ = line.paint_background(at, line_height, TextAlign::Left, None, window, cx);
+            }
             for quad in prepaint.selection.drain(..) {
                 window.paint_quad(quad);
             }

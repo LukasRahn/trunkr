@@ -414,6 +414,20 @@ fn a_failed_check_is_read_and_told(cx: &mut TestAppContext) {
     assert_eq!(asked(&hub), ["run view"]);
     let lines = ["Run tests", "assertion failed: 1 == 2"].map(str::to_owned).to_vec();
     assert_eq!((log(&view, cx), diff(&view, cx)), (Some(lines), None));
+    // Find goes through it, and Esc closes the bar before the log.
+    let found = |cx: &mut VisualTestContext| panel(&view, cx, |panel, cx| panel.log_finds(cx));
+    super::finding::look_for("ed", cx);
+    assert_eq!(found(cx), Some((Some("ed".into()), 1)));
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("s");
+    let steps = (0..4).map(|_| {
+        cx.simulate_keystrokes("enter");
+        found(cx).unwrap().1
+    });
+    assert_eq!(steps.collect::<Vec<_>>(), [2; 4]);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(found(cx), None);
+    assert!(log(&view, cx).is_some());
     claude_waits(&view, cx);
     let told = "1 check failed on pull request #3 (branch login). Find out why";
     click("button:log-tell", cx);

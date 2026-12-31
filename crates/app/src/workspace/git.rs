@@ -979,6 +979,7 @@ mod tests {
     use crate::workspace::side_panel::SideContext;
 
     mod files;
+    mod finding;
     mod pulls;
     mod renames;
     mod worktrees;
@@ -1992,8 +1993,9 @@ mod tests {
         assert_eq!(rows(cx), ["[main] Mine", "first"]);
     }
 
-    /// Tab leads on from the history: over which commits it lists, and round to the branch's name,
-    /// whose list Enter opens. Esc gives the keyboard back to the name, and Shift+Tab leads back.
+    /// Tab leads on from the history: over which commits it lists, to the filter, and round to the
+    /// branch's name, whose list Enter opens. Esc gives the keyboard back to the name, and
+    /// Shift+Tab leads back.
     #[gpui::test]
     fn tab_leads_on_from_the_history(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -2002,16 +2004,16 @@ mod tests {
         let (view, cx) = tabs_in(&[shop], cx);
         change(&view, cx, |ws, window, cx| ws.git_history(&GitHistory, window, cx));
         assert_eq!(history(&view, cx), (vec!["[main] first".to_owned()], None));
-        for (keys, list) in [("tab tab enter", true), ("escape", false)] {
+        for (keys, list) in [("tab tab tab enter", true), ("escape", false)] {
             cx.simulate_keystrokes(keys);
             draw(cx);
             assert_eq!(cx.debug_bounds("git-branches").is_some(), list, "{keys}");
         }
-        cx.simulate_keystrokes("shift-tab shift-tab down");
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab down");
         cx.executor().advance_clock(Duration::from_millis(200));
         assert!(history(&view, cx).1.is_some());
         // The commit's files come last: the second one.
-        cx.simulate_keystrokes("tab tab tab enter");
+        cx.simulate_keystrokes("tab tab tab tab enter");
         assert_eq!(diff(&view, cx), Some(vec!["@Line 1".to_owned(), "+b".to_owned()]));
     }
 

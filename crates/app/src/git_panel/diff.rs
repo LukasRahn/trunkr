@@ -18,9 +18,10 @@ use std::sync::Arc;
 
 use gpui::{
     Action, AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Div, EventEmitter, FocusHandle,
-    FontWeight, HitboxBehavior, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollStrategy, ScrollWheelEvent, SharedString, StyledText,
-    UniformListScrollHandle, WeakEntity, Window, actions, canvas, div, font, point, prelude::*, px,
+    FontWeight, HitboxBehavior, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollStrategy, ScrollWheelEvent, SharedString,
+    StyledText, UniformListScrollHandle, WeakEntity, Window, actions, canvas, div, font, point,
+    prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::diff_lines::{DiffKind, DiffLine, hunk_start};
@@ -28,7 +29,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::syntax::{Lang, Token, highlight};
 use trunkr_core::theme_file::Palette;
 use trunkr_git::changes::Entry;
-use trunkr_git::diff::{FileDiff, Side};
+use trunkr_git::diff::{BINARY, FileDiff, Side};
 use trunkr_git::notes::Lines;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
@@ -38,11 +39,14 @@ use trunkr_ui::{
 };
 
 use super::changes::{Group, box_state, split, why_not_open};
+use super::find::Looked;
 use super::history::Picked;
 use super::marked::{Marked, with_mark};
 use super::notes::{self, Noted};
+use super::pictures::{self, Found, Looks, Pictures};
 use super::{GitPanel, PATIENCE, middle, running};
 use crate::files_panel::doc::{HIGHLIGHT_MAX, token_style};
+use crate::finder::{self, Finder};
 use crate::icons;
 use crate::workspace::onboarding::probe;
 use crate::workspace::{BUTTON, git_on, nav_button};
@@ -144,7 +148,7 @@ impl Subject {
     }
 
     /// The old path, of a file that has a new one on this side.
-    fn from(&self) -> Option<&str> {
+    pub(super) fn from(&self) -> Option<&str> {
         let letter = if self.group == Group::Staged { self.entry.index } else { self.entry.tree };
         self.entry.from.as_deref().filter(|_| letter == 'R')
     }
@@ -184,9 +188,19 @@ impl Subject {
         watch: &Watch,
     ) -> Result<Arc<Sheet>, String> {
         let diff = self.diff(git, watch)?;
+        let last = last.filter(|last| last.diff == diff);
+        let seen = last.as_ref().and_then(|last| last.pictures.as_ref());
+        let pictures = match pictures::read(self, diff.note, git, seen, watch) {
+            Some(Found::Same) => return last.ok_or_else(|| BINARY.into()),
+            Some(Found::New(pictures)) => Some(pictures),
+            None => None,
+        };
         Ok(match last {
-            Some(last) if last.diff == diff => last,
-            _ => Arc::new(Sheet::new(diff, Lang::for_path(&self.entry.path))),
+            Some(last) if last.pictures.is_none() && pictures.is_none() => last,
+            _ => {
+                let sheet = Sheet::new(diff, Lang::for_path(&self.entry.path));
+                Arc::new(Sheet { pictures, ..sheet })
+            }
         })
     }
 
@@ -238,6 +252,8 @@ pub(super) enum DiffOut {
 /// A diff ready to be drawn.
 pub(super) struct Sheet {
     pub(super) diff: FileDiff,
+    /// Of a picture, in place of the note that it is no text.
+    pub(super) pictures: Option<Pictures>,
     /// As `diff.rows`.
     pub(super) lines: Vec<Line>,
     /// The rows the changes begin at.
@@ -277,7 +293,7 @@ impl Sheet {
         self.hunks.len()
     }
 
-    fn new(diff: FileDiff, lang: Lang) -> Sheet {
+    pub(super) fn new(diff: FileDiff, lang: Lang) -> Sheet {
         let lines = drawn(&diff.rows, lang);
         let count = |kind| diff.rows.iter().filter(|row| row.kind == kind).count();
         let digits = |numbers: &dyn Fn(&DiffLine) -> Option<u32>| {
@@ -295,6 +311,7 @@ impl Sheet {
             digits: (digits(&|row| row.old_line), digits(&|row| row.new_line)),
             lines,
             diff,
+            pictures: None,
         }
     }
 }
@@ -429,6 +446,10 @@ pub(super) struct DiffDoc {
     pub(super) sheet: Option<Arc<Sheet>>,
     pub(super) noted: Noted,
     pub(super) marked: Option<Marked>,
+    pub(super) finder: Option<Finder>,
+    pub(super) looked: Looked,
+    /// How near its pictures are looked at.
+    pub(super) looks: Looks,
     /// Why the last read failed. What was read before that stays on screen.
     failed: Option<String>,
     /// Counts the files shown: an answer about an earlier one is dropped.
@@ -443,6 +464,8 @@ pub(super) struct DiffDoc {
     pub(super) list: UniformListScrollHandle,
     /// The change stepped to last.
     cursor: Option<usize>,
+    /// Sheets that are not shown any more: their pictures are freed at the next frame.
+    gone: Vec<Arc<Sheet>>,
     /// How far the text is moved to the left.
     pub(super) x: Pixels,
     /// Where the head and the rows were painted last.
@@ -464,6 +487,9 @@ impl DiffDoc {
             sheet: None,
             noted: Noted::default(),
             marked: None,
+            finder: None,
+            looked: Looked::default(),
+            looks: Looks::default(),
             failed: None,
             epoch: 0,
             watch: Watch::default(),
@@ -472,6 +498,7 @@ impl DiffDoc {
             slow: false,
             list: UniformListScrollHandle::new(),
             cursor: None,
+            gone: Vec::new(),
             x: px(0.0),
             head_at: Rc::default(),
             rows_at: Rc::default(),
@@ -480,6 +507,11 @@ impl DiffDoc {
 
     pub(super) fn focus(&self) -> FocusHandle {
         self.focus.clone()
+    }
+
+    /// How wide it was drawn last.
+    pub(super) fn width(&self) -> Pixels {
+        self.head_at.get().size.width
     }
 
     /// The file shown; `None` while the document is closed.
@@ -514,6 +546,7 @@ impl DiffDoc {
             self.noted = Noted::default();
             self.forget();
             self.list = UniformListScrollHandle::new();
+            self.looks = Looks::default();
             (self.cursor, self.x) = (None, px(0.0));
         }
         self.subject = Some(subject);
@@ -555,6 +588,7 @@ impl DiffDoc {
         self.keep_card(cx);
         self.noted = Noted::default();
         self.forget();
+        (self.finder, self.looked) = (None, Looked::default());
         self.subject = None;
         cx.notify();
     }
@@ -564,7 +598,8 @@ impl DiffDoc {
         self.epoch += 1;
         self.watch.cancel();
         (self.reading, self.again, self.slow) = (false, false, false);
-        (self.sheet, self.failed, self.marked) = (None, None, None);
+        self.gone.extend(self.sheet.take());
+        (self.failed, self.marked) = (None, None);
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
@@ -632,11 +667,16 @@ impl DiffDoc {
             Ok(sheet) => {
                 self.cursor = self.cursor.filter(|&at| at < sheet.hunks.len());
                 // The rows a drag went over are other ones now.
-                if !self.sheet.as_ref().is_some_and(|last| Arc::ptr_eq(last, &sheet)) {
+                let same = self.sheet.as_ref().is_some_and(|last| Arc::ptr_eq(last, &sheet));
+                if !same {
                     self.noted.pick = None;
                     self.marked = None;
                 }
-                self.sheet = Some(sheet);
+                let last = self.sheet.replace(sheet);
+                if !same {
+                    self.gone.extend(last);
+                    finder::again(self, cx);
+                }
                 self.failed = None;
                 self.look_at_notes(cx);
             }
@@ -951,7 +991,10 @@ impl DiffDoc {
         };
         let instead = match (&self.sheet, &self.failed) {
             _ if !self.place.listed => Some(said("No changes left".into())),
-            (Some(sheet), _) => sheet.diff.note.map(|note| said(note.into())),
+            (Some(sheet), _) => match &sheet.pictures {
+                Some(pictures) => Some(self.render_pictures(pictures, t, cx)),
+                None => sheet.diff.note.map(|note| said(note.into())),
+            },
             (None, Some(why)) => Some(said(why.clone().into())),
             (None, None) => {
                 let wait = || running("diff-reading", "Reading\u{2026}", t, cx);
@@ -976,6 +1019,7 @@ impl DiffDoc {
         let columns = self.columns(&sheet, window);
         self.x = self.x.min(columns.most);
         let card = self.render_card(Some(&columns), t, window, cx);
+        let finder = finder::render(self, t, cx);
         let count = sheet.lines.len();
         let rows = cx.processor(move |this, range: Range<usize>, window, cx| {
             let look = Look {
@@ -1008,7 +1052,8 @@ impl DiffDoc {
                     .line_height(px(LINE))
                     .child(UniformScroll::new("diff-rows", &self.list, count, rows))
                     .child(self.mouse(cx))
-                    .children(card),
+                    .children(card)
+                    .children(finder),
             )
             .into_any_element()
     }
@@ -1111,8 +1156,18 @@ impl DiffDoc {
         });
         let marked = self.marked.and_then(|marked| marked.part(at, line.text.len()));
         let (part, over) = marked.map_or((None, false), |(part, over)| (Some(part), over));
+        let found = hsla(t.selection()).opacity(0.45);
+        // Of two grounds in one place either may win.
+        let is_marked = |hit: &Range<usize>| {
+            part.as_ref().is_some_and(|part| hit.start < part.end && part.start < hit.end)
+        };
+        let styles = self
+            .looked
+            .of_row(at)
+            .filter(|hit| !is_marked(hit))
+            .fold(styles.collect(), |styles, hit| with_mark(styles, Some(hit), found));
         let ground_of_mark = hsla(t.selection());
-        let styles = with_mark(styles.collect(), part, ground_of_mark);
+        let styles = with_mark(styles, part, ground_of_mark);
         let text = StyledText::new(line.text.clone()).with_highlights(styles);
         let held = look.held.as_ref().is_some_and(|lines| lines.hold(row));
         let ground = held.then(|| div().absolute().inset_0().bg(hsla(t.text).opacity(HELD)));
@@ -1351,12 +1406,21 @@ struct Look {
 impl Render for DiffDoc {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = crate::theme::paper(cx).chrome;
+        for sheet in std::mem::take(&mut self.gone) {
+            sheet.pictures.iter().for_each(|pictures| pictures.let_go(cx));
+        }
         let focus = self.focus.clone();
         // The keys of the document are signs and steps in a text that is written in it.
         let typing = !self.focus.is_focused(window) && self.focus.contains_focused(window, cx);
         let doc = div()
             .when(!typing, |d| d.key_context(CONTEXT))
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if this.focus.is_focused(window) && this.picture_key(&e.keystroke) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -1383,6 +1447,7 @@ impl Render for DiffDoc {
         let doc = hears::<MoveRight>(doc, cx, move |this, w, cx| this.move_text(step, w, cx));
         let doc = hears::<CopyMarked>(doc, cx, |this, _, cx| this.copy_marked(cx));
         let doc = hears::<MarkAll>(doc, cx, |this, _, cx| this.mark_all(cx));
+        let doc = finder::hears(doc, cx);
         let Some(subject) = self.subject.clone() else { return doc };
         let head = self.render_head(&subject, &t, cx);
         let body = self.render_body(&t, window, cx);
@@ -1408,6 +1473,9 @@ impl DiffDoc {
             return vec!["No changes left".into()];
         }
         let Some(sheet) = &self.sheet else { return self.failed.clone().into_iter().collect() };
+        if let Some(pictures) = &sheet.pictures {
+            return pictures.says();
+        }
         if let Some(note) = sheet.diff.note {
             return vec![note.into()];
         }

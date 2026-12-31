@@ -1,8 +1,10 @@
 //! A text to read: selected with the mouse and copied, as tall as it is.
 
+use std::ops::Range;
+
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, Pixels, Window, canvas, div, prelude::*,
-    px,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, HighlightStyle, Hsla, Pixels, Point,
+    Window, canvas, div, prelude::*, px,
 };
 
 use crate::text_input::TextInput;
@@ -21,6 +23,41 @@ const LEAST: usize = 3;
 impl ReadText {
     pub fn new(text: &str, cx: &mut Context<Self>) -> Self {
         ReadText { input: cx.new(|cx| TextInput::reading(text, cx)), rows: 0 }
+    }
+
+    pub fn content<'a>(&self, cx: &'a App) -> &'a str {
+        self.input.read(cx).content()
+    }
+
+    /// Lays `ground` under `found`, in the text's order.
+    pub fn show_found(&mut self, found: &[Range<usize>], ground: Hsla, cx: &mut Context<Self>) {
+        let style = HighlightStyle { background_color: Some(ground), ..HighlightStyle::default() };
+        let found = found.iter().map(|part| (part.clone(), style)).collect();
+        self.input.update(cx, |input, cx| input.set_highlights(found, cx));
+    }
+
+    /// Marks `part` as a drag over it does; an empty one marks nothing.
+    pub fn mark(&mut self, part: Range<usize>, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.select(part, cx));
+    }
+
+    pub fn marked(&self, cx: &App) -> Range<usize> {
+        self.input.read(cx).selection()
+    }
+
+    /// Where in the window its first row was drawn last.
+    pub fn top(&self, cx: &App) -> Option<Pixels> {
+        self.input.read(cx).drawn_at(0, None)
+    }
+
+    /// The same of the row the byte `at` is in.
+    pub fn row_top(&self, at: usize, window: &Window, cx: &App) -> Option<Pixels> {
+        self.input.read(cx).drawn_at(at, Some(window))
+    }
+
+    /// The byte at a place in the window.
+    pub fn at(&self, place: Point<Pixels>, window: &Window, cx: &App) -> usize {
+        self.input.read(cx).index_at(place, window)
     }
 }
 

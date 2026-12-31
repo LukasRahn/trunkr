@@ -49,6 +49,7 @@ use crate::workspace::onboarding::probe;
 use crate::workspace::{git_on, nav_button};
 
 mod commit;
+mod filter;
 
 actions!(git_history, [RowUp, RowDown, PageUp, PageDown, ToStart, ToEnd, OpenFirst, Leave]);
 
@@ -382,6 +383,7 @@ pub(super) struct History {
     slow: bool,
     /// A commit the list is read down to.
     seek: Option<Oid>,
+    filter: Option<filter::Filter>,
     /// Ends the read of the picked commit, and counts them.
     pick_watch: Watch,
     pick_epoch: u64,
@@ -412,6 +414,7 @@ impl History {
             again: false,
             slow: false,
             seek: None,
+            filter: None,
             pick_watch: Watch::default(),
             pick_epoch: 0,
             open_file: None,
@@ -465,6 +468,7 @@ impl History {
         self.pick_watch.cancel();
         self.pick_epoch += 1;
         (self.reading, self.again, self.slow, self.seek) = (false, false, false, None);
+        self.filter = None;
         let at = self.kept.iter().position(|(root, _)| Some(root) == now.as_ref());
         let next = at.map(|at| self.kept.remove(at).1).unwrap_or_default();
         let left = std::mem::replace(&mut self.listed, next);
@@ -588,6 +592,7 @@ impl History {
                 }
                 Err(why) => this.listed.failed = Some(why),
             }
+            this.sift(cx);
             cx.notify();
         });
     }
@@ -599,7 +604,8 @@ impl History {
             return;
         }
         let skip = read.commits.len();
-        let count = if self.seek.is_some() { MOST } else { skip.max(FIRST) };
+        let all = self.seek.is_some() || self.is_sifting();
+        let count = if all { MOST } else { skip.max(FIRST) };
         let part = Part { skip, count: count.min(MOST - skip), by_date: read.by_date };
         let (at, tips) = (here.at.clone(), read.tips.clone());
         let work = move |git: &Git, watch: &Watch| git.commits(&at, &tips, part, watch);
@@ -617,6 +623,7 @@ impl History {
             if let Some(id) = this.seek.take() {
                 this.go_to(id, cx);
             }
+            this.sift(cx);
             cx.notify();
         });
     }
@@ -696,8 +703,11 @@ impl History {
             .child(menu_anchor(Align::Left));
         let show = cx.listener(|this, _: &Pressed, window, cx| this.scope_menu(window, cx));
         let scope = pressable("git-history-scope", scope, tokens::RADIUS_XS, show);
-        let line = div().flex().flex_none().px(px(tokens::SPACE_XS)).pb(px(tokens::SPACE_XS));
-        line.child(scope)
+        let line = div().flex().flex_none().items_center().gap(px(tokens::SPACE_XS));
+        let line = line.px(px(tokens::SPACE_XS)).pb(px(tokens::SPACE_XS));
+        // As tall as the field, so the list stays where it is as that opens.
+        let line = line.h(px(tokens::CTL_H_SM + tokens::SPACE_XS));
+        line.child(scope).child(self.render_filter(cx))
     }
 
     /// The menu of which commits are listed.
@@ -722,6 +732,9 @@ impl History {
     fn go_to(&mut self, id: Oid, cx: &mut Context<Self>) {
         let Some(read) = &self.listed.read else { return };
         if let Some(&at) = read.lanes.places.get(&id) {
+            if !self.is_listed(at) {
+                self.filter = None;
+            }
             return self.pick(at, Duration::ZERO, cx);
         }
         if !read.at_end() && self.seek != Some(id) {
@@ -741,7 +754,9 @@ impl History {
             _ if at + 1 == read.commits.len() => read.count() - 1,
             _ => at + read.above(),
         };
-        self.listed.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        if !self.scroll_to_found(at) {
+            self.listed.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
         cx.notify();
         if self
             .listed
@@ -814,6 +829,9 @@ impl History {
 
     /// Moves the pick by `by` commits.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(to) = self.step_found(by) {
+            return to.into_iter().for_each(|at| self.pick(at, PASSING, cx));
+        }
         let Some(read) = &self.listed.read else { return };
         let Some(last) = read.commits.len().checked_sub(1) else { return };
         let at = match self.picked_at(read) {
@@ -834,7 +852,7 @@ impl History {
     }
 
     fn page(&self) -> isize {
-        let height = self.listed.scroll.0.borrow().base_handle.bounds().size.height;
+        let height = self.scroll_of().0.borrow().base_handle.bounds().size.height;
         ((f32::from(height) / tokens::ROW_H) as isize - 1).max(1)
     }
 
@@ -873,9 +891,13 @@ impl History {
         }
     }
 
-    fn leave(&mut self, _: &Leave, _: &mut Window, cx: &mut Context<Self>) {
-        if self.listed.pick.is_some() {
+    fn leave(&mut self, _: &Leave, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_typing(window, cx) {
+            self.close_filter(window, cx);
+        } else if self.listed.pick.is_some() {
             self.unpick(cx);
+        } else if self.filter.is_some() {
+            self.close_filter(window, cx);
         } else {
             cx.emit(HistoryOut::Leave);
         }
@@ -1004,13 +1026,7 @@ impl History {
             let made = range
                 .map(|row| {
                     let line = this.render_line(read, read.line(row), &look, &t, window, cx);
-                    if keys.is_none_or(|at| at + read.above() != row) {
-                        return line;
-                    }
-                    let ring = row_ring(tokens::RADIUS_XS, &t)
-                        .left(px(tokens::SPACE_XS))
-                        .right(px(tokens::SPACE_XS));
-                    div().relative().w_full().child(line).child(ring).into_any_element()
+                    this.ringed(line, keys.is_some_and(|at| at + read.above() == row), &t)
                 })
                 .collect();
             if wanted {
@@ -1018,7 +1034,14 @@ impl History {
             }
             made
         });
-        let list = UniformScroll::new("git-history", &self.listed.scroll, read.count(), rows);
+        let list = match self.render_found(read, t, cx) {
+            Some(found) => found,
+            None => {
+                let list = &self.listed.scroll;
+                let list = UniformScroll::new("git-history", list, read.count(), rows);
+                div().flex_1().min_h(px(0.0)).child(list).into_any_element()
+            }
+        };
         let stale = self.listed.failed.as_ref().map(|why| {
             cut_text("git-history-stale", format!("Not up to date: {why}"))
                 .flex_none()
@@ -1032,8 +1055,18 @@ impl History {
             .flex()
             .flex_col()
             .children(stale)
-            .child(div().flex_1().min_h(px(0.0)).child(list))
+            .child(list)
             .into_any_element()
+    }
+
+    /// `line` with the ring of the keyboard, where that is on it.
+    fn ringed(&self, line: AnyElement, here: bool, t: &ChromeTheme) -> AnyElement {
+        if !here {
+            return line;
+        }
+        let ring = row_ring(tokens::RADIUS_XS, t);
+        let ring = ring.left(px(tokens::SPACE_XS)).right(px(tokens::SPACE_XS));
+        div().relative().w_full().child(line).child(ring).into_any_element()
     }
 
     fn render_line(
@@ -1051,7 +1084,7 @@ impl History {
             row.text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(text)
         };
         match line {
-            Line::Commit(at) => self.render_commit_row(read, at, look, t, window, cx),
+            Line::Commit(at) => self.render_commit_row(read, at, None, look, t, window, cx),
             Line::Changes => self.render_changes_row(read, look, t, cx),
             Line::End if read.at_end() => {
                 let most = format!("The list ends at {}", grouped(MOST));
@@ -1091,10 +1124,13 @@ impl History {
         )
     }
 
+    /// `words`: what the list is filtered by. Its rows have no lanes.
+    #[allow(clippy::too_many_arguments)]
     fn render_commit_row(
         &self,
         read: &Read,
         at: usize,
+        words: Option<&[String]>,
         look: &Rc<Look>,
         t: &ChromeTheme,
         window: &Window,
@@ -1109,8 +1145,15 @@ impl History {
         let plain = hsla(if row.merge { t.text } else { t.text_dim });
         let colour = if row.colour == 0 { plain } else { look.colour(row.colour) };
         let width = f32::from(self.body_at.get().size.width);
-        let room = (width - look.width()) * NAMES_SHARE;
-        let labels = read.labels.get(&id).and_then(|labels| match labels.first() {
+        let lanes = match words {
+            None => Self::lanes(row.clone(), dot, look, ground),
+            Some(_) => div().flex_none().w(px(tokens::SPACE_SM)),
+        };
+        let room = (width - words.map_or(look.width(), |_| tokens::SPACE_SM)) * NAMES_SHARE;
+        let elsewhere =
+            words.and_then(|words| filter::elsewhere(words, commit, read.labels.get(&id)));
+        let labels = read.labels.get(&id).filter(|_| elsewhere.is_none());
+        let labels = labels.and_then(|labels| match labels.first() {
             _ if width >= NAMES_FROM => Some(render_labels(labels, room, colour, plain, t, window)),
             Some(here) if here.kind == LabelKind::Here => {
                 Some(render_here(here, labels.len() - 1, room, t))
@@ -1125,7 +1168,10 @@ impl History {
             .text_ellipsis()
             // What a merge says is mostly git's own.
             .text_color(hsla(if row.merge { t.text_dim } else { t.text }))
-            .child(SharedString::from(subject(commit)));
+            .map(|d| match words {
+                None => d.child(SharedString::from(subject(commit))),
+                Some(words) => d.child(filter::marked(subject(commit), words, t)),
+            });
         let texts = div()
             .flex()
             .flex_1()
@@ -1134,6 +1180,15 @@ impl History {
             .gap(px(tokens::SPACE_SM))
             .children(labels)
             .child(subject);
+        // Why it is listed, where its subject does not say so.
+        let texts = texts.children(elsewhere.zip(words).map(|(text, words)| {
+            end(String::new(), t)
+                .pl_0()
+                .max_w(px(width * 0.45))
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(filter::marked(text, words, t))
+        }));
         let this = cx.weak_entity();
         let tip = Tip::made(("git-commit-tip", at), texts, move |_, _, cx| {
             this.read_with(cx, |this, _| this.tip(at)).unwrap_or_default().into()
@@ -1141,7 +1196,7 @@ impl History {
         let menu = commit.clone();
         side(
             row_box(SharedString::from(format!("git-commit-{id}")), picked, t)
-                .child(Self::lanes(row.clone(), dot, look, ground))
+                .child(lanes)
                 .child(tip.flex().flex_1().min_w(px(0.0)))
                 .child(end(short_age(commit.when, epoch_now_ms()), t))
                 .children(picked.then(|| probe(&self.pick_at)))
@@ -1437,6 +1492,11 @@ impl Render for History {
             .on_action(cx.listener(Self::last_row))
             .on_action(cx.listener(Self::open_first))
             .on_action(cx.listener(Self::leave))
+            .on_action(
+                cx.listener(|this, _: &crate::finder::Find, window, cx| {
+                    this.open_filter(window, cx)
+                }),
+            )
             .on_key_down(cx.listener(Self::menu_key))
             .relative()
             .size_full()
@@ -1479,7 +1539,10 @@ impl History {
                 names.unwrap_or_default() + &commit.subject
             }
         };
-        (0..read.count()).map(line).collect()
+        match self.found() {
+            Some(found) => found.iter().map(|at| line(at + read.above())).collect(),
+            None => (0..read.count()).map(line).collect(),
+        }
     }
 
     /// The picked commit: its message and its files.

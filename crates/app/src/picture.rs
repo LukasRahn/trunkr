@@ -11,13 +11,13 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Corners, DevicePixels, Div, Entity, Hsla,
     Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, RenderImage,
-    ScrollWheelEvent, Stateful, SvgRenderer, SvgSize, Window, canvas, div, fill, point,
-    prelude::*, px, size,
+    ScrollWheelEvent, Stateful, SvgRenderer, SvgSize, Window, canvas, div, fill, point, prelude::*,
+    px, size,
 };
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, RgbaImage};
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
-use trunkr_core::file_kind::ending;
 use trunkr_core::contrast::{contrast_ratio, relative_luminance};
+use trunkr_core::file_kind::ending;
 use trunkr_core::palette::Rgb;
 use trunkr_core::pasted_images::MAX_PASTED_IMAGE_PIXELS;
 use trunkr_core::project_picture::{Ground, svg_alone};
@@ -87,11 +87,20 @@ impl Picture {
         })
     }
 
+    /// [`Self::of`], of one that is no drawing.
+    pub(crate) fn raster(bytes: Vec<u8>) -> Option<Picture> {
+        apart(move || Self::pixels(&bytes, DRAWN))
+    }
+
     fn vector(text: &str, bytes: u64, svg: &SvgRenderer) -> Option<Picture> {
         let parsed = svg.parse_svg(text.as_bytes()).ok()?;
-        // As it is, to learn how large that is: a small one is cheap, a large one is made smaller.
-        let side = DevicePixels(SVG as i32);
-        let drawn = svg.render_parsed(&parsed, SvgSize::Size(size(side, side))).ok()?;
+        let draw = |wide: f32| {
+            let side = DevicePixels(wide.max(1.0) as i32);
+            svg.render_parsed(&parsed, SvgSize::Size(size(side, side))).ok()
+        };
+        // It is drawn by its width alone: a small one says how much taller it is.
+        let tall = draw(256.0).map_or(1.0, |small| small.size(0).height.0 as f32 / 256.0);
+        let drawn = draw(SVG / tall.max(1.0))?;
         let drawn = match Arc::try_unwrap(drawn) {
             Ok(drawn) => drawn,
             Err(_) => return None,
@@ -117,7 +126,9 @@ impl Picture {
         }
         let mut decoder = reader.into_decoder().ok()?;
         let (width, height) = decoder.dimensions();
-        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PASTED_IMAGE_PIXELS
+        if width == 0
+            || height == 0
+            || u64::from(width) * u64::from(height) > MAX_PASTED_IMAGE_PIXELS
         {
             return None;
         }
