@@ -186,6 +186,7 @@ pub(in crate::workspace::projects) fn is_over(view: &Entity<Workspace>, cx: &mut
 
 pub(in crate::workspace::projects) fn press_message(view: &Entity<Workspace>, cx: &mut Cx) {
     std::thread::sleep(trunkr_ui::GUARD);
+    crate::workspace::messages::tests::a_moment(cx);
     let id = cx.update(|_, cx| view.read(cx).last_message()).expect("a message");
     click(&format!("button:message-action-{id}"), cx);
 }
