@@ -54,8 +54,9 @@ impl CameBack {
         if let Some(last) = read(&file) {
             let look = |entry: &Entry| homes.look(&entry.thread, entry.since);
             let looks: Vec<(Record, u64)> = last.agents.iter().map(look).collect();
-            // A terminal's agent can have lived longer than the app.
-            let own = last.agents.iter().zip(&looks).filter(|(entry, _)| !entry.kept);
+            // A terminal's agent can have lived longer than the app, but not than the computer.
+            let cut = last.end.is_none() && boot > last.written;
+            let own = last.agents.iter().zip(&looks).filter(|(entry, _)| cut || !entry.kept);
             let alive = own.map(|(_, (_, seen))| *seen).max().unwrap_or_default().min(now);
             let ended = Ended::of(last.end, last.written, boot, alive);
             hard = last.hard;
@@ -144,6 +145,13 @@ mod tests {
     const MIN: u64 = 60_000;
     const NOW: u64 = 10_000 * MIN;
 
+    /// By its true path: macOS' temp folder lies behind a link.
+    fn folder() -> tempfile::TempDir {
+        let temp = std::env::temp_dir();
+        let temp = if cfg!(windows) { temp } else { temp.canonicalize().unwrap() };
+        tempfile::tempdir_in(temp).unwrap()
+    }
+
     fn sid(n: usize) -> String {
         format!("7c1e5a3b-2d4f-4a6e-9b8c-{n:012}")
     }
@@ -183,7 +191,7 @@ mod tests {
     /// then nobody goes on by himself.
     #[test]
     fn a_kill_and_another_at_once_lose_nobody() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = folder();
         let agents = [entry(1, At::Works), entry(2, At::Asks), entry(3, At::Works)];
         left(dir.path(), None, NOW - 5 * MIN, Vec::new(), &agents);
         let came = start(dir.path(), NOW);
@@ -205,11 +213,32 @@ mod tests {
         );
     }
 
+    /// WHEN the power fails hours after a start that came after a hard end THEN that is no second end
+    /// close to the first, though the only agent at work was in a terminal and wrote nothing into the
+    /// note meanwhile.
+    #[test]
+    fn a_long_turn_in_a_terminal_dates_a_power_cut() {
+        let dir = folder();
+        let project = dir.path().join("claude/projects/shop");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join(format!("{}.jsonl", sid(1))), "{}\n").unwrap();
+        let now = epoch_now_ms();
+        let kept = Entry { kept: true, since: now - 239 * MIN, ..entry(1, At::Works) };
+        left(dir.path(), None, now - 239 * MIN, vec![now - 240 * MIN], &[kept]);
+        let homes = Homes { claude: vec![dir.path().join("claude")], codex: Vec::new() };
+        // The transcript was written just now, and the computer started after that.
+        let later = now + 5 * MIN;
+        let came = CameBack::at(dir.path(), &homes, Some(GoOn::Itself), now + 2 * MIN, later);
+        assert_eq!(came.who[&1].ended.how, How::PowerCut);
+        assert!(came.who[&1].ended.at >= now - MIN);
+        assert_eq!(fates(&came), [(1, Fate::GoesOn)]);
+    }
+
     /// WHEN the app was quit THEN the agents of its chats go on just as well, and are told that; one
     /// whose terminal ran on until the computer went down hears of that end.
     #[test]
     fn a_quit_and_the_computers_end_are_told_apart() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = folder();
         let kept = Entry { kept: true, ..entry(2, At::Works) };
         let quit = Some((Way::Quit, NOW - 2_000 * MIN));
         left(dir.path(), quit, NOW - 2_000 * MIN, Vec::new(), &[entry(1, At::Works), kept]);
@@ -223,7 +252,7 @@ mod tests {
     /// has it at work.
     #[test]
     fn one_that_got_done_without_the_app_stays_idle() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = folder();
         let project = dir.path().join("claude/projects/shop");
         fs::create_dir_all(&project).unwrap();
         let at = chrono::DateTime::from_timestamp_millis((NOW - 3 * MIN) as i64).unwrap();
@@ -249,7 +278,7 @@ mod tests {
     /// own.
     #[test]
     fn a_note_that_does_not_read_holds_nothing_up() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = folder();
         assert!(start(dir.path(), NOW).who.is_empty());
         fs::write(dir.path().join(FILE), r#"{"version": 1, "began": 5, "agen"#).unwrap();
         assert!(start(dir.path(), NOW).who.is_empty());

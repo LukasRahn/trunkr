@@ -107,7 +107,10 @@ fn window_of(
     count: PaneId,
     cx: &mut TestAppContext,
 ) -> (Entity<Workspace>, &mut Cx, World) {
-    let tmp = tempfile::tempdir().unwrap();
+    // By its true path: macOS' temp folder lies behind a link.
+    let temp = std::env::temp_dir();
+    let temp = if cfg!(windows) { temp } else { temp.canonicalize().unwrap() };
+    let tmp = tempfile::tempdir_in(temp).unwrap();
     let folder = tmp.path().join("shop");
     std::fs::create_dir(&folder).unwrap();
     let mut file =
@@ -250,8 +253,11 @@ fn they_go_on_one_after_the_other(cx: &mut TestAppContext) {
     assert!(line.contains("do nothing twice"), "{line}");
     // It works: the next one's turn.
     works(&world, &view, 2, cx);
-    after(PAUSE, cx);
-    assert_eq!(world.started(), [1]);
+    after(PAUSE / 2, cx);
+    works(&world, &view, 2, cx);
+    assert!(world.started().is_empty(), "both at once");
+    after(PAUSE / 2, cx);
+    assert_eq!(world.started(), [1], "each word of the one before put it off");
     // That one says nothing: the last one does not wait for it for ever.
     after(TURN, cx);
     assert_eq!(world.started(), [3]);
@@ -451,6 +457,30 @@ fn who_is_at_work_is_written_down_as_it_changes(cx: &mut TestAppContext) {
     after(GAP, cx);
     assert_eq!(world.noted(), []);
     assert_eq!(world.note().end, None, "a kill now would read as a quit");
+}
+
+/// WHEN a turn runs for long and nothing changes THEN the note is written again now and then, so that
+/// a hard end is dated right; not for one that waits for the user.
+#[test]
+fn a_long_turn_keeps_the_note_young() {
+    let entry = |waits| Entry {
+        pane: leaf_id(1),
+        thread: Thread::new(Agent::Claude, &sid(1)).unwrap(),
+        at: At::Works,
+        since: 1,
+        agents: 0,
+        commands: 0,
+        kept: true,
+        waits,
+    };
+    let page = |waits, age: Duration| {
+        let mut note = Note::begins(epoch_now_ms() - age.as_millis() as u64, Vec::new());
+        note.agents = vec![entry(waits)];
+        let mut book = Book::new("at-work.json".into(), note);
+        book.page(vec![entry(waits)], None).is_some()
+    };
+    assert!(!page(None, ALIVE / 2) && page(None, ALIVE * 2));
+    assert!(!page(Some(Why::Twice), ALIVE * 2));
 }
 
 /// WHEN the app is quit THEN the note says so and who was at work, and nothing changes that any

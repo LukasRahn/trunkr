@@ -69,7 +69,9 @@ impl Workspace {
         for (id, comes) in self.who_comes_back() {
             all.extend(match comes.step {
                 Step::RanOn | Step::Stops => None,
-                Step::InLine | Step::Told(_) | Step::Goes => Some(of(id, Since::GoesOn, false)),
+                Step::InLine => Some(of(id, Since::GoesOn, false)),
+                // It may ask on its way: whether it may work in the folder, or run something.
+                Step::Told(_) | Step::Goes => Some(of(id, self.goes_or_asks(id, cx), false)),
                 Step::Asked => {
                     Some(of(id, Since::Waits("Its question is open again".into()), false))
                 }
@@ -89,8 +91,7 @@ impl Workspace {
         went.sort_unstable();
         for id in went.into_iter().filter(|id| self.panes.contains_key(id)) {
             let since = match self.pane_state(id, cx) {
-                Some(AgentState::Working) => Since::GoesOn,
-                Some(AgentState::NeedsYou) => Since::Waits("Needs you".into()),
+                Some(AgentState::Working | AgentState::NeedsYou) => self.goes_or_asks(id, cx),
                 _ => Since::Done,
             };
             all.push(of(id, since, false));
@@ -101,6 +102,14 @@ impl Workspace {
             Since::Done => 2,
         });
         all
+    }
+
+    /// Of one that goes on: whether it needs the user meanwhile.
+    fn goes_or_asks(&self, id: PaneId, cx: &App) -> Since {
+        match self.pane_state(id, cx) {
+            Some(AgentState::NeedsYou) => Since::Waits(AgentState::NeedsYou.word().into()),
+            _ => Since::GoesOn,
+        }
     }
 
     /// The user looked at pane `id`, or read on Home how all of them (`None`) stand: that one got
