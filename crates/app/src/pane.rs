@@ -21,7 +21,7 @@ use trunkr_core::agents::{AgentDef, StateFrom, of_line};
 use trunkr_core::chrome::tokens;
 use trunkr_core::claude_models::{
     ConfirmMatcher, MODEL_SWITCH_CONFIRM_ANSWER, MODEL_SWITCH_CONFIRM_WINDOW_MS, composer_row,
-    has_unsent, model_switch_input, model_switch_sequence, prompt_row,
+    has_unsent, model_switch_input, model_switch_sequence, prompt_row, takes_back,
 };
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::command_name;
@@ -1668,6 +1668,12 @@ impl TerminalView {
         let shown =
             |row: &String| row.trim_start_matches('\u{276f}').trim_start().starts_with(&head);
         composer_row(&rows).is_some_and(|at| shown(&rows[at]))
+    }
+
+    /// Takes `text` out of Claude's prompt again, where that alone stands there. Whether it goes.
+    pub fn takes_back(&self, text: &str) -> bool {
+        let keys = takes_back(&self.terminal.screen_rows(), text);
+        keys.map(|keys| self.terminal.input(keys.as_bytes())).is_some()
     }
 
     /// Whether the shell here has put up its prompt.

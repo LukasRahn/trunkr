@@ -52,7 +52,9 @@ pub(super) fn show_page_tool() -> Value {
             .big (a large number), .dim, .note (also .good, .warn, .bad), <ol class=\"steps\">, \
             <div class=\"tabs\"> with <section title=\"Name\"> in it. For a chart write \
             <table data-chart=\"bars\"> or \"lines\": the first column has the labels, each other \
-            one is a series with its name in the head. The pane may be narrow: let it wrap. Then \
+            one is a series with its name in the head. Where you ask for a choice, give each button \
+            data-say=\"Take B\" (or a form, which adds its named fields): a click writes that into the \
+            user's next message to you. The pane may be narrow: let it wrap. Then \
             page_picture shows you how it looks, read_page its errors. For a page a server serves, \
             or one with files beside it, call open_url.",
         "inputSchema": {

@@ -9,7 +9,6 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 
 use super::Workspace;
-use super::send::Put;
 use crate::browser_pane::{Home, Words};
 use crate::page_store::{known, store};
 
@@ -155,17 +154,7 @@ impl Workspace {
                 });
                 true
             }
-            None => {
-                let draft = self.panes.get(&home).is_some_and(|p| p.view.read(cx).has_draft());
-                let put = if draft { Put::Below } else { Put::Insert };
-                match self.deliver(home, &words.text(), put, window, cx) {
-                    Ok(_) => true,
-                    Err(why) => {
-                        trunkr_ui::flash_refused(window, cx, why);
-                        false
-                    }
-                }
-            }
+            None => self.page_words_into_prompt(home, words, window, cx),
         };
         if !there {
             return false;

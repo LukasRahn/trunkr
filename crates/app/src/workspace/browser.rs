@@ -53,6 +53,8 @@ pub(super) struct Browsers {
     pub(super) links: HashMap<PaneId, super::link_ways::FromLink>,
     /// The pages with the whole tab, for want of room beside the pane each was opened from.
     pub(super) whole: HashMap<PaneId, PaneId>,
+    /// The answers of pages in the prompts of terminals.
+    pub(super) answers: HashMap<PaneId, super::page_says::Answer>,
     /// The stores the user has emptied, until they are: no page is made in one meanwhile.
     clearing: Vec<Store>,
 }

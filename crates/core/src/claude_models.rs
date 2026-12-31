@@ -108,6 +108,22 @@ pub fn has_unsent<S: AsRef<str>>(rows: &[S]) -> bool {
     composer_row(rows).is_some_and(|at| !is_empty_at(rows, at))
 }
 
+/// The keys that take `text` out of Claude Code's composer again, where the screen's `rows` show that
+/// it has just this in it: wrapped as it may be, all of it in sight, and no more lines than the keys
+/// take ([`CLEAR_COMPOSER`]).
+pub fn takes_back<S: AsRef<str>>(rows: &[S], text: &str) -> Option<&'static str> {
+    let row = |i: usize| rows[i].as_ref();
+    let at = composer_row(rows)?;
+    let low = (at + 1..rows.len()).find(|&i| is_frame(row(i)))?;
+    if low - at > 6 || row(low).contains('↓') {
+        return None;
+    }
+    let letters = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let first = letters(row(at).trim_start_matches('❯'));
+    let shown = (at + 1..low).fold(first, |all, i| all + &letters(row(i)));
+    (!shown.is_empty() && shown == letters(text)).then_some(CLEAR_COMPOSER)
+}
+
 /// Where Claude Code's composer is on the screen's `rows`: the lowest row that starts with its
 /// marker `❯`, right under a rule, with nothing below it but its own rows and Claude's footer.
 /// `None` while it is not there: a dialog in its place (its pick is indented), Bash mode (`!`), a
@@ -467,6 +483,29 @@ mod tests {
         assert!(unsent(&["❯ fix the login"]) && unsent(&["❯ ", "  a second line"]));
         assert!(!unsent(&["❯ "]) && !unsent(&["❯ Try \"how do I log an error?\""]));
         assert!(!has_unsent(&["❯ git status", "  ⎿  clean"]), "no composer");
+    }
+
+    /// WHEN a text of the app's is to leave the composer again THEN only where it is all that stands
+    /// there, also over several rows.
+    #[test]
+    fn only_what_stands_there_alone_is_taken_back() {
+        let back = |composer: &[&str], text: &str| takes_back(&bottom("", composer), text);
+        let text = "Checkout: Take the second of them";
+        assert_eq!(back(&["❯ Checkout: Take the second of them"], text), Some(CLEAR_COMPOSER));
+        assert!(back(&["❯ Checkout: Take the", "  second of them"], text).is_some());
+        for other in [
+            &["❯ Checkout: Take the second of them, please"][..],
+            &["❯ Please. Checkout: Take the second of them"],
+            &["❯ Checkout: Take the second of them", "  Now"],
+            &["❯ Checkout: Take the"],
+            &["❯ "],
+            &["! Checkout: Take the second of them"],
+        ] {
+            assert_eq!(back(other, text), None, "{other:?}");
+        }
+        assert_eq!(back(&["❯ "], " "), None);
+        let seven = ["❯ a", "  a", "  a", "  a", "  a", "  a", "  a"];
+        assert_eq!(back(&seven, "aaaaaaa"), None, "more than the keys take");
     }
 
     #[test]
