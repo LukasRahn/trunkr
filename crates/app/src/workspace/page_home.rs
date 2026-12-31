@@ -101,8 +101,14 @@ impl Workspace {
         let elsewhere = launch.cwd.as_ref().is_some_and(|its| self.elsewhere(page, its).is_some());
         let shows = self.tabs.tab_of(page) == Some(self.tabs.active_index());
         let roomy = self.width_in_tab(page).is_some_and(|wide| wide >= 2.0 * NARROW);
+        let title = self.tabs.tab_of(page).filter(|_| self.given_name(page).is_none());
+        let title = title.and_then(|index| self.tabs.given_title(index)).map(str::to_owned);
         if elsewhere || !shows || !roomy || !self.tabs.split_beside(page, Dir::Row, id, launch) {
             return false;
+        }
+        // The page went by the tab's title, being alone there. That is the chat's word again.
+        if title.is_some() && self.tabs.unname(page) {
+            title.iter().for_each(|title| _ = self.tabs.rename(id, title));
         }
         self.tabs.swap(page, id);
         self.unmaximize_tab_of(page);
@@ -462,7 +468,10 @@ mod tests {
             let found = vec![(claude, claude.commands[0])];
             cx.set_global(crate::agents::Agents { found, looked_at: Some(trunkr_ui::mono_ms()) });
         });
-        t.with(|ws, _, _| conversation(ws, None, &folder, SID, "Fix the checkout", 100));
+        t.with(|ws, _, _| {
+            conversation(ws, None, &folder, SID, "Fix the checkout", 100);
+            ws.tabs.rename_tab(0, "Season");
+        });
         let (id, _) = t.opens();
         let page = page("Checkout", t.cx).unwrap().id;
         let opens = |t: &mut Beside| {
@@ -485,6 +494,8 @@ mod tests {
         opens(&mut t);
         let chat = t.with(|ws, _, _| ws.active);
         assert_eq!(t.with(|ws, _, _| (ws.tabs.count(), ws.panes_in_tab(0))), (1, vec![chat, id]));
+        let names = t.with(|ws, _, cx| [chat, id].map(|pane| ws.pane_label(pane, cx)));
+        assert_eq!(names.each_ref().map(|name| name.as_ref()), ["Season", "Checkout"]);
         t.cx.simulate_resize(size(px(1000.0), px(700.0)));
         t.draws();
         opens(&mut t);
