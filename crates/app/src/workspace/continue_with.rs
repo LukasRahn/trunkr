@@ -33,6 +33,7 @@ use crate::icons::{self, agent_lead};
 /// Rows of a terminal that another agent reads.
 const ROWS_OUT: usize = 400;
 pub(super) const NOT_IN_TAB: &str = "the pane is not in a tab";
+pub(super) const NO_TALK: &str = "the conversation is gone";
 
 /// Who goes on.
 #[derive(Clone)]
@@ -187,41 +188,47 @@ impl Workspace {
         self.drop_offers(pane, cx);
         match self.writes_summary(pane, cx) {
             true => self.start_handoff(pane, goes, window, cx),
-            false => self.continue_from_record(pane, goes, None, window, cx),
+            false => self.continue_from_record(pane, None, goes, None, window, cx),
         }
     }
 
-    /// The same without a summary: `goes` reads the end of the conversation. `done`: what a message
-    /// says then, in place of its pane in front.
+    /// The same without a summary: `goes` reads the end of the conversation `of`, else of the one the
+    /// pane is in: by now that may be another one. `done`: what a message says then, in place of its
+    /// pane in front.
     pub(super) fn continue_from_record(
         &mut self,
         pane: PaneId,
+        of: Option<Thread>,
         goes: Goes,
         done: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = self.agent_of(pane, cx).map_or("another agent", |def| def.name);
-        if let Some(chat) = self.chat_in(pane, cx) {
+        let own = self.thread_in(pane).cloned();
+        let still = of.is_none() || own.is_none() || of == own;
+        let its = of.as_ref().and_then(|thread| find(thread.agent.name()));
+        let name = its.or_else(|| self.agent_of(pane, cx)).map_or("another agent", |def| def.name);
+        if let Some(chat) = self.chat_in(pane, cx).filter(|_| still) {
             let goes = Goes { chat: true, ..goes };
             let said = trunkr_chat::rows::tail(chat.read(cx).chat(), history::LINES_OUT);
             return self.goes_on_after(pane, goes, name, said, done, window, cx);
         }
         let Some(p) = self.panes.get(&pane) else { return };
-        let screen = p.view.read(cx).tail_text(ROWS_OUT);
-        let thread = p.agent.remembered.clone();
+        let screen = still.then(|| p.view.read(cx).tail_text(ROWS_OUT));
+        let thread = of.or(own);
         let folder = thread.as_ref().and_then(|thread| {
             let account = self.running_account(p, thread.agent.name());
             Some(self.launcher.side(thread.agent, account)?.folder)
         });
         let read = cx.background_spawn(async move {
             let said = thread.zip(folder).map(|(thread, folder)| read_out(&thread, folder));
-            said.filter(|said| !said.trim().is_empty()).unwrap_or(screen)
+            said.filter(|said| !said.trim().is_empty()).or(screen)
         });
         cx.spawn_in(window, async move |this, cx| {
             let said = read.await;
-            let _ = this.update_in(cx, |ws, window, cx| {
-                ws.goes_on_after(pane, goes, name, said, done, window, cx)
+            let _ = this.update_in(cx, |ws, window, cx| match said {
+                Some(said) => ws.goes_on_after(pane, goes, name, said, done, window, cx),
+                None => ws.not_continued(pane, NO_TALK, goes, cx),
             });
         })
         .detach();
@@ -252,6 +259,8 @@ impl Workspace {
         match self.open_successor(pane, &goes, None, None, told, done, window, cx) {
             Ok((id, _)) if in_front => self.show_pane_of(&layout::leaf_id(id), window, cx),
             Ok(_) => {}
+            // The user is at something else by now.
+            Err(why) if !in_front => self.not_continued(pane, why, goes, cx),
             Err(why) => flash_refused(window, cx, format!("Not continued: {why}")),
         }
     }

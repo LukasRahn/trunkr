@@ -390,3 +390,173 @@ fn where_agents_rest_a_hand_over_is_offered(cx: &mut TestAppContext) {
     tick(cx);
     assert!(two.starts.lock().unwrap().is_empty());
 }
+
+/// The offer of [`starts_again`], or none.
+fn offers(view: &Entity<Workspace>, cx: &mut Cx) -> usize {
+    let said = cx.update(|_, cx| view.read(cx).messages());
+    said.iter().filter(|(_, line)| line == "Codex has not taken over yet").count()
+}
+
+/// WHEN the user looks at the pane of an offer, its agent starts there, or the bell opens THEN the offer
+/// still stands, as nothing else has its button; a click on it goes to the pane. It ends with that.
+#[gpui::test]
+fn an_offer_waits_for_its_answer(cx: &mut TestAppContext) {
+    use crate::workspace::{messages::tests::a_moment, pulse::tests::click_on};
+    let (view, cx, _two, data) = installed(cx, &["claude", "codex"]);
+    asks_for_a_summary(&view, data.path(), cx);
+    cx.update(|_, cx| {
+        crate::config::set_setting(cx, trunkr_pulse::come_back::GO_ON_KEY, json!("ask"))
+    });
+    starts_again(&view, cx);
+    let look = |id: PaneId, cx: &mut Cx| {
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(id, window, cx)));
+        cx.run_until_parked();
+    };
+    look(2, cx);
+    assert_eq!(offers(&view, cx), 1);
+    look(1, cx);
+    assert_eq!(offers(&view, cx), 1, "a look at the pane took it");
+    cx.update(|_, cx| view.update(cx, |ws, cx| ws.messages_over(1, cx)));
+    assert_eq!(offers(&view, cx), 1, "the start of its agent took it");
+    click_on("tool-bell", cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(offers(&view, cx), 1, "the bell took it");
+
+    look(2, cx);
+    std::thread::sleep(trunkr_ui::GUARD);
+    a_moment(cx);
+    click_on("message-0", cx);
+    assert_eq!(cx.update(|_, cx| view.read(cx).active), 1, "it does not lead there");
+    assert_eq!((offers(&view, cx), on_their_way(cx).len()), (1, 1));
+    cx.update(|_, cx| view.update(cx, |ws, cx| ws.forget_handoff(1, cx)));
+    assert_eq!((offers(&view, cx), on_their_way(cx).len()), (0, 0));
+}
+
+const OTHER: &str = "0b1e5a3b-2d4f-4a6e-9b8c-1f0e3d5a7b92";
+
+/// The user said `text` in conversation `sid`.
+fn talk(view: &Entity<Workspace>, two: &Two, sid: &str, text: &str, cx: &mut Cx) {
+    let message = json!({"role": "user", "content": text});
+    let line = json!({"type": "user", "uuid": "u", "sessionId": sid, "message": message});
+    let file = two.log(view, None, cx).with_file_name(format!("{sid}.jsonl"));
+    write(&file, &format!("{line}\n"));
+}
+
+/// What the agent that took over can read, all of it.
+fn told(data: &Path) -> String {
+    let dir = std::fs::read_dir(data.join(trunkr_pulse::handoff::HANDOFFS_DIR)).unwrap();
+    dir.map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap()).collect()
+}
+
+/// The app starts again, and pane 1's agent is not in its terminal: nothing is known but which
+/// conversation waits there, and with `rests` that the agent does too.
+fn starts_without_it(view: &Entity<Workspace>, two: &Two, rests: bool, cx: &mut Cx) {
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            ws.handoffs.clear();
+            let launch = ws.panes[&1].launch.clone();
+            ws.start_pane(1, launch, window, cx);
+        });
+    });
+    tick(cx);
+    until(cx, "the pane's start", |cx| cx.update(|_, cx| view.read(cx).is_live(1)));
+    two.starts.lock().unwrap().clear();
+    cx.update(|window, cx| {
+        crate::agents::remember_plans(cx);
+        view.update(cx, |ws, cx| {
+            let pane = ws.panes.get_mut(&1).unwrap();
+            pane.by_line = find("claude");
+            pane.agent.remembered = None;
+            pane.agent.waits = Thread::new(Agent::Claude, SID);
+            assert!(ws.pulse_of(1, cx).is_none(), "it spoke");
+            if let Some(thread) = Thread::new(Agent::Claude, SID).filter(|_| rests) {
+                ws.waits_since(1, thread, trunkr_pulse::come_back::Why::Offline);
+            }
+            ws.resume_handoffs(window, cx);
+        });
+    });
+}
+
+/// WHEN the agent rests after the restart, its terminal empty, THEN nobody waits for a summary: the
+/// other one goes on at once, and reads the conversation that waits there.
+#[gpui::test]
+fn one_that_rests_after_a_restart_writes_no_summary(cx: &mut TestAppContext) {
+    let (view, cx, two, data) = installed(cx, &["claude", "codex"]);
+    talk(&view, &two, SID, "Fix the cart", cx);
+    asks_for_a_summary(&view, data.path(), cx);
+    starts_without_it(&view, &two, true, cx);
+    (0..3).for_each(|_| tick(cx));
+    let lines = started(&two, cx);
+    assert!(lines[0].starts_with("codex \"You take over from Claude Code, "), "{lines:?}");
+    assert!(told(data.path()).contains("> Fix the cart"), "{}", told(data.path()));
+    assert_eq!((lines.len(), on_their_way(cx).len()), (1, 0));
+}
+
+/// The same where its agent does not come up, once it had the time to.
+#[gpui::test]
+fn one_that_does_not_come_up_writes_no_summary(cx: &mut TestAppContext) {
+    let (view, cx, two, data) = installed(cx, &["claude", "codex"]);
+    talk(&view, &two, SID, "Fix the cart", cx);
+    asks_for_a_summary(&view, data.path(), cx);
+    starts_without_it(&view, &two, false, cx);
+    (0..20).for_each(|_| tick(cx));
+    assert!(two.starts.lock().unwrap().is_empty(), "it may still come up");
+    (0..15).for_each(|_| tick(cx));
+    assert_eq!(started(&two, cx).len(), 1);
+    assert!(told(data.path()).contains("> Fix the cart"), "{}", told(data.path()));
+}
+
+/// WHEN the pane is in another conversation by the time that no summary comes THEN the other agent reads
+/// the one it was to go on with; and where nothing is known of that any more nobody starts, and a
+/// message says so.
+#[gpui::test]
+fn it_goes_on_with_the_conversation_that_was_meant(cx: &mut TestAppContext) {
+    let (view, cx, two, data) = installed(cx, &["claude", "codex"]);
+    talk(&view, &two, SID, "Fix the cart", cx);
+    talk(&view, &two, OTHER, "Sing a song", cx);
+    let another = |cx: &mut Cx| {
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.set_conversation(1, Thread::new(Agent::Claude, OTHER), None, cx);
+                ws.panes.get_mut(&1).unwrap().limit.wait_at(Some(None));
+            })
+        });
+        (0..3).for_each(|_| tick(cx));
+    };
+    asks_for_a_summary(&view, data.path(), cx);
+    another(cx);
+    assert_eq!(started(&two, cx).len(), 1);
+    let read = told(data.path());
+    assert!(read.contains("> Fix the cart") && !read.contains("Sing a song"), "{read}");
+
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            ws.panes.get_mut(&1).unwrap().limit.wait_at(None);
+            ws.set_conversation(1, Thread::new(Agent::Claude, SID), None, cx);
+            ws.activate(1, window, cx);
+        })
+    });
+    std::fs::remove_file(two.log(&view, None, cx)).unwrap();
+    asks_for_a_summary(&view, data.path(), cx);
+    another(cx);
+    let gone = "Not continued: the conversation is gone";
+    until(cx, "the message", |cx| {
+        let said = cx.update(|_, cx| view.read(cx).messages());
+        said.iter().any(|(_, line)| line == gone)
+    });
+    assert!(two.starts.lock().unwrap().is_empty() && on_their_way(cx).is_empty());
+}
+
+/// WHEN the other agent cannot open after a restart THEN a message says why, not a word that is gone
+/// before the user looks.
+#[gpui::test]
+fn what_cannot_open_after_a_restart_is_said(cx: &mut TestAppContext) {
+    let (view, cx, _two, _data) = installed(cx, &["claude", "codex"]);
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            let (to, said) = (goes("codex", None, false), "Fix the cart".to_owned());
+            ws.goes_on_after(99, to, "Claude Code", said, Some("done".into()), window, cx);
+            assert_eq!(ws.messages()[0].1, "Not continued: the pane is not in a tab");
+        })
+    });
+}

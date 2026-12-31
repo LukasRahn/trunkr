@@ -28,7 +28,7 @@ use trunkr_pulse::state::AgentState;
 use trunkr_ui::{flash_refused, mono_ms};
 use uuid::Uuid;
 
-use super::continue_with::{Goes, NOT_IN_TAB, Told};
+use super::continue_with::{Goes, NO_TALK, NOT_IN_TAB, Told};
 use super::send::{Sent, send_line};
 use super::{Message, Workspace};
 use crate::{agents, icons};
@@ -143,7 +143,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(path) = self.brief_file(".md", cx) else {
-            return self.continue_from_record(pane, goes, None, window, cx);
+            return self.continue_from_record(pane, None, goes, None, window, cx);
         };
         let thread = self.panes.get(&pane).and_then(|p| p.agent.remembered.clone());
         let handoff = Handoff { path, queued: None, to: goes.def.name, thread };
@@ -162,9 +162,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(main) = self.main_window.downcast::<Workspace>() else {
-            return self.continue_from_record(pane, goes, None, window, cx);
+            return self.continue_from_record(pane, handoff.thread, goes, None, window, cx);
         };
-        let path = handoff.path.clone();
+        let (path, thread) = (handoff.path.clone(), handoff.thread.clone());
         // Its header says so until the brief is there.
         self.handoffs.insert(pane, handoff);
         if !again {
@@ -192,7 +192,7 @@ impl Workspace {
                         log::info!("no summary to continue with: {why}");
                         // After a restart the user is at something else by now.
                         let done = again.then_some(done);
-                        return ws.continue_from_record(pane, goes, done, window, cx);
+                        return ws.continue_from_record(pane, thread, goes, done, window, cx);
                     }
                 };
                 let text = brief_in_full(&brief, "");
@@ -240,8 +240,13 @@ impl Workspace {
 
     /// Whether pane `pane` is in the conversation `thread`, or comes back with it.
     fn is_in(&self, pane: PaneId, thread: &Thread) -> bool {
-        let agent = self.panes.get(&pane).map(|p| &p.agent);
-        agent.and_then(|agent| agent.remembered.as_ref().or(agent.waits.as_ref())) == Some(thread)
+        self.thread_in(pane) == Some(thread)
+    }
+
+    /// The conversation pane `pane` is in, or comes back with.
+    pub(super) fn thread_in(&self, pane: PaneId) -> Option<&Thread> {
+        let agent = &self.panes.get(&pane)?.agent;
+        agent.remembered.as_ref().or(agent.waits.as_ref())
     }
 
     fn hand_over_again(
@@ -266,7 +271,7 @@ impl Workspace {
         };
         let title = self.pane_label(*pane, cx).to_string();
         let said = Message::news(title, format!("{} has not taken over yet", goes.def.name));
-        let said = said.pane(*pane).sign(icons::HAND_OVER).stays(OFFERS);
+        let said = said.pane(*pane).sign(icons::HAND_OVER).asks(OFFERS);
         let said = said.why("Trunkr ended before the summary was there");
         self.say(said.action("Continue", Self::take_offer), cx);
     }
@@ -281,7 +286,7 @@ impl Workspace {
             self.hand_over_again(pane, left, goes, window, cx);
         } else {
             self.settle_handoff(pane, Some(&left.thread), left.queued.as_deref(), cx);
-            flash_refused(window, cx, "Not continued: the conversation is gone");
+            flash_refused(window, cx, format!("Not continued: {NO_TALK}"));
         }
         self.tell_offers(cx);
     }
@@ -307,12 +312,19 @@ impl Workspace {
         }
     }
 
-    /// Nobody goes on where the agent of `pane` is, and `why`; Try again asks once more.
-    fn not_continued(&mut self, pane: PaneId, why: &str, goes: Goes, cx: &mut Context<Self>) {
+    /// Nobody goes on where the agent of `pane` is, and `why`; Try again asks once more, where that can
+    /// come to something else.
+    pub(super) fn not_continued(
+        &mut self,
+        pane: PaneId,
+        why: &str,
+        goes: Goes,
+        cx: &mut Context<Self>,
+    ) {
         let name = self.pane_label(pane, cx).to_string();
         let said = Message::failed(name, format!("Not continued: {why}")).pane(pane);
         let said = match why {
-            NOT_IN_TAB => said,
+            NOT_IN_TAB | NO_TALK => said,
             _ => said.action("Try again", move |ws, window, cx| {
                 ws.continue_with(pane, goes.clone(), window, cx)
             }),
@@ -372,7 +384,8 @@ async fn ask_for_brief(
 
 /// Asks `pane`'s agent for the brief and waits for it, one look a tick. `Err` says why not. `again`:
 /// it was asked before the app started, and may have ended with its turn since: it has some time to come
-/// up, and what lies there untouched is whole.
+/// up, and what lies there untouched is whole. One that rests since the start, or did not come up,
+/// writes nothing.
 async fn await_brief(
     this: WeakEntity<Workspace>,
     main: WindowHandle<Workspace>,
@@ -396,10 +409,15 @@ async fn await_brief(
         looks += 1;
         let looked = this.update(cx, |ws, cx| {
             let route = ws.send_route(pane, cx);
-            let there = ws.agent_of(pane, cx).is_some();
-            let soon = || ws.comes_back_soon(pane) || !there && looks < COMES_UP;
-            let comes = ws.quit.under_way || again && soon();
             let p = ws.panes.get(&pane)?;
+            let comes_back = ws.comes_back_soon(pane);
+            let rests = again && !comes_back && ws.rests_for_now(pane);
+            // Its start line names it before it is there. A terminal that ran on is just quiet.
+            let up = !again || ws.pulse_of(pane, cx).is_some() || p.view.read(cx).ran_on();
+            let named = ws.agent_of(pane, cx).is_some();
+            let there = named && !rests && (up || looks < COMES_UP);
+            let soon = || comes_back || !named && !rests && looks < COMES_UP;
+            let comes = ws.quit.under_way || again && soon();
             let since = p.pulse.since.filter(|(state, _)| *state != AgentState::Working);
             let rested = since.is_some_and(|(_, since)| since > asked);
             let writes = match p.limit.is_met() {

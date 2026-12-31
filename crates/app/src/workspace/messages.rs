@@ -119,6 +119,8 @@ pub struct Message {
     action: Option<(&'static str, Run)>,
     or: Vec<(&'static str, Run)>,
     key: Option<&'static str>,
+    /// Only its button, its × and its key end it.
+    asks: bool,
     sign: Option<&'static [u8]>,
 }
 
@@ -126,7 +128,8 @@ impl Message {
     fn new(kind: Kind, title: impl Into<String>, line: impl Into<String>) -> Self {
         let (title, line) = (title.into(), line.into());
         let (why, target, action, or, key) = (None, Target::None, None, Vec::new(), None);
-        Message { kind, title, line, why, brief: false, target, action, or, key, sign: None }
+        let (brief, asks, sign) = (false, false, None);
+        Message { kind, title, line, why, brief, target, action, or, key, asks, sign }
     }
 
     /// The icon of what it is about, for news: without one it is the bell ([`sign_of`]).
@@ -201,6 +204,12 @@ impl Message {
     /// It shows until [`Workspace::unsay`] with `key`, or its ×: what it says still holds.
     pub fn stays(self, key: &'static str) -> Self {
         Message { key: Some(key), ..self }
+    }
+
+    /// [`Self::stays`], also when the user looks at its pane, that runs anew, or the bell opens: it asks
+    /// for a word, and nothing else has its button.
+    pub(super) fn asks(self, key: &'static str) -> Self {
+        Message { asks: true, ..self.stays(key) }
     }
 }
 
@@ -534,7 +543,7 @@ impl Workspace {
         (card.why, card.brief) = (m.why, m.brief);
         card.action = m.action.map(|(label, run)| (label.to_owned(), run));
         card.or = m.or.into_iter().map(|(label, run)| (label.to_owned(), run)).collect();
-        card.key = m.key.map(str::to_owned);
+        (card.key, card.asks) = (m.key.map(str::to_owned), m.asks);
         (card.sign, card.entry) = (m.sign, entry);
         cx.notify();
         self.show_message(card, now)
@@ -1268,18 +1277,23 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Card<Run>> {
-        let clicked = !window.last_input_was_keyboard();
-        let now = cx.background_executor().now();
-        let came = self.messages.came.get().filter(|(came, _)| *came == id);
-        let is_new = came.is_some_and(|(_, at)| now.duration_since(at) < MEANT);
-        let rests = self.message_under_rest(window, cx) && trunkr_ui::press_rests(window, cx);
-        if clicked && (is_new || rests) {
+        if !self.press_is_meant(id, window, cx) {
             return None;
         }
+        let clicked = !window.last_input_was_keyboard();
         if clicked && (!self.messages.line_at.get().is_empty() || self.messages.stack.piled()) {
             trunkr_ui::rest_pointer(window, cx);
         }
         self.take_message(id, cx)
+    }
+
+    /// Whether a press on message `id` was for that one, not for what was there before it.
+    fn press_is_meant(&self, id: u64, window: &Window, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let came = self.messages.came.get().filter(|(came, _)| *came == id);
+        let is_new = came.is_some_and(|(_, at)| now.duration_since(at) < MEANT);
+        let rests = self.message_under_rest(window, cx) && trunkr_ui::press_rests(window, cx);
+        window.last_input_was_keyboard() || !is_new && !rests
     }
 
     /// Whether the pointer still rests where it pressed another message or a ×, on what came up
@@ -1289,8 +1303,16 @@ impl Workspace {
         under && trunkr_ui::pointer_rests(window, cx)
     }
 
-    /// Message `id` was clicked: it goes, and the user to where it points.
+    /// Message `id` was clicked: it goes, and the user to where it points. One that asks for their word
+    /// stays until it has that.
     fn click_message(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let asks = self.messages.stack.cards().iter().find(|card| card.id == id && card.asks);
+        if let Some(target) = asks.map(|card| card.target.clone()) {
+            if self.press_is_meant(id, window, cx) {
+                self.go_to(&target, window, cx);
+            }
+            return;
+        }
         if let Some(card) = self.press_message(id, window, cx) {
             self.go_to(&card.target, window, cx);
         }
