@@ -104,7 +104,7 @@ use trunkr_config::repair::Config;
 use trunkr_config::store::Saver;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::dialog::{Ends, Running, close_question, quit_question};
+use trunkr_core::dialog::{Ends, Running, close_question, quit_question_with};
 use trunkr_core::doc_tabs::DocKind;
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
@@ -1312,7 +1312,8 @@ impl Workspace {
             return false;
         }
         let ending = if end { busy } else { busy.without(busy_kept) };
-        let body = self.with_pending(quit_question(ending, &unsaved), cx);
+        let on = self.goes_on_after(end, cx);
+        let body = self.with_pending(quit_question_with(ending, on, &unsaved), cx);
         let Some(body) = body.filter(|_| !self.quit.under_way) else {
             self.quit_now(end, cx);
             return true;

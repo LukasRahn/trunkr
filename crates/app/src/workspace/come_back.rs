@@ -15,15 +15,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
-use gpui::{App, AppContext as _, Context, Task, Window};
+use gpui::{App, AppContext as _, Context, Window};
+use trunkr_chat::model::{Chat, Task, TaskKind};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::agents::find;
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::{PaneId, leaf_id, starter_of};
-use trunkr_pulse::agent_session::Thread;
+use trunkr_pulse::agent_session::{Thread, resume_sessions_on};
 use trunkr_pulse::come_back::note::Note;
 use trunkr_pulse::come_back::words::{Now, Told, behind};
-use trunkr_pulse::come_back::{At, Entry, Fate, Way, Why};
+use trunkr_pulse::come_back::{At, Entry, Fate, GoOn, Way, Why, server};
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::{Key, PulseInfo, Status};
 use trunkr_ui::mono_ms;
@@ -98,7 +99,7 @@ pub(super) struct ComeBack {
     /// The one whose turn it is, and since when.
     turn: Option<(PaneId, u64)>,
     /// Looks whether the next one's turn has come.
-    beat: Option<Task<()>>,
+    beat: Option<gpui::Task<()>>,
     /// When they began to come back (`mono_ms`).
     began: u64,
     /// What a pane's agent hears with its next start.
@@ -115,7 +116,7 @@ struct Book {
     number: u64,
     disk: Arc<Disk>,
     /// Somebody writes it, and looks at it again after that.
-    writes: Option<Task<()>>,
+    writes: Option<gpui::Task<()>>,
     /// The end stands in it: nothing is written any more.
     over: bool,
 }
@@ -169,6 +170,18 @@ impl Book {
         let (note, disk) = (self.note.clone(), self.disk.clone());
         Some(Page { file: self.file.clone(), note, number: self.number, disk })
     }
+}
+
+/// Whether the agent of `chat` hears of the end of a command it left running. A server's never comes.
+fn waits_for_command(chat: &Chat) -> bool {
+    let runs = |t: &&Task| t.listed() && t.status.runs() && t.kind == TaskKind::Command;
+    let waits = |t: &Task| {
+        let call = chat.thread_of(t.parent.as_deref()).and_then(|all| all.tool(t.tool.as_deref()?));
+        // A task is called what the agent says it is for; its call has the line itself.
+        let line = call.map_or(&t.title, |call| &call.title);
+        call.is_some_and(|call| call.name == "Monitor") || !server::runs_on(line)
+    };
+    chat.tasks.iter().filter(runs).any(waits)
 }
 
 /// `launch` says `words` to its agent, which goes on with conversation `thread`. `false`: it does
@@ -307,6 +320,13 @@ impl Workspace {
         let mut all: Vec<_> = self.comes_back.who.iter().map(|(id, comes)| (*id, comes)).collect();
         all.sort_by_key(|(id, _)| *id);
         all
+    }
+
+    /// Whether the agent of pane `id` was at work and hears nothing yet, from nobody but the user: its
+    /// turn has not come, or it waits for them.
+    pub(super) fn rests_for_now(&self, id: PaneId) -> bool {
+        let step = self.comes_back.who.get(&id).map(|comes| comes.step);
+        matches!(step, Some(Step::InLine | Step::Asked | Step::Waits(_)))
     }
 
     // ---- one after the other -------------------------------------------------------------------
@@ -702,7 +722,7 @@ impl Workspace {
             At::Asks
         } else if state == AgentState::Working {
             At::Works
-        } else if agents + commands > 0 {
+        } else if agents > 0 || chat.is_some_and(waits_for_command) {
             At::Runs
         } else {
             return None;
@@ -731,6 +751,20 @@ impl Workspace {
         let mut all: Vec<Entry> = self.panes.iter().filter_map(entry).collect();
         all.sort_by(|a, b| a.pane.cmp(&b.pane));
         all
+    }
+
+    /// How many of the agents that end with the app go on by themselves after the next start; `ends`:
+    /// the terminals end too.
+    pub(super) fn goes_on_after(&self, ends: bool, cx: &App) -> usize {
+        let settings = crate::config::settings(cx);
+        if !resume_sessions_on(settings) || GoOn::of(settings) != GoOn::Itself {
+            return 0;
+        }
+        let goes = |entry: &Entry| {
+            let works = matches!(entry.at, At::Works | At::Runs);
+            works && !entry.waits.is_some_and(Why::stands) && (ends || !entry.kept)
+        };
+        self.at_work(cx).iter().filter(|entry| goes(entry)).count()
     }
 
     /// Writes down who is at work, if that is news: at once, away from the window, and one write

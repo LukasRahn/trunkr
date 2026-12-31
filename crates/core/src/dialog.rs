@@ -191,9 +191,24 @@ pub fn close_question(what: &str, name: Option<&str>, ends: Ends) -> CloseQuesti
 /// each open document with unsaved changes (`unsaved`, their names); `None` with neither, and the
 /// window simply closes.
 pub fn quit_question(live: Running, unsaved: &[String]) -> Option<String> {
+    quit_question_with(live, 0, unsaved)
+}
+
+/// [`quit_question`] where `going_on` of the agents that end are at work and go on by themselves
+/// after the next start.
+pub fn quit_question_with(live: Running, going_on: usize, unsaved: &[String]) -> Option<String> {
     let ends = live.said().map(|what| format!("{what} will end."));
+    let all = going_on == live.agents && live.terminals == 0;
+    let on = match going_on.min(live.agents) {
+        0 => None,
+        1 if all => Some("It goes on with the next start.".to_owned()),
+        _ if all => Some("They go on with the next start.".to_owned()),
+        1 => Some("The agent at work goes on with the next start.".to_owned()),
+        n => Some(format!("The {n} agents at work go on with the next start.")),
+    };
+    let ends = ends.into_iter().chain(on);
     let lines: Vec<String> =
-        ends.into_iter().chain(unsaved.iter().map(String::as_str).map(unsaved_line)).collect();
+        ends.chain(unsaved.iter().map(String::as_str).map(unsaved_line)).collect();
     (!lines.is_empty()).then(|| lines.join(" "))
 }
 
@@ -207,7 +222,7 @@ pub fn unsaved_line(path: &str) -> String {
 mod tests {
     use super::{
         ChoiceKind, ChoiceSpec, Ends, Running, UnsafeDialog, check_safe_defaults, close_question,
-        enter_target, quit_question,
+        enter_target, quit_question, quit_question_with,
     };
 
     fn spec(kind: ChoiceKind) -> ChoiceSpec {
@@ -269,5 +284,21 @@ mod tests {
         // A file in Files and a note in Memory: each is named.
         let two = quit_question(none, &["a.md".to_owned(), "auth".to_owned()]).unwrap();
         assert_eq!(two, format!("{lost} Unsaved changes in \u{201c}auth\u{201d} will be lost."));
+    }
+
+    /// WHEN agents that end are at work and go on by themselves THEN the quit's question says so.
+    #[test]
+    fn a_quit_says_who_goes_on() {
+        let said = |agents, terminals, on| {
+            quit_question_with(Running { agents, terminals }, on, &[]).unwrap()
+        };
+        assert_eq!(said(1, 0, 0), "1 agent will end.");
+        assert_eq!(said(1, 0, 1), "1 agent will end. It goes on with the next start.");
+        assert_eq!(said(2, 0, 2), "2 agents will end. They go on with the next start.");
+        let one = "The agent at work goes on with the next start.";
+        assert_eq!(said(2, 1, 1), format!("2 agents and 1 terminal will end. {one}"));
+        let two = "The 2 agents at work go on with the next start.";
+        assert_eq!(said(3, 0, 2), format!("3 agents will end. {two}"));
+        assert_eq!(said(0, 1, 1), "1 terminal will end.");
     }
 }

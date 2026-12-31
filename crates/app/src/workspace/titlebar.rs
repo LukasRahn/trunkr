@@ -14,7 +14,7 @@ use gpui::{
     SharedString, StyleRefinement, Window, actions, canvas, div, point, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
-use trunkr_core::dialog::{Running, quit_question, unsaved_line};
+use trunkr_core::dialog::{Running, quit_question_with, unsaved_line};
 use trunkr_core::flags::Flags;
 use trunkr_core::header_fit;
 use trunkr_core::keybindings::{Action as KeyAction, ResolvedBindings};
@@ -524,7 +524,10 @@ impl Workspace {
         let body = self.notice_body();
         // #765: sessions outside a holder end with the restart all the same.
         let ending = match self.launcher.holders() {
-            Some(_) => quit_question(self.live_outside_holders(cx), &[]).map(|s| format!(" {s}")),
+            Some(_) => {
+                let (live, on) = (self.live_outside_holders(cx), self.goes_on_after(false, cx));
+                quit_question_with(live, on, &[]).map(|s| format!(" {s}"))
+            }
             None => None,
         };
         let pending = self.with_pending(None, cx).map(|line| format!(" {line}"));

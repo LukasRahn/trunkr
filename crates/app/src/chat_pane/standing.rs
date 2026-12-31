@@ -55,6 +55,17 @@ pub(super) fn chat(cx: &mut TestAppContext) -> Standing<'_> {
     chat
 }
 
+impl ChatView {
+    /// Its agent is up and rests, with nobody behind it.
+    pub(crate) fn stands(&mut self, cx: &mut gpui::Context<Self>) {
+        self.meets(Box::new(Claude::new(None, false)));
+        let up = json!({"type": "control_response", "response":
+            {"subtype": "success", "request_id": "t1", "response": {"models": []}}});
+        self.talk.receive(&up.to_string(), epoch_now_ms());
+        self.changed(cx);
+    }
+}
+
 impl Standing<'_> {
     pub(super) fn with<R>(
         &mut self,

@@ -10,11 +10,13 @@ use trunkr_core::theme_file::Palette;
 use trunkr_pulse::Agent;
 use trunkr_pulse::come_back::note::FILE;
 use trunkr_pulse::come_back::record::Asked;
-use trunkr_pulse::come_back::{Ended, How};
+use trunkr_pulse::come_back::{Ended, GO_ON_KEY, How};
+use trunkr_pulse::queue;
 
 use super::*;
 use crate::config::AppConfig;
 use crate::pane::Shell;
+use crate::workspace::chat_unsent::tests::{shop, started};
 use crate::workspace::projects::tests::change;
 
 type Cx = VisualTestContext;
@@ -464,6 +466,24 @@ fn a_quit_says_so_and_who_was_at_work(cx: &mut TestAppContext) {
     assert_eq!(world.note(), note);
 }
 
+/// WHEN agents are at work and the app is quit THEN its question counts those that end and go on by
+/// themselves: not the one that waits for the user, nor the one that a kept terminal keeps, and
+/// nobody once the user wants to be asked.
+#[gpui::test]
+fn the_quits_question_counts_who_goes_on(cx: &mut TestAppContext) {
+    let (view, cx, world) = window(3, cx);
+    comes_back(&view, Vec::new(), &world, cx);
+    works(&world, &view, 1, cx);
+    works(&world, &view, 2, cx);
+    says_it(&view, 3, world.info(Status::Waiting, Key::Input, 3), cx);
+    change(&view, cx, |ws, _, cx| {
+        ws.panes[&2].view.update(cx, |view, _| view.pretend_on_holder());
+        assert_eq!((ws.goes_on_after(false, cx), ws.goes_on_after(true, cx)), (1, 2));
+        crate::config::set_setting(cx, GO_ON_KEY, json!("ask"));
+        assert_eq!(ws.goes_on_after(true, cx), 0);
+    });
+}
+
 /// WHEN the computer signs the user out THEN the note says that it was the computer.
 #[gpui::test]
 fn the_computers_end_is_the_computers(cx: &mut TestAppContext) {
@@ -493,6 +513,32 @@ fn helpers_are_named_to_the_one_that_started_them(cx: &mut TestAppContext) {
     assert_eq!(id, 1);
     assert!(line.contains("The pane Tests that you started goes on by itself too."), "{line}");
     assert!(line.contains("The pane Docs that you started waits for the user."), "{line}");
+}
+
+/// WHEN another agent left a text for a chat that waits for the user THEN it waits with it, and is
+/// told once the user has answered.
+#[gpui::test]
+fn a_text_of_another_agent_starts_nobody_who_waits(cx: &mut TestAppContext) {
+    let (_root, data, folder) = shop();
+    let key = Arc::new(trunkr_secrets::SafeStorage::with_random_key());
+    let (view, chat, cx) = started(data.path(), &folder, &key, cx);
+    let agent = Agent::Claude;
+    let world = World { agent, tmp: data, folder: folder.into(), typed: Typed::default() };
+    let left = |ws: &Workspace| queue::list(&ws.launcher.queue_root().unwrap(), &leaf_id(1)).len();
+    change(&view, cx, |ws, _, cx| {
+        ws.launcher.set_queues(world.tmp.path().into(), "key");
+        let back = world.back(1, Fate::Asked).1;
+        ws.comes_back.who.insert(1, Comes { back, step: Step::Asked, start: None, gate: None });
+        let root = ws.launcher.queue_root().unwrap();
+        queue::enqueue(&root, &leaf_id(1), "Are you done?").unwrap();
+        chat.update(cx, |chat, cx| chat.stands(cx));
+        assert!(chat.read(cx).is_free(), "it would take it");
+        ws.feed_chat(1, cx);
+        assert_eq!(left(ws), 1, "it goes on with its question open");
+        ws.stays_put(1, cx);
+        ws.feed_chat(1, cx);
+        assert_eq!(left(ws), 0);
+    });
 }
 
 /// WHEN a pane that waits for its turn, or for the user, closes THEN nothing starts for it and

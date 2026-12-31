@@ -454,7 +454,7 @@ impl Workspace {
     /// What an older queue or another agent left for pane `id`: its chat has no hook to hand it on,
     /// so the next text goes in here once the agent is free.
     pub(super) fn feed_chat(&mut self, id: PaneId, cx: &mut Context<Self>) {
-        let Some(chat) = self.chat_in(id, cx) else { return };
+        let Some(chat) = self.chat_in(id, cx).filter(|_| !self.rests_for_now(id)) else { return };
         let Some(root) = self.launcher.queue_root().filter(|_| chat.read(cx).is_free()) else {
             return;
         };
