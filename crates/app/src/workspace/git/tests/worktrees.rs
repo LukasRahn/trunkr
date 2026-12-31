@@ -200,6 +200,45 @@ fn a_merged_pull_request_is_finished_and_comes_back(cx: &mut TestAppContext) {
     assert!(written(cx));
 }
 
+/// Another program has a file of the worktree open: nothing of it goes, its tab can be reopened, and
+/// "Try again" finishes it once the file is free.
+#[cfg(windows)]
+#[gpui::test]
+fn a_worktree_in_use_stays_whole_until_finish_is_tried_again(cx: &mut TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (at, view, cx) = with_worktrees(&dir, &["pay"], cx);
+    let pay = &at.beside[0];
+    at.take_in("pay");
+    at.pull("pay", &head(pay), "MERGED", None);
+    until(&view, cx, |ws, _| ws.work_at((0, 1)).pull.is_some());
+    let before = files_in(pay);
+    // Others may read it, not take it away.
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(format!("{pay}/pay.txt"));
+    let held = held.unwrap();
+    let merged = cx.update(|_, cx| view.read(cx).work_at((0, 1)).pull.cloned().unwrap());
+    change(&view, cx, |ws, window, cx| ws.finish_pull(pay, "pay", &merged, window, cx));
+    let stays = say("pay", "A program still uses the folder");
+    until(&view, cx, |ws, _| ws.messages().contains(&stays));
+    assert_eq!(files_in(pay), before);
+    cx.update(|_, cx| assert!(view.read(cx).tabs.has_closed()));
+    assert!(git(&at.shop, &["branch", "--list", "pay"]).ends_with("pay"));
+
+    drop(held);
+    press_on(&view, true, cx);
+    until(&view, cx, |ws, _| ws.messages().iter().any(|(title, _)| title == "Finished #5"));
+    assert!(!Path::new(pay).exists());
+}
+
+/// The names of what is in `folder`.
+#[cfg(windows)]
+fn files_in(folder: &str) -> Vec<std::ffi::OsString> {
+    let entries = std::fs::read_dir(folder).unwrap();
+    let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    names
+}
+
 /// Without a worktree the project's own folder goes back to `main`; what is not committed comes along.
 #[gpui::test]
 fn the_project_s_own_folder_goes_back_to_main(cx: &mut TestAppContext) {
