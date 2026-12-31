@@ -603,7 +603,7 @@ impl Workspace {
             .flex_row_reverse()
             .flex_wrap()
             .items_center()
-            .justify_start()
+            .justify_end()
             .gap_x(px(tokens::SPACE_XS))
             .max_h(px(PARTS))
             .overflow_hidden()
