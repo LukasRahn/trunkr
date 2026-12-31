@@ -14,7 +14,7 @@ use trunkr_ui::{
 use super::{on_disk, shown_folder};
 use crate::icons::{self, icon};
 use crate::servers::{Link, Servers};
-use crate::workspace::Workspace;
+use crate::workspace::{EarlierConversations, Workspace};
 
 /// How wide the list of the saved tabs is, about as the two buttons over it.
 const SAVED_W: f32 = 220.0;
@@ -200,6 +200,17 @@ impl Workspace {
                 .child(head)
                 .child(last)
         });
+        // What was talked of here before: not on a server, which keeps that itself.
+        let earlier = (!away && !on_server).then(|| {
+            let project = project.id.clone();
+            let open = cx.listener(move |ws, _: &Pressed, window, cx| {
+                let open = EarlierConversations { project: Some(project.clone()), pane: None };
+                ws.open_earlier(&open, window, cx)
+            });
+            let button = Button::new("empty-earlier", "Earlier conversations\u{2026}");
+            let button = button.variant(ButtonVariant::Ghost).on_press(open);
+            div().flex_none().pt(px(tokens::SPACE_XS)).child(button)
+        });
         // One view with one thing to do: Enter begins with the first button, and the arrows go on.
         let view = stepping_in(div(), &self.empty_focus)
             .track_focus(&self.empty_focus)
@@ -229,6 +240,7 @@ impl Workspace {
             .children(link)
             .children(setup)
             .child(buttons)
+            .children(earlier)
             .children(saved);
         Some(view.into_any_element())
     }

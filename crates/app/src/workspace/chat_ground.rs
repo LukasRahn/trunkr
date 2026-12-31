@@ -16,15 +16,14 @@ impl Workspace {
     /// Tells the chat in pane `id` which other accounts its agent has here.
     pub(super) fn tell_accounts(&mut self, id: PaneId, cx: &mut Context<Self>) {
         let Some(chat) = self.chat_in(id, cx) else { return };
-        let this = cx.weak_entity();
+        let (this, again) = (cx.weak_entity(), cx.weak_entity());
         let accounts = self.account_value(id, cx).map(|own| Accounts {
             own: own.into(),
             list: Rc::new(move |cx| {
-                let list = this.update(cx, |ws, cx| {
-                    ws.look_at_plans(cx);
-                    ws.account_list(id, cx)
-                });
-                list.unwrap_or_default()
+                this.update(cx, |ws, cx| ws.account_list(id, cx)).unwrap_or_default()
+            }),
+            again: Rc::new(move |show, window, cx| {
+                let _ = again.update(cx, |ws, cx| ws.show_accounts(id, show, window, cx));
             }),
         });
         chat.update(cx, |chat, cx| chat.has_accounts(accounts, cx));

@@ -120,7 +120,7 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 | Alt+W | Shift+Cmd+W | Close pane |
 | Ctrl+B / Ctrl+J | Cmd+B / Cmd+J | Show / hide the sidebar / the right sidebar |
 | Ctrl+Shift+B / Ctrl+Shift+J | Shift+Cmd+B / Shift+Cmd+J | Keyboard into the projects / the right sidebar |
-| Ctrl+Shift+A | Shift+Cmd+A | Next agent that waits for you, and its question |
+| Ctrl+Shift+A | Shift+Cmd+A | Go round the agents that wait for you or are done |
 | Ctrl+Shift+M | Shift+Cmd+M | Messages |
 | Shift+Enter | the same | New line in the prompt of Claude Code, Codex or OpenCode |
 | Alt+arrows | Alt+Cmd+arrows | Move focus |

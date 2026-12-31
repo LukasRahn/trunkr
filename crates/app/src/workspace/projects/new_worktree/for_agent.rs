@@ -9,7 +9,6 @@ use std::time::Instant;
 
 use gpui::{Context, Window};
 use trunkr_core::agent_tools::Outcome;
-use trunkr_core::agents;
 use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::setup::short_name;
@@ -26,12 +25,11 @@ use super::super::{from_disk, on_disk};
 use super::{Form, NO_COMMIT, Opens, Start, WORDS, branch_label, look, make_with};
 use crate::agent_tools::Reply;
 use crate::config;
+use crate::workspace::continue_with::Goes;
 use crate::workspace::git::service_on;
 use crate::workspace::projects::setup::WORKTREE_SETUP;
 use crate::workspace::{Message, Workspace};
 
-/// The agent that starts there.
-const CLAUDE: &str = "claude";
 const CREATING: &str = "It is being created already.";
 
 /// The worktree an agent asks for, as its card shows it and as it is made.
@@ -58,7 +56,9 @@ impl Plan {
 /// Who asked for it, and the agent that is to start in it.
 pub(in crate::workspace) struct PlannedFor {
     pub pane: PaneId,
-    /// What that agent reads, and the file it is in.
+    /// That agent.
+    pub goes: Goes,
+    /// What it reads, and the file it is in.
     pub brief: String,
     pub path: PathBuf,
     /// Hears what came of it: where the new pane is, or by `until` how far it is.
@@ -170,17 +170,17 @@ impl Workspace {
         // Not one the user took back since the card came up.
         let command = Some(&plan.setup.run).filter(|run| !run.is_empty());
         let command = command.filter(|run| config::confirmed(cx, run)).cloned();
-        let claude = agents::find(CLAUDE).map_or(Start::Nothing, Start::Agent);
+        let agent = Start::Agent(ask.goes.def);
         let opens = Opens {
-            start: claude,
-            account: self.account_beside(ask.pane, CLAUDE, cx),
+            start: agent,
+            account: self.account_beside(ask.pane, ask.goes.def.commands[0], cx),
             line: Some(trunkr_pulse::handoff::continue_line(&ask.path, true)),
             name: visible_name(&plan.branch),
         };
         let again = Form {
             branch: plan.branch.clone(),
             from: Some(plan.base.full.clone()),
-            start: Some(claude),
+            start: Some(agent),
             account: opens.account.clone(),
             message: opens.line.clone().unwrap_or_default(),
             setup: true,
@@ -289,9 +289,8 @@ impl Workspace {
             return ask.tell(Err("the worktree is gone".into()));
         }
         let folder = PathBuf::from(&place.folder);
-        let started =
-            self.start_successor(ask.pane, &ask.path, &ask.brief, Some(folder), window, cx);
-        match started {
+        let (path, brief) = (&ask.path, &ask.brief);
+        match self.start_successor(ask.pane, &ask.goes, path, brief, Some(folder), window, cx) {
             Ok(at) => ask
                 .tell(Ok(format!("a new agent starts {at} and gets the brief once it is ready."))),
             Err(why) => {
@@ -349,7 +348,8 @@ mod tests {
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
-    use trunkr_core::agent_tools::HandOffTo;
+    use trunkr_core::agent_tools::{HandOff, HandOffTo};
+    use trunkr_core::agents;
 
     use super::super::beside;
     use super::super::tests::{all_made, has};
@@ -371,7 +371,8 @@ mod tests {
         let (reply, heard) = sync_channel(1);
         let until = Instant::now() + std::time::Duration::from_secs(60);
         let (to, brief) = (HandOffTo::Worktree(branch.into()), "# Fix login\nThe steps".to_owned());
-        let request = ToolRequest::HandOff { pane: 1, brief, to, until, reply: reply.into() };
+        let ask = HandOff { brief, agent: None, to };
+        let request = ToolRequest::HandOff { pane: 1, ask, until, reply: reply.into() };
         change(view, cx, |ws, window, cx| ws.agent_asks(request, window, cx));
         heard
     }
@@ -404,7 +405,7 @@ mod tests {
         plain(shop, &["branch", "taken"]);
         plain(shop, &["checkout", "-qb", "mine"]);
         // Not the installed one: this test starts no agent.
-        let found = vec![(agents::find(CLAUDE).unwrap(), "echo claude")];
+        let found = vec![(agents::find("claude").unwrap(), "echo claude")];
         cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(trunkr_ui::mono_ms()) }));
         let shell = if cfg!(windows) { "cmd" } else { "sh" };
         let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop, "shell": shell,

@@ -17,7 +17,7 @@ const THREAD: &str = "019b5a00-7777-7222-8333-94445555aaaa";
 const SECOND: Duration = Duration::from_secs(1);
 
 /// [`setup`]'s window with the agents' status on, and a conversation in pane 1.
-fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
+pub(super) fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
     let (view, cx, two) = setup(cx);
     let pulse = json!({"enabled": true, "inAppNotifications": true});
     cx.update(|_, cx| cx.set_global(PulseSettings(pulse)));
@@ -26,7 +26,7 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
 }
 
 /// Somebody is signed in to Claude Code's account `id`.
-fn sign_in(view: &Entity<Workspace>, id: &str, cx: &mut Cx) {
+pub(super) fn sign_in(view: &Entity<Workspace>, id: &str, cx: &mut Cx) {
     let side = cx.update(|_, cx| view.read(cx).launcher.side(Agent::Claude, Some(id)).unwrap());
     write(&side.folder.join(".claude.json"), &login(id));
 }
@@ -36,19 +36,19 @@ fn login(id: &str) -> String {
     json!({"oauthAccount": account}).to_string()
 }
 
-fn claude(status: Status, limit: bool) -> PulseInfo {
+pub(super) fn claude(status: Status, limit: bool) -> PulseInfo {
     let sid = Some(SID.to_owned());
     PulseInfo { status, sid, limit, failed: limit, ..PulseInfo::default() }
 }
 
 /// Pane 1's Claude Code, whose conversation is in `file`, works, and stops at a limit.
-fn meet(view: &Entity<Workspace>, file: &Path, event: &str, until: u64, cx: &mut Cx) {
+pub(super) fn meet(view: &Entity<Workspace>, file: &Path, event: &str, until: u64, cx: &mut Cx) {
     set_info(view, 1, claude(Status::Working, false), cx);
     append(file, &[claude_row(event, Some(until), 0)]);
     set_info(view, 1, claude(Status::Done, true), cx);
 }
 
-fn pass(time: Duration, cx: &mut Cx) {
+pub(super) fn pass(time: Duration, cx: &mut Cx) {
     cx.executor().advance_clock(time);
     cx.run_until_parked();
 }
@@ -312,7 +312,7 @@ fn the_countdown_looks_once_more_before_it_switches(cx: &mut TestAppContext) {
 }
 
 /// Switched off, or with no other account that could take over, a message says when the limit
-/// resets.
+/// resets, to a user who is elsewhere; one who looks at the pane sees it under its terminal.
 #[gpui::test]
 fn without_a_switch_the_message_says_when_it_resets(cx: &mut TestAppContext) {
     let (view, cx, two) = window(cx);
@@ -325,6 +325,10 @@ fn without_a_switch_the_message_says_when_it_resets(cx: &mut TestAppContext) {
         meet(&view, &file, &format!("row-{hours}"), until, cx);
         (count(&view, 1, cx).is_some(), format!("Limit reached. {resets}"))
     };
+    let (_, said) = meet(4, cx);
+    let under = cx.update(|_, cx| view.read(cx).waits_line(1, cx));
+    assert_eq!((lines(&view, cx).len(), under), (0, Some(said)), "the user looks at it");
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
     let (counts, said) = meet(1, cx);
     assert_eq!((counts, &lines(&view, cx)[0]), (false, &said), "nobody signed in");
     left_alone(&view, &two, cx);
@@ -503,6 +507,42 @@ fn a_codex_that_stopped_unseen_is_noticed_at_the_start(cx: &mut TestAppContext) 
     assert_eq!(line, Some(format!("Limit reached. {resets}")));
 }
 
+/// WHEN Claude Code stood at its limit as the app closed THEN it stands at it still after the next
+/// start, though its program is new and says nothing of it, and no message says so again; with a
+/// later word in the conversation, or on an account that has room, it does not.
+#[gpui::test]
+fn a_claude_that_stood_at_its_limit_stands_there_still(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let (until_, resets) = reset(2);
+    let log = two.log(&view, None, cx);
+    append(&log, &[claude_row(SID, Some(until_), 0)]);
+    let hit = Hit {
+        agent: Agent::Claude,
+        sid: SID.into(),
+        event: format!("claude:{SID}"),
+        meter: Some("five_hour".into()),
+        provider: None,
+        until: Some(until_),
+    };
+    let line = |cx: &mut Cx| {
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.panes.get_mut(&1).unwrap().limit.wait_at(None);
+                ws.resume_switches(window, cx)
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| view.read(cx).waits_line(1, cx))
+    };
+    assert_eq!(line(cx), None, "its account has room");
+    cx.update(|_, cx| agents::met_limit("claude:system", &hit, cx));
+    assert_eq!(line(cx), Some(format!("Limit reached. {resets}")));
+    assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
+    assert!(lines(&view, cx).is_empty(), "told once more");
+    append(&log, &[json!({"type": "user", "message": {"content": "Go on"}})]);
+    assert_eq!(line(cx), None, "somebody went on");
+}
+
 /// A line that says OpenCode is at its limit, in a pane where none runs, though it may have been
 /// started with one: the pane shows it, and its program goes on, though another account of
 /// OpenCode's has room.
@@ -538,7 +578,7 @@ fn a_printed_limit_ends_no_program(cx: &mut TestAppContext) {
         pass(COUNT * 2, cx);
         assert_eq!(program(cx), was, "its program was ended");
         assert!(!is_full("opencode:system", cx), "no account's plan is used up by it");
-        let line = cx.update(|_, cx| view.read(cx).limit_line(2));
+        let line = cx.update(|_, cx| view.read(cx).limit_line(2, cx));
         assert_eq!(line.as_deref(), Some("Limit reached"));
     }
     // Where one runs it counts.

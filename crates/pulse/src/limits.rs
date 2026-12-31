@@ -111,6 +111,19 @@ pub fn claude_hit(root: &Path, sid: &str, since: f64) -> Option<Hit> {
     })
 }
 
+/// The limit Claude Code's conversation `sid` stands at: nobody said a word in it since. For one that
+/// nobody saw stop, as [`claude_hit`].
+pub fn claude_rests_at(root: &Path, sid: &str, since: f64) -> Option<Hit> {
+    let hit = claude_hit(root, sid, since)?;
+    let text = end_of(&find_transcript(&[root.to_path_buf()], sid)?)?;
+    let last = rows(&text, "\"type\"").find(|row| {
+        matches!(row["type"].as_str(), Some("user" | "assistant"))
+            && row["isSidechain"] != true
+            && row["isMeta"] != true
+    })?;
+    (last["isApiErrorMessage"] == true && last["error"] == "rate_limit").then_some(hit)
+}
+
 fn text_of(row: &Value) -> String {
     let content = &row["message"]["content"];
     let parts = content.as_array().into_iter().flatten();

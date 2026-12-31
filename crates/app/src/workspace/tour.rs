@@ -106,7 +106,7 @@ impl Workspace {
     /// reach.
     pub(super) fn tour_shows(&self, cx: &App) -> bool {
         let open = &self.open;
-        let covered = open.settings.is_some() || open.picker.is_some() || open.prompts.is_some();
+        let covered = open.settings.is_some() || open.list();
         self.tour.up.is_some()
             && !covered
             && !self.asks_on_screen()

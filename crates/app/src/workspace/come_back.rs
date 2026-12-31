@@ -305,7 +305,8 @@ impl Workspace {
     }
 
     /// When the plans have room again of those that wait at their limit, if anybody knows.
-    fn learn_limits(&mut self, cx: &App) {
+    fn learn_limits(&mut self, cx: &mut Context<Self>) {
+        let mut met = Vec::new();
         for (id, comes) in &self.comes_back.who {
             let Some(pane) = self.panes.get(id).filter(|_| comes.step == Step::Waits(Why::Limit))
             else {
@@ -317,8 +318,12 @@ impl Workspace {
                 let until = Some(mark.until);
                 if let Some(pane) = self.panes.get_mut(id) {
                     pane.limit.wait_at(Some(until));
+                    met.push(*id);
                 }
             }
+        }
+        for id in met {
+            self.watch_limit(id, cx);
         }
     }
 
@@ -508,7 +513,7 @@ impl Workspace {
             return self.restart_chat(id, window, cx);
         };
         // Without its conversation there is nothing to tell it of, only what waits for it.
-        let first = (!unread && self.goes_on_with(id, &thread, cx)).then_some(words);
+        let first = (!unread && self.is_in_thread(id, &thread, cx)).then_some(words);
         // Signed out, it only hears of a sign-in as it starts.
         let runs = chat.update(cx, |chat, cx| {
             chat.comes_back(first, since, cx);
@@ -522,7 +527,7 @@ impl Workspace {
     }
 
     /// Whether the chat in pane `id` is in conversation `thread`, or about to be.
-    fn goes_on_with(&self, id: PaneId, thread: &Thread, cx: &App) -> bool {
+    fn is_in_thread(&self, id: PaneId, thread: &Thread, cx: &App) -> bool {
         self.talk_of(id, cx).as_deref() == Some(thread.id.as_str())
     }
 
@@ -897,7 +902,7 @@ impl Workspace {
                 (sub as usize, 0)
             }
         };
-        let at = if self.failover_holds(id) {
+        let at = if self.failover_holds(id, cx) {
             At::Limit
         } else if state == AgentState::NeedsYou || self.question_of(id).is_some() {
             // Whether it may work in the folder, and who is signed in, it asks at each start.
@@ -944,7 +949,7 @@ impl Workspace {
 
     /// How many of the agents that end with the app go on by themselves after the next start; `ends`:
     /// the terminals end too.
-    pub(super) fn goes_on_after(&self, ends: bool, cx: &App) -> usize {
+    pub(super) fn how_many_go_on(&self, ends: bool, cx: &App) -> usize {
         let settings = crate::config::settings(cx);
         if !resume_sessions_on(settings) || GoOn::of(settings) != GoOn::Itself {
             return 0;

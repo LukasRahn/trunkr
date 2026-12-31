@@ -1025,6 +1025,15 @@ impl ChatView {
                     })
                     .child(words),
             )
+            // An agent that keeps no list of its own here has none to go on from.
+            .when(self.place.is_none() && matches!(self.agent.id, "claude" | "codex"), |d| {
+                let open = cx.listener(|_, _: &trunkr_ui::Pressed, _, cx| {
+                    cx.emit(super::ChatEvent::Asks(crate::pane::ChatAsks::Earlier));
+                });
+                let button =
+                    trunkr_ui::Button::new("chat-earlier", "Earlier conversations\u{2026}");
+                d.child(button.variant(trunkr_ui::ButtonVariant::Ghost).on_press(open))
+            })
             .into_any_element()
     }
 

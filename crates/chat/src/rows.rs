@@ -370,7 +370,7 @@ pub fn tail(chat: &Chat, lines: usize) -> String {
     for e in chat.thread.entries().iter().rev() {
         let text = match &e.kind {
             Kind::User { text, .. } if is_told(text) => text.clone(),
-            Kind::User { text, .. } => format!("> {text}"),
+            Kind::User { text, .. } => format!("> {}", text.replace('\n', "\n> ")),
             Kind::Text { text, .. } | Kind::Notice { text, .. } => page::without(text).into_owned(),
             Kind::Tool(t) => format!("[{} {}]", verb(t, false), t.title),
             _ => continue,

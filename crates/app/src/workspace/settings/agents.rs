@@ -14,16 +14,18 @@ use gpui::{
 use serde_json::{Value, json};
 use trunkr_chat::command::protocol;
 use trunkr_config::paths::trunkr_home;
+use trunkr_core::agent_programs::{maker, older_line, restart_label};
 use trunkr_core::agents::{
     AGENTS, AgentDef, Home, Mode, install_page, is_bare_line, start_line_as_set,
 };
+use trunkr_core::awake;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::own_login::{self, OWN_LOGIN};
 use trunkr_core::permission_mode::{self, BYPASS};
 use trunkr_core::settings_index::row_of;
 use trunkr_pulse::account_card::{CardResets, USAGE_PAGE, UsageLine, usage_line};
 use trunkr_pulse::accounts::{
-    AccountStatus, account_dir, account_key, account_statuses, default_of, forget_login,
+    AUTO, AccountStatus, account_dir, account_key, account_statuses, default_of, forget_login,
     used_when_full,
 };
 use trunkr_pulse::codex;
@@ -38,16 +40,19 @@ use trunkr_ui::{
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
 use super::needs_you::hook_fails;
-use super::rows::{add_row, hash};
+use super::rows::{add_row, hash, irow_with};
 use super::{
     SettingsEvent, SettingsPanel, card, cards, check, config_of, fold_box, heading, irow, more,
     note_row, row_box, spot, text, value,
 };
-use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full};
+use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full, roomiest};
 use crate::chat_pane::menus::CHAT_LINKS;
 use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons::{self, agent_colour, agent_mark};
-use crate::launch::AGENT_CHAT;
+use crate::launch::{AGENT_CHAT, AUTOMATIC};
+use crate::programs;
+use crate::workspace::auto_account::{READABLE, is_automatic};
+use crate::workspace::failover::ALWAYS;
 use crate::workspace::projects::shown_folder;
 
 /// How often the page looks whether a sign-in is through.
@@ -77,13 +82,26 @@ fn sign_in_line(def: &AgentDef, command: &str) -> Option<String> {
 
 /// The ids of `agent`'s own rows in the search index: its permissions, the account of new panes,
 /// adding one. `None` for an agent without accounts.
-fn rows_of(agent: &str) -> Option<[&'static str; 3]> {
+fn rows_of(agent: &str) -> Option<[&'static str; 4]> {
     Some(match agent {
-        "claude" => ["set-permissions-claude", "set-new-panes-claude", "set-account-add-claude"],
-        "codex" => ["set-permissions-codex", "set-new-panes-codex", "set-account-add-codex"],
-        "opencode" => {
-            ["set-permissions-opencode", "set-new-panes-opencode", "set-account-add-opencode"]
-        }
+        "claude" => [
+            "set-version-claude",
+            "set-permissions-claude",
+            "set-new-panes-claude",
+            "set-account-add-claude",
+        ],
+        "codex" => [
+            "set-version-codex",
+            "set-permissions-codex",
+            "set-new-panes-codex",
+            "set-account-add-codex",
+        ],
+        "opencode" => [
+            "set-version-opencode",
+            "set-permissions-opencode",
+            "set-new-panes-opencode",
+            "set-account-add-opencode",
+        ],
         _ => return None,
     })
 }
@@ -394,7 +412,9 @@ struct Installed {
 struct Source {
     found: Vec<(&'static str, &'static str)>,
     accounts: [Option<Value>; 2],
-    settings: [Option<Value>; 4],
+    settings: [Option<Value>; 5],
+    /// Which accounts "Automatic" is by now.
+    automatic: [Option<String>; 2],
 }
 
 impl Source {
@@ -404,8 +424,15 @@ impl Source {
         Source {
             found: found(cx).iter().map(|(def, command)| (def.id, *command)).collect(),
             accounts: ["claudeAccounts", "agentAccounts"].map(list),
-            settings: ["defaultAgent", "agentModes", "defaultClaudeAccountId", "defaultAccounts"]
-                .map(set),
+            settings: [
+                "defaultAgent",
+                "agentModes",
+                "defaultClaudeAccountId",
+                "defaultAccounts",
+                AUTO,
+            ]
+            .map(set),
+            automatic: READABLE.map(|agent| roomiest(agent.name(), cx)),
         }
     }
 }
@@ -430,7 +457,7 @@ pub(super) struct AgentsPage {
     /// Looks at the logins; gone with the page.
     _look: Option<Task<()>>,
     _tick: Task<()>,
-    _changed: [Subscription; 3],
+    _changed: [Subscription; 4],
 }
 
 impl AgentsPage {
@@ -449,7 +476,11 @@ impl AgentsPage {
             _tick: cx.spawn(async move |page, cx| {
                 loop {
                     cx.background_executor().timer(TICK).await;
-                    if page.update(cx, |_, cx| cx.notify()).is_err() {
+                    let again = |page: &mut Self, cx: &mut Context<Self>| {
+                        page.look_at_versions(cx);
+                        cx.notify();
+                    };
+                    if page.update(cx, again).is_err() {
                         return;
                     }
                 }
@@ -459,21 +490,12 @@ impl AgentsPage {
                 cx.observe_global::<AppConfig>(|_, cx| cx.notify()),
                 cx.observe_global::<Agents>(|_, cx| cx.notify()),
                 cx.observe_global::<Plans>(|_, cx| cx.notify()),
+                programs::observe(cx, |_, cx| cx.notify()),
             ],
         }
     }
 
-    /// A select of `options`, `at` picked; a pick goes to `on`.
-    fn pick(
-        options: Vec<SharedString>,
-        at: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Pick {
-        Self::listen(cx.new(|cx| Select::new(Size::Compact, options, at, cx)), window, cx, on)
-    }
-
+    /// `select`, whose picks go to `on`.
     fn listen(
         select: Entity<Select>,
         window: &mut Window,
@@ -490,6 +512,83 @@ impl AgentsPage {
             },
         );
         Pick { select, _changed }
+    }
+
+    /// Which versions are here by now, and the newest there are.
+    fn look_at_versions(&self, cx: &mut Context<Self>) {
+        for agent in &self.installed {
+            programs::look(agent.def.id, |_, _| {}, cx);
+            programs::ask_newest(agent.def.id, cx);
+        }
+    }
+
+    /// Which version of `agent` is installed, the way to a newer one, and how many panes run one from
+    /// before, with a button for those at rest.
+    fn version_row(
+        &self,
+        id: &'static str,
+        agent: &Installed,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let def = agent.def;
+        let newer = programs::newer(def.id, cx);
+        let here = programs::installed(def.id, cx);
+        let says = match here {
+            Some(here) if newer.is_none() && programs::newest_known(def.id, cx) => {
+                format!("{here} \u{b7} up to date")
+            }
+            Some(here) => here.to_string(),
+            None if programs::looks(def.id, cx) => "Reading\u{2026}".to_owned(),
+            None => "Unknown".to_owned(),
+        };
+        let ws = self.panel.upgrade().and_then(|panel| panel.read(cx).workspace.upgrade());
+        let (older, idle) = ws.map_or((0, 0), |ws| {
+            let ws = ws.read(cx);
+            (ws.older_agents(def.id, cx).len(), ws.older_at_rest(def.id, cx).len())
+        });
+        let restart = (idle > 0).then(|| {
+            let button =
+                Button::new(SharedString::from(format!("{id}-restart")), restart_label(idle))
+                    .size(Size::Compact)
+                    .on_press(cx.listener(move |page, _: &Pressed, window, cx| {
+                        page.restart_older(def, window, cx)
+                    }));
+            let tip = "They go on with their conversations. Working ones are left alone.";
+            Tip::new(SharedString::from(format!("{id}-restart-tip")), tip, button).flex_none()
+        });
+        let update = newer.zip(maker(def.id)).map(|(newer, maker)| {
+            let line = maker.update_line(agent.command);
+            let tip = format!("Runs \u{201c}{line}\u{201d} in a new tab");
+            let button = Button::new(
+                SharedString::from(format!("{id}-update")),
+                format!("Update to {newer}"),
+            )
+            .size(Size::Compact)
+            .on_press(cx.listener(move |page, _: &Pressed, _, cx| {
+                let event = SettingsEvent::Update(def, line.clone());
+                let _ = page.panel.update(cx, |panel, cx| panel.leave(event, cx));
+            }));
+            Tip::new(SharedString::from(format!("{id}-update-tip")), tip, button).flex_none()
+        });
+        let ends = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_SM))
+            .child(value(says, t).whitespace_nowrap())
+            .children(restart)
+            .children(update);
+        irow_with(id, (older > 0).then(|| older_line(older)), ends, t)
+    }
+
+    /// Restarts the panes at rest that run an older `def`.
+    fn restart_older(&mut self, def: &AgentDef, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.panel.upgrade().and_then(|panel| panel.read(cx).workspace.upgrade());
+        if let Some(ws) = ws {
+            ws.update(cx, |ws, cx| ws.restart_older(def.id, window, cx));
+        }
+        cx.notify();
     }
 
     /// The selects as the config and the installed agents have them now, and a fresh look at the
@@ -519,6 +618,7 @@ impl AgentsPage {
             })
             .collect();
         self.from = Some(Source::now(cx));
+        self.look_at_versions(cx);
         self.look_at_logins(cx);
     }
 
@@ -562,15 +662,34 @@ impl AgentsPage {
         });
     }
 
-    /// The account of `def`'s new panes: its own login, then the user's.
+    /// The account of `def`'s new panes: its own login, then the user's. Where the plans can be read,
+    /// "Automatic" stands in front, with the account it is by now.
     fn account_pick(def: &'static AgentDef, window: &mut Window, cx: &mut Context<Self>) -> Pick {
         let list = accounts(def.id, cx);
         let now = config_of(cx).and_then(|config| default_of(config, def.id));
         let ids: Vec<String> = list.iter().map(|a| text(a, "id").to_owned()).collect();
         let at = ids.iter().position(|id| now.as_ref() == Some(id)).map_or(0, |i| i + 1);
         let names = list.iter().map(|a| SharedString::from(text(a, "name").to_owned()));
-        let names = std::iter::once(OWN_LOGIN.into()).chain(names).collect();
-        Self::pick(names, at, window, cx, move |_, i, _, cx| {
+        let mut names: Vec<SharedString> = std::iter::once(OWN_LOGIN.into()).chain(names).collect();
+        let readable = READABLE.iter().any(|agent| agent.name() == def.id) && !ids.is_empty();
+        let automatic = readable && is_automatic(def.id, cx);
+        let first = usize::from(readable);
+        let mut ends = vec![None; names.len()];
+        if readable {
+            let now = roomiest(def.id, cx);
+            let now = now.map(|key| ids.iter().position(|id| *id == key).map_or(0, |i| i + 1));
+            ends.insert(0, now.filter(|_| automatic).map(|i| names[i].clone()));
+            names.insert(0, AUTOMATIC.into());
+        }
+        let at = if automatic { 0 } else { at + first };
+        let select = cx.new(|cx| Select::new(Size::Compact, names, at, cx).with_ends(ends));
+        Self::listen(select, window, cx, move |_, i, _, cx| {
+            let Some(i) = i.checked_sub(first) else {
+                return set_entry(cx, AUTO, def.id, Some(json!(true)));
+            };
+            if automatic || setting_value(cx, AUTO).is_some() {
+                set_entry(cx, AUTO, def.id, None);
+            }
             // The row's own account, whatever the config lists by now.
             let id = i.checked_sub(1).and_then(|i| ids.get(i));
             set_default(def.id, id.map(String::as_str), cx);
@@ -778,6 +897,30 @@ impl AgentsPage {
         .into_any_element()
     }
 
+    /// "Continue after a limit": the same as "Always" on the line under a pane that waits.
+    fn continue_row(&self, cx: &App) -> AnyElement {
+        let r = row_of("set-continue");
+        let status = setting_value(cx, "pulse").is_some_and(|pulse| pulse["enabled"] == true);
+        let tip = if status { r.tip } else { Some("Needs agent status") };
+        check(r.id, setting(cx, ALWAYS, false), r.label, r.desc, tip, |on, _, cx| {
+            set_setting(cx, ALWAYS, json!(on))
+        })
+        .disabled(!status)
+        .into_any_element()
+    }
+
+    /// Whether the computer stays awake while agents work.
+    fn awake_row(&self, cx: &App) -> AnyElement {
+        let r = row_of("set-awake");
+        let status = setting_value(cx, "pulse").is_some_and(|pulse| pulse["enabled"] == true);
+        let tip = if status { r.tip } else { Some("Needs agent status") };
+        check(r.id, setting(cx, awake::KEY, true), r.label, r.desc, tip, |on, _, cx| {
+            set_setting(cx, awake::KEY, json!(on))
+        })
+        .disabled(!status)
+        .into_any_element()
+    }
+
     /// Whether an agent opens as a chat or in a terminal; a pane's own menu switches it there.
     fn chat_row(&self, cx: &App) -> AnyElement {
         let r = row_of("set-agent-chat");
@@ -808,7 +951,7 @@ impl AgentsPage {
     /// An agent with accounts: how much it may do, which account new panes use, and the accounts.
     fn section(&self, agent: &Installed, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         let def = agent.def;
-        let [permissions, new_panes, add] = rows_of(def.id)?;
+        let [version, permissions, new_panes, add] = rows_of(def.id)?;
         // How it starts, then who it can be.
         let mut general: Vec<AnyElement> = Vec::new();
         if def.home == Some(Home::Claude) {
@@ -819,6 +962,7 @@ impl AgentsPage {
             let problem = self.problem.row("set-agents-problem", t, close);
             general.extend(problem.map(IntoElement::into_any_element));
         }
+        general.push(self.version_row(version, agent, t, cx));
         general.extend(agent.mode.as_ref().map(|pick| irow(permissions, pick.shown(), t)));
         general.extend(agent.account.as_ref().map(|pick| irow(new_panes, pick.shown(), t)));
         let list = accounts(def.id, cx);
@@ -938,10 +1082,7 @@ impl AgentsPage {
                 .on_press(cx.listener(move |page, _: &Pressed, _, cx| {
                     page.sign_in(def, account.id.clone(), account.name.clone(), cx)
                 }));
-            let tip = match trunkr_pulse::sign_in::has(def.id) {
-                true => "Opens your browser".to_owned(),
-                false => format!("Opens a tab where {} signs you in", def.name),
-            };
+            let tip = super::add_account::how_it_signs_in(def);
             Tip::new(("set-account-signin-tip", n), tip, button).flex_none()
         });
         let page = cx.weak_entity();
@@ -1075,6 +1216,10 @@ impl Render for AgentsPage {
         }
         if self.installed.iter().any(|agent| agent.def.home.is_some()) {
             top.push(self.failover_row(cx));
+            top.push(self.continue_row(cx));
+        }
+        if !self.installed.is_empty() {
+            top.push(self.awake_row(cx));
         }
         let sections: Vec<Div> =
             self.installed.iter().filter_map(|agent| self.section(agent, &t, cx)).collect();
@@ -1119,7 +1264,7 @@ mod tests {
     use super::*;
     use crate::workspace::onboarding::bare_window;
     use crate::workspace::settings::tests::{agents_page, draw_now};
-    use gpui::VisualTestContext;
+    use gpui::{VisualTestContext, point};
     use trunkr_core::agents::find;
 
     fn def(id: &str) -> &'static AgentDef {
@@ -1329,7 +1474,7 @@ mod tests {
         let account =
             |page: &AgentsPage| page.installed[0].account.as_ref().unwrap().select.clone();
         let shown = cx.update(|_, cx| account(page.read(cx)));
-        cx.update(|_, cx| assert_eq!(shown.read(cx).selected(), 0, "its own login"));
+        cx.update(|_, cx| assert_eq!(shown.read(cx).selected(), 1, "its own login"));
         // A sync: Home comes in before Work, and Work becomes the default.
         cx.update(|_, cx| {
             let home = json!({"id": "h", "name": "Home", "kind": "login"});
@@ -1339,9 +1484,11 @@ mod tests {
         });
         draw_now(cx);
         let shown = cx.update(|_, cx| account(page.read(cx)));
-        cx.update(|_, cx| assert_eq!(shown.read(cx).selected(), 2, "System, Home, Work"));
+        cx.update(|_, cx| {
+            assert_eq!(shown.read(cx).selected(), 3, "Automatic, System, Home, Work")
+        });
         // Home, picked where it is listed now.
-        choose(&page, |page| page.installed[0].account.as_ref().unwrap(), 1, cx);
+        choose(&page, |page| page.installed[0].account.as_ref().unwrap(), 2, cx);
         draw_now(cx);
         let saved = cx.update(|_, cx| setting_value(cx, "defaultClaudeAccountId").cloned());
         assert_eq!(saved, Some(json!("h")));
@@ -1353,13 +1500,13 @@ mod tests {
             config(cx).insert("agentAccounts".into(), json!([team]));
         });
         draw_now(cx);
-        choose(&page, |page| page.installed[1].account.as_ref().unwrap(), 1, cx);
+        choose(&page, |page| page.installed[1].account.as_ref().unwrap(), 2, cx);
         let of = |agent: &str, cx: &mut VisualTestContext| {
             cx.update(|_, cx| default_of(config_of(cx).unwrap(), agent))
         };
         assert_eq!(of("codex", cx).as_deref(), Some("t"));
         assert_eq!(of("claude", cx).as_deref(), Some("h"));
-        choose(&page, |page| page.installed[1].account.as_ref().unwrap(), 0, cx);
+        choose(&page, |page| page.installed[1].account.as_ref().unwrap(), 1, cx);
         assert_eq!(of("codex", cx), None, "System again");
     }
 
@@ -1507,6 +1654,12 @@ mod tests {
         });
         assert!(cx.debug_bounds("row-set-new-panes-codex").is_some());
         assert!(cx.debug_bounds("row-set-new-panes-claude").is_none());
+        // The last of the page.
+        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+        cx.update(|_, cx| {
+            let scroll = &panel.read(cx).scroll;
+            scroll.set_offset(point(px(0.0), -scroll.max_offset().y));
+        });
         click("set-agents-missing", cx);
         cx.update(|_, cx| assert!(page.read(cx).lists_missing(cx)));
         click("set-agents-missing", cx);

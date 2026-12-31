@@ -107,6 +107,21 @@ fn what_is_no_limit_of_this_turn_is_no_hit() {
     assert_eq!(claude_hit(&profile.root(), "another", 0.0), None);
 }
 
+/// WHEN the user or the agent said something after the limit THEN the conversation stands at it no
+/// more; what is no word of theirs changes nothing.
+#[test]
+fn a_conversation_stands_at_the_limit_until_somebody_speaks() {
+    let rests = |after: Value| {
+        let profile = Profile::with(&[row(WEEKLY), after]);
+        claude_rests_at(&profile.root(), SID, AT - 60_000.0).is_some()
+    };
+    assert!(rests(json!({"type": "last-prompt", "lastPrompt": "Go on"})));
+    assert!(rests(json!({"type": "user", "isMeta": true, "message": {"content": "a caveat"}})));
+    assert!(rests(json!({"type": "assistant", "isSidechain": true, "message": {}})));
+    assert!(!rests(json!({"type": "user", "message": {"content": "Go on"}})));
+    assert!(!rests(json!({"type": "assistant", "message": {"content": "Done"}})));
+}
+
 #[test]
 fn without_a_time_in_the_row_the_accounts_last_reading_has_it() {
     let profile =

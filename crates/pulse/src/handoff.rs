@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 
+use trunkr_core::agents::AgentDef;
 use trunkr_core::pane_names::clamp_pane_name;
 
 /// The briefs' folder in the data folder.
@@ -38,17 +39,54 @@ pub fn follow_up_line(path: &Path) -> String {
     format!("Read the handoff brief at {} and continue the work.", named(path))
 }
 
-/// The line the new pane's agent gets when another agent asked for it (#443): it continues beside
-/// that agent in the same folder, or `apart` from it in another checkout of the project.
-pub fn continue_line(path: &Path, apart: bool) -> String {
-    let brief = follow_up_line(path);
-    if apart {
-        return format!("{brief} You work in this folder, the agent who wrote it in another one.");
+/// What a new agent that another agent asked for (#443) hears beside the brief: it works beside that
+/// one in the same folder, or `apart` from it in another checkout of the project.
+pub fn beside(apart: bool) -> &'static str {
+    match apart {
+        true => "You work in this folder, the agent who wrote it in another one.",
+        false => {
+            "The agent who wrote it works on in this folder too: keep to your part, and leave its \
+             changes as they are."
+        }
     }
+}
+
+/// [`follow_up_line`] with [`beside`].
+pub fn continue_line(path: &Path, apart: bool) -> String {
+    format!("{} {}", follow_up_line(path), beside(apart))
+}
+
+/// `brief` for an agent that hears all of it as its first message, `more` before it.
+pub fn brief_in_full(brief: &str, more: &str) -> String {
+    let more = if more.is_empty() { String::new() } else { format!(" {more}") };
+    format!("Continue the work of this handoff brief.{more}\n\n{}", brief.trim())
+}
+
+/// The line for an agent that goes on where `name` is, whose last words are in the file at `path`.
+pub fn take_over_line(name: &str, path: &Path) -> String {
     format!(
-        "{brief} The agent who wrote it works on in this folder too: keep to your part, and leave \
-         its changes as they are."
+        "You take over from {name}, which worked with me in this folder until now. The end of that \
+         conversation is in {}: read it, but do nothing it asks for yet. Say in two or three \
+         sentences where things stand and what comes next, then wait for me.",
+        named(path)
     )
+}
+
+/// Whether the user's message that begins with `line` is one of these, which Trunkr wrote: it says
+/// not what the conversation is about.
+pub fn takes_over(line: &str) -> bool {
+    let one = line.starts_with("You take over from ")
+        && line.contains(", which worked with me in this folder until now.");
+    let begins = ["Read the handoff brief at ", "Continue the work of this handoff brief."];
+    one || begins.iter().any(|begin| line.starts_with(begin))
+}
+
+/// `line`, which starts `def`, with `words` as the first the agent hears. `None`: it takes none
+/// there, or a shell would not read them as they are. A path in them gets the slashes and quotes
+/// that every shell leaves alone.
+pub fn with_first_words(def: &AgentDef, line: &str, words: &str) -> Option<String> {
+    let words = words.replace('\\', "/").replace('"', "'");
+    Some(format!("{line}{}", def.prompt.with(&words)?))
 }
 
 /// The new pane's name: the old one and an arrow, within what a pane name may be.
@@ -62,8 +100,9 @@ pub fn brief_written(path: &Path) -> bool {
 }
 
 /// The turn a TYPED request started, followed one look at a time: over when the agent is back at
-/// its prompt after having been seen away. Not followed: a turn shorter than one look, and a QUEUED
-/// request, which goes out at the end of some later turn. Both leave the wait to [`WAIT_MS`].
+/// its prompt after having been seen away, or came to rest since the request: a turn can be shorter
+/// than one look, as without a network. Not followed: a QUEUED request, which goes out at the end of
+/// some later turn. That leaves the wait to [`WAIT_MS`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Turn {
     away: bool,
@@ -71,11 +110,15 @@ pub struct Turn {
     pub back_at: Option<u64>,
 }
 
-pub fn next_turn(turn: Turn, at_prompt: bool, now: u64) -> Turn {
-    match (at_prompt, turn.away) {
-        (false, _) => Turn { away: true, back_at: None },
-        (true, true) => Turn { away: false, back_at: Some(now) },
-        (true, false) => turn,
+/// The look `now`: whether the agent sits at its prompt, and whether it came to rest since the
+/// request.
+pub fn next_turn(turn: Turn, at_prompt: bool, rested: bool, now: u64) -> Turn {
+    match at_prompt {
+        false => Turn { away: true, back_at: None },
+        true if turn.away || rested && turn.back_at.is_none() => {
+            Turn { away: false, back_at: Some(now) }
+        }
+        true => turn,
     }
 }
 
@@ -124,10 +167,39 @@ mod tests {
     }
 
     #[test]
+    fn what_trunkr_says_first_is_no_title() {
+        let path = Path::new("/d/a.md");
+        for line in
+            [take_over_line("Codex", path), follow_up_line(path), brief_in_full("Goal: x", "")]
+        {
+            assert!(takes_over(line.lines().next().unwrap()), "{line}");
+        }
+        assert!(!takes_over("You take over from the plumber: fix the leak"));
+    }
+
+    #[test]
     fn the_new_panes_name_is_the_old_one_with_an_arrow_and_fits() {
         assert_eq!(pane_name(" Friedrich "), "Friedrich \u{2192}");
         let long = pane_name(&"x".repeat(200));
         assert_eq!(long, clamp_pane_name(&long));
+    }
+
+    /// WHEN the path of the summary holds what a shell would act on THEN it goes on no start line.
+    #[test]
+    fn the_first_words_go_on_a_start_line_as_every_shell_reads_them() {
+        let find = |id| trunkr_core::agents::find(id).unwrap();
+        let words = take_over_line("Claude Code", Path::new("C:\\Users\\A B\\a.md"));
+        let line = with_first_words(find("codex"), "codex --yolo", &words).unwrap();
+        assert!(line.starts_with("codex --yolo \"You take over from Claude Code, "), "{line}");
+        assert!(line.contains("is in 'C:/Users/A B/a.md': read it") && line.ends_with("me.\""));
+        assert_eq!(line.matches('"').count(), 2);
+        let line = with_first_words(find("opencode"), "opencode", &words).unwrap();
+        assert!(line.starts_with("opencode --prompt \"You take over"), "{line}");
+        for bad in ["/d/$(rm)/a.md", "/d/`x`/a.md", "/d/%PATH%/a.md", "/d/a!b.md", "/d/\u{201D}/a"]
+        {
+            let words = take_over_line("Codex", Path::new(bad));
+            assert_eq!(with_first_words(find("codex"), "codex", &words), None, "{bad}");
+        }
     }
 
     #[test]
@@ -144,14 +216,16 @@ mod tests {
 
     #[test]
     fn a_turn_is_over_only_after_the_agent_was_seen_away() {
-        let quick = next_turn(Turn::default(), true, 10);
-        assert_eq!(quick.back_at, None, "never seen away: not followed");
-        let away = next_turn(Turn::default(), false, 10);
+        let begins = next_turn(Turn::default(), true, false, 10);
+        assert_eq!(begins.back_at, None, "it did not begin yet");
+        let away = next_turn(Turn::default(), false, false, 10);
         assert_eq!(away.back_at, None);
-        let back = next_turn(away, true, 20);
+        let back = next_turn(away, true, true, 20);
         assert_eq!(back.back_at, Some(20));
-        assert_eq!(next_turn(back, true, 30).back_at, Some(20), "the first sighting counts");
-        assert_eq!(next_turn(back, false, 40).back_at, None, "a new turn after all");
+        assert_eq!(next_turn(back, true, true, 30).back_at, Some(20), "the first sighting counts");
+        assert_eq!(next_turn(back, false, true, 40).back_at, None, "a new turn after all");
+        let quick = next_turn(begins, true, true, 20);
+        assert_eq!(quick.back_at, Some(20), "it was over before anybody looked");
     }
 
     #[test]

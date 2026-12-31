@@ -187,6 +187,11 @@ impl Workspace {
         {
             window.focus(&back, cx);
         }
+        if let Some((list, _)) = self.open.earlier.take()
+            && let Some(back) = list.read(cx).focus_before()
+        {
+            window.focus(&back, cx);
+        }
         let dir = library_dir(&data_dir);
         let auto: HashMap<String, String> = [CLIPBOARD, SELECTION]
             .into_iter()

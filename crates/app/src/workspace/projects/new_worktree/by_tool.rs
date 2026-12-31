@@ -406,7 +406,8 @@ impl Workspace {
             return self.tell_place(name, "Created", place, cx);
         }
         let folder = PathBuf::from(on_disk(&place.folder).1);
-        match self.start_successor(asked.pane, &path, &brief, Some(folder), window, cx) {
+        let goes = self.claude_beside(asked.pane, cx);
+        match self.start_successor(asked.pane, &goes, &path, &brief, Some(folder), window, cx) {
             Ok(at) => asked.tell(Ok(format!(
                 "{there}. A new agent starts {at} and gets the brief once it is ready."
             ))),

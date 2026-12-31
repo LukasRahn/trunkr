@@ -28,13 +28,14 @@ use trunkr_config::repair::Config;
 use trunkr_core::agent_tools::{
     HELPER_VAR, OPENCODE_CONTENT_VAR, PLUGIN_DIR, PLUGIN_DIRS_VAR, TOOL_VARS,
 };
-use trunkr_core::agents::{AGENTS, AgentDef, start_line_as_set};
+use trunkr_core::agents::{AGENTS, AgentDef, Home, Mode, start_line_as_set};
 use trunkr_core::confirmed_commands;
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_core::library_items::{self, Installed, Kind};
 use trunkr_core::mcp_library;
 use trunkr_core::own_login::OWN_LOGIN;
+use trunkr_core::permission_mode::MODES;
 use trunkr_core::projects::Place;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::shell::{
@@ -52,7 +53,7 @@ use trunkr_core::ssh_reconnect::ExitReason;
 use trunkr_core::workspace_about::There;
 use trunkr_pulse::accounts::{
     Prepare, SystemHomes, Vars, account_env, accounts_of, agent_of, candidates, default_of,
-    fullscreen_env, home_has_project_settings, home_settings_win,
+    fullscreen_env, home_has_project_settings, home_settings_win, picks_itself,
 };
 use trunkr_pulse::carry::Side;
 use trunkr_pulse::failover::Candidate;
@@ -251,6 +252,9 @@ const LEAVES: std::time::Duration = std::time::Duration::from_secs(5);
 /// Why a pane whose folder is not there does not start: its commands would run in the home folder.
 pub const NOT_HERE: &str = concat!("The folder is not on ", trunkr_core::here!());
 
+/// What the choice is called that leaves the account to the app: the one with the most room.
+pub const AUTOMATIC: &str = "Automatic";
+
 /// The setting "Open agents as a chat": absent means off.
 pub const AGENT_CHAT: &str = "agentChat";
 
@@ -308,6 +312,10 @@ pub struct Launcher {
     accounts: Vec<Value>,
     /// The account a new pane gets, by its agent's id.
     defaults: Vec<(&'static str, String)>,
+    /// The same where the app picks it ("Automatic"): `None` is the agent's own login.
+    picks: Vec<(&'static str, Option<String>)>,
+    /// It picks Claude Code's.
+    automatic: bool,
     /// `~/.claude` holds settings a login account's pane in the home folder reads over its own
     /// (#298): looked at with the accounts, at the start and at every config change.
     home_settings: bool,
@@ -446,6 +454,8 @@ impl Launcher {
             decrypt: machine.decrypt,
             accounts: every_account(config),
             defaults: Vec::new(),
+            picks: Vec::new(),
+            automatic: false,
             home_settings: false,
             askpass_dir: machine.askpass_dir,
             askpass: OnceCell::new(),
@@ -506,6 +516,7 @@ impl Launcher {
         }
         let default = |agent| Some((agent, default_of(config, agent)?));
         self.defaults = agents_with_accounts().filter_map(default).collect();
+        self.automatic = picks_itself(config, "claude");
         let login = |a: &Value| a.get("kind").and_then(Value::as_str) == Some("login");
         // Only with a login account: without one nobody asks, and the disk stays untouched.
         self.home_settings =
@@ -532,14 +543,29 @@ impl Launcher {
         PaneLaunch { account: self.default_account("claude"), ..PaneLaunch::default() }
     }
 
+    /// New panes of `agent` get the account `pick`, whatever is set; `None`: the app picks none, or
+    /// does not know yet which.
+    pub fn set_pick(&mut self, agent: &'static str, pick: Option<Option<String>>) {
+        self.picks.retain(|(of, _)| *of != agent);
+        let there = |id: &Option<String>| id.as_deref().is_none_or(|id| self.account(id).is_some());
+        let pick = pick.filter(there);
+        self.picks.extend(pick.map(|id| (agent, id)));
+    }
+
     /// The account a new pane of `agent` gets; `None` is System.
     pub fn default_account(&self, agent: &str) -> Option<String> {
+        if let Some((_, pick)) = self.picks.iter().find(|(of, _)| *of == agent) {
+            return pick.clone();
+        }
         self.defaults.iter().find(|(of, _)| *of == agent).map(|(_, id)| id.clone())
     }
 
     /// The name of the account new panes of Claude Code get, or the agent's own login's without one (or with a
     /// deleted one).
     pub fn default_account_name(&self) -> &str {
+        if self.automatic {
+            return AUTOMATIC;
+        }
         let id = self.defaults.iter().find(|(of, _)| *of == "claude").map(|(_, id)| id);
         id.and_then(|id| self.account_name(id)).unwrap_or(OWN_LOGIN)
     }
@@ -718,6 +744,23 @@ impl Launcher {
 
     fn account(&self, id: &str) -> Option<&Value> {
         self.accounts.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+    }
+
+    /// The mode new panes of `def` start in, where the settings name one, as they call it.
+    pub fn mode_label(&self, def: &AgentDef) -> Option<&'static str> {
+        let mode = self.agent_modes.get(def.id).and_then(Value::as_str)?;
+        if def.home == Some(Home::Claude) {
+            let known = MODES.iter().find(|(id, _)| !id.is_empty() && *id == mode);
+            return known.map(|(_, label)| *label);
+        }
+        // Only one that its start line says.
+        let mode = Mode::parse(mode).filter(|mode| def.modes.iter().any(|(m, _)| m == mode))?;
+        Some(mode.label())
+    }
+
+    /// Whether a pane may start with `command` on this device without a question.
+    pub fn may_run(&self, command: &str) -> bool {
+        self.held(Some(command)).is_none()
     }
 
     /// `command`, unless it is not confirmed on this device (#500); `--run` is the user's own.

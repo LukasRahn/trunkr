@@ -227,7 +227,7 @@ pub fn typed_now(cx: &mut App) {
 }
 
 /// How much of [`QUIET`] is left, while the user types.
-pub(crate) fn types_for(cx: &App) -> Option<Duration> {
+pub fn types_for(cx: &App) -> Option<Duration> {
     let since = cx.background_executor().now().duration_since(cx.try_global::<LastTyped>()?.0);
     QUIET.checked_sub(since).filter(|left| !left.is_zero())
 }
@@ -612,6 +612,16 @@ impl OverlayHost {
     /// Which menu is open, if one is: each has a number of its own.
     pub fn open_menu_id(&self) -> Option<usize> {
         self.menu.as_ref().map(|_| self.menu_seq)
+    }
+
+    /// New rows for the menu that [`Self::open_menu_id`] called `id`, if that is still open.
+    pub(crate) fn refill_menu(&mut self, id: usize, items: Vec<MenuItem>, cx: &mut Context<Self>) {
+        if self.open_menu_id() == Some(id)
+            && let Some(menu) = &mut self.menu
+        {
+            menu.refill(items);
+            cx.notify();
+        }
     }
 
     /// Whether a flash is up.

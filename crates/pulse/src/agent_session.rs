@@ -14,13 +14,15 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use trunkr_config::paths::is_safe_id;
-use trunkr_core::agents::{AgentDef, Prompt, Resume};
+use trunkr_core::agent_programs::Version;
+use trunkr_core::agents::{AgentDef, Resume};
 use trunkr_core::js::{js_space, js_truthy};
 use trunkr_core::layout::{PaneId, pane_of};
 use trunkr_core::shell::resolve_spawn_cwd;
 use trunkr_core::tree::{all_leaves, map_leaves};
 
 use crate::accounts::profile_dir;
+use crate::later::Put;
 use crate::memory::mangle_project_dir;
 use crate::state::AgentState;
 use crate::{Agent, Key, PulseInfo, Status, is_session_id};
@@ -267,16 +269,13 @@ pub enum Say {
     Continue,
 }
 
-/// Letters, spaces and a full stop: every shell reads it the same in double quotes.
 const GO_ON: &str = "Continue where you left off.";
 
 /// The words that hand `def` its first message `say`, a space before them.
 fn said(def: &AgentDef, say: Say) -> String {
-    match (say, def.prompt) {
-        (Say::Nothing, _) | (_, Prompt::Typed) => String::new(),
-        (Say::Continue, Prompt::Arg) => format!(" \"{GO_ON}\""),
-        (Say::Continue, Prompt::AfterDashes) => format!(" -- \"{GO_ON}\""),
-        (Say::Continue, Prompt::Flag(flag)) => format!(" {flag} \"{GO_ON}\""),
+    match say {
+        Say::Nothing => String::new(),
+        Say::Continue => def.prompt.with(GO_ON).unwrap_or_default(),
     }
 }
 
@@ -351,14 +350,16 @@ pub fn with_agent_sessions(tree: &Value, session_of: &impl Fn(&str) -> Option<Th
 }
 
 /// What the agent of a pane did when the app last ran, as the session records it on its leaf
-/// (`agentState`): the state it was in, since when (ms since the epoch), and whether the user had
-/// seen that. A terminal that ran on meanwhile says its state again at the next start: only what is
-/// new since then is news.
+/// (`agentState`): the state it was in, since when (ms since the epoch), whether the user had
+/// seen that, what they put on it, and which version of its program it was. A terminal that ran on
+/// meanwhile says its state again at the next start: only what is new since then is news.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeftState {
     pub state: AgentState,
     pub since: u64,
     pub seen: bool,
+    pub put: Option<Put>,
+    pub version: Option<Version>,
 }
 
 const LEFT_KEY: &str = "agentState";
@@ -373,13 +374,23 @@ const LEFT_APART_MS: u64 = 2_000;
 impl LeftState {
     fn to_json(self) -> Value {
         let word = LEFT_WORDS.iter().find(|(state, _)| *state == self.state).map(|(_, word)| word);
-        json!({"is": word, "since": self.since, "seen": self.seen})
+        let mut left = json!({"is": word, "since": self.since, "seen": self.seen});
+        if let Some(put) = self.put {
+            left["put"] = put.to_json();
+        }
+        if let Some(version) = self.version {
+            left["version"] = json!(version.to_string());
+        }
+        left
     }
 
     fn from_json(v: &Value) -> Option<Self> {
         let word = v.get("is")?.as_str()?;
         let (state, _) = *LEFT_WORDS.iter().find(|(_, one)| *one == word)?;
-        Some(LeftState { state, since: v.get("since")?.as_u64()?, seen: v["seen"] == true })
+        let put = v.get("put").and_then(Put::from_json);
+        let version = v.get("version").and_then(Value::as_str).and_then(Version::parse);
+        let since = v.get("since")?.as_u64()?;
+        Some(LeftState { state, since, seen: v["seen"] == true, put, version })
     }
 
     /// Whether an agent that is in `state` now has been so since then. `since`: when that began, if

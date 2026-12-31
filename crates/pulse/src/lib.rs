@@ -5,7 +5,8 @@
 //!
 //! Beside it, what else ties a pane to its agent: the hook ([`hook`]) and its registration
 //! ([`hooks`]), the accounts a pane runs under ([`accounts`], Codex's folder for one in [`codex`])
-//! and a conversation's way from one to another ([`carry`]), the prompt queue the hook delivers
+//! and a conversation's way from one to another ([`carry`]), the ones there were ([`earlier`]), the
+//! prompt queue the hook delivers
 //! ([`queue`]), how long a question of Claude Code's stands ([`asking`]), and its own memory notes
 //! across those accounts ([`memory`], on [`notes`]). When an account's plan is used up: the proof
 //! of it ([`limits`]), and the mark the account keeps until its limit resets ([`failover`]). For
@@ -29,19 +30,23 @@ pub mod come_back;
 pub mod commit_message;
 pub mod context;
 pub mod display;
+pub mod earlier;
 pub mod failover;
 pub mod handoff;
 pub mod hook;
 pub mod hooks;
+pub mod later;
 pub mod limits;
 pub mod memory;
 pub mod notes;
 pub mod opencode;
+pub mod plan_pace;
 pub mod plugins_copy;
 pub mod program;
 pub mod prompt_edit;
 pub mod prompts;
 pub mod queue;
+pub mod quiet;
 pub mod remote_hooks;
 pub mod scan;
 pub mod send;
@@ -194,6 +199,8 @@ pub struct PulseInfo {
     /// The permission mode: `PLAN`, `AUTO-EDIT`, `BYPASS`.
     pub mode: Option<String>,
     pub needs_approval: bool,
+    /// What it does once the user allows it, and the `detail` of that.
+    pub then: Option<(Key, Option<String>)>,
     /// Running subagents.
     pub sub: Option<f64>,
     /// The turn's duration, `4s` or `1m4s`.
@@ -276,6 +283,11 @@ pub fn parse_pulse_osc(data: &str) -> Option<PulseInfo> {
         info.mode = Some(clamp_field(&p["mode"], MAX_MODE));
     }
     info.needs_approval = p["needsApproval"] == true;
+    let (then, detail) = (&p["then"]["k"], clamp_field(&p["then"]["detail"], MAX_DETAIL));
+    let then = then.as_str().and_then(Key::from_name).filter(|key| key.status() == Status::Working);
+    info.then = then
+        .filter(|_| info.needs_approval)
+        .map(|key| (key, Some(detail).filter(|detail| !detail.is_empty())));
     // A number carries no control character and no length worth capping.
     info.sub = p["sub"].as_f64();
     info.dur = p["dur"].as_str().filter(|d| is_duration(d)).map(str::to_string);
@@ -372,9 +384,14 @@ pub(crate) fn at_rest(info: &PulseInfo) -> PulseInfo {
     without_turn(info, Key::Ready, "Ready")
 }
 
-/// It goes on with its turn.
+/// It goes on with its turn: with what it asked leave for, if it said so.
 pub(crate) fn in_turn(info: &PulseInfo) -> PulseInfo {
-    without_turn(info, Key::Tool, "Working")
+    match &info.then {
+        Some((key, detail)) => {
+            PulseInfo { detail: detail.clone(), ..without_turn(info, *key, key.label()) }
+        }
+        None => without_turn(info, Key::Tool, "Working"),
+    }
 }
 
 fn without_turn(info: &PulseInfo, key: Key, label: &str) -> PulseInfo {
@@ -562,6 +579,15 @@ mod tests {
         assert!(info.needs_approval);
         // Only a real `true` counts.
         assert!(!parsed(json!({"k": "input", "needsApproval": "true"})).needs_approval);
+        let then = |state: Value| parsed(state).then;
+        let npm = json!({"k": "shell", "detail": "npm\u{202e} test"});
+        let asks = then(json!({"k": "input", "needsApproval": true, "then": npm}));
+        assert_eq!(asks, Some((Key::Shell, Some("npm test".into()))));
+        assert_eq!(then(json!({"k": "input", "then": npm})), None);
+        for then_does in [json!({"k": "done"}), json!({"k": "x"}), json!("shell"), json!(null)] {
+            let asks = json!({"k": "input", "needsApproval": true, "then": then_does});
+            assert_eq!(then(asks), None);
+        }
     }
 
     /// A pane from under the app's former name says the same words after another name.
@@ -893,6 +919,7 @@ mod tests {
             detail: Some("a.ts".into()),
             mode: Some("PLAN".into()),
             needs_approval: false,
+            then: Some((Key::Shell, None)),
             sub: Some(2.0),
             dur: Some("4s".into()),
             wk: Some(40),

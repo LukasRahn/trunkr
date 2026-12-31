@@ -335,7 +335,8 @@ fn a_limit_of_one_of_several_codex_holds_no_pane(cx: &mut TestAppContext) {
     assert!(is_full("codex:system", cx));
 }
 
-/// OpenCode goes on trying and says so: told once, whatever time it names next.
+/// OpenCode goes on trying and says so: told once, whatever time it names next. Nobody has to do
+/// anything, and it does not count as at work.
 #[gpui::test]
 fn opencodes_retries_are_one_limit(cx: &mut TestAppContext) {
     let (view, cx, _two) = window(cx);
@@ -353,7 +354,7 @@ fn opencodes_retries_are_one_limit(cx: &mut TestAppContext) {
     set_info(&view, 2, tries(until), cx);
     let said = format!("Limit reached. {resets}");
     assert_eq!(lines(&view, cx), std::slice::from_ref(&said));
-    assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
+    assert_eq!(state(&view, cx), None);
     set_info(&view, 2, tries(until + HOUR), cx);
     assert_eq!(lines(&view, cx), [said]);
     let full = cx.update(|_, cx| agents::full("opencode:system", cx)).expect("a mark");

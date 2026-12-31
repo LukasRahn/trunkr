@@ -490,9 +490,9 @@ fn the_quits_question_counts_who_goes_on(cx: &mut TestAppContext) {
     says_it(&view, 3, world.info(Status::Waiting, Key::Input, 3), cx);
     change(&view, cx, |ws, _, cx| {
         ws.panes[&2].view.update(cx, |view, _| view.pretend_on_holder());
-        assert_eq!((ws.goes_on_after(false, cx), ws.goes_on_after(true, cx)), (1, 2));
+        assert_eq!((ws.how_many_go_on(false, cx), ws.how_many_go_on(true, cx)), (1, 2));
         crate::config::set_setting(cx, GO_ON_KEY, json!("ask"));
-        assert_eq!(ws.goes_on_after(true, cx), 0);
+        assert_eq!(ws.how_many_go_on(true, cx), 0);
     });
 }
 

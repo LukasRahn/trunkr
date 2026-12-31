@@ -17,6 +17,7 @@ mod field_menu;
 mod files;
 mod flow;
 mod foot;
+mod glance;
 mod keys;
 mod library;
 mod look;
@@ -44,6 +45,12 @@ mod tasks;
 mod turns;
 mod unsent;
 mod viewer;
+mod words;
+
+pub(crate) use glance::ChatLook;
+pub(crate) use marks::ring;
+pub(crate) use menus::popover;
+pub(crate) use words::Words;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -129,6 +136,8 @@ pub(crate) struct Ground {
 }
 
 type Rows = Rc<dyn Fn(&mut App) -> Vec<MenuItem>>;
+type Show = Box<dyn Fn(Vec<MenuItem>, &mut Window, &mut App)>;
+type Again = Rc<dyn Fn(Show, &mut Window, &mut App)>;
 
 /// The accounts a chat's agent has beside the one it is on.
 #[derive(Clone)]
@@ -138,6 +147,8 @@ pub(crate) struct Accounts {
     /// All of them to pick from, each with what is left of its plan. A pick takes the conversation
     /// there, after a question.
     pub list: Rows,
+    /// The same list is up: it is shown again once it was found out what is left.
+    pub again: Again,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -460,6 +471,11 @@ impl ChatView {
     /// It rests after all.
     pub(crate) fn stays(&mut self) {
         self.talk.stay();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn first_words(&self) -> Option<String> {
+        self.first.clone()
     }
 
     pub(crate) fn stands_on(&mut self, ground: Ground, cx: &mut Context<Self>) {
@@ -967,6 +983,17 @@ impl ChatView {
         self.changed(cx);
     }
 
+    /// The process of its agent, while that runs.
+    pub(crate) fn process(&self) -> Option<u32> {
+        self.running.as_ref().map(Running::pid)
+    }
+
+    /// The whole command its agent runs right now.
+    pub(crate) fn command(&self) -> Option<&str> {
+        trunkr_chat::status::command(self.chat())
+    }
+
+    /// Stops its turn.
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         self.esc = None;
         if self.chat().working() {

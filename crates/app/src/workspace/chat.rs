@@ -23,6 +23,7 @@ use trunkr_pulse::{Agent, context, queue};
 use trunkr_ui::{MenuItem, flash_result};
 
 use super::Workspace;
+use super::continue_with::Goes;
 use crate::agent_sign_in::{self, AgentSignIn, Who};
 use crate::chat_pane::{ChatView, Started, Turn};
 use crate::icons;
@@ -323,7 +324,11 @@ impl Workspace {
                 self.activate(id, window, cx);
                 self.split(*dir, window, cx);
             }
-            ChatAsks::HandTo(def, choice) => self.hand_chat_to(id, def, choice.clone(), window, cx),
+            ChatAsks::HandTo(def, choice) => {
+                let account = self.account_to_start(def, None);
+                let goes = Goes { def, account, choice: choice.clone(), chat: true };
+                self.continue_with(id, goes, window, cx);
+            }
             ChatAsks::Step { flow, id: step } => self.read_step(id, flow, step, window, cx),
             ChatAsks::Prompts => self.show_prompts(id, window, cx),
             ChatAsks::Prompt(prompt) => self.prompt_for(id, prompt, window, cx),
@@ -334,6 +339,10 @@ impl Workspace {
                     }
                 };
                 crate::prompt_form::new_prompt(None, text, saved, window, cx);
+            }
+            ChatAsks::Earlier => {
+                let open = super::EarlierConversations { project: None, pane: Some(id) };
+                self.open_earlier(&open, window, cx)
             }
             ChatAsks::Restart => self.restart_chat(id, window, cx),
             ChatAsks::Rest => self.stays_put(id, window, cx),

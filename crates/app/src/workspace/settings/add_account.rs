@@ -1,5 +1,6 @@
 //! "Add account": the dialog that adds an account of one agent. A name, for Claude Code also
-//! whether it is a login or an API key. A login opens a tab that signs in once it is added.
+//! whether it is a login or an API key. A login is signed in to once it is added: in the browser, or
+//! in a tab for an agent that knows no other way.
 
 use std::rc::Rc;
 
@@ -16,7 +17,7 @@ use trunkr_ui::{
 use super::account_store::{accounts, add_account, check_name, set_entry};
 use super::agents::AgentsPage;
 
-/// What the button that adds says: for a login, and for an API key, which needs no tab.
+/// What the button that adds says: for a login, and for an API key, which works at once.
 const SIGN_IN: &str = "Add and sign in";
 const ADD: &str = "Add account";
 
@@ -101,8 +102,8 @@ impl Render for AddAccountForm {
             div().flex_none().child(label("Kind")).child(kind)
         });
         let note = match api {
-            true => "Works right away.".to_owned(),
-            false => format!("Opens a tab where {} signs you in.", self.def.name),
+            true => "Works right away".to_owned(),
+            false => how_it_signs_in(self.def),
         };
         div()
             .flex()
@@ -139,8 +140,15 @@ impl Render for AddAccountForm {
     }
 }
 
-/// The dialog for an account of `def`. Added, the page shows it; a login then opens the tab that
-/// signs in.
+/// What signing in to an account of `def` opens.
+pub(super) fn how_it_signs_in(def: &AgentDef) -> String {
+    match trunkr_pulse::sign_in::has(def.id) {
+        true => "Opens your browser to sign in".to_owned(),
+        false => format!("Opens a tab where {} signs you in", def.name),
+    }
+}
+
+/// The dialog for an account of `def`. Added, the page shows it; a login then begins to sign in.
 pub(super) fn ask(
     page: WeakEntity<AgentsPage>,
     def: &'static AgentDef,
@@ -185,6 +193,16 @@ pub(super) fn ask(
 mod tests {
     use super::*;
     use crate::workspace::settings::tests::agents_page;
+
+    /// WHEN an account is added THEN the dialog says what comes next: the browser, but for an agent
+    /// that only signs in at its own prompt.
+    #[test]
+    fn it_says_how_each_agent_signs_in() {
+        let says = |id: &str| how_it_signs_in(trunkr_core::agents::find(id).unwrap());
+        assert_eq!(says("claude"), "Opens your browser to sign in");
+        assert_eq!(says("codex"), "Opens your browser to sign in");
+        assert_eq!(says("opencode"), "Opens a tab where OpenCode signs you in");
+    }
 
     /// Enter with an API key left empty keeps the dialog open with the reason, adds nothing, and
     /// puts the cursor in the key.

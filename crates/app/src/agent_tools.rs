@@ -23,7 +23,7 @@ use trunkr_config::atomic::write_atomic;
 use trunkr_config::paths::home_dir;
 use trunkr_core::agent_tools::{
     ADD_FORWARD, ADD_SSH, CLOSE_PANE, CLOSE_TAB, CREATE_PROJECT, CREATE_WORKSPACE, CREATE_WORKTREE,
-    ForwardAsk, GET_CONTEXT, HAND_OFF, HandOffTo, InCodex, LIST_PROJECTS, LIST_SSH_PROFILES,
+    ForwardAsk, GET_CONTEXT, HAND_OFF, HandOff, InCodex, LIST_PROJECTS, LIST_SSH_PROFILES,
     NAME_PANE, OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, PAGE_PICTURE, PLUGIN_DIR,
     PaneAsk, ProjectAsk, READ_OUTPUT, READ_PAGE, RUN_IN_PANE, SEND_TO_PANE, SSH_RUN, START_FORWARD,
     STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, TEST_SSH, TOOLS_ON, UNREACHABLE,
@@ -231,9 +231,9 @@ pub enum ToolRequest {
     /// Offer to add the port forward `ask` describes and, if it asks for that, to switch it on
     /// (#690); `until` as for [`ToolRequest::PortForward`].
     AddForward { pane: PaneId, ask: ForwardAsk, until: Instant, reply: Reply },
-    /// Offer to start an agent that continues from `brief`, once that is written: beside `pane`, or
-    /// in another checkout. `until` as for [`ToolRequest::PortForward`], for a new worktree.
-    HandOff { pane: PaneId, brief: String, to: HandOffTo, until: Instant, reply: Reply },
+    /// Offer to start an agent that continues from its brief, once that is written: beside `pane`,
+    /// or in another checkout. `until` as for [`ToolRequest::PortForward`], for a new worktree.
+    HandOff { pane: PaneId, ask: HandOff, until: Instant, reply: Reply },
     /// Offer to create workspace `name` on `folder` with `panes`, once their profiles are found.
     CreateWorkspace {
         pane: PaneId,
@@ -943,7 +943,7 @@ fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> 
             HAND_OFF => {
                 let until = Instant::now() + answer.saturating_sub(RUN_MARGIN);
                 let args = hand_off_args(args, Path::is_dir);
-                card(args.map(|(brief, to)| ToolRequest::HandOff { pane, brief, to, until, reply }))
+                card(args.map(|ask| ToolRequest::HandOff { pane, ask, until, reply }))
             }
             CREATE_WORKSPACE => {
                 card(create_workspace_args(args, Path::is_dir).map(|(name, folder, panes)| {

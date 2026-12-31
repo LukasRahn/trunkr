@@ -587,9 +587,7 @@ impl Workspace {
 
     /// Whether what is drawn after the messages is open: a list over the window or a dialog.
     fn veils(&self, cx: &App) -> bool {
-        self.open.picker.is_some()
-            || self.open.prompts.is_some()
-            || self.overlay.read(cx).dialog_count() > 0
+        self.open.list() || self.overlay.read(cx).dialog_count() > 0
     }
 
     /// Whether one of the messages is an agent's notice, whose time runs while it can be read.
@@ -1206,7 +1204,7 @@ impl Workspace {
 
     /// The panes whose agent needs the user, the one that has waited longest first.
     pub(super) fn needing(&self, now: u64, cx: &App) -> Vec<PaneId> {
-        let needs = |id: &PaneId| self.pane_state(*id, cx) == Some(AgentState::NeedsYou);
+        let needs = |id: &PaneId| self.state_shown(*id, cx) == Some(AgentState::NeedsYou);
         let mut panes: Vec<PaneId> = self.panes.keys().copied().filter(needs).collect();
         panes.sort_by_key(|&id| (Reverse(self.held_ms(id, now)), id));
         panes
@@ -1392,6 +1390,13 @@ impl Workspace {
             let item = if under.is_empty() { item } else { item.under(under) };
             if inert { item.inert() } else { item }
         };
+        // The way to put one off, beside the way to it.
+        let later = |item: MenuItem, id: PaneId| {
+            let this = cx.entity().downgrade();
+            item.or("Later", move |window, cx| {
+                let _ = this.update(cx, |ws, cx| ws.open_later(id, window, cx));
+            })
+        };
         let mut items = Vec::new();
         let needing = self.needing(now, cx);
         if !needing.is_empty() {
@@ -1405,11 +1410,17 @@ impl Workspace {
             let line = || kind.map_or(AgentState::NeedsYou.word(), |kind| kind.text()).to_owned();
             let asks = self.question_of(id).map(|(asks, _)| asks);
             let waits = || self.waits_words(id).map(|(line, _)| line.to_owned());
-            let line = asks.or_else(waits).or_else(|| self.limit_line(id)).unwrap_or_else(line);
+            let line = asks.or_else(waits).or_else(|| self.limit_line(id, cx)).unwrap_or_else(line);
             let said = (self.pane_label(id, cx).to_string(), line, self.place_label(id, cx));
             let target = Target::Pane(layout::leaf_id(id));
             let held = self.held_ms(id, now).unwrap_or(0);
-            items.push(row(Kind::NeedsYou, target, self.pane_mark(id, cx), said, held, false));
+            let item = row(Kind::NeedsYou, target, self.pane_mark(id, cx), said, held, false);
+            items.push(if self.can_wait(id, cx) { later(item, id) } else { item });
+        }
+        let off = self.waiting_for_later();
+        if !off.is_empty() {
+            items.push(MenuItem::Caption("Later".into()));
+            items.extend(off.into_iter().map(|(id, back)| self.later_row(id, back, &t, cx)));
         }
         if !news.is_empty() {
             items.push(MenuItem::Caption("Earlier".into()));
@@ -1420,7 +1431,12 @@ impl Workspace {
                 let said = (title, e.line.clone(), place);
                 // What is about no pane that is still there has the app's own bell.
                 let icon = pane.map_or(PaneMark::Icon(icons::BELL), |id| self.pane_mark(id, cx));
-                row(e.kind, e.target.clone(), icon, said, now.saturating_sub(e.at), e.read)
+                let item =
+                    row(e.kind, e.target.clone(), icon, said, now.saturating_sub(e.at), e.read);
+                match pane.filter(|&id| self.can_wait(id, cx)) {
+                    Some(id) => later(item, id),
+                    None => item,
+                }
             }));
             items.push(MenuItem::Separator);
             let this = this.clone();

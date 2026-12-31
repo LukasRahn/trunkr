@@ -19,6 +19,7 @@ use trunkr_core::sound::Sound;
 use trunkr_pulse::agent_session::LeftState;
 use trunkr_pulse::bell::Kind;
 use trunkr_pulse::display;
+use trunkr_pulse::later::Put;
 use trunkr_pulse::queue;
 use trunkr_pulse::state::{self, AgentState, shown_state, state_line};
 use trunkr_pulse::wait::{self, DEFAULT_STUCK_AFTER_MS, WaitState};
@@ -31,7 +32,7 @@ use super::{Message, Workspace};
 use crate::pulse::PulseSettings;
 
 /// How often the waits are checked for the ten-minute reminder.
-const SWEEP: Duration = Duration::from_secs(30);
+pub(super) const SWEEP: Duration = Duration::from_secs(30);
 /// How long the terminals that ran on while the app was closed get to say what their agents do.
 const BACK_IN: Duration = Duration::from_secs(3);
 /// One swell of a blinking frame, at the set speed.
@@ -50,7 +51,7 @@ pub(super) struct PanePulse {
     /// ([`display::notice_due`]).
     last_shown: Option<(u64, Kind)>,
     /// How long it has been blocked on the user, for the reminder.
-    wait: Option<WaitState>,
+    pub(super) wait: Option<WaitState>,
     /// Its state as if nobody had looked, and when it began (`mono_ms`, below 0 before the app's
     /// start): how long it has held (#753). Another tool or a look at the pane keeps the time.
     pub(super) since: Option<(AgentState, i64)>,
@@ -69,18 +70,39 @@ pub(super) struct PanePulse {
     /// The status it took last: the same again changes only its own card, if that (#863). Without
     /// one the pane has no state ([`Workspace::drop_states`]).
     pub(super) last: Option<PulseInfo>,
+    /// The sweeps since its agent last said anything ([`super::awake`]).
+    pub(super) silent: u32,
+    /// Put off, or marked as unread, by the user ([`super::later`]).
+    pub(super) put: Option<Put>,
+    /// The command it waits for, once somebody looked at it ([`super::quiet`]).
+    pub(super) command: Option<super::quiet::Command>,
 }
 
 impl PanePulse {
     /// A new pane's, whose agent did `left` when the app was closed.
     pub(super) fn after(left: Option<LeftState>) -> Self {
-        PanePulse { left, ..PanePulse::default() }
+        PanePulse { left, put: left.and_then(|left| left.put), ..PanePulse::default() }
     }
 
     /// What the session records of it.
     pub(super) fn leaves(&self) -> Option<LeftState> {
-        let now = self.since.map(|(state, _)| LeftState { state, since: self.at, seen: self.seen });
-        now.or(self.left)
+        let (seen, put) = (self.seen, self.put);
+        let now = self.since.map(|(state, _)| LeftState {
+            state,
+            since: self.at,
+            seen,
+            put,
+            version: None,
+        });
+        // What the user put on one at rest is kept too: it is at rest for a while.
+        let rests = || LeftState {
+            state: AgentState::Done,
+            since: self.at,
+            seen: true,
+            put,
+            version: None,
+        };
+        now.or(self.left.map(|left| LeftState { put, ..left })).or(put.map(|_| rests()))
     }
 
     /// Its agent's turn ended `at` (ms since the epoch), says the agent's own record.
@@ -206,12 +228,14 @@ impl Workspace {
     /// plan's limit or on its way to another account, else what its status says.
     pub(super) fn pane_state(&self, id: PaneId, cx: &App) -> Option<AgentState> {
         let waits = self.waits_words(id).is_some();
-        if waits || self.failover_holds(id) || self.question_of(id).is_some() {
+        if waits || self.failover_holds(id, cx) || self.question_of(id).is_some() {
             return Some(AgentState::NeedsYou);
         }
         let pane = self.panes.get(&id)?;
         let info = pane.view.read(cx).pulse().filter(|_| pane.pulse.last.is_some());
-        shown_state(info, pane.pulse.seen)
+        // One that waits at its limit neither works nor is done, whatever it says.
+        let state = shown_state(info, pane.pulse.seen);
+        state.filter(|state| *state == AgentState::NeedsYou || !pane.limit.is_met())
     }
 
     /// Whether pane `id`'s agent is at work, also while a question of its tools waits for the user.
@@ -231,10 +255,13 @@ impl Workspace {
         {
             self.leave_switch(pane, cx);
         }
+        for pane in self.panes.keys().copied().collect::<Vec<_>>() {
+            self.unpromise(pane, cx);
+        }
         for pane in self.panes.values_mut() {
             pane.limit.over();
-            let PanePulse { last, since, wait, seen, last_notice, .. } = &mut pane.pulse;
-            (*last, *since, *wait) = (None, None, None);
+            let PanePulse { last, since, wait, seen, last_notice, put, .. } = &mut pane.pulse;
+            (*last, *since, *wait, *put) = (None, None, None, None);
             (*seen, *last_notice) = (false, None);
         }
         cx.notify();
@@ -256,7 +283,10 @@ impl Workspace {
             let name = line.starts_with("Trunkr");
             return Some(if name { line.into() } else { line[..1].to_lowercase() + &line[1..] });
         }
-        if let Some(line) = self.limit_line(id) {
+        if let Some((ms, command)) = self.quiet_of(id, cx) {
+            return Some(trunkr_pulse::quiet::line(ms, command));
+        }
+        if let Some(line) = self.limit_line(id, cx) {
             return Some(line[..1].to_lowercase() + &line[1..]);
         }
         self.pulse_of(id, cx).and_then(|info| state::doing(&info))
@@ -268,8 +298,11 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(SWEEP).await;
                 let swept = this.update_in(cx, |ws, window, cx| {
+                    ws.sweep_later(window, cx);
                     ws.sweep_waits(window, cx);
                     ws.tick_ages(cx);
+                    ws.sweep_quiet(cx);
+                    ws.watch_awake(cx);
                 });
                 // A torn-off pane's window that drew the workspace last closed: gpui knows no
                 // window for it until the next frame. The next sweep looks again (#417).
@@ -335,7 +368,7 @@ impl Workspace {
         let info = Some(info);
         let looked_at = self.looked_at(id, cx);
         let Some(pane) = self.panes.get_mut(&id) else { return };
-        let drawn = |p: &PanePulse| (p.wait, p.since, p.seen);
+        let drawn = |p: &PanePulse| (p.wait, p.since, p.seen, p.put);
         let before = drawn(&pane.pulse);
         let again = pane.pulse.last.as_ref() == info;
         // A pane's first status may be a kept terminal's (#1185); a later one begins now.
@@ -343,6 +376,7 @@ impl Workspace {
         let status = |info: Option<&PulseInfo>| info.map(|i| i.status);
         let repeated = status(pane.pulse.last.as_ref()) == status(info);
         pane.pulse.last = info.cloned();
+        pane.pulse.silent = 0;
         let kind = wait::wait_kind_of(info);
         let state = shown_state(info, false);
         let told = state.filter(|_| first).and_then(|s| pane.view.read(cx).since(s));
@@ -350,19 +384,26 @@ impl Workspace {
         let left = pane.pulse.left.take();
         // That its session is over says not that it got done: [`Self::say_kept_running`] does.
         let over = info.is_some_and(|info| info.key == Some(Key::Idle));
-        pane.pulse.left = left.filter(|left| over && left.state == AgentState::Working);
-        let still = left.filter(|left| first && left.is_still(state, told));
+        // A chat is Ready until it has read its conversation, and only then says how that stands.
+        let reads = state.is_none() && info.is_some_and(|info| info.key == Some(Key::Ready));
+        let done = |left: &LeftState| left.state == AgentState::Done;
+        pane.pulse.left = left.filter(|left| if done(left) { reads } else { over });
+        let still = left.filter(|left| (first || done(left)) && left.is_still(state, told));
         let at = told.or(still.map(|left| left.since));
         let held = at.map_or(0, |at| epoch_now_ms().saturating_sub(at)) as i64;
         let began = mono_ms() as i64 - held;
         let rested = pane.pulse.since.is_some_and(|(s, _)| s == AgentState::Working)
             && state != Some(AgentState::Working);
-        if pane.pulse.since.map(|(s, _)| s) != state {
+        let was = pane.pulse.since.map(|(s, _)| s);
+        if was != state {
             pane.pulse.since = state.map(|s| (s, began));
             pane.pulse.at = at.unwrap_or_else(epoch_now_ms);
         }
         // A question after an approval is the same state, but a wait of its own.
         pane.pulse.wait = wait::next_wait(pane.pulse.wait, kind, began);
+        let same = (before.0.map(|w| w.since), was) == (pane.pulse.wait.map(|w| w.since), state);
+        let still_so = same || still.is_some();
+        pane.pulse.put = pane.pulse.put.filter(|put| put.lasts(was, state, still_so));
         // Kept from before the app's start: its notice now, or the one it had then, is the word for
         // it, no reminder right behind that one.
         if held >= DEFAULT_STUCK_AFTER_MS || still.is_some() {
@@ -529,6 +570,11 @@ impl Workspace {
             self.notify_system(id, title, line, cx);
         }
         self.say(m, cx);
+        self.ring_for_user(cx);
+    }
+
+    /// The bell and the sound of a pane that came to need the user.
+    pub(super) fn ring_for_user(&mut self, cx: &mut Context<Self>) {
         self.bell_rings += 1;
         self.sound(Kind::NeedsYou, cx);
     }
@@ -577,6 +623,7 @@ impl Workspace {
         let order: Vec<PaneId> = self.tabs.iter().flat_map(layout::panes).collect();
         let waits: Vec<(String, WaitState)> = order
             .iter()
+            .filter(|id| self.put_off(**id).is_none())
             .filter_map(|id| Some((layout::leaf_id(*id), self.panes.get(id)?.pulse.wait?)))
             .collect();
         let refs = waits.iter().map(|(leaf, w)| (leaf.as_str(), w));
@@ -608,52 +655,21 @@ impl Workspace {
     /// How long pane `id`'s state has held at `now` (`mono_ms`), in ms; for one that needs the user,
     /// how long this question has waited.
     pub(super) fn held_ms(&self, id: PaneId, now: u64) -> Option<u64> {
+        Some((now as i64).saturating_sub(self.held_since(id)?).max(0) as u64)
+    }
+
+    /// When that began (`mono_ms`, below 0 before the app's start).
+    pub(super) fn held_since(&self, id: PaneId) -> Option<i64> {
         let pulse = &self.panes.get(&id)?.pulse;
         let since = pulse.wait.map(|w| w.since);
         let asked = self.question_of(id).map(|(_, asked)| asked as i64);
         let waits = self.waits_words(id).map(|(_, since)| since as i64);
-        let since = since.or(asked).or(waits).or(pulse.since.map(|(_, since)| since))?;
-        Some((now as i64).saturating_sub(since).max(0) as u64)
+        since.or(asked).or(waits).or(pulse.since.map(|(_, since)| since))
     }
 
     /// The same in short, as a row says it (#753).
     pub(super) fn state_age(&self, id: PaneId, now: u64) -> Option<String> {
         self.held_ms(id, now).map(display::age)
-    }
-
-    /// The jump key (#753): the agent that has waited on the user longest gets the keys; pressed
-    /// on one that waits, the next. They are those the bell lists, one at its limit too; one that
-    /// asks on a card goes first, and its card gets the keys. While none waits, it says so.
-    pub(super) fn next_waiting(
-        &mut self,
-        _: &super::NextWaiting,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let cards: Vec<PaneId> = self.asks.iter().map(|ask| ask.pane).collect();
-        let waits = self.needing(mono_ms(), cx).into_iter().filter(|id| !cards.contains(id));
-        let all: Vec<PaneId> = cards.iter().copied().chain(waits).collect();
-        let at = |pane: PaneId| all.iter().position(|&id| id == pane);
-        let on = self.card_with_keys(window);
-        let here = on.or(Some(self.active).filter(|id| !cards.contains(id))).and_then(at);
-        let next = match here.or_else(|| self.jumped.and_then(at)) {
-            // The active pane's own card comes first.
-            _ if on.is_none() && cards.contains(&self.active) => self.active,
-            Some(at) => all[(at + 1) % all.len()],
-            None => match self.first_card().or(all.first().copied()) {
-                Some(id) => id,
-                None => return trunkr_ui::flash(window, cx, "No agent needs you"),
-            },
-        };
-        self.jumped = Some(next);
-        if cards.contains(&next) {
-            // Its card is at its pane: that comes on screen first.
-            if self.question_away(next) {
-                self.show_pane_of(&layout::leaf_id(next), window, cx);
-            }
-            return self.go_to_card(next, window, cx);
-        }
-        self.show_pane_of(&layout::leaf_id(next), window, cx);
     }
 
     /// The open pane with leaf id `leaf`.
@@ -736,7 +752,7 @@ impl Workspace {
         if self.waits_since_restart(id).is_some() {
             return None;
         }
-        let state = self.pane_state(id, cx).filter(|&s| s == AgentState::NeedsYou)?;
+        let state = self.state_shown(id, cx).filter(|&s| s == AgentState::NeedsYou)?;
         Some(crate::theme::state(state.color(), cx))
     }
 
@@ -752,6 +768,9 @@ impl Workspace {
         self.messages_seen(id, came, cx);
         self.read_who_went(Some(id));
         let Some(pane) = self.panes.get_mut(&id) else { return };
+        if came && pane.pulse.put.take_if(|put| *put == Put::Unread).is_some() {
+            cx.notify();
+        }
         let done = shown_state(pane.pulse.last.as_ref(), false) == Some(AgentState::Done);
         if done && !pane.pulse.seen {
             pane.pulse.seen = true;
@@ -773,7 +792,7 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &App,
     ) -> Option<AnyElement> {
-        let state = self.pane_state(id, cx)?;
+        let mark = self.mark_shown(id, t.bg, frame.status_dot, t, cx)?;
         let mark = div()
             .debug_selector(move || format!("pane-mark-{id}"))
             .flex()
@@ -781,8 +800,8 @@ impl Workspace {
             .justify_end()
             .h_full()
             .w(px(mark_room(frame)))
-            .child(state_mark(state, t.bg, frame.status_dot, t));
-        let tip = Tip::new(("pane-mark", id), self.state_tip(id, state, cx), mark);
+            .child(mark);
+        let tip = Tip::new(("pane-mark", id), self.mark_tip(id, cx), mark);
         Some(tip.flex_none().h_full().into_any_element())
     }
 
@@ -796,7 +815,7 @@ impl Workspace {
                 if !self.panes.contains_key(&id) {
                     continue;
                 }
-                let state = self.pane_state(id, cx);
+                let state = self.state_shown(id, cx);
                 open.push(OpenPane {
                     id,
                     name: self.pane_label(id, cx).to_string(),
@@ -1303,7 +1322,8 @@ pub(super) mod tests {
     #[gpui::test]
     fn an_agent_that_is_as_it_was_is_no_news_at_the_start(cx: &mut TestAppContext) {
         let since = epoch_now_ms() - 90 * MIN;
-        let left = LeftState { state: AgentState::Done, since, seen: true };
+        let left =
+            LeftState { state: AgentState::Done, since, seen: true, put: None, version: None };
         let (view, cx) = kept(DONE, 90 * MIN, Some(left), cx);
         cx.update(|_, cx| {
             let ws = view.read(cx);
@@ -1316,12 +1336,45 @@ pub(super) mod tests {
         });
     }
 
+    /// WHEN a chat starts again, Ready until it has read its conversation, THEN it is as it was when
+    /// the app closed, with what the user put on it; its next turn is news again.
+    #[gpui::test]
+    fn a_chat_that_reads_its_conversation_first_is_no_news(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 2);
+        cx.update(|_, cx| cx.set_global(PulseSettings(serde_json::json!({"enabled": true}))));
+        let says = |key: Key, status: Status, cx: &mut VisualTestContext| {
+            let info = PulseInfo { key: Some(key), status, ..PulseInfo::default() };
+            set_info(&view, 2, info, cx);
+        };
+        let of = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                (ws.pane_state(2, cx), ws.panes[&2].pulse.put, ws.messages.bell.unread())
+            })
+        };
+        let put = Some(Put::Later(None));
+        let since = epoch_now_ms() - 90 * MIN;
+        let left = LeftState { state: AgentState::Done, since, seen: true, put, version: None };
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.panes.get_mut(&2).unwrap().pulse = PanePulse::after(Some(left));
+            })
+        });
+        says(Key::Ready, Status::Idle, cx);
+        says(Key::Done, Status::Done, cx);
+        assert_eq!(of(cx), (None, put, 0), "it is done once more");
+        says(Key::Thinking, Status::Working, cx);
+        says(Key::Done, Status::Done, cx);
+        assert_eq!(of(cx), (Some(AgentState::Done), None, 1), "nobody heard of the next turn");
+    }
+
     /// WHEN an agent got done while the app was closed THEN the start says so, with the time it was
     /// done, and one line that says it had run on.
     #[gpui::test]
     fn an_agent_that_got_done_meanwhile_is_news(cx: &mut TestAppContext) {
         let since = epoch_now_ms() - 90 * MIN;
-        let left = LeftState { state: AgentState::Working, since, seen: false };
+        let left =
+            LeftState { state: AgentState::Working, since, seen: false, put: None, version: None };
         let (view, cx) = kept(DONE, 20 * MIN, Some(left), cx);
         assert_eq!(age(&view, cx).as_deref(), Some("20m"));
         cx.update(|_, cx| {
@@ -1341,7 +1394,13 @@ pub(super) mod tests {
             cx.update(|window, cx| {
                 view.update(cx, |ws, cx| {
                     let since = epoch_now_ms();
-                    let left = LeftState { state: AgentState::Working, since, seen: false };
+                    let left = LeftState {
+                        state: AgentState::Working,
+                        since,
+                        seen: false,
+                        put: None,
+                        version: None,
+                    };
                     for (id, pane) in &mut ws.panes {
                         pane.pulse.left = worked.contains(id).then_some(left);
                     }
@@ -1378,7 +1437,13 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 let since = epoch_now_ms();
-                let left = LeftState { state: AgentState::Working, since, seen: false };
+                let left = LeftState {
+                    state: AgentState::Working,
+                    since,
+                    seen: false,
+                    put: None,
+                    version: None,
+                };
                 ws.panes.get_mut(&2).unwrap().pulse.left = Some(left);
                 ws.tell_kept_running(window, cx);
             })
@@ -1400,12 +1465,14 @@ pub(super) mod tests {
         });
     }
 
-    /// #753: the jump key gives the keys to the agent that has waited longest, then to the next
-    /// one waiting, and round; while none waits it moves nothing.
+    /// #753: the jump key gives the keys to the agent that has waited longest, then to the next one
+    /// waiting, and back to where it began; while none waits it moves nothing.
     #[gpui::test]
     fn the_jump_key_goes_to_the_longest_wait_then_the_next(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 3);
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
+        let at = |pane: PaneId, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(pane, window, cx)));
+        };
         let jump = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
                 view.update(cx, |ws, cx| ws.next_waiting(&super::super::NextWaiting, window, cx))
@@ -1413,6 +1480,7 @@ pub(super) mod tests {
             cx.run_until_parked();
             cx.update(|_, cx| view.read(cx).active)
         };
+        at(2, cx);
         assert_eq!(jump(cx), 2, "nothing waits: nothing moves");
         set_status(&view, 1, Status::Waiting, cx);
         set_status(&view, 3, Status::Waiting, cx);
@@ -1420,20 +1488,14 @@ pub(super) mod tests {
         waits_since(&view, 3, -1_000, cx);
         assert_eq!(jump(cx), 3, "not the longest wait first");
         assert_eq!(jump(cx), 1, "not the next one waiting");
-        assert_eq!(jump(cx), 3, "not round again");
+        assert_eq!(jump(cx), 2, "not back where it began");
         // One at its limit needs the user too: the bell lists it, so the key goes there.
         cx.update(|_, cx| {
             view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().limit.wait_at(Some(None)));
         });
+        at(1, cx);
         let round = [jump(cx), jump(cx), jump(cx)];
-        assert_eq!(round, [1, 2, 3], "it skips the one at its limit");
-        cx.update(|_, cx| {
-            view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().limit.wait_at(None));
-        });
-        // A torn-off pane takes the keys in its own window and leaves the active pane as it was:
-        // the next press goes on from the pane it went to.
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
-        assert_eq!(jump(cx), 1, "the same pane again after a torn-off one");
+        assert_eq!(round, [3, 2, 1], "it skips the one at its limit");
     }
 
     /// #752: each state has a mark of its own shape.

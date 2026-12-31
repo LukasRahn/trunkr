@@ -525,7 +525,7 @@ impl Workspace {
         // #765: sessions outside a holder end with the restart all the same.
         let ending = match self.launcher.holders() {
             Some(_) => {
-                let (live, on) = (self.live_outside_holders(cx), self.goes_on_after(false, cx));
+                let (live, on) = (self.live_outside_holders(cx), self.how_many_go_on(false, cx));
                 quit_question_with(live, on, &[]).map(|s| format!(" {s}"))
             }
             None => None,

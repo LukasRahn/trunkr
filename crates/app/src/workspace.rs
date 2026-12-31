@@ -10,6 +10,8 @@ mod agent_folder;
 mod agent_place;
 mod apply;
 mod areas;
+mod auto_account;
+mod awake;
 mod block_pane;
 mod boot;
 mod browser;
@@ -24,7 +26,9 @@ mod chord_hud;
 mod close_many;
 pub(crate) mod come_back;
 mod context;
+mod continue_with;
 mod conversation;
+mod earlier;
 mod failover;
 pub(crate) mod first_steps;
 mod git;
@@ -36,6 +40,7 @@ mod home;
 mod host_paste;
 #[cfg(test)]
 mod keyboard;
+mod later;
 pub(crate) mod library;
 mod limits;
 mod link_ways;
@@ -48,11 +53,15 @@ mod page_pick;
 mod page_tools;
 mod pane_agent;
 mod parts;
+mod plans;
+mod programs;
 pub(crate) mod projects;
 mod prompts;
 mod pulse;
+mod quiet;
 mod quit;
 mod quote;
+mod round;
 mod saved;
 mod send;
 mod server_folder;
@@ -86,6 +95,7 @@ pub use side_panel::{ShowSideTab, ToggleSidePanel};
 pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
 
 pub use browser::SplitBrowser;
+pub use earlier::EarlierConversations;
 pub use messages::{Message, say, say_in_main};
 pub use pane_agent::NewAgent;
 pub use prompts::{OpenPrompts, UsePrompt};
@@ -129,7 +139,7 @@ use trunkr_core::tree::{self, Node};
 use trunkr_core::window_place::WindowPlace;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
 use trunkr_discord::View;
-use trunkr_pulse::agent_session::{Thread, with_agent_sessions, with_left_states};
+use trunkr_pulse::agent_session::{LeftState, Thread, with_agent_sessions, with_left_states};
 use trunkr_pulse::bell::Target;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion;
@@ -221,7 +231,8 @@ actions!(
 
 // Where the keyboard goes: into the list of projects, into the right panel, on the messages, on the
 // menu of the pane it is in.
-actions!(workspace, [GoToProjects, GoToPanel, OpenMessages, OpenPaneMenu]);
+actions!(workspace, [GoToProjects, GoToPanel, OpenMessages, OpenPaneMenu, ShowPlans]);
+actions!(workspace, [ContinueWith, SwitchAccount]);
 
 /// Settings on the page called `page`, at its row `row`: what Ctrl+K found there.
 #[derive(Clone, PartialEq, Action)]
@@ -556,6 +567,7 @@ pub struct Workspace {
     page: Option<AnyView>,
     /// The messages at the top right, and the bell that keeps them.
     messages: messages::Messages,
+    plans: plans::PlansCard,
     /// The agents' open questions (#401, #410), one card each.
     asks: Vec<agent_asks::AgentAsk>,
     /// The pane whose card the pointer is over (#557): the other panes dim meanwhile.
@@ -597,15 +609,16 @@ pub struct Workspace {
     last_sound: Option<(u64, trunkr_pulse::bell::Kind)>,
     /// The minute the rows' times were drawn for (#753): the sweep draws them again in the next.
     age_minute: u64,
-    /// The pane the jump key went to last (#753): a torn-off one takes the keys in its own
-    /// window and leaves `active` as it was, so the next press goes on from here.
-    jumped: Option<PaneId>,
+    /// The round through the agents that wait, while one is under way.
+    round: Option<round::Round>,
     /// The title-bar cat (#748): her view while she is wanted, and her room.
     cat: cat::CatHome,
     /// The lines waiting for a new pane's Claude to come up.
     briefs: Vec<send::Brief>,
     /// The panes whose handoff (#290) waits for its brief.
     handoffs: HashMap<PaneId, handoff::Handoff>,
+    /// The computer kept awake while agents work.
+    awake: awake::KeepAwake,
     /// Esc twice leaves a maximized pane.
     esc: EscPair,
     /// SSH panes' reconnect ladders and exit overlays.
@@ -695,6 +708,8 @@ struct Open {
     picker_pill: Rc<Cell<Bounds<Pixels>>>,
     /// The prompt list (#355), for one pane.
     prompts: Option<(Entity<crate::prompt_list::PromptList>, Subscription)>,
+    /// The list of earlier conversations.
+    earlier: Option<(Entity<earlier::EarlierList>, Subscription)>,
     /// The workspace wizard.
     wizard: Option<saved::OpenWizard>,
     /// A gallery theme on screen for a look, from the library's page (#942).
@@ -706,6 +721,13 @@ struct Open {
     /// Settings' Port forwards editor (#393) while the panel is closed: what was typed there is
     /// there when it opens again, unless the forward was changed elsewhere meanwhile.
     forwards: Option<Entity<settings::forwards::ForwardsEditor>>,
+}
+
+impl Open {
+    /// Whether a list lies over the window and has the keys: one at a time.
+    fn list(&self) -> bool {
+        self.picker.is_some() || self.prompts.is_some() || self.earlier.is_some()
+    }
 }
 
 /// The session autosave ([`Workspace::start_autosave`]).
@@ -1002,6 +1024,7 @@ impl Workspace {
             projects: projects::Projects::load(cx),
             page: None,
             messages: messages::Messages::default(),
+            plans: plans::PlansCard::default(),
             asks: Vec::new(),
             ask_hover: None,
             asks_scroll: gpui::ScrollHandle::new(),
@@ -1020,10 +1043,11 @@ impl Workspace {
             bell_rings: 0,
             last_sound: None,
             age_minute: 0,
-            jumped: None,
+            round: None,
             cat: Default::default(),
             briefs: Vec::new(),
             handoffs: HashMap::new(),
+            awake: awake::KeepAwake::default(),
             esc: EscPair::default(),
             ssh_panes: HashMap::new(),
             failover: HashMap::new(),
@@ -1071,6 +1095,7 @@ impl Workspace {
         cx.observe_self(|this, cx| {
             if !std::mem::take(&mut this.gliding.step) {
                 this.tell_taskbar(cx);
+                this.follow_round(cx);
                 this.notify_parts(cx);
             }
         })
@@ -1153,6 +1178,12 @@ impl Workspace {
         cx.observe_global::<crate::agents::Agents>(|this, cx| {
             this.launcher.set_agents(crate::agents::found(cx));
             this.look_at_plans(cx);
+        })
+        .detach();
+        // What is known of the plans changed: "Automatic" may be another account by now.
+        cx.observe_global::<crate::agents::Plans>(|this, cx| {
+            this.pick_accounts(cx);
+            cx.notify();
         })
         .detach();
         // The account button follows a sign-in, a sign-out and the clock.
@@ -1285,8 +1316,7 @@ impl Workspace {
     /// The keyboard to what the user looks at: Settings, the page that shows, else the middle. A
     /// dialog and a card over the window keep it.
     fn keys_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let card = self.open.picker.is_some() || self.open.prompts.is_some();
-        if card || self.overlay.read(cx).dialog_count() > 0 {
+        if self.open.list() || self.overlay.read(cx).dialog_count() > 0 {
             return;
         }
         let settings = self.open.settings.as_ref().map(|(panel, _)| panel.focus_handle(cx));
@@ -1361,7 +1391,7 @@ impl Workspace {
             return false;
         }
         let ending = if end { busy } else { busy.without(busy_kept) };
-        let on = self.goes_on_after(end, cx);
+        let on = self.how_many_go_on(end, cx);
         let body = self.with_pending(quit_question_with(ending, on, &unsaved), cx);
         let Some(body) = body.filter(|_| !self.quit.under_way) else {
             self.quit_now(end, cx);
@@ -1587,7 +1617,11 @@ impl Workspace {
             let agent = &self.panes.get(&layout::pane_of(leaf)?)?.agent;
             agent.remembered.clone().or_else(|| agent.waits.clone())
         };
-        let left = |leaf: &str| self.panes.get(&layout::pane_of(leaf)?)?.pulse.leaves();
+        let left = |leaf: &str| {
+            let pane = self.panes.get(&layout::pane_of(leaf)?)?;
+            let version = pane.agent.runs.version();
+            Some(LeftState { version, ..pane.pulse.leaves()? })
+        };
         let with: Vec<session::Tab> = tabs
             .iter()
             .map(|t| {
@@ -1712,6 +1746,9 @@ impl Workspace {
         let git = git::PaneGit::default();
         let pulse = pulse::PanePulse::after(shell_left);
         let mut agent = agent::PaneAgent::resuming(resumed, &cwd);
+        if attached {
+            agent.runs = programs::Runs::kept(shell_left.and_then(|left| left.version));
+        }
         // One that ran on is in its conversation, with its account or without.
         if refusal.is_some() || held.is_some() || (account_error.is_some() && !attached) {
             agent.not_started();
@@ -2444,6 +2481,7 @@ impl Workspace {
             (Some(chat), Ok(launch)) => self.begin_chat(id, launch, chat, cx),
             (_, launched) => self.start_shell(id, launched, label, theme, window, cx),
         }
+        self.waits_again(id, cx);
     }
 
     /// The picker's SSH row: a tab of its own with one pane on that target, in the home folder.
@@ -3029,6 +3067,11 @@ impl Workspace {
         {
             window.focus(&back, cx);
         }
+        if let Some((list, _)) = self.open.earlier.take()
+            && let Some(back) = list.read(cx).focus_before()
+        {
+            window.focus(&back, cx);
+        }
         // The pane actions need a tab in front; behind Home or the wizard there is none.
         let has_tab = self.panes_in_front() && self.tabs.count() > 0;
         let leaf = layout::leaf_id(self.active);
@@ -3058,6 +3101,8 @@ impl Workspace {
                 && self.panes.get(&self.active).is_some_and(|pane| pane.view.read(cx).clears()),
             makes_project: has_tab && self.folder_to_make(self.active).is_some(),
             agents_rest: self.any_rests(),
+            continues: has_tab && self.can_continue(self.active, cx),
+            accounts: has_tab && self.can_switch(self.active, cx),
         };
         let panes = self.open_panes(cx);
         let projects = &self.projects.built;
@@ -3066,7 +3111,7 @@ impl Workspace {
             .iter()
             .map(|p| {
                 let mark = self.pane_mark(p.id, cx);
-                (p.id, (mark, self.pane_state(p.id, cx)))
+                (p.id, (mark, self.state_shown(p.id, cx)))
             })
             .collect();
         let picture = |p: &trunkr_core::projects::Project| {
@@ -3576,6 +3621,7 @@ impl Workspace {
             .on_action(cx.listener(Self::use_prompt))
             .on_action(cx.listener(Self::new_agent))
             .on_action(cx.listener(Self::open_prompts))
+            .on_action(cx.listener(Self::open_earlier))
             .on_action(cx.listener(Self::new_workspace_pane))
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::add_server_project))
@@ -3606,6 +3652,9 @@ impl Workspace {
             .on_action(cx.listener(Self::go_to_projects))
             .on_action(cx.listener(Self::go_to_panel))
             .on_action(cx.listener(Self::open_messages))
+            .on_action(cx.listener(Self::show_plans))
+            .on_action(cx.listener(Self::pick_who_goes_on))
+            .on_action(cx.listener(Self::pick_account))
             .on_action(cx.listener(Self::open_pane_menu))
             .on_action(cx.listener(Self::edit_workspace))
             .on_action(cx.listener(Self::split_right))
@@ -3789,6 +3838,7 @@ impl Render for Workspace {
                 cx.listener(|this, e, window, cx| this.escape_over(e, true, window, cx)),
             )
             .on_key_down(cx.listener(|this, e, window, cx| this.escape_over(e, false, window, cx)))
+            .capture_key_down(cx.listener(Self::round_key))
             .capture_key_down(cx.listener(Self::escape_maximized))
             .capture_key_down(cx.listener(Self::escape_drag))
             // Keep the tear-off position current even while the pointer is between panes or over
@@ -3828,7 +3878,9 @@ impl Render for Workspace {
             .child(body)
             // Over the title bar and the panes, under the menus, dialogs and cards.
             .children(self.render_cat(window, cx))
-            .children(self.arrival_light(cx));
+            .children(self.arrival_light(cx))
+            .children(self.render_round(&t, cx))
+            .children(self.render_plans(&t, window, cx));
         // The overlay beside the content, not in it: no workspace key acts behind a dialog. The
         // messages and the bell lie over Settings, under the menus and the dialogs' dim (#1182).
         let content = self
@@ -3854,6 +3906,7 @@ impl Render for Workspace {
             .children(self.render_update_notice(&t, window, cx))
             .children(self.open.picker.as_ref().map(|(picker, _)| picker.clone()))
             .children(self.open.prompts.as_ref().map(|(list, _)| list.clone()))
+            .children(self.open.earlier.as_ref().map(|(list, _)| list.clone()))
             .children(self.render_hud(cx))
             .when(self.boot != Boot::Gone, |d| {
                 d.child(boot::screen(&t, self.boot == Boot::Fading, cx))

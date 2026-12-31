@@ -59,6 +59,7 @@ impl Workspace {
         if info.status == Status::Exited || info.key == Some(Key::Idle) {
             // The next one in the pane loads what there is then.
             p.agent.had = None;
+            p.agent.runs = super::programs::Runs::New;
         }
         if next.is_none() {
             let over = p.agent.remembered.as_ref().is_some_and(|thread| says_over(info, thread));

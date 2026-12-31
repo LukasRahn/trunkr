@@ -9,8 +9,10 @@ use std::path::Path;
 
 use serde_json::Value;
 use trunkr_pulse::context::SYNTHETIC_MODEL;
+pub(crate) use trunkr_pulse::earlier::said_by_user;
 
 use crate::claude::Claude;
+use crate::engine::Engine;
 use crate::model::id_ok;
 use crate::tool;
 
@@ -21,6 +23,8 @@ const MAX_AGENT_FILE: u64 = 2 * 1024 * 1024;
 const MAX_AGENTS: usize = 32;
 /// The runs of workflows an agent is looked for in.
 const MAX_RUNS: usize = 1000;
+/// Lines of a conversation that another agent reads.
+pub const LINES_OUT: usize = 400;
 
 /// A conversation's rows, those of its subagents by their id.
 #[derive(Default)]
@@ -81,6 +85,14 @@ impl Past {
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
+}
+
+/// The end of the conversation in the transcript at `file` as plain text, for another agent to read.
+/// Empty where nothing can be read.
+pub fn read_out(file: &Path) -> String {
+    let mut claude = Claude::told(None, true, None);
+    claude.remember(&Past::read(file).unwrap_or_default());
+    crate::rows::tail(claude.chat(), LINES_OUT)
 }
 
 impl Claude {
@@ -202,38 +214,6 @@ fn line_of_talk(rows: &[Value]) -> Vec<&Value> {
         }
     }
     out
-}
-
-/// What the user said in a row of theirs; `None` for what the program wrote in their name.
-pub(crate) fn said_by_user(text: &str) -> Option<String> {
-    let text = text.trim();
-    if let Some(name) = between(text, "<command-name>", "</command-name>") {
-        let args = between(text, "<command-args>", "</command-args>").unwrap_or("");
-        let name = name.trim().trim_start_matches('/');
-        return Some(format!("/{name} {}", args.trim()).trim_end().to_owned());
-    }
-    if let Some(line) = between(text, "<bash-input>", "</bash-input>") {
-        return Some(format!("!{}", line.trim()));
-    }
-    const ITS_OWN: [&str; 9] = [
-        "<task-notification",
-        "<system-reminder",
-        "<local-command",
-        "<bash-stdout",
-        "<bash-stderr",
-        "<command-message",
-        "[Request interrupted",
-        "Caveat: The messages below",
-        "This session is being continued from a previous conversation",
-    ];
-    (!text.is_empty() && !ITS_OWN.iter().any(|p| text.starts_with(p))).then(|| text.to_owned())
-}
-
-fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
-    // Only at the start: words that quote such a line are words.
-    let head = text.starts_with("<command-") || text.starts_with("<bash-input");
-    let from = text.find(open).filter(|_| head)? + open.len();
-    text[from..].find(close).map(|n| &text[from..from + n])
 }
 
 /// `2026-12-28T10:11:12.345Z` in ms since the epoch.

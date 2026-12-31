@@ -9,8 +9,10 @@
 //! more. That the agent went on is said once it was seen to: it may stop at a question of its own.
 //!
 //! A switch that is announced outlives the app: at the next start its line counts again, in full.
+//!
+//! Where it waits, the line offers to go on once the limit is over ([`goes_on`]).
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, Div, WeakEntity, Window, div, prelude::*, px,
@@ -24,19 +26,20 @@ use trunkr_pulse::accounts::account_key;
 use trunkr_pulse::agent_session::{Say, Thread};
 use trunkr_pulse::codex::{TurnEnd, ended};
 use trunkr_pulse::failover::{Candidate, Next, Pending, all_full_line, next, reset_line};
-use trunkr_pulse::limits::Hit;
+use trunkr_pulse::limits::{Hit, claude_rests_at};
 use trunkr_pulse::{Agent, PulseInfo, Status};
-use trunkr_ui::{
-    Align, Button, ButtonVariant, MenuFamily, Size, Tip, cut_text, hsla, menu_anchor, open_dropdown,
-};
+use trunkr_ui::{Button, Size, Tip, hsla};
 
 use super::super::conversation::in_codex;
 use super::super::settings::FAILOVER;
 use super::super::{Message, Workspace};
 use super::Phase;
 use crate::agents;
-use crate::chat_pane::ChatView;
 use crate::config::{AppConfig, setting};
+
+mod goes_on;
+
+pub(in crate::workspace) use goes_on::{ALWAYS, GoesOn};
 
 /// How long the line counts.
 const COUNT: Duration = Duration::from_secs(10);
@@ -59,6 +62,8 @@ pub(in crate::workspace) struct Stop {
     hit: Hit,
     /// The key of the account that is full.
     from: String,
+    /// The user said that it goes on once there is room.
+    promised: bool,
 }
 
 impl Stop {
@@ -90,7 +95,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(from) = self.plan_of(pane, hit.agent) else { return };
-        let stop = Stop { hit, from };
+        let stop = Stop { hit, from, promised: false };
         if !self.switches(stop.hit.agent, cx) {
             // One that was announced before the switch in Settings went off is not announced again.
             if let Some(thread) = stop.thread() {
@@ -173,9 +178,8 @@ impl Workspace {
                             let used = agents::codex_used(&account.key, cx).0;
                             account.usage = used.and_then(|used| used.usage.clone());
                         }
-                    } else {
-                        agents::plans_read(&all, cx);
                     }
+                    agents::plans_read(agent, &all, cx);
                     then(ws, all, window, cx);
                 })
             });
@@ -241,33 +245,53 @@ impl Workspace {
             Next::Switch(i) => self.count_down(pane, stop.clone(), id(i), cx),
             Next::Full { first, until } => {
                 self.leave_switch(pane, cx);
-                if agents::all_full(agent, first, until, cx) {
+                let news = agents::all_full(agent, first, until, cx);
+                if stop.promised && self.promise_to_go_on(pane, cx) {
+                    // It only takes longer than they said.
+                } else if news {
                     self.tell_waits(pane, window, cx);
+                } else {
+                    self.promise_always(pane, cx);
                 }
             }
             Next::Alone => {
                 self.leave_switch(pane, cx);
-                self.tell_waits(pane, window, cx);
+                if !(stop.promised && self.promise_to_go_on(pane, cx)) {
+                    self.tell_waits(pane, window, cx);
+                }
             }
         }
     }
 
-    /// Pane `pane` waits at its limit: a message says what stands under its terminal from now on.
+    /// Pane `pane` waits at its limit: a message says what stands under its terminal from now on. One
+    /// that goes on by itself does not need the user. Who looks there sees it: they only hear it.
     pub(in crate::workspace) fn tell_waits(
         &mut self,
         pane: PaneId,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let promised = self.promise_always(pane, cx);
         let Some(line) = self.waits_line(pane, cx) else { return };
+        if self.looked_at(pane, cx) {
+            if !promised {
+                self.ring_for_user(cx);
+            }
+            return;
+        }
         let title = self.pane_label(pane, cx).to_string();
+        if promised {
+            let line = self.promise_line(pane, cx).unwrap_or_default();
+            let said = Message::news(title, format!("Limit reached. {line}"));
+            return self.say(said.pane(pane), cx);
+        }
         self.tell_limit(pane, Message::waits(pane, title, line), window, cx);
     }
 
     /// The line under pane `pane` announces the switch to `to` and counts from the start.
     fn count_down(&mut self, pane: PaneId, stop: Stop, to: Option<String>, cx: &mut Context<Self>) {
         let Some(thread) = stop.thread() else { return };
-        let Stop { hit, from } = &stop;
+        let Stop { hit, from, .. } = &stop;
         let (event, provider) = (hit.event.clone(), hit.provider.clone());
         agents::announce_switch(Pending { thread, from: from.clone(), event, provider }, cx);
         let name = self.account_label(to.as_deref());
@@ -464,19 +488,72 @@ impl Workspace {
             }
             self.go_on_elsewhere(pane, hit, window, cx);
         }
+        self.resume_promises(None, cx);
         self.keep_blinking(window, cx);
         if on {
-            self.look_at_resting_codex(cx);
+            self.look_at_resting_codex(None, cx);
+            self.look_at_resting_claude(None, cx);
+        }
+    }
+
+    /// Pane `pane` began anew, as a chat or in a terminal, maybe with the conversation it had: that
+    /// stands at its limit as before, and what the user promised it holds.
+    pub(in crate::workspace) fn waits_again(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        if crate::pulse::enabled(cx) && self.panes.contains_key(&pane) {
+            self.resume_promises(Some(pane), cx);
+            self.look_at_resting_codex(Some(pane), cx);
+            self.look_at_resting_claude(Some(pane), cx);
+        }
+    }
+
+    /// A Claude Code that stood at its limit and began anew, with the app or in its pane alone
+    /// (`only` that one), as a chat or in a terminal, stands at it still: its record says so. Only
+    /// while its account is full, and with no message: that was told.
+    fn look_at_resting_claude(&mut self, only: Option<PaneId>, cx: &mut Context<Self>) {
+        let since = SystemTime::now() - LONGEST;
+        let since = since.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as f64;
+        let rest = self.panes.iter().filter(|(id, _)| only.is_none_or(|only| only == **id));
+        let rest = rest.filter(|(_, p)| p.launch.ssh.is_none() && !p.limit.is_met());
+        let rest = rest.filter_map(|(&pane, p)| {
+            let thread = p.agent.remembered.clone().filter(|t| t.agent == Agent::Claude)?;
+            agents::full(&self.plan_of(pane, Agent::Claude)?, cx)?;
+            let account = self.running_account(p, Agent::Claude.name());
+            let folder = self.launcher.side(Agent::Claude, account)?.folder;
+            Some((pane, p.started, thread, folder))
+        });
+        for (pane, started, thread, folder) in rest.collect::<Vec<_>>() {
+            let (main, id) = (self.main_window, thread.id.clone());
+            let read = cx.background_spawn(async move { claude_rests_at(&folder, &id, since) });
+            cx.spawn(async move |this, cx| {
+                let hit = read.await.filter(|hit| hit.until.is_none_or(|at| at > epoch_now_ms()));
+                let Some(hit) = hit else { return };
+                let _ = main.update(cx, |_, window, cx| {
+                    this.update(cx, |ws, cx| {
+                        let its = |p: &super::super::Pane| {
+                            p.started == started && p.agent.remembered.as_ref() == Some(&thread)
+                        };
+                        let rests = |p: &super::super::Pane, cx: &App| {
+                            p.view.read(cx).pulse().is_none_or(|info| {
+                                !matches!(info.status, Status::Working | Status::Waiting)
+                            })
+                        };
+                        let still = ws.panes.get(&pane).is_some_and(|p| its(p) && rests(p, cx));
+                        if still && !ws.moving(pane) && agents::knows_hit(&hit, cx) {
+                            ws.limit_met(pane, &hit, window, cx);
+                        }
+                    })
+                });
+            })
+            .detach();
         }
     }
 
     /// A Codex runs on while the app is closed, and tells it neither of a limit it met then or
-    /// before nor when it was done: both are in its files.
-    fn look_at_resting_codex(&mut self, cx: &mut Context<Self>) {
+    /// before nor when it was done: both are in its files. `only`: in that pane, which began anew.
+    fn look_at_resting_codex(&mut self, only: Option<PaneId>, cx: &mut Context<Self>) {
         let since = SystemTime::now() - LONGEST;
-        for (&pane, p) in
-            self.panes.iter_mut().filter(|(_, p)| in_codex(p) && p.launch.ssh.is_none())
-        {
+        let rest = self.panes.iter_mut().filter(|(id, _)| only.is_none_or(|only| only == **id));
+        for (&pane, p) in rest.filter(|(_, p)| in_codex(p) && p.launch.ssh.is_none()) {
             let account = p.launch.account.as_deref().filter(|_| p.account_error.is_none());
             let home = self.launcher.codex_home(account);
             let Some((home, thread)) = home.zip(p.agent.remembered.clone()) else { continue };
@@ -498,7 +575,7 @@ impl Workspace {
                             !matches!(info.status, Status::Working | Status::Waiting)
                         });
                         let its = rests && p.agent.remembered.as_ref() == Some(&thread);
-                        if let Some((_, at)) = end.as_ref().filter(|_| its) {
+                        if let Some((_, at)) = end.as_ref().filter(|_| its && only.is_none()) {
                             p.pulse.ended_at(*at);
                         }
                         let holds = |hit: &Hit| hit.until.is_some_and(|at| at > epoch_now_ms());
@@ -530,10 +607,7 @@ impl Workspace {
             Some(Phase::Counting(count)) => {
                 Some(render_count(count, pane, cx.weak_entity(), t, cx))
             }
-            _ => self.waits_line(pane, cx).map(|line| {
-                let chat = self.chat_in(pane, cx).filter(|chat| chat.read(cx).has_queue());
-                render_waits(line, pane, chat.map(|chat| chat.downgrade()), cx.weak_entity(), t)
-            }),
+            _ => self.limit_says(pane, cx).map(|line| self.render_limit(line, pane, t, cx)),
         };
         if let Some(chat) = self.chat_in(pane, cx) {
             let said = chat.read(cx).face().limit.replace(bar.is_some());
@@ -546,8 +620,8 @@ impl Workspace {
         bar
     }
 
-    /// What that line says while the agent waits for its plan: until when, and whether another
-    /// account has room.
+    /// What is told while the agent waits for its plan: until when, and whether another account has
+    /// room.
     pub(in crate::workspace) fn waits_line(&self, pane: PaneId, cx: &App) -> Option<String> {
         let (p, now) = (self.panes.get(&pane)?, epoch_now_ms());
         let until = p.limit.met().filter(|_| !self.failover.contains_key(&pane))?;
@@ -639,52 +713,6 @@ fn render_count(
             div().flex_none().debug_selector(move || format!("switch-cancel-{id}")).child(cancel),
         );
     trunkr_ui::motion::fade_in(bar, ("switch-in", id as usize), cx).into_any_element()
-}
-
-/// `line` under pane `id`, for as long as the limit lasts.
-fn render_waits(
-    line: String,
-    id: PaneId,
-    queue: Option<WeakEntity<ChatView>>,
-    workspace: WeakEntity<Workspace>,
-    t: &ChromeTheme,
-) -> AnyElement {
-    // Messages wait in the chat until then.
-    let try_now = queue.map(|chat| {
-        Button::new(("waits-try", id), "Try now")
-            .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
-            .on_press(move |_, _, cx| {
-                let _ = chat.update(cx, |chat, cx| chat.let_go(cx));
-            })
-    });
-    let accounts = Button::new(("waits-accounts", id), "Accounts")
-        .size(Size::Compact)
-        .variant(ButtonVariant::Ghost)
-        .on_press(move |_, window, cx| {
-            let accounts =
-                workspace.update(cx, |ws, cx| (ws.account_list(id, cx), ws.accounts_page(cx)));
-            match accounts {
-                // There is only the system's own: Settings adds one.
-                Ok((list, page)) if list.is_empty() => page(window, cx),
-                Ok((list, _)) => {
-                    open_dropdown(window, cx, MenuFamily::Floating, window.mouse_position(), list)
-                }
-                Err(_) => {}
-            }
-        });
-    let accounts = div()
-        .relative()
-        .flex_none()
-        .debug_selector(move || format!("waits-accounts-{id}"))
-        .child(accounts)
-        .child(menu_anchor(Align::Right));
-    bar(t)
-        .debug_selector(move || format!("waits-{id}"))
-        .child(cut_text(("waits-line", id), line).flex_1())
-        .children(try_now)
-        .child(accounts)
-        .into_any_element()
 }
 
 #[cfg(test)]

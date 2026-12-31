@@ -86,6 +86,8 @@ pub enum ChatAsks {
     Prompt(String),
     /// These words become a saved prompt, once the user named it.
     SavePrompt(String),
+    /// The conversations there were: one of them goes on here.
+    Earlier,
     /// Start the agent again, with its conversation.
     Restart,
     /// It was at work when the app went, and is not to go on after all.

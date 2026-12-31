@@ -62,11 +62,11 @@ pub use list::{ListRow, PickerRow};
 pub use mark::{MarkShape, mark};
 pub use menu::{
     MarkChoice, MenuFamily, MenuItem, SubmenuHandle, Tile, menu_anchor, open_dropdown,
-    open_dropdown_above, open_dropdown_off, open_menu,
+    open_dropdown_above, open_dropdown_off, open_menu, refill_menu,
 };
 pub use overlay::{
     LOOK_HEAD, OVER_DIALOGS, OverlayHost, PRESS_REST, QUIET, TERMINAL_CONTEXT, forget_keys,
-    key_held, known_keys, mono_ms, pointer_rests, press_rests, rest_pointer, typed_now,
+    key_held, known_keys, mono_ms, pointer_rests, press_rests, rest_pointer, typed_now, types_for,
     window_root,
 };
 pub use popup::{Place, Popup};

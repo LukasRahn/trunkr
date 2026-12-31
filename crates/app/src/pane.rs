@@ -1682,6 +1682,13 @@ impl TerminalView {
         composer_row(&self.terminal.screen_rows()).is_some()
     }
 
+    /// Whether Claude Code says under its composer that it goes on by itself once its limit is over.
+    pub fn claude_goes_on_itself(&self) -> bool {
+        let rows = self.terminal.screen_rows();
+        let under = composer_row(&rows).map_or(&[][..], |at| &rows[at..]);
+        under.iter().any(|row| row.contains("Continuing automatically"))
+    }
+
     /// Whether the user writes to Claude Code here, so that Enter sends it: at its composer, in Bash
     /// mode and in a draft too tall for the screen as well.
     fn writes_to_claude(&self) -> bool {
@@ -2268,6 +2275,14 @@ impl TerminalView {
                 self.asking.forget();
                 self.set_status(after, cx);
             }
+        }
+    }
+
+    /// The process of the pane's shell, or of its chat's agent: what the agent runs is below it.
+    pub fn program_pid(&self, cx: &App) -> Option<u32> {
+        match self.chat() {
+            Some(chat) => chat.read(cx).process(),
+            None => self.terminal.pid(),
         }
     }
 

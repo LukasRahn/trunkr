@@ -240,7 +240,7 @@ impl Asking {
 mod tests {
     use super::{Asking, GIVE_UP, HOLD};
     use crate::state::{AgentState, shown_state};
-    use crate::{Agent, PulseInfo, Status, parse_pulse_osc, program};
+    use crate::{Agent, Key, PulseInfo, Status, parse_pulse_osc, program};
     use std::time::{Duration, Instant};
 
     const APPROVE: &str = r#"{"k":"input","label":"Needs input","needsApproval":true}"#;
@@ -386,6 +386,24 @@ mod tests {
             yes.draws(false);
             yes.passes(HOLD);
             assert_eq!(yes.state(), WORKING);
+        }
+    }
+
+    /// No hook runs at the yes: the prompt's own line said what comes then.
+    #[test]
+    fn once_allowed_it_does_what_it_asked_for() {
+        let asks = r#"{"k":"input","needsApproval":true,"then":{"k":"shell","detail":"npm test"}}"#;
+        for (says, key, detail) in
+            [("working", Key::Shell, Some("npm test")), ("idle", Key::Ready, None)]
+        {
+            let mut pane = pane(true);
+            pane.hears(asks);
+            pane.says("blocked");
+            pane.passes(HOLD);
+            assert_eq!(pane.state(), NEEDS_YOU);
+            pane.says(says);
+            let shows = pane.shows.unwrap();
+            assert_eq!((shows.key, shows.detail.as_deref()), (Some(key), detail));
         }
     }
 

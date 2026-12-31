@@ -231,6 +231,8 @@ pub(super) enum SettingsEvent {
     Closed,
     /// An account's Sign in: the panel closes and a tab runs the agent's own.
     SignIn(agents::SignIn),
+    /// An agent's Update: the panel closes and a tab runs its maker's own command.
+    Update(&'static trunkr_core::agents::AgentDef, String),
     /// Updates & help's "Restart & update": the panel closes and the restart is asked.
     RestartToUpdate,
     /// The introduction again, and its tour of the window.
@@ -1247,6 +1249,7 @@ impl Workspace {
                 self.show_library(None, window, cx);
             }
             SettingsEvent::SignIn(to) => self.sign_in(to, window, cx),
+            SettingsEvent::Update(def, line) => self.update_agent(def, line, window, cx),
             SettingsEvent::Server(to) => self.open_ssh(to, window, cx),
             SettingsEvent::Servers(name, targets) => self.open_servers(name, targets, window, cx),
             SettingsEvent::ProjectOn(server) => self.add_project_on(server, window, cx),

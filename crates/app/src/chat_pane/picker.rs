@@ -488,13 +488,13 @@ impl Picker {
             Some(Click::Efforts) => {
                 f.level.and_then(|at| effort_says(f.levels[at])).and_then(quiet)
             }
-            Some(Click::Account) => quiet("Take this chat to another account"),
+            Some(Click::Account) => quiet("Switch account: the same conversation goes on"),
             // Its name may not show in the row.
             Some(Click::Agent(at)) if own => f.agents.get(at).and_then(|def| quiet(def.name)),
             _ => None,
         };
         over.filter(|(words, _)| !words.is_empty()).unwrap_or_else(|| match f.mode {
-            _ if !own => ("New chat with a summary".into(), false),
+            _ if !own => ("Goes on in a new chat, with a summary".into(), false),
             Some(at) => mode(at),
             None => (SharedString::default(), false),
         })
@@ -827,6 +827,8 @@ impl ChatView {
         window.defer(cx, move |window, cx| {
             let rows = (accounts.list)(cx);
             open_dropdown(window, cx, MenuFamily::Floating, at, rows);
+            let show = Box::new(trunkr_ui::refill_menu(window, cx));
+            (accounts.again)(show, window, cx);
         });
     }
 

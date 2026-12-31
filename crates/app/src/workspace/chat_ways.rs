@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Task, Window};
-use trunkr_chat::offer::Choice;
-use trunkr_core::agents::AgentDef;
 use trunkr_core::browser_pane::stored_url;
 use trunkr_core::layout::Dir;
 use trunkr_core::layout::PaneId;
@@ -21,6 +19,10 @@ use super::Workspace;
 use crate::chat_pane::stills::FOLDER as PAGES;
 use crate::pane::{FileWay, PageWay, WebWay};
 use crate::show_in_folder::{self, as_the_system_writes};
+
+/// What a conversation is taken to another agent with, in every menu. Its counterpart is "Switch
+/// account": the same conversation under another one.
+pub(crate) const CONTINUE: &str = "Continue with\u{2026}";
 
 /// What the system opens and never runs. Whatever is not here may be a program or a script on one
 /// of the systems (`.js` and `.py` are on Windows), so it only shows in its folder.
@@ -243,36 +245,6 @@ impl Workspace {
         self.start_pane(new, launch, window, cx);
         self.activate(new, window, cx);
         Some(new)
-    }
-
-    /// `def` goes on where the chat in pane `id` is: a new one beside it, which reads how far this
-    /// one came. This one stays as it is.
-    pub(super) fn hand_chat_to(
-        &mut self,
-        id: PaneId,
-        def: &'static AgentDef,
-        choice: Option<Choice>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((chat, pane)) = self.chat_in(id, cx).zip(self.panes.get(&id)) else { return };
-        let cwd = pane.git.works_in(&pane.cwd).to_path_buf();
-        let mut launch = self.launcher.agent_launch(def, None, &cwd);
-        launch.chat = trunkr_chat::command::protocol(def).is_some();
-        let text = trunkr_chat::trail::hand_over(chat.read(cx).chat(), chat.read(cx).agent().name);
-        let Some(new) = self.open_beside(id, launch, window, cx) else { return };
-        if let Some(choice) = choice {
-            self.picked_before(new, choice, cx);
-        }
-        match (self.chat_in(new, cx), text) {
-            (Some(new), Some(text)) => new.update(cx, |new, _| new.hears_first(text)),
-            // In its terminal the user says it themselves.
-            (None, Some(text)) => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                self.hint(new, "The hand-over is on the clipboard", false, cx);
-            }
-            (_, None) => {}
-        }
     }
 }
 

@@ -211,7 +211,7 @@ impl Workspace {
 
     /// Whether pane `pane`'s agent can start again and lose nothing: it rests, is in a conversation
     /// it can go on with, and none of the user's words wait in its prompt.
-    fn can_restart(&self, pane: PaneId, cx: &App) -> bool {
+    pub(in crate::workspace) fn can_restart(&self, pane: PaneId, cx: &App) -> bool {
         let Some(p) = self.panes.get(&pane) else { return false };
         let view = p.view.read(cx);
         let agent = self.agent_of(pane, cx).map(|def| def.id);

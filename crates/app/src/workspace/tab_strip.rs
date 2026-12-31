@@ -325,7 +325,7 @@ impl Workspace {
         let mark = self.rolled_up(&own, fill.unwrap_or(t.ground), t, cx);
         let name = self.renamed_in_chip(index).unwrap_or_else(|| {
             let label = |_| name(title.clone(), &cut, false, t);
-            body_that(active, label, false, None, Some(close), mark)
+            body_that((active, false), label, false, None, Some(close), mark)
                 .id(("tab-chip-title", index))
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     if e.click_count() == 2 {
@@ -415,7 +415,7 @@ impl Workspace {
                 }
             }))
             .child(icon(doc_icon(kind), DOC_ICON).flex_none().text_color(hsla(t.text_faint)))
-            .child(body_that(doc.active, label, false, None, Some(close), unsaved));
+            .child(body_that((doc.active, false), label, false, None, Some(close), unsaved));
         // Its path.
         Tip::new(("doc-chip-tip", key), doc.info.tip.clone(), chip.w_full())
     }
@@ -456,7 +456,7 @@ impl Workspace {
                     cx,
                 );
                 let row = self.pane_mark(first, cx).lead(row, cx);
-                match roll_up(own.iter().map(|&id| self.pane_state(id, cx))) {
+                match roll_up(own.iter().map(|&id| self.state_shown(id, cx))) {
                     Some(state) => {
                         let colour = trunkr_ui::chrome(cx).state(state.color());
                         row.mark(mark_shape(state), colour)

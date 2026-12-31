@@ -421,6 +421,9 @@ pub const NAV_KEYS: &[u8] = nav_icon!(
 /// Two opposed arrows: the port forwards.
 pub const NAV_FORWARDS: &[u8] =
     nav_icon!(r#"<path d="M2 5.5h11M10.5 3 13 5.5 10.5 8M14 10.5H3M5.5 8 3 10.5 5.5 13"/>"#);
+/// A dial with its hand: the plans.
+pub const GAUGE: &[u8] =
+    line_icon!(r#"<path d="M5.5 18a9 9 0 1 1 13 0"/>"#, r#"<path d="m12 13 4-4"/>"#);
 /// A gear: Settings.
 pub const GEAR: &[u8] = nav_icon!(
     r#"<circle cx="8" cy="8" r="2.1"/>"#,
@@ -670,6 +673,8 @@ pub const FETCH: &[u8] =
     line_icon!(r#"<path d="M12 4v11M7 10.5l5 5 5-5"/>"#, r#"<path d="M5 20h14"/>"#);
 /// A triangle: runs it.
 pub const PLAY: &[u8] = line_icon!(r#"<path d="M7.5 5v14l11-7Z"/>"#);
+/// A square: ends it.
+pub const STOP: &[u8] = line_icon!(r#"<path d="M7 7h10v10H7Z"/>"#);
 /// A socket's power sign: on or off.
 pub const POWER: &[u8] =
     line_icon!(r#"<path d="M12 4v8"/>"#, r#"<path d="M7 7a7.5 7.5 0 1 0 10 0"/>"#);
@@ -792,6 +797,11 @@ pub const GIT_ASIDE: &[u8] = line_icon!(
 /// More above less: what changed.
 pub const GIT_DIFF: &[u8] =
     line_icon!(r#"<path d="M12 4v9M7.5 8.5h9"/>"#, r#"<path d="M7.5 19h9"/>"#);
+/// A sheet with a dot at its corner: not read yet.
+pub const UNREAD: &[u8] = line_icon!(
+    r#"<circle cx="18" cy="6" r="2.6"/>"#,
+    r#"<path d="M12 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>"#
+);
 /// A clock: what happened before.
 pub const GIT_HISTORY: &[u8] =
     line_icon!(r#"<circle cx="12" cy="12" r="8.5"/>"#, r#"<path d="M12 7.5V12l3 2"/>"#);

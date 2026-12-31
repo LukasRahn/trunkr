@@ -125,9 +125,11 @@ impl Workspace {
     pub(in crate::workspace) fn waits_words(&self, id: PaneId) -> Option<(&'static str, u64)> {
         let why = self.waits_since_restart(id)?;
         let since = self.comes_back.who.get(&id)?.since;
-        let limit = self.panes.get(&id).and_then(|pane| pane.limit.met());
-        let line = match limit.filter(|_| why == Why::Limit) {
-            Some(Some(until)) if until <= epoch_now_ms() => "Its plan has room again",
+        let limit = self.panes.get(&id).map(|pane| &pane.limit).filter(|_| why == Why::Limit);
+        // One that was promised to go on then needs nobody.
+        let promised = limit.is_some_and(|limit| limit.goes_on.is_some());
+        let line = match limit.and_then(|limit| limit.met()) {
+            Some(Some(until)) if until <= epoch_now_ms() && !promised => "Its plan has room again",
             Some(_) => return None,
             None => why.line(),
         };

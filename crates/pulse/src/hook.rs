@@ -531,6 +531,13 @@ fn state_of(event: &str, payload: &Payload, running: usize, took: Option<i64>) -
     if approval || event == "notify" && needs_approval(payload) {
         state.insert("needsApproval".into(), json!(true));
     }
+    // No hook says that the user allowed it, so this one says what it does then.
+    if approval {
+        let mut then = State::new();
+        put(&mut then, "k", key_for_tool(&tool).name());
+        put(&mut then, "detail", &detail(&tool, &payload.get("tool_input")));
+        state.insert("then".into(), then.into());
+    }
     if running > 0 {
         state.insert("sub".into(), json!(running));
     }
@@ -568,7 +575,7 @@ fn key_for_event(event: &str, tool: &str) -> Key {
 fn key_for_tool(tool: &str) -> Key {
     match tool {
         _ if tool.starts_with("mcp__") => Key::Mcp,
-        "Bash" => Key::Shell,
+        "Bash" | "PowerShell" => Key::Shell,
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => Key::Editing,
         "Read" | "NotebookRead" => Key::Reading,
         // `Task` is what an older Claude Code calls it.
@@ -587,7 +594,7 @@ fn detail(tool: &str, input: &Value) -> String {
     let text = |name: &str| input[name].as_str().filter(|text| !text.is_empty());
     let first = |a, b| text(a).or_else(|| text(b)).unwrap_or_default();
     match tool {
-        "Bash" => cut(first("command", ""), 160),
+        "Bash" | "PowerShell" => cut(first("command", ""), 160),
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "Read" | "NotebookRead" => {
             let path = first("file_path", "notebook_path");
             path.rsplit(['/', '\\']).next().unwrap_or_default().to_owned()

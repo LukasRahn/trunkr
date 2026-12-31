@@ -11,6 +11,7 @@
 //!
 //! All of these are files others write: read up to a size, parsed, never run.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::{ControlFlow, RangeInclusive};
@@ -27,6 +28,7 @@ use trunkr_config::paths::create_private_dir;
 use trunkr_core::home;
 
 use crate::accounts::{account_dir, agent_of};
+use crate::handoff::takes_over;
 use crate::limits::{self, Hit};
 use crate::plugins_copy::same_path;
 use crate::usage::date_parse;
@@ -57,6 +59,8 @@ const FOLDERS: [&str; 3] = ["prompts", "skills", "rules"];
 const OWN_SKILLS: &str = ".system";
 const COPY_FILES: usize = 500;
 const COPY_BYTES: u64 = 5 * 1024 * 1024;
+/// Messages of a conversation that another agent reads.
+const MESSAGES_OUT: usize = 40;
 
 /// Whether `auth` (an `auth.json`) holds a login: a ChatGPT one that can renew itself, or a key.
 pub fn signed_in(auth: &Value) -> bool {
@@ -510,6 +514,29 @@ pub fn used_after(home: &Path, turn: &Turn) -> Option<plan::Used> {
     counts.find_map(|row| plan::told(&row["payload"]["rate_limits"], own(&row)?))
 }
 
+/// The end of conversation `id` as plain text, the user's messages behind `>`, for another agent to
+/// read. Empty where nothing can be read. Reads the disk.
+pub fn read_out(home: &Path, id: &str) -> String {
+    let text = end_of_thread(home, id).unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for row in limits::rows(&text, "\"event_msg\"").filter(|row| row["type"] == "event_msg") {
+        let said =
+            row["payload"]["message"].as_str().map(str::trim).filter(|said| !said.is_empty());
+        match (row["payload"]["type"].as_str(), said) {
+            (Some("user_message"), Some(said)) => {
+                out.push(format!("> {}", said.replace('\n', "\n> ")))
+            }
+            (Some("agent_message"), Some(said)) => out.push(said.to_owned()),
+            _ => {}
+        }
+        if out.len() >= MESSAGES_OUT {
+            break;
+        }
+    }
+    out.reverse();
+    out.join("\n\n")
+}
+
 /// The last rows of conversation `id`.
 fn end_of_thread(home: &Path, id: &str) -> Option<Vec<u8>> {
     limits::end_of(&file_of(home, id)?)
@@ -553,10 +580,7 @@ fn began_in(file: &Path, id: &str, turn: &Turn) -> Option<bool> {
     }
     let first = first_row(file)?;
     let meta = &first["payload"];
-    // A subagent's names what it belongs to, `codex exec` and `codex mcp-server` are in no pane.
-    let source = &meta["source"];
-    let own = source.is_null() || source.as_str().is_some_and(|s| !matches!(s, "exec" | "mcp"));
-    if !own || meta["id"].as_str().is_some_and(|other| other != id) {
+    if !in_a_pane(meta) || meta["id"].as_str().is_some_and(|other| other != id) {
         return None;
     }
     let ms = |at: SystemTime| at.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as f64);
@@ -571,6 +595,13 @@ fn began_in(file: &Path, id: &str, turn: &Turn) -> Option<bool> {
     };
     let near = began.at >= ms(turn.began - APART)?;
     turn.folders.iter().any(same).then_some(near)
+}
+
+/// Whether the conversation whose first row has `meta` may be a pane's: a subagent's names what it
+/// belongs to, `codex exec` and `codex mcp-server` are in none.
+pub(crate) fn in_a_pane(meta: &Value) -> bool {
+    let source = &meta["source"];
+    source.is_null() || source.as_str().is_some_and(|s| !matches!(s, "exec" | "mcp"))
 }
 
 /// A first row holds Codex's own instructions, some 20 KB.
@@ -605,14 +636,34 @@ pub fn title_of(home: &Path, id: &str) -> Option<String> {
 }
 
 fn given_title(file: &Path, id: &str) -> Option<String> {
-    let mut file = File::open(file).ok()?;
-    let from = file.metadata().ok()?.len().saturating_sub(TITLES_MOST);
-    let mut text = Vec::new();
-    file.seek(SeekFrom::Start(from)).ok()?;
-    file.take(TITLES_MOST).read_to_end(&mut text).ok()?;
-    let rows = text.rsplit(|&b| b == b'\n').filter_map(|r| serde_json::from_slice::<Value>(r).ok());
-    let mut own = rows.filter(|row| row["id"] == id);
+    let mut own = title_rows(file).into_iter().filter(|row| row["id"] == id);
     own.find_map(|row| title_line(row["thread_name"].as_str()?))
+}
+
+/// The names that were given in `home`, by the conversation.
+pub(crate) fn given_titles(home: &Path) -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    for row in title_rows(&home.join(TITLES)) {
+        let name = row["thread_name"].as_str().and_then(title_line);
+        if let Some((id, name)) = row["id"].as_str().zip(name) {
+            names.entry(id.to_owned()).or_insert(name);
+        }
+    }
+    names
+}
+
+/// The rows of the file of names, the last one first.
+fn title_rows(file: &Path) -> Vec<Value> {
+    let read = || {
+        let mut file = File::open(file).ok()?;
+        let from = file.metadata().ok()?.len().saturating_sub(TITLES_MOST);
+        let mut text = Vec::new();
+        file.seek(SeekFrom::Start(from)).ok()?;
+        file.take(TITLES_MOST).read_to_end(&mut text).ok()?;
+        Some(text)
+    };
+    let text = read().unwrap_or_default();
+    text.rsplit(|&b| b == b'\n').filter_map(|r| serde_json::from_slice(r).ok()).collect()
 }
 
 /// The first line of `text` that says anything.
@@ -621,8 +672,8 @@ fn title_line(text: &str) -> Option<String> {
 }
 
 /// What the user asked first in the conversation in `file`. A single word ("hi", "continue") names
-/// no work, so the next message is looked at then.
-fn first_asked(file: &Path) -> Option<String> {
+/// no work, nor does what Trunkr says to one that takes over: the next message is looked at then.
+pub(crate) fn first_asked(file: &Path) -> Option<String> {
     let rows = BufReader::new(File::open(file).ok()?).take(FIRST_ROW_MAX).split(b'\n');
     let rows = rows.map_while(Result::ok).filter(|row| {
         let word = b"\"user_message\"";
@@ -631,7 +682,7 @@ fn first_asked(file: &Path) -> Option<String> {
     let rows = rows.filter_map(|row| serde_json::from_slice::<Value>(&row).ok());
     rows.filter(|row| row["type"] == "event_msg" && row["payload"]["type"] == "user_message")
         .filter_map(|row| title_line(row["payload"]["message"].as_str()?))
-        .find(|line| line.split_whitespace().nth(1).is_some())
+        .find(|line| line.split_whitespace().nth(1).is_some() && !takes_over(line))
 }
 
 /// The folder the conversation in `file` went on in last, or began in: Codex asks which one to use
@@ -740,10 +791,16 @@ mod tests {
             says("and then the tests"),
         ];
         let file = day.join(format!("rollout-2026-12-25T01-00-00-{id}.jsonl"));
-        fs::write(&file, rows[..2].join("\n")).unwrap();
-        assert_eq!(title_of(home.path(), id), None, "one word is no work");
+        let ours = says(&crate::handoff::take_over_line("Claude Code", Path::new("a.md")));
+        fs::write(&file, [&rows[..2], &[ours]].concat().join("\n")).unwrap();
+        assert_eq!(title_of(home.path(), id), None, "one word is no work, nor are Trunkr's own");
         fs::write(&file, rows.join("\n")).unwrap();
         assert_eq!(title_of(home.path(), id).as_deref(), Some("Fix the login redirect"));
+        // Another agent reads who said what, in order.
+        let out = read_out(home.path(), id);
+        assert!(out.starts_with("> hi\n\na \"user_message\"\n\n> Fix the login"), "{out}");
+        assert!(out.ends_with("> and then the tests"));
+        assert_eq!(read_out(home.path(), "019b5a00-1111-7222-8333-94445555bbbb"), "");
         let names = [("other", "Not this"), (id, "Old"), (id, "Login"), (id, " ")];
         let names = names.map(|(id, name)| json!({"id": id, "thread_name": name}).to_string());
         fs::write(home.path().join(TITLES), names.join("\n")).unwrap();

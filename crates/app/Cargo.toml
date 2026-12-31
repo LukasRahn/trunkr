@@ -84,11 +84,13 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 # A holder's end and whether it ended (#765, `holders`), as the askpass crate reads processes.
-# And when the system started (`since_boot`).
+# And when the system started (`since_boot`), what keeps it awake and whether it slept (`awake`).
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_System_Power",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
 ] }
 webview2-com = "0.39"
 # Also Bring to front's system-wide shortcut (`global_key`, #618): `RegisterHotKey` and its thread's

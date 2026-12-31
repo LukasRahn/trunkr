@@ -10,6 +10,7 @@ use trunkr_pulse::display;
 use trunkr_ui::{LOOK_HEAD, shadow};
 
 use super::*;
+use crate::chat_pane::ChatLook;
 use crate::pane::Glance;
 
 const AGAIN: Duration = Duration::from_millis(500);
@@ -39,6 +40,8 @@ struct Shown {
     doing: Option<String>,
     address: Option<String>,
     screen: Option<Glance>,
+    /// A chat has no screen: its question, or what was said last.
+    chat: Option<ChatLook>,
 }
 
 /// How long something has held, from the first minute on.
@@ -52,12 +55,15 @@ fn held(ms: u64) -> Option<String> {
 
 impl Shown {
     /// The one of `panes`, or of several what a line says. Empty: they are gone.
-    fn all(ws: &Workspace, panes: &[PaneId], cx: &App) -> Vec<Shown> {
+    /// `was`: what the last look had.
+    fn all(ws: &Workspace, panes: &[PaneId], was: &[Shown], cx: &App) -> Vec<Shown> {
+        let was = was.first().and_then(|was| was.chat.as_ref());
         match panes {
-            &[pane] => Shown::of(ws, pane, cx).into_iter().collect(),
+            &[pane] => Shown::of(ws, pane, was, cx).into_iter().collect(),
             _ => {
-                let all = panes.iter().filter_map(|&pane| Shown::of(ws, pane, cx));
-                all.map(|s| Shown { doing: None, address: None, screen: None, ..s }).collect()
+                let all = panes.iter().filter_map(|&pane| Shown::of(ws, pane, None, cx));
+                all.map(|s| Shown { doing: None, address: None, screen: None, chat: None, ..s })
+                    .collect()
             }
         }
     }
@@ -83,21 +89,23 @@ impl Shown {
     }
 
     /// `None`: the pane is gone.
-    fn of(ws: &Workspace, pane: PaneId, cx: &App) -> Option<Shown> {
+    fn of(ws: &Workspace, pane: PaneId, was: Option<&ChatLook>, cx: &App) -> Option<Shown> {
         ws.leaf(pane)?;
-        let state = ws.pane_state(pane, cx);
+        let state = ws.state_shown(pane, cx);
         let words = |state: AgentState| {
             let held = ws.held_ms(pane, trunkr_ui::mono_ms()).and_then(held);
             [Some(state.word().to_owned()), held].into_iter().flatten().collect::<Vec<_>>()
         };
         let ended = !ws.no_shell(pane) && !ws.is_live(pane);
         let view = ws.panes.get(&pane).map(|pane| pane.view.read(cx));
+        let chat = view.and_then(|view| view.chat());
         Some(Shown {
             mark: ws.mark_in_list(pane, cx),
             name: ws.pane_label(pane, cx),
             state,
             says: match state {
                 Some(state) => Some(words(state).join(" \u{b7} ")),
+                None if ws.put_off(pane).is_some() => Some(ws.mark_tip(pane, cx)),
                 None => ended.then(|| "Ended".to_owned()),
             },
             doing: state.and_then(|state| {
@@ -105,7 +113,8 @@ impl Shown {
                 ws.pane_doing(pane, cx).filter(|doing| !doing.eq_ignore_ascii_case(state.word()))
             }),
             address: Some(ws.page_address(pane, cx)).filter(|url| !url.is_empty()),
-            screen: view.and_then(|view| view.glance(LINES)),
+            screen: view.filter(|_| chat.is_none()).and_then(|view| view.glance(LINES)),
+            chat: chat.and_then(|chat| chat.read(cx).look(was)),
         })
     }
 }
@@ -117,7 +126,7 @@ impl PaneLook {
         if let Some(up) = up.filter(|up| up.read(cx).panes == panes) {
             return Some(up);
         }
-        let shown = Shown::all(ws.read(cx), panes, cx);
+        let shown = Shown::all(ws.read(cx), panes, &[], cx);
         if shown.is_empty() {
             return None;
         }
@@ -140,7 +149,7 @@ impl PaneLook {
     }
 
     fn look_again(&mut self, cx: &mut Context<Self>) {
-        let now = self.ws.upgrade().map(|ws| Shown::all(ws.read(cx), &self.panes, cx));
+        let now = self.ws.upgrade().map(|ws| Shown::all(ws.read(cx), &self.panes, &self.shown, cx));
         if let Some(now) = now.filter(|now| !now.is_empty() && *now != self.shown) {
             self.shown = now;
             cx.notify();
@@ -151,7 +160,7 @@ impl PaneLook {
 impl PaneLook {
     /// The one pane: its line, what is behind that, and its screen.
     fn one(shown: &Shown, t: &ChromeTheme, cx: &App) -> Vec<Div> {
-        let Shown { doing, address, screen, .. } = shown;
+        let Shown { doing, address, screen, chat, .. } = shown;
         let name = div().text_size(px(tokens::UI_FONT_MD)).font_weight(FontWeight::SEMIBOLD);
         // Under the name, not under the mark.
         let below = |text: &String| {
@@ -182,7 +191,16 @@ impl PaneLook {
                 .bg(hsla(screen.ground()))
                 .child(screen.draw(LINE_FONT, cx))
         });
-        [head].into_iter().chain(screen).collect()
+        let chat = chat.as_ref().map(|chat| {
+            div()
+                .p(px(tokens::SPACE_MD))
+                .border_t_1()
+                .border_color(hsla(t.border))
+                .rounded_b(trunkr_ui::rpx(tokens::RADIUS_MD - 1.0))
+                .bg(hsla(t.bg))
+                .child(chat.draw(WIDTH - 2.0 * tokens::SPACE_MD - 2.0, cx))
+        });
+        [head].into_iter().chain(screen).chain(chat).collect()
     }
 
     /// Several, a line each.

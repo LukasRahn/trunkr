@@ -145,6 +145,15 @@ pub fn default_of(config: &Map<String, Value>, agent: &str) -> Option<String> {
     id.and_then(Value::as_str).filter(|id| !id.is_empty()).map(Into::into)
 }
 
+/// The setting: the agents whose new panes take the account with the most room, on this device.
+pub const AUTO: &str = "autoAccount";
+
+/// Whether a new pane of `agent` takes the account with the most room; [`default_of`] is only for
+/// as long as nobody knows which that is.
+pub fn picks_itself(config: &Map<String, Value>, agent: &str) -> bool {
+    config.get("settings").and_then(|s| s.get(AUTO)).is_some_and(|auto| auto[agent] == true)
+}
+
 /// What names an account across the agents: its id, or `<agent>:system` for the agent's own login
 /// on this device.
 pub fn account_key(agent: &str, id: Option<&str>) -> String {
@@ -689,9 +698,9 @@ pub fn candidates(
         let key = status.key().to_owned();
         let account = accounts.iter().find(|account| text(account, "id").as_ref() == Some(&key));
         let login = login_of(agent, account, trunkr_home, system).unwrap_or(Value::Null);
-        let (signed_in, usage) = match status {
-            AccountStatus::Login { signed_in, usage, .. } => (signed_in, usage),
-            AccountStatus::ApiKey { here, .. } => (here, None),
+        let (signed_in, billed, usage) = match status {
+            AccountStatus::Login { signed_in, usage, .. } => (signed_in, false, usage),
+            AccountStatus::ApiKey { here, .. } => (here, true, None),
         };
         Candidate {
             key,
@@ -699,6 +708,7 @@ pub fn candidates(
             allowed: used_when_full(config, agent, account),
             identity: identity(agent, &login),
             has_provider: agent != "opencode" || provider.is_none_or(|by| login.get(by).is_some()),
+            billed,
             usage,
         }
     };

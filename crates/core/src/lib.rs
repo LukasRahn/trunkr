@@ -33,9 +33,11 @@ macro_rules! here {
     };
 }
 
+pub mod agent_programs;
 pub mod agent_tools;
 pub mod agents;
 pub mod askpass;
+pub mod awake;
 pub mod browser_pane;
 pub mod cat;
 pub mod chat_keys;

@@ -973,7 +973,7 @@ mod tests {
             ("Close pane", &[ClosePane]),
             ("Show / hide the sidebar / the right sidebar", &[Sidebar, SidePanel]),
             ("Keyboard into the projects / the right sidebar", &[ProjectList, PanelKeys]),
-            ("Next agent that waits for you, and its question", &[NextWaiting]),
+            ("Go round the agents that wait for you or are done", &[NextWaiting]),
             ("Messages", &[Messages]),
             ("Move focus", &[FocusLeft, FocusRight, FocusUp, FocusDown]),
             ("Next / previous pane", &[NextPane, PrevPane]),

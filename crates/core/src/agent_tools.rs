@@ -1040,9 +1040,10 @@ fn ssh_tools() -> [Value; 4] {
 fn hand_off_tool() -> Value {
     json!({
         "name": HAND_OFF,
-        "description": "Offer the user to start another Claude Code session in a new Trunkr \
-            pane beside this one that continues work from a brief you write. Use it when the \
-            user wants another agent to take over or to work on part of the task beside you. \
+        "description": "Offer the user to start another agent's session in a new Trunkr pane \
+            beside this one that continues work from a brief you write: one of your own kind, or \
+            with `agent` another one that is installed here. Use it when the user wants another \
+            agent to take over or to work on part of the task beside you. \
             The new session reads the brief once it is ready. Without `folder` it works in the \
             same folder as you, on the same branch: say in the brief which part and which files \
             are its own. To let it work beside you without touching the same files, give \
@@ -1072,6 +1073,12 @@ fn hand_off_tool() -> Value {
                     "description": "Name of a new branch, as \"fix/login\": the new session works \
                         in a new worktree on it. It starts from the last commit of your own \
                         branch, so commit first what it needs. Not together with `folder`"
+                },
+                "agent": {
+                    "type": "string",
+                    "description": "The agent that gets it, by its name: \"Claude Code\", \
+                        \"Codex\", \"OpenCode\" or another one installed here. Left out: the \
+                        same as you"
                 }
             },
             "required": ["brief"],
@@ -1461,8 +1468,8 @@ pub fn instructions() -> String {
     }
     text.push_str(
         " When the user wants another agent to take over or to work on part of the task beside \
-        you, call hand_off with a brief for it, and with `worktree` for one that works in a new \
-        worktree of its own.",
+        you, call hand_off with a brief for it, with `agent` for another agent than you, and with \
+        `worktree` for one that works in a new worktree of its own.",
     );
     text.push_str(&about_look(DRAWS_WINDOW));
     text
@@ -2051,6 +2058,17 @@ const MAX_BRANCH_CHARS: usize = 100;
 /// The longest brief `hand_off` takes, in characters: its card shows all of it.
 pub const MAX_BRIEF_CHARS: usize = 4000;
 
+/// What `hand_off` is asked for. Whether the agent is there, and the folder one of the project's, is
+/// for the app to say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandOff {
+    pub brief: String,
+    /// The agent that gets it, by name.
+    pub agent: Option<String>,
+    /// Where it works.
+    pub to: HandOffTo,
+}
+
 /// Where `hand_off`'s new session works.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HandOffTo {
@@ -2062,11 +2080,7 @@ pub enum HandOffTo {
     Worktree(String),
 }
 
-/// `hand_off`'s arguments: its brief, and where the new session works.
-pub fn hand_off_args(
-    args: &Value,
-    is_dir: impl Fn(&Path) -> bool,
-) -> Result<(String, HandOffTo), String> {
+pub fn hand_off_args(args: &Value, is_dir: impl Fn(&Path) -> bool) -> Result<HandOff, String> {
     let given = |key: &str| args.get(key).is_some_and(|value| !value.is_null());
     let to = match (given("folder"), given("worktree")) {
         (true, true) => return Err("Give either `folder` or `worktree`, not both.".into()),
@@ -2074,7 +2088,8 @@ pub fn hand_off_args(
         (false, true) => HandOffTo::Worktree(new_branch_arg(args)?),
         (false, false) => HandOffTo::Same,
     };
-    Ok((hand_off_brief(args)?, to))
+    let agent = given("agent").then(|| name_arg(args, "agent", "an agent's")).transpose()?;
+    Ok(HandOff { brief: hand_off_brief(args)?, agent, to })
 }
 
 /// The name of the branch that `hand_off`'s `worktree` gets: one git takes, and one that reads as
@@ -2980,10 +2995,16 @@ mod tests {
         let here = if cfg!(windows) { "C:\\code\\shop" } else { "/code/shop" };
         let args =
             |folder: Value| hand_off_args(&json!({"brief": "x", "folder": folder}), |_| true);
-        let same = Ok(("x".into(), HandOffTo::Same));
-        assert_eq!(hand_off_args(&json!({"brief": "x"}), |_| false), same);
-        assert_eq!(args(Value::Null), same);
-        assert_eq!(args(json!(here)), Ok(("x".into(), HandOffTo::Folder(here.into()))));
+        let ask = |to: HandOffTo| Ok(HandOff { brief: "x".into(), agent: None, to });
+        assert_eq!(hand_off_args(&json!({"brief": "x"}), |_| false), ask(HandOffTo::Same));
+        assert_eq!(args(Value::Null), ask(HandOffTo::Same));
+        assert_eq!(args(json!(here)), ask(HandOffTo::Folder(here.into())));
+        let agent = |name: Value| {
+            hand_off_args(&json!({"brief": "x", "agent": name}), |_| true).map(|ask| ask.agent)
+        };
+        assert_eq!(agent(json!(" Codex ")), Ok(Some("Codex".into())));
+        assert_eq!(agent(Value::Null), Ok(None));
+        assert!(agent(json!("")).is_err() && agent(json!("a\nb")).is_err());
         for bad in [json!("shop"), json!(""), json!("//server/share"), json!(7)] {
             assert!(args(bad.clone()).is_err(), "{bad}");
         }
@@ -2992,11 +3013,8 @@ mod tests {
         let on = |branch: Value| {
             hand_off_args(&json!({"brief": "x", "worktree": branch, "folder": null}), |_| true)
         };
-        assert_eq!(
-            on(json!(" fix/login ")),
-            Ok(("x".into(), HandOffTo::Worktree("fix/login".into())))
-        );
-        assert_eq!(on(Value::Null), same);
+        assert_eq!(on(json!(" fix/login ")), ask(HandOffTo::Worktree("fix/login".into())));
+        assert_eq!(on(Value::Null), ask(HandOffTo::Same));
         let long = "x".repeat(MAX_BRANCH_CHARS + 1);
         for bad in ["", "-f", "a b", "../x", "x.lock", "fix\u{202E}gol", "fix\u{200B}", &long] {
             assert!(on(json!(bad)).is_err(), "{bad}");

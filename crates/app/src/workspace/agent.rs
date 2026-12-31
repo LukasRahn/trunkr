@@ -75,6 +75,8 @@ pub(super) struct PaneAgent {
     pub(super) place: AgentPlace,
     /// What of the Library it loaded when it started, once that changed since.
     pub(super) had: Option<super::library::Loads>,
+    /// Which version of its program it runs.
+    pub(super) runs: super::programs::Runs,
     /// The Claude session the hook was told the pane is in, once it was told
     /// ([`Workspace::tell_hook`]).
     told: Option<Option<String>>,
@@ -167,6 +169,7 @@ impl Workspace {
             p.agent.model = Some(label);
         }
         self.follow_conversation(pane, info, cx);
+        self.learn_version(pane, info, cx);
         self.follow_there(pane, info, cx);
         self.title_from_status(pane, info, cx);
         self.refresh_queue(pane, cx);

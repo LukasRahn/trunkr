@@ -37,7 +37,7 @@ use crate::pane::Shell;
 mod at_limit;
 pub(super) mod rest;
 
-pub(super) use at_limit::bar;
+pub(super) use at_limit::{ALWAYS, GoesOn, bar};
 use at_limit::{Count, Stop};
 
 /// A pane's way to another account.
@@ -113,6 +113,12 @@ pub(super) struct Continue {
 }
 
 impl Continue {
+    /// `thread`, which its agent finds from `folder`, as the user picked it: it hears nothing.
+    pub(super) fn picked(thread: Thread, folder: PathBuf) -> Continue {
+        let folder = Some(folder);
+        Continue { thread, say: Say::Nothing, folder, here: false, by_itself: false, fresh: false }
+    }
+
     /// The conversation that waits in the pane where its program does not start.
     pub(super) fn waits(&self) -> Option<Thread> {
         (!self.fresh).then(|| self.thread.clone())
@@ -179,9 +185,15 @@ impl Workspace {
         // Under the account it has it starts again, no more.
         let again = p.launch.account == to;
         let name = (!again).then(|| self.account_label(to.as_deref()));
-        // Whoever picks an account has taken over.
+        // Whoever picks an account has taken over. What they promised the agent holds where it only
+        // starts again ([`Workspace::waits_again`]).
         if say == Say::Nothing {
+            let promise = self.panes.get_mut(&pane).filter(|_| again);
+            let promise = promise.and_then(|p| p.limit.goes_on.take());
             self.leave_switch(pane, cx);
+            if let Some(p) = self.panes.get_mut(&pane).filter(|_| promise.is_some()) {
+                p.limit.goes_on = promise;
+            }
         }
         let check = match self.check_move(pane, to.as_deref(), cx) {
             Some(Ok(check)) => check,
@@ -493,18 +505,22 @@ impl Workspace {
 
     /// Whether pane `pane` waits at its plan's limit, or a switch the user did not ask for holds it:
     /// it needs them until its agent works again. One they picked themselves asks nothing more of
-    /// them.
-    pub(super) fn failover_holds(&self, pane: PaneId) -> bool {
+    /// them, nor one that goes on once the limit is over.
+    pub(super) fn failover_holds(&self, pane: PaneId, cx: &App) -> bool {
         let held = match self.failover.get(&pane) {
             Some(Phase::Moving { say, .. }) => *say == Say::Continue,
             Some(Phase::Counting(_) | Phase::Arriving { .. }) => true,
             Some(Phase::Checking(_) | Phase::Resting { .. }) | None => false,
         };
-        held || self.panes.get(&pane).is_some_and(|p| p.limit.is_met())
+        let waits = self.panes.get(&pane).is_some_and(|p| p.limit.is_met());
+        held || waits && !self.needs_nobody(pane, cx)
     }
 
     /// Pane `pane`'s agent is gone: a switch nobody picked ends with it, the countdown to one too.
     pub(super) fn switch_over(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        if !self.moving(pane) {
+            self.unpromise(pane, cx);
+        }
         match self.failover.get(&pane) {
             None | Some(Phase::Moving { say: Say::Nothing, .. } | Phase::Resting { .. }) => {}
             // The account it was to go on under says nothing any more: that is told, if it was not.
@@ -523,8 +539,9 @@ impl Workspace {
     }
 
     /// Pane `pane` goes to no other account any more: its agent works again or is gone, or the user
-    /// has taken over. A switch that was announced is not kept.
+    /// has taken over. A switch that was announced is not kept, nor a promise to go on.
     pub(super) fn leave_switch(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        self.unpromise(pane, cx);
         let Some(phase) = self.failover.remove(&pane) else { return };
         let thread = match phase {
             Phase::Checking(stop) | Phase::Counting(Count { stop, .. }) => stop.thread(),
