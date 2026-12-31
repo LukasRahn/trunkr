@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The app is killed hard while agents work, and started again (docs/development.md): who goes on, who
-// waits, who hears what, and how often. The real app and its real files; the agent is made up
-// (agent.mjs), in a home of its own.
+// waits, who hears what, and how often. The real app and its real files; the agents are made up
+// (agent.mjs is Claude Code, others.mjs Codex and OpenCode), in a home of its own.
 //
 //   node ci/restart/run.mjs <app binary> [case …]
 //
@@ -25,8 +25,7 @@ const kill = (pid) => { try { process.kill(pid, 'SIGKILL') } catch { /* it is go
 
 /** A computer of its own: a home, a shop, two tabs with an agent each, a chat and a terminal. */
 class World {
-  constructor(name) {
-    this.name = name
+  constructor(name, agent = 'claude') {
     this.runs = 0
     this.out = path.join(results, name)
     fs.rmSync(this.out, { recursive: true, force: true })
@@ -36,21 +35,23 @@ class World {
     const bin = path.join(this.home, 'bin')
     for (const dir of [this.out, this.data, shop, bin]) fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(path.join(shop, 'cart.txt'), 'one\ntwo\n')
-    const agent = path.join(here, 'agent.mjs')
-    if (windows) fs.writeFileSync(path.join(bin, 'claude.cmd'), `@"${process.execPath}" "${agent}" %*\r\n`)
-    else {
-      fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${agent}" "$@"\n`, { mode: 0o755 })
-      for (const f of ['.profile', '.bashrc']) fs.writeFileSync(path.join(this.home, f), `export PATH="${bin}:$PATH"\n`)
+    const program = (name, ...words) => {
+      const line = [process.execPath, ...words].map((word) => `"${word}"`).join(' ')
+      if (windows) fs.writeFileSync(path.join(bin, `${name}.cmd`), `@${line} %*\r\n`)
+      else fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nexec ${line} "$@"\n`, { mode: 0o755 })
     }
+    program('claude', path.join(here, 'agent.mjs'))
+    for (const other of ['codex', 'opencode']) program(other, path.join(here, 'others.mjs'), other)
+    if (!windows) for (const f of ['.profile', '.bashrc']) fs.writeFileSync(path.join(this.home, f), `export PATH="${bin}:$PATH"\n`)
     const trusted = { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true }
     const projects = { [shop]: trusted, [shop.replaceAll('\\', '/')]: trusted }
     fs.writeFileSync(path.join(this.home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, projects }))
     const shell = windows ? 'cmd' : 'bash'
     const tab = (n, title, more) => ({ title, workspaceId: 'shop', openRoot: shop,
-      tree: { type: 'leaf', id: `pane-${n}`, cwd: shop, shell, startCommand: 'claude', name: title, ...more } })
+      tree: { type: 'leaf', id: `pane-${n}`, cwd: shop, shell, startCommand: agent, name: title, ...more } })
     fs.writeFileSync(path.join(this.data, 'trunkr.config.json'), JSON.stringify({
       version: 1,
-      settings: { discordPresence: false, sounds: false, titleBarCat: false, agentChat: true, defaultAgent: 'claude', shell, theme: process.env.THEME ?? 'graphite' },
+      settings: { discordPresence: false, sounds: false, titleBarCat: false, agentChat: true, defaultAgent: agent, shell, theme: process.env.THEME ?? 'graphite' },
       workspaces: [{ id: 'shop', name: 'Shop', rootCwd: shop, shell }],
       lastLayout: { activeTab: 0, tabs: [tab(1, 'Cart', { chat: true }), tab(2, 'Mails')] },
     }))
@@ -141,16 +142,18 @@ const is = (got, want, what) => {
 }
 const holds = (yes, what) => { if (!yes) throw new Error(what) }
 
-const field = 'wait "Message Claude Code" 60s\npause 1s\nclick "Message Claude Code"\n'
+const names = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' }
+const fieldOf = (agent) => `wait "Message ${names[agent]}" 60s\npause 1s\nclick "Message ${names[agent]}"\n`
+const field = fieldOf('claude')
 const types = (text) => `type "${text}"\nkeys enter\npause 500ms\n`
-const both = `${field}${types('work on the cart')}click "Mails"\npause 1s\n${types('work on the mails')}pause 200s\n`
+const both = (agent) => `${fieldOf(agent)}${types('work on the cart')}click "Mails"\npause 1s\n${types('work on the mails')}pause 200s\n`
 const rest = 'pause 200s\n'
 /** To the chat's tab, which has the project's name. */
 const cart = 'click 350,60\npause 1s\n'
 
 /** Both agents work, and the app has written that down. */
-async function atWork(world) {
-  world.start(both)
+async function atWork(world, agent = 'claude') {
+  world.start(both(agent))
   await until('both to work', () => world.said('chat').length && world.said('terminal').length)
   await until('the note', () => Object.values(world.at()).join() === 'works,works')
   // The session has their conversations a moment later; the note alone has to do as well.
@@ -175,8 +178,8 @@ const cases = {
   },
 
   /** Everything is gone at once: both go on, one after the other, each with its conversation. */
-  async cut(world) {
-    await atWork(world)
+  async cut(world, agent) {
+    await atWork(world, agent)
     const first = world.heard().map((h) => h.session)
     await world.cut()
     world.start(rest)
@@ -217,6 +220,21 @@ const cases = {
     await world.done()
     const answers = world.said('chat').slice(1)
     holds(answers.length === 1 && answers[0].includes('My answer: By country'), `the answer: ${answers}`)
+  },
+
+  /** A chat waits for the user's leave to run something, which nobody can give any more: a card says
+   *  what for, and "Ask again" has the agent put it for itself. */
+  async leave(world, agent = 'claude') {
+    world.start(`${fieldOf(agent)}${types('push it')}pause 200s\n`)
+    await until('it to ask', () => world.at()['pane-1'] === 'asks')
+    await nap(1500)
+    await world.cut()
+    world.start('wait "It waited for you" 60s\npause 10s\npicture card\nclick "Ask again"\npause 12s\npicture asked\n')
+    await until('the card', () => /^ok .*picture card/m.test(read(path.join(world.last, 'script.txt'))))
+    is(world.told('chat'), [], 'told without the user')
+    await world.done()
+    const told = world.told('chat')
+    holds(told.length === 1 && told[0].includes('Put it to them again'), `told: ${told}`)
   },
 
   /** Killed twice within minutes: nobody goes on by itself, until the user says so. */
@@ -319,10 +337,15 @@ const cases = {
   },
 }
 
+// The same with the other agents: each keeps its conversations, and says what it is at, in its own way.
+for (const other of ['codex', 'opencode']) {
+  for (const name of ['cut', 'leave']) cases[`${name}-${other}`] = Object.assign((world) => cases[name](world, other), { agent: other })
+}
+
 let failed = 0
 for (const name of wanted.length ? wanted : Object.keys(cases)) {
   if (!cases[name]) { console.error(`no case ${name}: ${Object.keys(cases).join(' ')}`); process.exit(2) }
-  const world = new World(name)
+  const world = new World(name, cases[name].agent)
   const began = Date.now()
   try {
     await cases[name](world)
