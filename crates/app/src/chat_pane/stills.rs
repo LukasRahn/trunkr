@@ -1091,7 +1091,7 @@ pub(super) mod tests {
     const PAGE: &str = "Look:\n\n```html page Sales\n<b>1</b>\n```\n";
 
     /// WHEN an answer has a page THEN its picture stands there under its own look, a click on it
-    /// opens the page beside the chat, and the words under it the user's browser.
+    /// and one on the words under it open the page beside the chat, and its menu has the rest.
     #[gpui::test]
     fn a_page_shows_and_opens_both_ways(cx: &mut TestAppContext) {
         let (_dir, data) = temp();
@@ -1101,24 +1101,21 @@ pub(super) mod tests {
         assert_eq!(cx.debug_bounds("chat-page-image"), Some(picture), "it keeps to its place");
         // Without a display (a check run on Linux) no pane can hold a page.
         let beside = Flags::this_build().browser_pane;
-        let mut click = |at: Bounds<Pixels>| {
+        let click = |at: Bounds<Pixels>, cx: &mut VisualTestContext| {
             cx.simulate_click(at.center(), Modifiers::none());
             asked.borrow_mut().pop().expect("a click did nothing")
         };
-        let (file, way) = click(picture);
+        let (file, way) = click(picture, cx);
         assert_eq!(way, if beside { PageWay::Beside } else { PageWay::Browser });
         let text = std::fs::read_to_string(&file).unwrap();
         for has in [page::RULES, "<b>1</b>", "Sales", "<style>\n:root{"] {
             assert!(text.contains(has), "{has}");
         }
         assert!(file.starts_with(data.join(FOLDER)));
-        for (button, way, there) in [("button:page-beside-1", PageWay::Beside, beside)] {
-            let at = cx.debug_bounds(button);
-            assert_eq!(at.is_some(), there, "{button}");
-            if let Some(at) = at {
-                cx.simulate_click(at.center(), Modifiers::none());
-                assert_eq!(asked.borrow_mut().pop(), Some((file.clone(), way)), "{button}");
-            }
+        let button = cx.debug_bounds("button:page-beside-1");
+        assert_eq!(button.is_some(), beside);
+        if let Some(button) = button {
+            assert_eq!(click(button, cx), (file, PageWay::Beside));
         }
 
         let menu = cx.update(|_, cx| {
