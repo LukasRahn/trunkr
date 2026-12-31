@@ -78,8 +78,9 @@ table[data-drawn]{display:none}
 :where(button,select,label:has(input)){cursor:pointer}
 :where(button:hover){background:var(--wash-more)}
 :where(button:disabled){opacity:.5;cursor:default}
+:where([data-taken]){position:relative}
 [data-taken]{outline:2px solid var(--accent);outline-offset:2px}
-[data-taken]:not(:empty)::after{content:"\2713";margin-left:.5em}
+[data-taken]:not(:empty)::after{content:"\2713";position:absolute;top:-11px;right:-11px;width:16px;height:16px;border-radius:50%;background:var(--accent);color:var(--on-accent);font:700 11px/16px var(--font);text-align:center}
 :where(:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
 :where(fieldset){border:1px solid var(--line);border-radius:10px;padding:10px 14px 14px}
 :where(legend){padding:0 6px;color:var(--dim)}
