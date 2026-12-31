@@ -607,6 +607,11 @@ impl BrowserPane {
         self.step_version(by, window, cx);
     }
 
+    /// The two versions it compares.
+    pub(crate) fn compared(&self) -> Option<[usize; 2]> {
+        self.own.as_ref()?.compare.as_ref().map(|compare| compare.versions())
+    }
+
     pub(crate) fn points(&self) -> bool {
         self.own.as_ref().is_some_and(|own| own.notes.points())
     }
