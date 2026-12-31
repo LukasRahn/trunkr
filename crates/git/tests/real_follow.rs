@@ -167,6 +167,27 @@ fn a_worktree_follows_and_goes_back() {
     assert_eq!(bring(&same, true), Err("Finish the merge first".into()));
 }
 
+/// One that goes on from the other's commits changes the same files, and still takes nothing from it.
+#[test]
+fn a_worktree_on_top_of_another_does_not_clash_with_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main = listed(tmp.path());
+    let below = beside(&main, "below");
+    below.write("list.txt", lines(&[(2, "two")]));
+    below.write("own.txt", "own\n");
+    below.commit("below");
+    let top = beside(&main, "top");
+    plain(&top.dir, &["reset", "-q", "--hard", "below"]);
+    let all = [&main, &below, &top];
+    top.write("list.txt", lines(&[(2, "two and more")]));
+    top.write("own.txt", "own\nmore\n");
+    top.commit("top");
+    assert_eq!(clashing(&main, &all), Vec::<String>::new());
+    // Both go on from there.
+    below.write("list.txt", lines(&[(2, "TWO")]));
+    assert_eq!(clashing(&main, &all), ["below+top list.txt: line 2 / line 2"]);
+}
+
 /// Which of `all` clash, by their folders' names, and in which lines.
 fn clashing(main: &Checkout, all: &[&Checkout]) -> Vec<String> {
     let folders: Vec<String> = all.iter().map(|it| it.at.root.clone()).collect();

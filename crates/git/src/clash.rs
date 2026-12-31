@@ -8,7 +8,7 @@
 //! it. Files a program writes (a lock file, what a build makes) are left out: nobody resolves those by
 //! hand.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -19,8 +19,10 @@ use crate::run::{Call, LOCAL, SCAN, Watch};
 use crate::service::{Git, failure, lock, not_run};
 use crate::worktrees::same_path;
 
-/// How many files two of them are compared in, and how many lines of a change are kept to be shown.
+/// How many files two of them are compared in, how many diffs one look takes for that, and how many
+/// lines of a change are kept to be shown.
 const COMPARED: usize = 100;
+const DIFFS: usize = 600;
 const SHOWN: usize = 60;
 /// Up to this size a file without lines is compared with the other's.
 const MAX_WHOLE: u64 = 4 * 1024 * 1024;
@@ -118,8 +120,16 @@ pub struct Clash {
 struct Own<'a> {
     folder: &'a str,
     head: String,
+    /// The commit its `files` are held against.
+    from: String,
     files: BTreeSet<String>,
+    /// Those of them git does not know yet.
+    new: BTreeSet<String>,
 }
+
+/// The changes of a file in a checkout since a commit, by all three; `None`: it has no lines. Most are
+/// asked for once for each of the others.
+type Diffs = HashMap<(String, String, String), Option<Vec<Change>>>;
 
 /// The changes in the diff of `path`. `None`: it has no lines to compare.
 fn changes_of(diff: &str) -> Option<Vec<Change>> {
@@ -188,15 +198,13 @@ impl Git {
             let own = self.own_of(root, trunk, folder);
             all.extend(own.ok().filter(|own| !own.files.is_empty()));
         }
-        let mut found = Vec::new();
+        let (mut found, mut diffs) = (Vec::new(), Diffs::new());
         for (n, a) in all.iter().enumerate() {
             for b in &all[n + 1..] {
-                let shared: Vec<&str> =
-                    a.files.intersection(&b.files).take(COMPARED).map(String::as_str).collect();
-                if shared.is_empty() || watch.cancelled() {
+                if a.files.is_disjoint(&b.files) || watch.cancelled() {
                     continue;
                 }
-                let files = self.compare(a, b, &shared)?;
+                let files = self.compare(a, b, &mut diffs)?;
                 if !files.is_empty() {
                     let sides = (a.folder.to_owned(), b.folder.to_owned());
                     found.push(Clash { sides, files });
@@ -224,33 +232,62 @@ impl Git {
             && (lock(&self.taken).at_github.contains(&head)
                 || self.is_in(folder, &trunk.tip, &head));
         if taken {
-            return Ok(Own { folder, head, files: BTreeSet::new() });
+            return Ok(Own { folder, head, from, files: BTreeSet::new(), new: BTreeSet::new() });
         }
         let args = [&DIFF_ARGS[..], &["--name-only", "--no-renames", "-z", &from, "--"]].concat();
         let changed = run(&args, &SCAN)?;
         let new = run(&["ls-files", "--others", "--exclude-standard", "-z"], &SCAN)?;
-        let files = changed.split_terminator('\0').chain(new.split_terminator('\0'));
-        let files = files.filter(|path| !path.ends_with('/') && !is_made(path));
-        Ok(Own { folder, head, files: files.map(str::to_owned).collect() })
+        let paths = |listed: &str| -> BTreeSet<String> {
+            let paths = listed.split_terminator('\0');
+            let paths = paths.filter(|path| !path.ends_with('/') && !is_made(path));
+            paths.map(str::to_owned).collect()
+        };
+        let new = paths(&new);
+        let files = paths(&changed).into_iter().chain(new.iter().cloned()).collect();
+        Ok(Own { folder, head, from, files, new })
     }
 
-    fn compare(&self, a: &Own, b: &Own, shared: &[&str]) -> Result<Vec<Met>, String> {
+    /// Which files of `own` are others than in the commit `base`.
+    fn since(&self, own: &Own, base: &str) -> Result<BTreeSet<String>, String> {
+        if own.from == base {
+            return Ok(own.files.clone());
+        }
+        let args = ["--name-only", "--no-renames", "-z", base, "--"];
+        let args = [&DIFF_ARGS[..], &args].concat();
+        let out = self.run(&Call::new(&args, own.folder, &SCAN)).map_err(not_run)?;
+        if out.code != 0 {
+            return Err(failure(&out.stderr, "git diff failed"));
+        }
+        let changed = out.stdout.split_terminator('\0').filter(|path| own.files.contains(*path));
+        Ok(changed.map(str::to_owned).chain(own.new.iter().cloned()).collect())
+    }
+
+    fn compare(&self, a: &Own, b: &Own, diffs: &mut Diffs) -> Result<Vec<Met>, String> {
         let base = self.run(&Call::new(&["merge-base", &a.head, &b.head], a.folder, &SCAN));
         let base = base.map_err(not_run)?.stdout.trim().to_owned();
         if base.is_empty() {
             return Ok(Vec::new());
         }
+        // Where one goes on from the other's commits, those are no change of its own.
+        let (of_a, of_b) = (self.since(a, &base)?, self.since(b, &base)?);
         let mut met = Vec::new();
-        for &path in shared {
+        for path in of_a.intersection(&of_b).take(COMPARED) {
+            if diffs.len() >= DIFFS {
+                break;
+            }
             // Text that looks like a diff of its own is no trouble: each file has a call.
-            let of = |side: &Own| {
+            let mut of = |side: &Own| {
+                let key = (side.folder.to_owned(), base.clone(), path.clone());
+                if let Some(known) = diffs.get(&key) {
+                    return Ok(known.clone());
+                }
                 let own = ["--unified=0", "--no-renames", &base, "--", path];
                 let args = [&["--literal-pathspecs"], &DIFF_ARGS[..], &own].concat();
                 let out = self.run(&Call::new(&args, side.folder, &SCAN)).map_err(not_run)?;
-                match out.code {
-                    0 => Ok(changes_of(&out.stdout)),
-                    _ => Err(failure(&out.stderr, "git diff failed")),
+                if out.code != 0 {
+                    return Err(failure(&out.stderr, "git diff failed"));
                 }
+                Ok(diffs.entry(key).or_insert_with(|| changes_of(&out.stdout)).clone())
             };
             let places = match (of(a)?, of(b)?) {
                 (Some(a), Some(b)) => match meeting(&a, &b) {
@@ -261,7 +298,7 @@ impl Git {
                 _ if self.is_same(a.folder, b.folder, path) => continue,
                 _ => Vec::new(),
             };
-            met.push(Met { path: path.to_owned(), places });
+            met.push(Met { path: path.clone(), places });
         }
         Ok(met)
     }
