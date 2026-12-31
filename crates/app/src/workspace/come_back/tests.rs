@@ -453,6 +453,30 @@ fn who_is_at_work_is_written_down_as_it_changes(cx: &mut TestAppContext) {
     assert_eq!(world.note().end, None, "a kill now would read as a quit");
 }
 
+/// WHEN a turn runs for long and nothing changes THEN the note is written again now and then, so that
+/// a hard end is dated right; not for one that waits for the user.
+#[test]
+fn a_long_turn_keeps_the_note_young() {
+    let entry = |waits| Entry {
+        pane: leaf_id(1),
+        thread: Thread::new(Agent::Claude, &sid(1)).unwrap(),
+        at: At::Works,
+        since: 1,
+        agents: 0,
+        commands: 0,
+        kept: true,
+        waits,
+    };
+    let page = |waits, age: Duration| {
+        let mut note = Note::begins(epoch_now_ms() - age.as_millis() as u64, Vec::new());
+        note.agents = vec![entry(waits)];
+        let mut book = Book::new("at-work.json".into(), note);
+        book.page(vec![entry(waits)], None).is_some()
+    };
+    assert!(!page(None, ALIVE / 2) && page(None, ALIVE * 2));
+    assert!(!page(Some(Why::Twice), ALIVE * 2));
+}
+
 /// WHEN the app is quit THEN the note says so and who was at work, and nothing changes that any
 /// more: that they all stop is no end of their work.
 #[gpui::test]

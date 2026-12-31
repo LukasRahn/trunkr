@@ -54,8 +54,9 @@ impl CameBack {
         if let Some(last) = read(&file) {
             let look = |entry: &Entry| homes.look(&entry.thread, entry.since);
             let looks: Vec<(Record, u64)> = last.agents.iter().map(look).collect();
-            // A terminal's agent can have lived longer than the app.
-            let own = last.agents.iter().zip(&looks).filter(|(entry, _)| !entry.kept);
+            // A terminal's agent can have lived longer than the app, but not than the computer.
+            let cut = last.end.is_none() && boot > last.written;
+            let own = last.agents.iter().zip(&looks).filter(|(entry, _)| cut || !entry.kept);
             let alive = own.map(|(_, (_, seen))| *seen).max().unwrap_or_default().min(now);
             let ended = Ended::of(last.end, last.written, boot, alive);
             hard = last.hard;
@@ -203,6 +204,27 @@ mod tests {
             fates(&start(dir.path(), NOW + 300 * MIN)),
             [(1, held), (2, Fate::Asked), (3, held)]
         );
+    }
+
+    /// WHEN the power fails hours after a start that came after a hard end THEN that is no second end
+    /// close to the first, though the only agent at work was in a terminal and wrote nothing into the
+    /// note meanwhile.
+    #[test]
+    fn a_long_turn_in_a_terminal_dates_a_power_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("claude/projects/shop");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join(format!("{}.jsonl", sid(1))), "{}\n").unwrap();
+        let now = epoch_now_ms();
+        let kept = Entry { kept: true, since: now - 239 * MIN, ..entry(1, At::Works) };
+        left(dir.path(), None, now - 239 * MIN, vec![now - 240 * MIN], &[kept]);
+        let homes = Homes { claude: vec![dir.path().join("claude")], codex: Vec::new() };
+        // The transcript was written just now, and the computer started after that.
+        let later = now + 5 * MIN;
+        let came = CameBack::at(dir.path(), &homes, Some(GoOn::Itself), now + 2 * MIN, later);
+        assert_eq!(came.who[&1].ended.how, How::PowerCut);
+        assert!(came.who[&1].ended.at >= now - MIN);
+        assert_eq!(fates(&came), [(1, Fate::GoesOn)]);
     }
 
     /// WHEN the app was quit THEN the agents of its chats go on just as well, and are told that; one

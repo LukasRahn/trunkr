@@ -47,6 +47,9 @@ const READ: Duration = Duration::from_secs(10);
 const SECOND_ESC: Duration = Duration::from_millis(150);
 /// Between two writes of the note.
 const GAP: Duration = Duration::from_millis(500);
+/// While somebody works the note is no older than this: a hard end is dated by it, and a long turn
+/// changes nothing in it.
+const ALIVE: Duration = Duration::from_secs(10 * 60);
 
 /// The one line about those that wait.
 const WAITS: &str = "come-back";
@@ -186,11 +189,14 @@ impl Book {
 
     /// `agents` as the disk is to have them. `None`: it has.
     fn page(&mut self, agents: Vec<Entry>, end: Option<Way>) -> Option<Page> {
+        let now = epoch_now_ms();
         let has = self.disk.has.load(Ordering::SeqCst) == self.number;
-        if has && self.note.agents == agents && end.is_none() {
+        let works = |e: &Entry| matches!(e.at, At::Works | At::Runs) && e.waits.is_none();
+        let old = now.saturating_sub(self.note.written) >= ALIVE.as_millis() as u64;
+        let old = old && agents.iter().any(works);
+        if has && self.note.agents == agents && end.is_none() && !old {
             return None;
         }
-        let now = epoch_now_ms();
         (self.note.agents, self.note.written) = (agents, now);
         self.note.end = end.map(|way| (way, now));
         self.number += 1;
