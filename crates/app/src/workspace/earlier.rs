@@ -18,7 +18,7 @@ use trunkr_core::git_names::worktrees_folder;
 use trunkr_core::home::same_path;
 use trunkr_core::layout::{PaneId, leaf_id};
 use trunkr_core::path_links::is_under;
-use trunkr_core::projects::{Place, checkout_name};
+use trunkr_core::projects::{Place, Project, checkout_name};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::Agent;
@@ -71,6 +71,15 @@ pub(super) struct Where {
     gone: bool,
     /// Where it goes on; `None`: nowhere.
     folder: Option<String>,
+}
+
+/// The project among `projects` whose worktree `folder` was, or lay in: it is gone since.
+pub(super) fn made_for<'a>(folder: &str, projects: &'a [Project]) -> Option<&'a Project> {
+    projects.iter().find(|project| {
+        let here = project.server().is_none() && !project.folder.is_empty();
+        let made = worktrees_folder(project.folder.as_ref());
+        here && is_under(folder, &made.to_string_lossy())
+    })
 }
 
 impl Workspace {
@@ -155,13 +164,8 @@ impl Workspace {
                 folder: Some(if there { folder.to_owned() } else { project.folder.clone() }),
             };
         }
-        let made_for = self.projects.built.iter().find(|project| {
-            let here = project.server().is_none() && !project.folder.is_empty();
-            let made = worktrees_folder(project.folder.as_ref());
-            here && is_under(folder, &made.to_string_lossy())
-        });
         let last = folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next();
-        match made_for {
+        match made_for(folder, &self.projects.built) {
             Some(project) => Where {
                 project: Some((project.id.clone(), visible_name(&project.name))),
                 checkout: last.map(visible_name),

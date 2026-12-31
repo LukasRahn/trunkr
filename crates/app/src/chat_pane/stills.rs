@@ -522,14 +522,13 @@ impl ChatView {
         let Some(file) = self.stills.all.get(key).and_then(|kept| kept.file.clone()) else {
             return Vec::new();
         };
-        let goes = |label, icon, way| {
-            let file = file.clone();
-            self.entry(label, icon, cx, move |_, _, cx| {
+        let goes = |row: &page_rows::PageRow| {
+            let (file, way) = (file.clone(), row.way);
+            self.entry(row.label, row.icon, cx, move |_, _, cx| {
                 cx.emit(ChatEvent::Asks(ChatAsks::Page(file.clone(), way)));
             })
         };
-        let rows = page_rows::of(&file, cx).into_iter();
-        rows.map(|row| row.said(goes(row.label, row.icon, row.way))).collect()
+        page_rows::menu(page_rows::of(&file, self.talk_id(), cx), goes)
     }
 }
 

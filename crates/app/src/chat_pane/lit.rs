@@ -11,12 +11,12 @@ use trunkr_ui::{hsla, rpx};
 
 use super::ChatView;
 
-/// How long, and how much of the accent there is at first, on it and round it. The first part of it
-/// stands.
+/// How long, and how much of the text's colour there is at first, on it and round it. The first part
+/// of it stands.
 const LONG: u64 = 2000;
 const STANDS: f32 = 0.4;
 const MUCH: f32 = 0.05;
-const ROUND: f32 = 0.7;
+const ROUND: f32 = 0.45;
 
 pub(super) struct Lit {
     entry: u64,
@@ -62,8 +62,8 @@ impl ChatView {
             .bottom(px(-tokens::SPACE_XS))
             .rounded(rpx(tokens::RADIUS_MD))
             .border_1()
-            .border_color(hsla(t.accent).opacity(ROUND))
-            .bg(hsla(t.accent).opacity(MUCH));
+            .border_color(hsla(t.text).opacity(ROUND))
+            .bg(hsla(t.text).opacity(MUCH));
         if !motion::moving(cx) {
             return Some(light.into_any_element());
         }

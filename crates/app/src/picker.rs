@@ -37,6 +37,7 @@ use trunkr_ui::{
 
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
+use crate::page_store::PageEvent;
 use crate::workspace::first_steps::ShowFirstSteps;
 use crate::workspace::library;
 use crate::workspace::page_icon;
@@ -133,7 +134,9 @@ pub struct Picker {
     pictures: Pictures,
     /// Where the button lies that opens it: a click there closes it.
     button: Rc<Cell<Bounds<Pixels>>>,
-    _events: Subscription,
+    /// Those the pages an agent wrote were made in.
+    projects: Vec<Project>,
+    _events: [Subscription; 2],
 }
 
 impl EventEmitter<PickerEvent> for Picker {}
@@ -155,7 +158,7 @@ impl Picker {
         let hosts = crate::launch::config_hosts(&home);
         crate::agents::look_if_old(cx);
         // The pages an agent wrote are found by their names once that list is read.
-        crate::page_store::store(cx);
+        let pages = crate::page_store::store(cx);
         // Enter on "New agent" takes the first row.
         let agents = crate::agents::to_start(cx).unwrap_or_default();
         let agents: Vec<_> = agents.into_iter().map(|def| (def.id, def.name)).collect();
@@ -177,7 +180,14 @@ impl Picker {
         });
         let restore = window.focused(cx).map(|h| h.downgrade());
         window.focus(&input.focus_handle(cx), cx);
-        let events = cx.subscribe_in(&input, window, Self::input_event);
+        let events = [
+            cx.subscribe_in(&input, window, Self::input_event),
+            cx.subscribe(&pages, |this, _, _: &PageEvent, cx| {
+                if !this.navigated && !this.query(cx).is_empty() {
+                    this.refilter(cx);
+                }
+            }),
+        ];
         let mut this = Picker {
             input,
             entries,
@@ -191,6 +201,7 @@ impl Picker {
             marks: HashMap::new(),
             pictures: HashMap::new(),
             button: Rc::default(),
+            projects: projects.to_vec(),
             _events: events,
         };
         this.refilter(cx);
@@ -243,7 +254,7 @@ impl Picker {
         let mut all = self.entries.clone();
         if self.what == For::Everything {
             all.extend(crate::workspace::found_settings(&query, cx));
-            all.extend(crate::workspace::found_pages(&query, cx));
+            all.extend(crate::workspace::found_pages(&query, &self.projects, cx));
         }
         self.rows = rows(&all, &query, &self.mru);
         self.select(start_selection(&self.rows, &query), cx);

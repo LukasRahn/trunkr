@@ -19,6 +19,7 @@ use trunkr_core::home::age;
 use trunkr_core::layout::{PaneId, leaf_id};
 use trunkr_core::page_files::{HtmlFile, html_file, url_of};
 use trunkr_core::picker::{Entry, Target};
+use trunkr_core::projects::{Project, TabFacts, place_of};
 use trunkr_core::sftp::visible_name;
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::earlier::{logs, read};
@@ -28,7 +29,7 @@ pub(super) use card::PagesCard;
 use card::{CardEvent, Goes};
 
 use super::Workspace;
-use super::earlier::READABLE;
+use super::earlier::{READABLE, made_for};
 use super::messages::Message;
 use super::sidebar::menus::item;
 use crate::icons;
@@ -59,15 +60,23 @@ pub struct OpenPage {
     pub id: String,
 }
 
-/// What Ctrl+K finds among the pages for `query`: those whose name has every word of it.
-pub(crate) fn found_pages(query: &str, cx: &App) -> Vec<Entry> {
+/// What Ctrl+K finds among the pages for `query`: those whose name has every word of it. Under it
+/// stands which of `projects` it was made in, or by whom where that is none of them.
+pub(crate) fn found_pages(query: &str, projects: &[Project], cx: &App) -> Vec<Entry> {
     let query = query.to_lowercase();
     let words: Vec<&str> = query.split_whitespace().collect();
     let Some(store) = known(cx).filter(|_| !words.is_empty()) else { return Vec::new() };
-    let now = epoch_now_ms();
+    let (now, home) = (epoch_now_ms(), trunkr_config::paths::home_dir().unwrap_or_default());
+    let home = home.to_string_lossy();
+    let project = |folder: &str| {
+        let at = TabFacts { entry: None, place: None, folder: Some(folder) };
+        let its = place_of(&at, projects, &home, cfg!(windows)).map(|(at, _)| &projects[at]);
+        Some(visible_name(&its.or_else(|| made_for(folder, projects))?.name))
+    };
     let entry = |page: &Page| {
-        let agent = find(&page.agent).map(|def| def.name.to_owned());
-        let detail = agent.into_iter().chain(age(page.newest().at, now));
+        let agent = || find(&page.agent).map(|def| def.name.to_owned());
+        let from = project(&page.folder).or_else(agent);
+        let detail = from.into_iter().chain(age(page.newest().at, now));
         Entry {
             key: format!("page:{}", page.id),
             label: visible_name(page.name()),
@@ -228,18 +237,29 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let name = file.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        let page = |cx: &App| Some(known(cx)?.pages().with_file(name, None)?.id.clone());
+        // The same words may stand in two conversations: it is that of the pane.
+        let chat = self.chat_in(pane, cx);
+        let talk = chat.as_ref().and_then(|chat| chat.read(cx).talk_id());
+        let page = known(cx).and_then(|store| store.pages().with_file(name, talk)).cloned();
         match way {
             PageWay::Keep(kept) => {
-                if let Some(id) = page(cx) {
-                    store(cx).update(cx, |store, cx| store.keep(&id, kept, cx));
+                if let Some(page) = page {
+                    store(cx).update(cx, |store, cx| store.keep(&page.id, kept, cx));
                 }
             }
             PageWay::All => {
-                let tab = self.tab_index_of_pane(pane);
-                let place = tab.and_then(|tab| self.tabs.place(tab));
-                let project = place.and_then(|at| self.project_of_place(at)).map(str::to_owned);
+                let its = page.as_ref().map(|page| self.where_is(&page.folder, true).project);
+                let project = match its {
+                    Some(project) => project.map(|(id, _)| id),
+                    None => {
+                        let place = self.tab_index_of_pane(pane).and_then(|t| self.tabs.place(t));
+                        place.and_then(|at| self.project_of_place(at)).map(str::to_owned)
+                    }
+                };
                 self.open_pages(&AllPages { project }, window, cx);
+                if let Some(((card, _), page)) = self.open.pages.as_ref().zip(page) {
+                    card.update(cx, |card, _| card.begin_at(page.id));
+                }
             }
             PageWay::Beside | PageWay::Browser | PageWay::Folder => {}
         }

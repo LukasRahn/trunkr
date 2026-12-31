@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt as _, AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter,
+    AnimationExt as _, AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, ObjectFit, Pixels, Point, ScrollStrategy, SharedString, StyledText,
     Subscription, Task, UniformListScrollHandle, WeakEntity, WeakFocusHandle, Window, canvas, div,
@@ -68,6 +68,8 @@ const NEAR: usize = 16;
 /// How many pages are read at a time, and the longest one that is.
 const PIECE: usize = 32;
 const MAX_PAGE: u64 = 8 << 20;
+/// So much of their words is kept while the list is open; the rest is read again when it is needed.
+const MAX_WORDS: usize = 32 << 20;
 /// How long there is nothing to see while the list is read.
 const QUIET: Duration = Duration::from_millis(150);
 
@@ -169,6 +171,8 @@ pub(crate) struct PagesCard {
     /// The words of the pages that were looked through, by their files.
     words: HashMap<String, Arc<str>>,
     tiles: Entity<Tiles>,
+    /// The page to begin at, by its id.
+    begins: Option<String>,
     scroll: UniformListScrollHandle,
     columns: usize,
     height: Option<Tween>,
@@ -225,8 +229,9 @@ impl PagesCard {
             looking: None,
             words: HashMap::new(),
             tiles,
+            begins: None,
             scroll: UniformListScrollHandle::new(),
-            columns: 1,
+            columns: Grid::new(room(window).1).columns,
             height: None,
             marked_at: Rc::default(),
             pointer: None,
@@ -265,6 +270,11 @@ impl PagesCard {
         std::mem::take(&mut self.removed)
     }
 
+    /// Page `id` is the one marked once the list is there.
+    pub(super) fn begin_at(&mut self, id: String) {
+        self.begins = Some(id);
+    }
+
     /// Takes the pages as they are now; the marked one stays marked.
     fn load(&mut self, cx: &mut Context<Self>) {
         let store = store(cx);
@@ -291,6 +301,13 @@ impl PagesCard {
             self.here &= asked || self.rows.iter().any(|row| self.is_here(row));
         }
         self.filter(false, cx);
+        let begins = self.begins.take();
+        if let Some(at) = begins.and_then(|id| self.place_of(&id)) {
+            self.select(Some(at), true, cx);
+        } else if self.fresh {
+            // The line with the way back took some of the room.
+            self.select(self.selected, true, cx);
+        }
         self.look_in_all(cx);
     }
 
@@ -416,8 +433,12 @@ impl PagesCard {
         found: Vec<(String, String, Option<(String, Range<usize>)>, Arc<str>)>,
         cx: &mut Context<Self>,
     ) {
+        let mut kept: usize = self.words.values().map(|words| words.len()).sum();
         for (id, file, said, words) in found {
-            self.words.insert(file, words);
+            if !self.words.contains_key(&file) && kept + words.len() <= MAX_WORDS {
+                kept += words.len();
+                self.words.insert(file, words);
+            }
             let row = self.rows.iter().position(|row| row.page.id == id);
             if let Some((row, said)) = row.zip(said) {
                 self.shown.push(Shown { row, id, said: Some(said) });
@@ -602,7 +623,8 @@ impl PagesCard {
             Box::new(move |_, _, cx| cx.emit(CardEvent::Closed(Some(goes.clone()))))
         };
         let file = store(cx).read(cx).path_of(&page.newest().file);
-        let ways = file.iter().flat_map(|file| page_rows::of(file, cx).into_iter());
+        let talk = page.conversation.as_deref();
+        let ways = file.iter().flat_map(|file| page_rows::of(file, talk, cx).into_iter());
         let way = |row: page_rows::PageRow| {
             let to = match row.way {
                 PageWay::Beside => Goes::Opens(page.id.clone()),
@@ -779,7 +801,15 @@ impl PagesCard {
         let file = &self.rows[self.shown[at].row].page.newest().file;
         let radius = tokens::RADIUS_XS;
         let inside = match self.tiles.read(cx).of(file) {
-            Shows::Waits => None,
+            Shows::Waits => {
+                let sheet = icons::icon(icons::PAGES, 20.0).text_color(hsla(t.text_faint));
+                let paper = div().size_full().flex().items_center().justify_center().child(sheet);
+                // One that lies in the folder is there before that.
+                let slow = motion::animation(cx, 700, Curve::LINEAR);
+                let comes = move |el: Div, d: f32| el.opacity(0.6 * ((d - 0.4).max(0.0) / 0.6));
+                let id = SharedString::from(format!("page-tile-waits-{file}"));
+                Some(paper.with_animation(id, slow, comes).into_any_element())
+            }
             Shows::Here(image, tall, came) => {
                 let (opacity, moves) = faded(came, cx);
                 if moves {
@@ -988,12 +1018,11 @@ impl Render for PagesCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let focused = self.input.read(cx).is_focused(window);
-        let view = window.viewport_size();
         let pad = tokens::SPACE_MD;
-        let wide = (f32::from(view.width) - 40.0).min(WIDE);
-        let most = (f32::from(view.height) - 112.0).min(TALL);
+        let (wide, inner) = room(window);
+        let most = (f32::from(window.viewport_size().height) - 112.0).min(TALL);
         // Its border, the air round it, and the field.
-        let (inner, over) = (wide - 2.0 * pad - 2.0, 2.0 * pad + 2.0 + FIELD + pad);
+        let over = 2.0 * pad + 2.0 + FIELD + pad;
         let foot = if self.removed.is_empty() { 0.0 } else { 38.0 };
         let grid = Grid::new(inner);
         self.columns = grid.columns;
@@ -1090,6 +1119,12 @@ impl Render for PagesCard {
             .children(self.removed_line(cx));
         place_wide_card(card, "pages-in", (wide, tall), cx)
     }
+}
+
+/// How wide the card is in `window`, and how much of it is for the tiles.
+fn room(window: &Window) -> (f32, f32) {
+    let wide = (f32::from(window.viewport_size().width) - 40.0).min(WIDE);
+    (wide, wide - 2.0 * tokens::SPACE_MD - 2.0)
 }
 
 /// The words of the page in `file`. Reads the disk.

@@ -18,24 +18,32 @@ pub(crate) struct PageRow {
     pub icon: &'static [u8],
     pub way: PageWay,
     pub tip: Option<&'static str>,
+    /// Another kind of rows begins with it.
+    pub apart: bool,
 }
 
 impl PageRow {
     fn new(label: &'static str, icon: &'static [u8], way: PageWay) -> PageRow {
-        PageRow { label, icon, way, tip: None }
-    }
-
-    /// `item`, which is made of this row, with what it says on hover.
-    pub fn said(&self, item: MenuItem) -> MenuItem {
-        match self.tip {
-            Some(tip) => item.tip(tip),
-            None => item,
-        }
+        PageRow { label, icon, way, tip: None, apart: false }
     }
 }
 
-/// The rows for the page in `file`; it may be a file of the user's an agent named.
-pub(crate) fn of(file: &Path, cx: &App) -> Vec<PageRow> {
+/// `rows` as a menu: `item` makes one's entry, which gets what the row says on hover.
+pub(crate) fn menu(rows: Vec<PageRow>, item: impl Fn(&PageRow) -> MenuItem) -> Vec<MenuItem> {
+    let entry = |row: PageRow| {
+        let item = item(&row);
+        let item = match row.tip {
+            Some(tip) => item.tip(tip),
+            None => item,
+        };
+        row.apart.then_some(MenuItem::Separator).into_iter().chain([item])
+    };
+    rows.into_iter().flat_map(entry).collect()
+}
+
+/// The rows for the page in `file` as conversation `talk` has it, as far as that is known; it may be
+/// a file of the user's an agent named.
+pub(crate) fn of(file: &Path, talk: Option<&str>, cx: &App) -> Vec<PageRow> {
     let beside = Flags::this_build().browser_pane;
     let beside = beside.then(|| PageRow::new("Open beside", icons::SPLIT, PageWay::Beside));
     let others = [
@@ -44,7 +52,7 @@ pub(crate) fn of(file: &Path, cx: &App) -> Vec<PageRow> {
     ];
     // Only of what is in the list.
     let name = file.file_name().and_then(|name| name.to_str());
-    let page = known(cx).zip(name).and_then(|(store, name)| store.pages().with_file(name, None));
+    let page = known(cx).zip(name).and_then(|(store, name)| store.pages().with_file(name, talk));
     let listed =
         page.map(|page| [keep(page.kept), PageRow::new(PAGES, icons::PAGES, PageWay::All)]);
     beside.into_iter().chain(others).chain(listed.into_iter().flatten()).collect()
@@ -56,5 +64,5 @@ pub(crate) fn keep(kept: bool) -> PageRow {
         true => PageRow::new("Do not keep", icons::PINNED, PageWay::Keep(false)),
         false => PageRow::new("Keep", icons::PIN, PageWay::Keep(true)),
     };
-    PageRow { tip: Some("Others go 30 days after they were last shown"), ..row }
+    PageRow { tip: Some("Others go 30 days after they were last shown"), apart: true, ..row }
 }

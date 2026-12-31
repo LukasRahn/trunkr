@@ -297,7 +297,7 @@ fn the_menu_of_a_page_keeps_it_or_not(cx: &mut TestAppContext) {
     let sales = page("Sales", cx).unwrap();
     let file = data.path().join(crate::page_store::FOLDER).join(&sales.newest().file);
     let ways = |file: &Path, cx: &mut Cx| -> Vec<(&str, PageWay)> {
-        let rows = cx.update(|_, cx| crate::page_rows::of(file, cx));
+        let rows = cx.update(|_, cx| crate::page_rows::of(file, None, cx));
         rows.into_iter()
             .map(|row| (row.label, row.way))
             .skip_while(|(l, _)| *l != "Show in folder")
@@ -318,19 +318,23 @@ fn the_menu_of_a_page_keeps_it_or_not(cx: &mut TestAppContext) {
     assert!(ways(Path::new("/x/mine.html"), cx).is_empty());
     go(PageWay::All, cx);
     draw(cx);
-    assert_eq!(names(&view, cx).0, ["Checkout", "Sales"], "those of the pane's project");
+    let all = vec!["Checkout".into(), "Sales".into()];
+    assert_eq!(names(&view, cx), (all, Some(1)), "those of its project, and itself marked");
 }
 
 /// WHEN a page's name is typed into Ctrl+K THEN it is there, and Enter opens it; nothing is there
 /// before anything is typed.
 #[gpui::test]
 fn a_page_is_found_everywhere(cx: &mut TestAppContext) {
-    let (_view, cx, _two, _data) = window(cx);
-    let found = |query: &str, cx: &mut Cx| cx.update(|_, cx| found_pages(query, cx));
+    let (view, cx, _two, _data) = window(cx);
+    let found = |query: &str, cx: &mut Cx| {
+        cx.update(|_, cx| found_pages(query, &view.read(cx).projects.built, cx))
+    };
     assert!(found("", cx).is_empty() && found("check sales", cx).is_empty());
     let pages = found("CHECK", cx);
     let id = page("Checkout", cx).unwrap().id;
     let [Entry { label, target, detail, .. }] = &pages[..] else { panic!("{pages:?}") };
     assert_eq!((label.as_str(), target), ("Checkout", &Target::Page { id }));
-    assert!(detail.starts_with("Claude Code"), "{detail}");
+    assert!(detail.starts_with("Shop \u{b7} "), "{detail}");
+    assert!(found("lost", cx)[0].detail.starts_with("Claude Code"), "it is of no project");
 }
