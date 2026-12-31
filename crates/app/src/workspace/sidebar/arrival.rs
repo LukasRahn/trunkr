@@ -508,7 +508,8 @@ impl Workspace {
         let mut line = hsla(t.box_line(here));
         line.a *= p.clamp(0.0, 1.0);
         let mut shadow = trunkr_ui::shadow(tokens::SHADOW_POPOVER);
-        shadow.color.a *= lift;
+        // On a light ground it would lie there like dirt.
+        shadow.color.a *= if t.is_light() { lift * 0.4 } else { lift };
         let round = lerp(tokens::RADIUS_SM, tokens::RADIUS_MD, p.clamp(0.0, 1.0));
         let card = At { y: at.y - RISE * lift, ..at }
             .place(div())

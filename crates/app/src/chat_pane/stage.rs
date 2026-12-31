@@ -2,8 +2,10 @@
 //! spring: whatever changes its mind glides on from where it is, at the speed it has. What is drawn
 //! is a list of boxes, words and icons ([`Sheet`]), and what a click means is looked up in it.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -829,22 +831,39 @@ impl<K> Sheet<K> {
     }
 
     /// The element that paints it, with its upper left in the element's.
-    pub(crate) fn paint(mut self) -> Canvas<()> {
-        self.items.sort_by_key(|item| item.z);
-        let items = self.items;
+    pub(crate) fn paint(self) -> Canvas<()> {
+        let items = self.sorted();
+        canvas(|_, _, _| (), move |b, (), window, cx| paint(items, b.origin, window, cx))
+    }
+
+    /// [`Self::paint`] of what lies on something else: as far as that moved until it is painted, this
+    /// moves with it. Only what is `within` shows.
+    pub(crate) fn paint_on(self, on: Rc<Cell<Bounds<Pixels>>>, within: Rect) -> Canvas<()> {
+        let (items, was) = (self.sorted(), on.get().origin);
         canvas(
             |_, _, _| (),
             move |b, (), window, cx| {
-                for item in items {
-                    let clip = item.clip.map(|at| ContentMask { bounds: bounds(b.origin, at) });
-                    window.with_content_mask(clip, |window| match item.what {
-                        What::Shape(shape) => shape.paint(b.origin, window),
-                        What::Text(text) => text.paint(b.origin, window, cx),
-                        What::Icon(icon) => icon.paint(b.origin, window, cx),
-                    });
-                }
+                let mask = ContentMask { bounds: bounds(b.origin, within) };
+                let origin = b.origin + (on.get().origin - was);
+                window.with_content_mask(Some(mask), |window| paint(items, origin, window, cx));
             },
         )
+    }
+
+    fn sorted(mut self) -> Vec<Item> {
+        self.items.sort_by_key(|item| item.z);
+        self.items
+    }
+}
+
+fn paint(items: Vec<Item>, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut App) {
+    for item in items {
+        let clip = item.clip.map(|at| ContentMask { bounds: bounds(origin, at) });
+        window.with_content_mask(clip, |window| match item.what {
+            What::Shape(shape) => shape.paint(origin, window),
+            What::Text(text) => text.paint(origin, window, cx),
+            What::Icon(icon) => icon.paint(origin, window, cx),
+        });
     }
 }
 

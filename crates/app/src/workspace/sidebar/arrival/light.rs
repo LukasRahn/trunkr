@@ -103,10 +103,10 @@ impl Workspace {
     pub(in crate::workspace) fn arrival_light(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let waits = self.step_arrival(cx);
         let drawn = &self.sidebar.arrivals;
-        let mut sheet: Sheet<()> = Sheet::default();
+        let (mut on_list, mut sheet): (Sheet<()>, Sheet<()>) = Default::default();
         let t = chrome(cx);
         if let Some(arrival) = drawn.now.borrow().as_ref() {
-            self.light_box(&mut sheet, arrival, t);
+            self.light_box((&mut on_list, &mut sheet), arrival, t);
         }
         if !waits {
             self.light_tab(&mut sheet, t, cx);
@@ -119,10 +119,20 @@ impl Workspace {
         };
         let next = (!waits).then(|| gpui::canvas(|_, _, _| (), next).absolute().size_0());
         let over = div().absolute().top_0().left_0().size_full();
-        Some(over.child(sheet.paint().size_full()).children(next))
+        // The list is laid out after this: it is shorter by a few px in each frame, and scrolled to its
+        // end it moves by as much.
+        let shown = rect(self.sidebar.scroll.bounds());
+        let on_list = on_list.paint_on(drawn.list.clone(), shown).absolute().top_0().left_0();
+        Some(over.child(on_list.size_full()).child(sheet.paint().size_full()).children(next))
     }
 
-    fn light_box(&self, sheet: &mut Sheet<()>, arrival: &Arrival, t: &ChromeTheme) {
+    /// The light of the box that comes, which goes with the list, and the sparks that fly off it.
+    fn light_box(
+        &self,
+        (sheet, free): (&mut Sheet<()>, &mut Sheet<()>),
+        arrival: &Arrival,
+        t: &ChromeTheme,
+    ) {
         let list = self.sidebar.arrivals.list.get();
         let shown = rect(self.sidebar.scroll.bounds());
         let lamp = Lamp::of(project_picture::tile(&arrival.name).0, t);
@@ -142,9 +152,9 @@ impl Workspace {
             fly_name(sheet, arrival, &lamp, t, (from.row, goal), top, own_y);
         }
         // The sparks fly over whatever is beside the list.
-        sheet.clip = None;
-        throw_sparks(sheet, arrival, &lamp, card);
-        sheet.by = (0.0, 0.0);
+        free.by = (x, y);
+        throw_sparks(free, arrival, &lamp, card);
+        free.by = (0.0, 0.0);
     }
 
     /// The tab in front and the top of its pane, as the colour gets there.

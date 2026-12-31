@@ -648,7 +648,8 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "new-tab" | "just-start-terminal" => icons::SHELL,
         "new-worktree" | "clone-repository" | "git" | "git-switch" | "next-worktree"
         | "prev-worktree" => icons::BRANCH,
-        "add-project" | "project-list" | "make-project" => icons::FOLDER,
+        "add-project" | "project-list" => icons::FOLDER,
+        "make-project" => icons::FOLDER_NEW,
         "git-fetch" => icons::FETCH,
         "add-server-project" | "connect-server" | "add-server" => icons::SERVER,
         "new-saved-tab" => icons::SAVED,
