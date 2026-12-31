@@ -541,7 +541,7 @@ impl Workspace {
 
     /// The pane a tab with the panes `docked` can hand to a window of its own, or why it cannot: a
     /// window holds one pane, and what works on the main window stays in it.
-    fn own_window(&self, docked: &[PaneId]) -> Result<PaneId, &'static str> {
+    pub(super) fn own_window(&self, docked: &[PaneId]) -> Result<PaneId, &'static str> {
         let &[pane] = docked else {
             return Err(match docked {
                 [] => "It is in its own window",
@@ -922,8 +922,14 @@ mod tests {
                 (save, true),
                 ("Move to new window", window),
                 ("Close tab", true),
+                ("Close others", true),
             ];
-            rows.map(|(label, on)| (label.to_owned(), on)).to_vec()
+            let mut rows = rows.map(|(label, on)| (label.to_owned(), on)).to_vec();
+            // The tab of no project has no other beside it.
+            if save.starts_with("Save tab") {
+                rows.pop();
+            }
+            rows
         };
         assert_eq!(rows(1, cx), want("Edit commands\u{2026}", true));
         assert_eq!(rows(3, cx), want("Save in project\u{2026}", true));

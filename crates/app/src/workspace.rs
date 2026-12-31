@@ -653,7 +653,7 @@ pub(super) const NO_ROOM: &str = "No room for another pane here";
 struct Drags {
     /// A divider being dragged: between two panes, beside the sidebar or the right panel.
     divider: Option<Drag>,
-    /// The pane-header drag now in flight, until GPUI reports that no drag remains.
+    /// The drag of a pane or a tab now in flight, until GPUI reports that no drag remains.
     header: Option<tearoff::HeaderDrag>,
     /// A tab is being dragged, until GPUI reports that no drag remains.
     tab: bool,
@@ -3217,7 +3217,7 @@ impl Workspace {
     }
 
     /// The gap after child `index` of `split`, its grip: dragging it moves only the two panes
-    /// beside it.
+    /// beside it, a double click makes those two even.
     fn render_divider(
         &self,
         split: &Node,
@@ -3245,6 +3245,12 @@ impl Workspace {
                 cx.listener({
                     let bounds = bounds.clone();
                     move |this, event: &MouseDownEvent, _, cx| {
+                        if event.click_count == 2 {
+                            let half = (pair.0 + pair.1) / 2.0;
+                            this.tabs.set_sizes(&id, index, half, half);
+                            cx.stop_propagation();
+                            return cx.notify();
+                        }
                         let b = bounds.get();
                         let (from, length) = match dir {
                             Dir::Row => (event.position.x, b.size.width),
@@ -3708,6 +3714,9 @@ impl Render for Workspace {
             // the sidebar. Pane-level drag handlers additionally decide whether a drop is taken.
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<PaneDrag>, _, _| {
                 this.move_header_drag(event.event.position, event.event.modifiers.shift);
+            }))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<sidebar::DraggedTab>, _, _| {
+                this.move_header_drag(event.event.position, false);
             }))
             .on_mouse_move(cx.listener(Self::drag_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::drag_end))

@@ -58,6 +58,19 @@ impl Default for Gliding {
     }
 }
 
+impl Gliding {
+    /// The time in seconds, and whether nothing glides at all.
+    #[cfg(not(test))]
+    fn now(&self) -> (f64, bool) {
+        (self.since.elapsed().as_secs_f64(), false)
+    }
+
+    #[cfg(test)]
+    fn now(&self) -> (f64, bool) {
+        (self.clock.unwrap_or_default(), self.clock.is_none())
+    }
+}
+
 /// How the window's body stands in a frame.
 #[derive(Default)]
 pub(super) struct Stand {
@@ -73,12 +86,8 @@ pub(super) struct Stand {
 impl Workspace {
     /// Where the columns and the panes are in this frame. Before the panes are made ready for it.
     pub(super) fn body_stands(&mut self, window: &Window, cx: &mut Context<Self>) -> Stand {
-        #[cfg(not(test))]
-        let now = Some(self.gliding.since.elapsed().as_secs_f64());
-        #[cfg(test)]
-        let now = self.gliding.clock;
-        let pull = now.and_then(|_| glide::pull(motion::ms(cx, GLIDE_MS)));
-        let now = now.unwrap_or_default();
+        let (now, still) = self.gliding.now();
+        let pull = glide::pull(motion::ms(cx, GLIDE_MS)).filter(|_| !still);
         let wide = Self::row_width(window);
         let (page, first_steps) = (self.page.is_some(), self.on_first_steps());
         let sidebar = self.sidebar.visible.then_some(self.sidebar.width());
@@ -380,7 +389,7 @@ mod tests {
         assert!(grid(&view, 1, cx).0 > wide.0);
     }
 
-    /// WHEN panes are made even THEN they glide; WHEN nothing may move, another tab comes or a
+    /// WHEN panes are made even, all or the two beside a divider, THEN they glide; WHEN nothing may move, another tab comes or a
     /// divider is dragged THEN all stand at once.
     #[gpui::test]
     fn a_drag_and_reduced_motion_glide_nothing(cx: &mut TestAppContext) {
@@ -415,7 +424,30 @@ mod tests {
         frame(&view, 2.54, cx);
         assert!(glides(&view, cx), "panes made even jump");
         settle(&view, 2.54, cx);
-        assert!(card(&view, 1, cx).size.width > narrow.size.width);
+        let even = card(&view, 1, cx);
+        assert!(even.size.width > narrow.size.width);
+        // A double click on the divider makes the two beside it even.
+        sizes(0.3, true, cx);
+        frame(&view, 3.5, cx);
+        sizes(0.3, false, cx);
+        frame(&view, 3.6, cx);
+        let position = gpui::point(narrow.right() + px(GUTTER / 2.0), narrow.center().y);
+        for click_count in [1, 2] {
+            let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+            let down = gpui::MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+                ..Default::default()
+            };
+            cx.simulate_event(down);
+            cx.simulate_event(gpui::MouseUpEvent { button, position, modifiers, click_count });
+        }
+        frame(&view, 3.64, cx);
+        assert!(glides(&view, cx), "a double click does nothing");
+        settle(&view, 3.64, cx);
+        assert_eq!(card(&view, 1, cx), even);
         cx.update(|_, cx| motion::set_os_reduced(cx, true));
         sizes(0.3, false, cx);
         frame(&view, 5.0, cx);

@@ -2,7 +2,7 @@
 //! close on one question, and one Undo brings them all back where they were.
 
 use gpui::{Context, Window};
-use trunkr_core::dialog::{Ends, names_of};
+use trunkr_core::dialog::{Ends, first_of, names_of};
 use trunkr_core::layout::{MAX_CLOSED_TABS, PaneId, TabKey};
 
 use super::messages::Message;
@@ -166,7 +166,14 @@ impl Workspace {
         let forgotten = was.len().saturating_sub(MAX_CLOSED_TABS);
         was.drain(..forgotten);
         was.reverse();
-        let undo = Message::news(format!("{} tabs closed", tabs.len()), names_of(&names))
+        // The others went while the question was up.
+        let title = match tabs.len() {
+            0 => return,
+            1 => "Tab closed".to_owned(),
+            count => format!("{count} tabs closed"),
+        };
+        let undo = Message::news(title, first_of(&names))
+            .why(names_of(&names))
             .action("Undo", move |ws, window, cx| ws.reopen_tabs(&was, window, cx));
         self.offer_undo(undo, cx);
     }
@@ -217,6 +224,7 @@ mod tests {
             place: None,
         };
         let (view, cx) = window(json!([]), (1..=5).map(tab).collect(), cx);
+        super::super::ssh_exit::wait_until_ended(&view, cx);
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 for id in 1..=5 {
@@ -257,7 +265,7 @@ mod tests {
         assert_eq!(titles(&view, cx), ["Three"]);
         let said = cx.update(|_, cx| view.read(cx).messages());
         assert_eq!(said.len(), 1, "{said:?}");
-        assert_eq!(said[0].0, "4 tabs closed");
+        assert_eq!(said[0], ("4 tabs closed".into(), "One and 3 more".into()));
         undo(&view, cx);
         assert_eq!(titles(&view, cx), ["One", "Two", "Three", "Four", "Five"]);
         cx.update(|_, cx| assert_eq!(view.read(cx).tabs.active_index(), 0));

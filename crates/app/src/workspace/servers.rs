@@ -25,9 +25,14 @@ use super::parts::Part;
 use crate::config::setting_value;
 use crate::pane::WebWay;
 
-/// The looks after a server was named: it says where it listens a moment before it does.
-const SOON: [Duration; 3] =
-    [Duration::from_millis(700), Duration::from_secs(2), Duration::from_secs(5)];
+/// The looks after a server was named: it says where it listens a moment before it does, and that a
+/// port is taken a moment before it ends.
+const SOON: [Duration; 4] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+];
 /// The looks while one shows, for a server that ends without its terminal's word (an agent's), and
 /// while another app is in front.
 const EVERY: Duration = Duration::from_secs(10);
@@ -115,11 +120,17 @@ impl Workspace {
         }
         // A server that names itself with every request it serves asks for no further look.
         let news = self.servers.asks.insert(id) && !self.servers.shown.contains_key(&id);
-        if news && self.servers.look.is_none() {
-            let now = cx.background_executor().now();
-            let nothing = self.servers.nothing.get(&id);
-            let nothing = nothing.is_some_and(|at| now.duration_since(*at) < AGAIN);
-            self.servers.looks = if nothing { SOON.len() - 1 } else { 0 };
+        if !news {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let nothing = self.servers.nothing.get(&id);
+        let nothing = nothing.is_some_and(|at| now.duration_since(*at) < AGAIN);
+        // Looks that are under way anyway begin anew after the next one; one that is due only now and
+        // then, for another server that shows, would come late.
+        let soon = self.servers.look.is_some() && self.servers.looks < SOON.len();
+        self.servers.looks = if nothing { SOON.len() - 1 } else { 0 };
+        if !soon {
             self.look_at_servers(nothing.then_some(AGAIN), cx);
         }
     }
@@ -268,6 +279,13 @@ impl Workspace {
         }
     }
 
+    /// What pane `id` has room for of its servers; a window of its own has room for all.
+    pub(super) fn server_room(&self, id: PaneId) -> Room {
+        let own = self.detached.panes.contains_key(&id);
+        let spot = self.drags.pane_bounds.get(&id).filter(|_| !own);
+        spot.map_or(Room::Whole, |spot| Room::of(f32::from(spot.bounds.get().size.width)))
+    }
+
     /// Whether pane `id`'s header shows a server.
     pub(super) fn has_server(&self, id: PaneId) -> bool {
         self.servers.shown.contains_key(&id)
@@ -385,7 +403,8 @@ impl Workspace {
     }
 
     /// The line under pane `id` whose server found its port taken: who has it, the way there, and
-    /// ending that one. What an agent runs ends only in its own pane.
+    /// ending that one. What an agent runs ends only in its own pane. In a narrow pane the ways stand
+    /// under the words.
     pub(super) fn taken_bar(
         &self,
         id: PaneId,
@@ -398,6 +417,7 @@ impl Workspace {
             Holder::Pane(pane) if !taken.ends => Some(pane),
             _ => None,
         };
+        let whole = self.server_room(id) == Room::Whole;
         let there = held_by.map(|pane| {
             let ws = cx.weak_entity();
             let go = Button::new(("taken-there", id), "Go there")
@@ -410,20 +430,28 @@ impl Workspace {
         });
         let end = held_by.filter(|pane| !self.runs_agent(*pane, cx)).map(|pane| {
             let ws = cx.weak_entity();
-            let end = Button::new(("taken-end", id), "End it and try again")
-                .size(Size::Compact)
-                .on_press(move |_, _, cx| {
+            let label = if whole { "End it and try again" } else { "End and retry" };
+            let end = Button::new(("taken-end", id), label).size(Size::Compact).on_press(
+                move |_, _, cx| {
                     let _ = ws.update(cx, |ws, cx| ws.free_port(id, pane, cx));
-                });
+                },
+            );
             div().flex_none().debug_selector(move || format!("taken-end-{id}")).child(end)
         });
         let line = cut_text(("taken-line", id), line).flex_1();
-        let line = Tip::new(("taken-tip", id), tip, line).flex_1().min_w(px(0.0));
+        let line = Tip::new(("taken-tip", id), tip, line);
+        let ways = held_by
+            .is_some()
+            .then(|| div().flex().flex_none().gap(px(4.0)).ml_auto().children(there).children(end));
         let bar = bar(t)
             .debug_selector(move || format!("taken-{id}"))
-            .child(line)
-            .children(there)
-            .children(end);
+            .h_auto()
+            .min_h(px(40.0))
+            .flex_wrap()
+            .py(px(4.0))
+            // What the words need of a line: with less left beside them, the ways go under them.
+            .child(line.flex_1().flex_basis(px(200.0)).min_w(px(0.0)).py(px(4.0)))
+            .children(ways);
         Some(bar.into_any_element())
     }
 
@@ -585,6 +613,22 @@ mod tests {
         cx.update(|_, cx| assert!(view.read(cx).servers.look.is_none(), "it looks for ever"));
     }
 
+    /// WHEN one server shows already THEN the next one is looked for as soon as the first was.
+    #[gpui::test]
+    fn a_second_server_shows_as_soon_as_the_first(cx: &mut TestAppContext) {
+        let (view, cx) = two(cx);
+        listens(&[(5173, Some(20))], &[20], cx);
+        prints(&view, 2, "http://localhost:5173/\r\n", cx);
+        for soon in SOON {
+            after(soon, cx);
+        }
+        assert!(cx.debug_bounds("server-2").is_some());
+        listens(&[(5173, Some(20)), (5174, Some(10))], &[10, 20], cx);
+        prints(&view, 1, "http://localhost:5174/\r\n", cx);
+        after(SOON[0], cx);
+        assert!(cx.debug_bounds("server-1").is_some(), "it comes late");
+    }
+
     /// WHEN a server names itself again and again THEN that asks for no look beyond the next one.
     #[gpui::test]
     fn a_talkative_server_asks_for_no_more_looks(cx: &mut TestAppContext) {
@@ -637,6 +681,30 @@ mod tests {
         });
         after(NOW, cx);
         assert_eq!(sent(&view, 1, cx), "\r");
+    }
+
+    /// WHEN the pane is too narrow for the words and the ways side by side THEN the ways stand under
+    /// them, all of both in the pane.
+    #[gpui::test]
+    fn a_narrow_pane_has_the_ways_under_the_words(cx: &mut TestAppContext) {
+        let (view, cx) = two(cx);
+        listens(&[(5173, Some(20))], &[20], cx);
+        prints(&view, 1, FAILED, cx);
+        after(SOON[0], cx);
+        let parts = |cx: &mut VisualTestContext| {
+            let [bar, there, end] = ["taken-1", "taken-there-1", "taken-end-1"]
+                .map(|part| cx.debug_bounds(part).expect("it is not there"));
+            assert!(there.left() > bar.left() && end.left() > there.right(), "{there:?} {end:?}");
+            assert!(end.right() < bar.right() && end.bottom() < bar.bottom(), "{bar:?} {end:?}");
+            (bar, end)
+        };
+        let (wide, _) = parts(cx);
+        assert_eq!(wide.size.height, px(40.0));
+        cx.simulate_resize(gpui::size(px(500.0), px(700.0)));
+        after(Duration::from_secs(1), cx);
+        let (narrow, end) = parts(cx);
+        assert!(narrow.size.width < px(300.0), "{narrow:?}");
+        assert!(end.top() > narrow.center().y - px(4.0), "{narrow:?} {end:?}");
     }
 
     /// WHEN the shell brings back another command than the one above THEN it is not run.

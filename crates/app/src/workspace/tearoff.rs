@@ -31,12 +31,19 @@ pub(super) const ALL_OUT: &str = "This tab's pane is in its own window";
 /// [`ALL_OUT`] for more than one: Show brings all their windows to the front, Bring back docks all.
 pub(super) const ALL_OUT_MANY: &str = "This tab's panes are in their own windows";
 
-/// A pane-header drag from its first move through the frame after its release.
+/// A drag of a pane or a tab from its first move through the frame after its release.
 pub(super) struct HeaderDrag {
-    pane: PaneId,
+    of: InHand,
     shift: bool,
     taken: bool,
     at: Point<Pixels>,
+}
+
+/// What is dragged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InHand {
+    Pane(PaneId),
+    Tab(TabKey),
 }
 
 /// The panes living in their own OS window. Their live terminals stay in `Workspace::panes`.
@@ -339,24 +346,17 @@ impl Workspace {
         }
     }
 
-    pub(super) fn start_header_drag(
-        &mut self,
-        pane: PaneId,
-        window: &Window,
-        _: &mut Context<Self>,
-    ) {
-        self.drags.header = Some(HeaderDrag {
-            pane,
-            shift: window.modifiers().shift,
-            taken: false,
-            at: window.mouse_position(),
-        });
+    pub(super) fn start_header_drag(&mut self, of: InHand, window: &Window) {
+        self.drags.header =
+            Some(HeaderDrag { of, shift: false, taken: false, at: window.mouse_position() });
+        self.move_header_drag(window.mouse_position(), window.modifiers().shift);
     }
 
     pub(super) fn move_header_drag(&mut self, at: Point<Pixels>, shift: bool) {
         if let Some(drag) = self.drags.header.as_mut() {
             drag.at = at;
-            drag.shift |= shift;
+            // For a tab Shift says nothing: let go in the window it is only moved.
+            drag.shift |= shift && matches!(drag.of, InHand::Pane(_));
         }
     }
 
@@ -375,7 +375,8 @@ impl Workspace {
     }
 
     pub(super) fn take_header_drop(&mut self, pane: PaneId) {
-        if let Some(drag) = self.drags.header.as_mut().filter(|drag| drag.pane == pane) {
+        let of = InHand::Pane(pane);
+        if let Some(drag) = self.drags.header.as_mut().filter(|drag| drag.of == of) {
             drag.taken = true;
         }
     }
@@ -392,8 +393,17 @@ impl Workspace {
             return;
         };
         cx.defer_in(window, move |workspace, window, cx| {
-            match workspace.leaves_window(drag.pane) {
-                Ok(()) => workspace.tear_off(drag.pane, point(px(at.0), px(at.1)), window, cx),
+            let leaves = match drag.of {
+                InHand::Pane(pane) => workspace.leaves_window(pane).map(|()| pane),
+                InHand::Tab(key) => {
+                    // One that closed meanwhile.
+                    let Some(index) = workspace.tabs.index_of_key(key) else { return };
+                    let docked = workspace.tabs.tab(index).map(|tab| layout::panes(&tab.tree));
+                    workspace.own_window(&docked.unwrap_or_default())
+                }
+            };
+            match leaves {
+                Ok(pane) => workspace.tear_off(pane, point(px(at.0), px(at.1)), window, cx),
                 Err(why) => trunkr_ui::flash_refused(window, cx, why),
             }
         });
@@ -1318,7 +1328,7 @@ pub(super) mod tests {
         let (view, cx) = setup(cx);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
-                ws.start_header_drag(2, window, cx);
+                ws.start_header_drag(InHand::Pane(2), window);
                 ws.drags.shift = true;
                 ws.move_header_drag(point(px(10.), px(10.)), true);
                 ws.drop_on_pane(2, 1, window, cx);
@@ -2089,5 +2099,30 @@ mod drag_tests {
         drag(from, point(px(-90.0), px(200.0)), true, cx);
         assert_eq!(out(cx), [2]);
         assert_eq!(tabs(&view, cx), [vec![1]]);
+    }
+
+    /// WHEN a tab is let go outside the window THEN its terminal has a window of its own; one with
+    /// several panes stays.
+    #[gpui::test]
+    fn a_tab_let_go_outside_the_window_tears_off(cx: &mut TestAppContext) {
+        let (view, cx) = tests::setup(cx);
+        body::draw(cx);
+        let out = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| view.read(cx).detached.order.clone())
+        };
+        let away = point(px(-90.0), px(200.0));
+        drag(body::at("tab-chip-0", cx).center(), away, true, cx);
+        assert_eq!(out(cx), Vec::<PaneId>::new(), "a window holds one pane");
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                assert!(ws.tabs.move_pane_to_new_tab(2, None));
+                cx.notify();
+            })
+        });
+        body::draw(cx);
+        drag(body::at("tab-chip-1", cx).center(), away, true, cx);
+        assert_eq!(out(cx), [2]);
+        assert_eq!(tabs(&view, cx).first(), Some(&vec![1]));
     }
 }

@@ -339,7 +339,10 @@ pub const ROWS: &[Row] = &[
         "set-pulse-2",
         "Messages for agents",
         Some("At the top right, when one needs you or is done."),
-        Some("Off: only the bell shows it."),
+        Some(
+            "Off: only the bell shows it. The same for a command that ran for more than 30 seconds and \
+             ends where you are not looking.",
+        ),
     ),
     // Sounds (#758): the switch, then each sound's own file.
     row(

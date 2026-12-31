@@ -21,6 +21,7 @@ use trunkr_ui::{MenuFamily, MenuItem, Tile, Tip, chrome, hsla, open_dropdown};
 use super::hints::HintKind;
 use super::pulse::mark_room;
 use super::sidebar::DraggedTab;
+use super::tearoff::InHand;
 use super::{
     CARD_RADIUS, EvenPanes, FlipSplit, PaneDrag, Rename, RenameAt, Renamed, SplitBrowser,
     Workspace, ssh_exit,
@@ -413,10 +414,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let hint = self.hint_of(id);
-        let spot =
-            self.drags.pane_bounds.get(&id).filter(|_| !self.detached.panes.contains_key(&id));
-        let room = spot.map_or(Room::Whole, |spot| server_room(spot.bounds.get()));
-        let servers = self.server_chips(id, room, t, cx);
+        let servers = self.server_chips(id, self.server_room(id), t, cx);
         if hint.is_none() && servers.is_none() {
             return None;
         }
@@ -957,7 +955,7 @@ impl Workspace {
         let workspace = cx.weak_entity();
         move |drag, grab, window, cx| {
             let _ = workspace.update(cx, |this, cx| {
-                this.start_header_drag(drag.pane, window, cx);
+                this.start_header_drag(InHand::Pane(drag.pane), window);
                 cx.notify();
             });
             trunkr_ui::drag_chip(drag.clone(), grab, cx)
@@ -988,9 +986,10 @@ impl Workspace {
     ) -> gpui::Entity<trunkr_ui::AtPointer>
     + 'static {
         let workspace = cx.weak_entity();
-        move |tab, grab, _, cx| {
+        move |tab, grab, window, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 this.drags.tab = true;
+                this.start_header_drag(InHand::Tab(tab.key), window);
                 cx.notify();
             });
             trunkr_ui::drag_chip(tab.clone(), grab, cx)

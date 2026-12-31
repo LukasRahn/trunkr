@@ -59,7 +59,8 @@ fn number(count: usize) -> String {
 #[cfg(windows)]
 #[cfg_attr(test, allow(dead_code))]
 mod win {
-    use std::sync::mpsc::{Sender, channel};
+    use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+    use std::time::{Duration, Instant};
 
     use trunkr_core::chrome::Rgba;
     use windows::Win32::Foundation::{COLORREF, HWND, RECT};
@@ -79,6 +80,11 @@ mod win {
     };
     use windows::core::{HSTRING, Result, w};
 
+    /// The button is there a moment after the window, and takes no number before: for so long after the
+    /// start it is told again, this often.
+    const STARTS: Duration = Duration::from_secs(12);
+    const AGAIN: Duration = Duration::from_secs(3);
+
     /// Shows what comes on the button of window `window`, the newest of what waits. On a thread of
     /// its own: the taskbar is another program, which can keep the app waiting.
     pub fn follow(window: isize) -> Sender<(usize, Rgba)> {
@@ -87,13 +93,24 @@ mod win {
         let shows = thread.spawn(move || {
             // SAFETY: a plain call for this thread, which ends with the app.
             let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-            while let Ok(mut newest) = from.recv() {
+            let began = Instant::now();
+            let mut next = from.recv().ok();
+            while let Some(mut newest) = next {
                 while let Ok(newer) = from.try_recv() {
                     newest = newer;
                 }
                 if let Err(e) = set(window, newest.0, newest.1) {
                     log::warn!("the taskbar's number: {e}");
                 }
+                next = if began.elapsed() > STARTS {
+                    from.recv().ok()
+                } else {
+                    match from.recv_timeout(AGAIN) {
+                        Ok(newer) => Some(newer),
+                        Err(RecvTimeoutError::Timeout) => Some(newest),
+                        Err(RecvTimeoutError::Disconnected) => None,
+                    }
+                };
             }
         });
         if let Err(e) = shows {

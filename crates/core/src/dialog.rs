@@ -211,6 +211,16 @@ pub fn names_of<T: AsRef<str>>(names: &[T]) -> String {
     }
 }
 
+/// The same shorter, for a message: the first one and how many more.
+pub fn first_of<T: AsRef<str>>(names: &[T]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.as_ref().to_owned(),
+        [one, two] => format!("{} and {}", one.as_ref(), two.as_ref()),
+        [first, rest @ ..] => format!("{} and {} more", first.as_ref(), rest.len()),
+    }
+}
+
 /// The body of "Quit Trunkr?" (`onConfirmQuit`): the agents and terminals that end (`live`), and
 /// each open document with unsaved changes (`unsaved`, their names); `None` with neither, and the
 /// window simply closes.
@@ -231,7 +241,7 @@ pub fn unsaved_line(path: &str) -> String {
 mod tests {
     use super::{
         ChoiceKind, ChoiceSpec, Ends, Running, UnsafeDialog, check_safe_defaults, close_question,
-        enter_target, names_of, quit_question,
+        enter_target, first_of, names_of, quit_question,
     };
 
     fn spec(kind: ChoiceKind) -> ChoiceSpec {
@@ -247,6 +257,8 @@ mod tests {
         assert!(many.ends_with("\u{201c}c\u{201d} and 2 more"), "{many}");
         let asked = close_question("5 tabs", Some(&many), Ends::default());
         assert_eq!((asked.title.as_str(), asked.body), ("Close 5 tabs?", Some(many)));
+        assert_eq!(first_of(&["a", "b", "c"]), "a and 2 more");
+        assert_eq!((first_of(&["a", "b"]), first_of(&["a"])), ("a and b".into(), "a".into()));
     }
 
     #[test]
