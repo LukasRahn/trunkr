@@ -80,7 +80,11 @@ fn the_key_shows_every_pane_and_leads_back(cx: &mut TestAppContext) {
     assert!(wide("overview-tile-3", cx) > wide("overview-tile-1", cx) * 1.2);
     assert_eq!(chosen(&view, cx), Some(1), "where the user came from");
     for back in [true, false] {
-        if back { keys("escape", cx) } else { press(cx) }
+        if back {
+            keys("escape", cx)
+        } else {
+            press(cx)
+        }
         assert_eq!((at(&view, cx), typed_into(&view, cx)), ((false, 1), true));
         press(cx);
         assert!(at(&view, cx).0);
@@ -154,6 +158,8 @@ fn a_pane_is_closed_from_the_wall(cx: &mut TestAppContext) {
     assert!(at(&view, cx).0, "the menu's Escape led back");
     cx.dispatch_action(crate::workspace::ClosePane);
     draw(cx);
+    // Its question.
+    keys("enter", cx);
     cx.executor().advance_clock(std::time::Duration::from_millis(600));
     assert_eq!((at(&view, cx).0, tiles(&view, cx)), (true, vec![3, 2, 1]));
     assert_eq!(cx.update(|_, cx| view.read(cx).messages())[0].0, "Pane closed");

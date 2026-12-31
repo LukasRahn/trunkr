@@ -156,7 +156,11 @@ impl Tile {
             state.map(|state| state_mark(state, t.bg, MARK, t))
         };
         let says = |text: &'static str| {
-            div().flex_none().text_size(px(tokens::UI_FONT_XS)).child(text).text_color(hsla(t.text_faint))
+            div()
+                .flex_none()
+                .text_size(px(tokens::UI_FONT_XS))
+                .child(text)
+                .text_color(hsla(t.text_faint))
         };
         let name = cut_text("tile-name", name.clone());
         let about = about.clone().map(|about| {
@@ -258,11 +262,7 @@ impl Tile {
                     .bg(gpui::white())
                     .rounded_b(ends)
                     .child(
-                        picture
-                            .w(px(wide))
-                            .h(px(high))
-                            .object_fit(ObjectFit::Fill)
-                            .rounded_b(ends),
+                        picture.w(px(wide)).h(px(high)).object_fit(ObjectFit::Fill).rounded_b(ends),
                     )
                     .into_any_element()
             }

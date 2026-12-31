@@ -285,7 +285,8 @@ impl Workspace {
             return self.overview.came.is_some();
         };
         let before = std::mem::replace(&mut self.overview.before, was.clone());
-        let begins = flies(cx) && self.take_off((turn, before == look), (&was, &look), &over, window, cx);
+        let begins =
+            flies(cx) && self.take_off((turn, before == look), (&was, &look), &over, window, cx);
         self.overview.came = begins.then_some(body);
         begins
     }
@@ -321,10 +322,15 @@ impl Workspace {
                 Look::Panes(panes) => {
                     let spots: Vec<_> = panes
                         .iter()
-                        .map(|&pane| (pane, self.drags.pane_bounds.entry(pane).or_default().clone()))
+                        .map(|&pane| {
+                            (pane, self.drags.pane_bounds.entry(pane).or_default().clone())
+                        })
                         .collect();
                     Rc::new(move || {
-                        spots.iter().map(|(pane, spot)| (key_of(*pane), spot.bounds.get())).collect()
+                        spots
+                            .iter()
+                            .map(|(pane, spot)| (key_of(*pane), spot.bounds.get()))
+                            .collect()
                     })
                 }
             }

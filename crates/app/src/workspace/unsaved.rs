@@ -209,7 +209,8 @@ impl Write {
         }
         if !self.texts.is_empty() {
             let keystore = self.keystore.ok_or_else(|| io::Error::other("no keystore"))?;
-            let sealed = keystore.encrypt_string(&to_json(&self.texts)).map_err(io::Error::other)?;
+            let sealed =
+                keystore.encrypt_string(&to_json(&self.texts)).map_err(io::Error::other)?;
             let mut last = io::Error::other("nobody could look into what is there");
             let taken = self.files.iter().position(|file| {
                 write_atomic(file, sealed.as_bytes()).map_err(|e| last = e).is_ok()
@@ -246,7 +247,8 @@ impl Workspace {
     /// Every few seconds: what is unsaved now is to be in the file, and what is saved or dropped is
     /// not. `None`: the file has it so.
     pub(super) fn keep_typed(&mut self, cx: &App) -> Option<Write> {
-        let write = (self.look_at_unsaved(cx) || self.left.failed).then(|| self.next_write(cx))??;
+        let write =
+            (self.look_at_unsaved(cx) || self.left.failed).then(|| self.next_write(cx))??;
         // Without a keystore the last try is as the app ends.
         (write.keystore.is_some() || write.texts.is_empty()).then_some(write)
     }

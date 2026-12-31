@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, AnyView, Bounds, ClickEvent, Context, CursorStyle, Div, Entity, FocusHandle,
-    Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, SharedString,
-    StyleRefinement, Subscription, Task, WeakEntity, Window, div, point,
-    prelude::*, px, size,
+    Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    ScrollHandle, SharedString, StyleRefinement, Subscription, Task, WeakEntity, Window, div,
+    point, prelude::*, px, size,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flight::{AMONG_MS, Turn};
@@ -22,7 +22,8 @@ use trunkr_core::sftp::visible_name;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::text_input_actions::{Down, Left, Right, Up};
 use trunkr_ui::{
-    MenuFamily, ScrollArea, TextFieldEvent, TextInput, chrome, cut_text, hsla, mono_ms, motion, ui_font,
+    MenuFamily, ScrollArea, TextFieldEvent, TextInput, chrome, cut_text, hsla, mono_ms, motion,
+    ui_font,
 };
 
 use super::Origin;
@@ -128,12 +129,14 @@ impl Wall {
                 field.set_placeholder("Find a pane".into(), cx);
                 field
             });
-            let events = cx.subscribe_in(&field, window, |this: &mut Wall, _, event, window, cx| {
-                match event {
+            let events = cx.subscribe_in(
+                &field,
+                window,
+                |this: &mut Wall, _, event, window, cx| match event {
                     TextFieldEvent::Changed => this.typed(window, cx),
                     TextFieldEvent::Submit => this.enter(window, cx),
-                }
-            });
+                },
+            );
             let tile = |shown| Tile { shown, size: (0.0, 0.0), chosen: false };
             let tiles =
                 tiles.into_iter().map(|(pane, shown)| (pane, cx.new(|_| tile(shown)))).collect();
@@ -680,7 +683,8 @@ impl Render for Wall {
                             cx.stop_propagation();
                             this.choose(pane, cx);
                             let at = e.position;
-                            let items = this.ws.update(cx, |ws, cx| ws.row_menu_items(pane, at, cx));
+                            let items =
+                                this.ws.update(cx, |ws, cx| ws.row_menu_items(pane, at, cx));
                             if let Ok(items) = items {
                                 trunkr_ui::open_menu(window, cx, MenuFamily::Context, at, items);
                             }
@@ -709,7 +713,13 @@ impl Render for Wall {
                 .border(px(wide))
                 .border_color(hsla(t.ring()))
         });
-        let heads: Vec<Div> = self.laid.heads.clone().iter().filter_map(|head| self.render_head(head, &t, cx)).collect();
+        let heads: Vec<Div> = self
+            .laid
+            .heads
+            .clone()
+            .iter()
+            .filter_map(|head| self.render_head(head, &t, cx))
+            .collect();
         let none = panes.is_empty().then(|| {
             div()
                 .absolute()
@@ -752,15 +762,9 @@ impl Render for Wall {
             .capture_key_down(cx.listener(Self::key_down))
             // Beside the tiles there is nothing: a click there goes back.
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.back(window, cx)))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(OVER))
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .child(ScrollArea::new("overview-scroll", &self.scroll).bar_in_margin().child(content)),
-            )
+            .child(div().absolute().top(px(OVER)).left_0().right_0().bottom_0().child(
+                ScrollArea::new("overview-scroll", &self.scroll).bar_in_margin().child(content),
+            ))
             .child(self.render_field(&t, cx))
             .children(none)
     }

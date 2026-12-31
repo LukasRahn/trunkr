@@ -162,8 +162,10 @@ fn flow(groups: &[Group], room: f32, wide: f32, parts: bool) -> (Wall, f32) {
     let columns = columns_of(room, wide);
     let all = groups.iter().enumerate().filter(|(_, group)| group.tiles > 0);
     let (large, small): (Vec<_>, Vec<_>) = all.partition(|(_, group)| group.large);
-    let mut left: VecDeque<Left> =
-        small.iter().map(|(at, group)| Left { group: *at, before: 0, tiles: group.tiles }).collect();
+    let mut left: VecDeque<Left> = small
+        .iter()
+        .map(|(at, group)| Left { group: *at, before: 0, tiles: group.tiles })
+        .collect();
     let mut wall = Wall::default();
     let (mut y, mut used) = (0.0, 0.0f32);
     for (group, Group { tiles, .. }) in large {

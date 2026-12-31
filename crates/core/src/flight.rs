@@ -202,13 +202,7 @@ impl Flight {
             let goes = find(goes, key);
             let end = goes.unwrap_or(if turn == Turn::Among { small(at) } else { goes_to.see(at) });
             let (now, speeds) = on_way(key).unwrap_or((at, [0.0; 4]));
-            ways.push(Way {
-                key,
-                was: Some(at),
-                goes,
-                end,
-                springs: springs(end.to(now), speeds),
-            });
+            ways.push(Way { key, was: Some(at), goes, end, springs: springs(end.to(now), speeds) });
         }
         for &Spot { key, at } in goes.iter().filter(|spot| find(was, spot.key).is_none()) {
             let from = || if turn == Turn::Among { small(at) } else { comes.see(at) };

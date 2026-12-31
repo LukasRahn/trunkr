@@ -584,7 +584,9 @@ impl Workspace {
         let front = self.page.is_some() || self.open.settings.is_some() || self.veils(cx);
         let lined = self.messages.lined.get();
         let stays = |c: &&Card<Run>| lined == Some((c.id, c.at));
-        self.on_overview() || (front && self.notice_counts()) || self.messages.stack.visible().last().is_some_and(stays)
+        self.on_overview()
+            || (front && self.notice_counts())
+            || self.messages.stack.visible().last().is_some_and(stays)
     }
 
     /// Whether what is drawn after the messages is open: a list over the window or a dialog.
