@@ -20,6 +20,13 @@ pub(super) struct Undo {
     open: Option<String>,
 }
 
+impl Undo {
+    /// The title and the line of the message with its button.
+    fn said(&self) -> (String, String) {
+        (format!("Deleted {}", file_name(&self.path)), format!("In the {NAME}"))
+    }
+}
+
 /// Whether `path` is `of`, or inside it.
 fn is_under(path: &str, of: &str) -> bool {
     moved(path, of, "").is_some()
@@ -116,13 +123,11 @@ impl FilesPanel {
         }
         self.may_come_back(undo.clone());
         let this = cx.weak_entity();
-        let title = format!("Deleted {}", file_name(&undo.path));
-        let message = Message::news(title, format!("In the {NAME}")).sign(icons::TRASH).action(
-            "Undo",
-            move |_, window, cx| {
+        let (title, line) = undo.said();
+        let message =
+            Message::news(title, line).sign(icons::TRASH).action("Undo", move |_, window, cx| {
                 let _ = this.update(cx, |this, cx| this.bring_back(undo.clone(), window, cx));
-            },
-        );
+            });
         crate::workspace::say(window, cx, message);
     }
 
@@ -161,8 +166,13 @@ impl FilesPanel {
                 let name = file_name(&undo.path);
                 // One that waits for its name can still come back with the next press.
                 let kept = matches!(done, Err(NotBack::Taken | NotBack::Failed(_)));
-                if kept {
-                    this.may_come_back(undo.clone());
+                match kept {
+                    true => this.may_come_back(undo.clone()),
+                    // It came back with the key, or never will: its message offers nothing more.
+                    false => {
+                        let (title, line) = undo.said();
+                        crate::workspace::done_elsewhere(cx, title, line);
+                    }
                 }
                 let here = this.root.as_ref() == Some(&undo.root);
                 match done {

@@ -379,6 +379,14 @@ impl<A> Stack<A> {
         self.take(id, now)
     }
 
+    /// What the button of the card with `title` and `line` offers was done elsewhere: takes it away.
+    pub fn drop_said(&mut self, title: &str, line: &str, now: u64) -> Option<Card<A>> {
+        let (title, line) = (clean(title, MAX_TITLE), clean(line, MAX_LINE));
+        let says = |c: &&Card<A>| c.action.is_some() && c.title == title && c.line == line;
+        let id = self.cards.iter().rev().find(says)?.id;
+        self.take(id, now)
+    }
+
     /// What the keys that `stay` does not name said is over: those cards go.
     pub fn keep_keys(&mut self, stay: impl Fn(&str) -> bool, now: u64) {
         let before = self.cards.len();
@@ -973,6 +981,24 @@ mod tests {
         let id = stack.visible()[0].id;
         assert_eq!(stack.take(id, 30).unwrap().line, "again");
         assert!(stack.take(id, 30).is_none());
+    }
+
+    /// WHEN what a card's button offers was done without it, THEN that card goes, and no other.
+    #[test]
+    fn an_offer_taken_elsewhere_goes() {
+        let mut stack = Stack::default();
+        let long = "a name ".repeat(80);
+        for title in ["Deleted a", "Deleted b", long.as_str()] {
+            let mut card = Card::new(Kind::News, Target::None, title, "In the bin");
+            card.action = Some(("Undo".into(), ()));
+            stack.show(card, 0);
+        }
+        stack.show(Card::new(Kind::News, Target::None, "Deleted c", "In the bin"), 0);
+        assert!(stack.drop_said("Deleted b", "In the bin", 1).is_some());
+        assert!(stack.drop_said("Deleted b", "In the bin", 1).is_none());
+        assert!(stack.drop_said("Deleted c", "In the bin", 1).is_none());
+        assert!(stack.drop_said(&long, "In the bin", 1).is_some());
+        assert_eq!(stack.cards()[0].title, "Deleted a");
     }
 
     /// Typing in a pane is no word on what failed there; coming to it is.

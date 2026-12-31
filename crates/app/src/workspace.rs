@@ -96,7 +96,7 @@ pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
 
 pub use browser::SplitBrowser;
 pub use earlier::EarlierConversations;
-pub use messages::{Message, say, say_in_main};
+pub use messages::{Message, done_elsewhere, say, say_in_main};
 pub use pane_agent::NewAgent;
 pub use prompts::{OpenPrompts, UsePrompt};
 pub(crate) use pulse::state_mark;
