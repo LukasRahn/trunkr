@@ -114,7 +114,7 @@ mod tests {
         all.push(entry("git", git.name, Target::Action { id: git.id, keywords: git.keywords }));
         let place = "Shop \u{b7} fix/holds".to_owned();
         all.push(entry("doc", "hold.md", Target::Document { kind: DocKind::Note, place }));
-        all.push(entry("page", "Holds \u{2013} Shop", Target::Page { id: 9 }));
+        all.push(entry("page", "Holds \u{2013} Shop", Target::WebPage { id: 9 }));
         let beside = "why does the hold end".to_owned();
         let talk = Target::Talk { agent: "claude".into(), beside };
         all.push(entry("talk", "Seats time out", talk));

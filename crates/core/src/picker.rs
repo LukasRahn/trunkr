@@ -66,7 +66,7 @@ pub enum Target {
         beside: String,
     },
     /// An open web page, by its pane.
-    Page {
+    WebPage {
         id: PaneId,
     },
     /// An open document. `place`: its checkout, which finds it too.
@@ -142,7 +142,7 @@ impl Entry {
             Target::Setting { .. } => Kind::Setting,
             Target::Action { .. } | Target::NewAgent { .. } => Kind::Action,
             Target::Pane { .. } => Kind::Pane,
-            Target::Page { .. } => Kind::Page,
+            Target::WebPage { .. } => Kind::WebPage,
             Target::Document { .. } => Kind::Document,
             Target::File { .. } | Target::AllFiles | Target::InFiles => Kind::File,
             Target::Talk { .. } | Target::InTalks => Kind::Talk,
@@ -271,7 +271,7 @@ pub(crate) fn has_letters(name: &str, typed: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Pane,
-    Page,
+    WebPage,
     Document,
     Action,
     Setting,
@@ -296,7 +296,7 @@ impl Kind {
             Kind::Action => "Actions",
             Kind::Setting => "Settings",
             Kind::Pane => "Panes",
-            Kind::Page => "Web pages",
+            Kind::WebPage => "Web pages",
             Kind::Document => "Documents",
             Kind::File => "Files",
             Kind::Talk => "Conversations",
@@ -693,7 +693,7 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
         for kind in [Kind::Project, Kind::Saved, Kind::Server, Kind::Folder] {
             out.extend(section(kind.title(), rest(kind)));
         }
-        for kind in [Kind::Pane, Kind::Page, Kind::Document] {
+        for kind in [Kind::Pane, Kind::WebPage, Kind::Document] {
             out.extend(section(kind.title(), rest(kind)));
         }
         out.extend(last);

@@ -79,7 +79,7 @@ impl Workspace {
                     key: format!("page:{id}"),
                     label: visible_name(&name),
                     detail: parts.map(visible_name).collect::<Vec<_>>().join(" \u{b7} "),
-                    target: Target::Page { id },
+                    target: Target::WebPage { id },
                 });
             }
         }

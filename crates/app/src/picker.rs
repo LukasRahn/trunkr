@@ -337,7 +337,7 @@ impl Picker {
                 entry.target,
                 Target::Ssh { reference: SshRef::Adhoc(_), .. }
                     | Target::Pane { .. }
-                    | Target::Page { .. }
+                    | Target::WebPage { .. }
                     | Target::Document { .. }
                     | Target::File { .. }
                     | Target::Setting { .. }
@@ -418,7 +418,7 @@ impl Picker {
             Target::Ssh { .. } => icons::SERVER,
             Target::Action { id, .. } => action_icon(id).unwrap_or(icons::RIGHT),
             Target::Setting { page, .. } => page_icon(page),
-            Target::Page { .. } => icons::GLOBE,
+            Target::WebPage { .. } => icons::GLOBE,
             Target::File { path, .. } => file_icon(path),
             Target::Document { kind, .. } => doc_icon(*kind),
             Target::Talk { agent, .. } => match trunkr_core::agents::find(agent) {
@@ -685,7 +685,7 @@ fn entry_action(entry: &Entry, what: For) -> Option<Box<dyn Action>> {
             let (name, place) = (entry.label.clone(), entry.detail.clone());
             Some(Box::new(ShowSetting { page, row: *row, name, place }))
         }
-        Target::Page { id } => Some(Box::new(ShowPane { id: *id })),
+        Target::WebPage { id } => Some(Box::new(ShowPane { id: *id })),
         Target::Document { kind, .. } => Some(Box::new(ShowDocument { kind: *kind })),
         Target::File { folder, path, line, col, .. } => {
             let (folder, path) = (folder.clone(), path.clone());
