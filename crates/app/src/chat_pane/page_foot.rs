@@ -226,23 +226,23 @@ fn words(
             .child(words)
     };
     let mut all = Vec::new();
-    if let Some([number, of]) = there.version {
-        all.push(quiet(format!("{number} of {of}").into()).into_any_element());
-    }
+    let version = there.version.map(|[number, of]| quiet(format!("{number} of {of}").into()));
     if there.older == Some(Older::Folded) {
         // It is there for whoever looks at the line; that it can be clicked it shows by itself.
-        let show = quiet("Show".into()).text_color(hsla(t.text)).pr(px(tokens::SPACE_SM));
+        let show = quiet("Show".into()).text_color(hsla(t.text));
         let show = show.when(!there.at, |d| d.invisible().group_hover(group(n), |d| d.visible()));
         all.push(show.into_any_element());
+        all.extend(version.map(|d| d.pr(px(tokens::SPACE_SM)).into_any_element()));
         return all.into_iter();
     }
+    all.extend(version.map(IntoElement::into_any_element));
     let gone = match there.shown {
         Shown::Gone => Some("Not there"),
         Shown::Held => Some("Cannot be shown"),
         _ => None,
     };
     if let Some(wrong) = there.shown.wrong().filter(|_| !there.line) {
-        let said = quiet(wrong.words().into()).text_color(hsla(t.text_dim));
+        let said = quiet(wrong.words().into()).text_color(hsla(t.warning));
         // The first error, in the page's own words.
         all.push(match wrong.detail() {
             Some(what) => Tip::new(("page-wrong", n), what.to_owned(), said).into_any_element(),

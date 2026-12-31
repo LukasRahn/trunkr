@@ -79,7 +79,7 @@ pub(super) struct There {
     pub cut: bool,
     /// Which version it is, of how many.
     pub version: Option<[usize; 2]>,
-    /// An older version than the newest, folded to a line or opened by the user.
+    /// An older version than the newest: folded to a line, or opened by the user.
     pub older: Option<Older>,
     /// It is one of so many that only a line of it shows.
     pub line: bool,
@@ -546,8 +546,11 @@ impl ChatView {
             let from = file.as_ref().filter(|_| matches!(what, Source::File(_)));
             let from = from.map(|file| file.strip_prefix(&self.folder).unwrap_or(file));
             let from = from.map(|file| file.display().to_string());
-            let older = version.as_ref().is_some_and(|version| version.newest.is_some());
-            let older = older.then_some(if folded { Older::Folded } else { Older::Open });
+            // One that only waits for the newest's picture is folded by nobody but that.
+            let older = match folded {
+                true => Some(Older::Folded),
+                false => self.stills.opened.contains(&key).then_some(Older::Open),
+            };
             let version = version.and_then(|version| self.number_of(&version, cx));
             let at = self.stills.at.as_ref() == Some(&key);
             let beside = file.as_deref().is_some_and(|file| shows(&self.stills.beside, file));
