@@ -525,6 +525,14 @@ impl Reading {
         cx.notify();
     }
 
+    /// Whether one read on to the last line.
+    fn is_at_end(&self) -> bool {
+        let last = self.parts.len().checked_sub(1).and_then(|ix| self.list.bounds_for_item(ix));
+        let view = self.list.viewport_bounds();
+        place(&self.list) != (0, px(0.0))
+            && last.is_some_and(|last| last.bottom() <= view.bottom() + px(1.0))
+    }
+
     // ---- pictures ------------------------------------------------------------------------------
 
     /// Reads the picture `target` names, once it comes into view.
@@ -557,8 +565,13 @@ impl Reading {
                     Block::Pictures { all, .. } => all.iter().any(|one| one.target == target),
                     _ => false,
                 };
+                let ends = this.is_at_end();
                 for ix in (0..this.parts.len()).filter(|ix| names(&this.parts[*ix])) {
                     this.list.remeasure_items(ix..ix + 1);
+                }
+                // The picture does not push away the end one went to.
+                if ends {
+                    this.list.scroll_to_end();
                 }
                 this.pictures.insert(target, read.map_or(Shown::Gone, Shown::Here));
                 cx.notify();
