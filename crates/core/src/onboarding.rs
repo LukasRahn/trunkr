@@ -86,6 +86,62 @@ pub struct Release {
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
     Release {
+        version: "0.74.0",
+        notes: &[
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Just start: an agent or a terminal without a project",
+                body: Some("Ctrl+Shift+N. Make it a project later, with one click."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "After a restart or a crash your agents go on by themselves",
+                body: Some("Each in its own conversation. What you had not sent yet is there too."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Twelve new themes, each for day and night",
+                body: Some("Settings › Appearance. Yours stays as it is."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "See and discuss what a turn changed, right in the chat",
+                body: Some(
+                    "Click the files at its end or press Ctrl+D. Notes on lines go to the agent.",
+                ),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "A worktree that is ready to work in, and tidied up after the merge",
+                body: Some("Its files and its install command come along. Finish has one Undo."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "At a plan's limit an agent can go on when it resets",
+                body: Some(
+                    "One click under its pane. The ring at the sidebar's foot shows all accounts.",
+                ),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "A repository renamed on GitHub: the folder here can follow",
+                body: Some("Address, folder and worktrees go along, and the agents go on."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
+                title: "Find an earlier conversation, or go on with another agent",
+                body: Some("Both are in Ctrl+K. The new agent reads how far the old one came."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Improvement,
+                title: "Terminals: a scroll bar with your prompts, a right-click menu, your own font",
+                body: Some(
+                    "Tabs answer to Alt+1 to 9, and Ctrl+C reaches a program that was kept running.",
+                ),
+            },
+        ],
+    },
+    Release {
         version: "0.73.1",
         notes: &[
             ReleaseNote {

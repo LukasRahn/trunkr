@@ -939,7 +939,7 @@ impl Workspace {
             }
             let thread = pane.agent.remembered.clone().filter(|_| pane.launch.ssh.is_none())?;
             let (at, agents, commands) = now?;
-            let since = pane.pulse.leaves()?.since;
+            let since = pane.pulse.leaves(None)?.since;
             let pane = leaf_id(id);
             Some(Entry { pane, thread, at, since, agents, commands, kept, waits: None })
         };
