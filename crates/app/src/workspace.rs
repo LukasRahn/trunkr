@@ -129,7 +129,7 @@ use trunkr_core::tree::{self, Node};
 use trunkr_core::window_place::WindowPlace;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
 use trunkr_discord::View;
-use trunkr_pulse::agent_session::{LeftState, Thread, with_agent_sessions, with_left_states};
+use trunkr_pulse::agent_session::{Thread, with_agent_sessions, with_left_states};
 use trunkr_pulse::bell::Target;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion;
@@ -1554,8 +1554,7 @@ impl Workspace {
         };
         let left = |leaf: &str| {
             let pane = self.panes.get(&layout::pane_of(leaf)?)?;
-            let version = pane.agent.runs.version();
-            Some(LeftState { version, ..pane.pulse.leaves()? })
+            pane.pulse.leaves(pane.agent.runs.version())
         };
         let with: Vec<session::Tab> = tabs
             .iter()

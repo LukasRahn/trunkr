@@ -81,6 +81,19 @@ fn a_kept_agent_has_the_version_it_started_with(cx: &mut TestAppContext) {
     assert_eq!(older(&view, cx).0, [1]);
 }
 
+/// WHEN the app closes while an agent is at its prompt and has done nothing yet THEN the session has
+/// its version all the same.
+#[gpui::test]
+fn an_agent_at_rest_leaves_its_version(cx: &mut TestAppContext) {
+    let (view, cx, _two) = setup(cx);
+    let version = Version::parse("2.1.300");
+    says(&view, 1, Status::Idle, SID, cx);
+    let left = |version, cx: &mut Cx| {
+        cx.update(|_, cx| view.read(cx).panes[&1].pulse.leaves(version).map(|left| left.version))
+    };
+    assert_eq!((left(None, cx), left(version, cx)), (None, Some(version)));
+}
+
 #[test]
 fn the_tip_says_who_is_left_alone() {
     let claude = find("claude").unwrap();

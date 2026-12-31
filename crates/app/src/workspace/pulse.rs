@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
+use trunkr_core::agent_programs::Version;
 use trunkr_core::chrome::{ChromeTheme, Rgba};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::frame_size::FrameMetrics;
@@ -84,8 +85,8 @@ impl PanePulse {
         PanePulse { left, put: left.and_then(|left| left.put), ..PanePulse::default() }
     }
 
-    /// What the session records of it.
-    pub(super) fn leaves(&self) -> Option<LeftState> {
+    /// What the session records of it, whose agent runs `version`.
+    pub(super) fn leaves(&self, version: Option<Version>) -> Option<LeftState> {
         let (seen, put) = (self.seen, self.put);
         let now = self.since.map(|(state, _)| LeftState {
             state,
@@ -94,7 +95,7 @@ impl PanePulse {
             put,
             version: None,
         });
-        // What the user put on one at rest is kept too: it is at rest for a while.
+        // Of one at rest, too, what the user put on it and which version it is.
         let rests = || LeftState {
             state: AgentState::Done,
             since: self.at,
@@ -102,7 +103,9 @@ impl PanePulse {
             put,
             version: None,
         };
-        now.or(self.left.map(|left| LeftState { put, ..left })).or(put.map(|_| rests()))
+        let known = put.is_some() || version.is_some();
+        let left = now.or(self.left.map(|left| LeftState { put, ..left }));
+        Some(LeftState { version, ..left.or(known.then(rests))? })
     }
 
     /// Its agent's turn ended `at` (ms since the epoch), says the agent's own record.
@@ -1292,7 +1295,7 @@ pub(super) mod tests {
             assert_eq!(ws.messages.bell.unread(), 0, "in the bell again");
             assert_eq!(ws.pane_state(1, cx), None, "it wears its done mark again");
             // The next start hears the same.
-            let next = ws.panes[&1].pulse.leaves().expect("nothing to record");
+            let next = ws.panes[&1].pulse.leaves(None).expect("nothing to record");
             assert!(next.seen && next.since.abs_diff(since) < 2_000, "{next:?}");
         });
     }
