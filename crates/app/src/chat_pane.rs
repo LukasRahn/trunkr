@@ -1066,6 +1066,7 @@ impl Render for ChatView {
             (self.tasks_open, self.todos_open) = (false, false);
             self.above.set_offset(gpui::Point::default());
         }
+        self.takes_keys_back(window, cx);
         if self.rail_in_the_way(cx) {
             self.close_rail(window, cx);
         }

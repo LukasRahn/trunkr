@@ -8,9 +8,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AppContext as _, Bounds, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
-    prelude::FluentBuilder, px, size,
+    AnyElement, AppContext as _, Bounds, Context, Entity, Focusable as _, InteractiveElement,
+    IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, point, prelude::FluentBuilder, px, size,
 };
 use trunkr_chat::changes::{self, File};
 use trunkr_chat::checked::{Check, Verdict, asks_for, checks};
@@ -82,11 +82,14 @@ pub(super) struct Turns {
     /// The notes that wait, by the last turn whose changes they stand in.
     notes: HashMap<u64, usize>,
     open: Option<Sheet>,
+    /// What had the keys in a sheet that went with its turn: they go to the message field.
+    left: Option<gpui::FocusHandle>,
 }
 
 /// The sheet over the chat.
 struct Sheet {
     view: Entity<Review>,
+    keys: gpui::FocusHandle,
     _hears: Subscription,
 }
 
@@ -124,7 +127,7 @@ impl ChatView {
         let Some(view) = self.turns.open.as_ref().map(|sheet| sheet.view.clone()) else { return };
         let turn = view.read(cx).turn();
         if self.talk.chat().thread.turn(turn).is_none() {
-            self.turns.open = None;
+            self.turns.left = self.turns.open.take().map(|sheet| sheet.keys);
             return;
         }
         let did = self.did(turn);
@@ -134,7 +137,16 @@ impl ChatView {
     /// Another program has the conversation, and counts its turns anew.
     pub(super) fn turns_anew(&mut self) {
         // What is being written in the sheet stays as a note.
-        self.turns = Turns::default();
+        let left = self.turns.open.take().map(|sheet| sheet.keys).or(self.turns.left.take());
+        self.turns = Turns { left, ..Turns::default() };
+    }
+
+    /// The keys of a sheet that is not there any more are the message field's.
+    pub(super) fn takes_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(was) = self.turns.left.take() else { return };
+        if window.focused(cx).is_none() || was.contains_focused(window, cx) {
+            window.focus(&self.composer.focus_handle(cx), cx);
+        }
     }
 
     // ---- the sheet -----------------------------------------------------------------------------
@@ -236,8 +248,9 @@ impl ChatView {
             Out::Send(text) => this.say(text.clone(), cx),
             Out::Copied => cx.emit(ChatEvent::Copied),
         });
-        window.focus(&view.read(cx).focus(), cx);
-        self.turns.open = Some(Sheet { view, _hears: hears });
+        let keys = view.read(cx).focus();
+        window.focus(&keys, cx);
+        self.turns.open = Some(Sheet { view, keys, _hears: hears });
         cx.notify();
     }
 
@@ -426,7 +439,7 @@ fn about(check: &Check, asks: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Focusable as _, Modifiers, TestAppContext};
+    use gpui::{Modifiers, TestAppContext};
     use serde_json::{Value, json};
     use trunkr_chat::engine::Message;
 
@@ -615,6 +628,37 @@ mod tests {
             all_notes(cx).of(&root).map(|note| note.text.clone()).collect::<Vec<_>>()
         });
         assert_eq!(texts, ["wait"]);
+    }
+
+    /// WHEN the agent starts anew while a note is written on a turn's changes THEN the note is kept and
+    /// what is typed next goes into the message field.
+    #[gpui::test]
+    fn a_new_start_gives_the_keys_back(cx: &mut TestAppContext) {
+        let mut chat = worked(cx);
+        for writes in [false, true] {
+            if writes {
+                begins(&mut chat);
+                edits(&mut chat, "src/cart.rs", "  3", "  4");
+                ends(&mut chat);
+            }
+            chat.keys("secondary-d");
+            if writes {
+                chat.keys("f7 n");
+                chat.cx.simulate_input("wait");
+            }
+            chat.with(|view, _, cx| {
+                view.meets(Box::new(trunkr_chat::claude::Claude::new(None, false)));
+                view.changed(cx);
+            });
+            assert!(!there(&mut chat, "chat-review"));
+            chat.cx.simulate_input("x");
+        }
+        assert_eq!(chat.field(), "xx");
+        let notes = chat.with(|view, _, cx| {
+            let root = view.ground.folder.to_string_lossy().into_owned();
+            all_notes(cx).of(&root).map(|note| note.text.clone()).collect::<Vec<_>>()
+        });
+        assert_eq!(notes, ["wait"]);
     }
 
     /// WHEN files changed after the last test THEN the turn's end says so, and a click asks the
