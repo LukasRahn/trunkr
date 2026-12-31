@@ -141,7 +141,10 @@ impl Talk {
         lost.retain(|out| !out.read_in(self.chat()));
         // Where the user wrote first it is theirs, and so is what waits.
         let ready = self.chat().phase == Phase::Ready;
-        let back = self.back.take_if(|_| !matches!(self.engine.chat().phase, Phase::Ended(_)));
+        // Signed out nobody would hear it: the next start does.
+        let chat = self.engine.chat();
+        let hears = !matches!(chat.phase, Phase::Ended(_)) && !chat.signed_out;
+        let back = self.back.take_if(|_| hears);
         let back = back.filter(|_| ready);
         for out in lost.into_iter().rev() {
             if !out.kept {
@@ -911,6 +914,24 @@ mod tests {
         talk.receive("failed", 1);
         assert!(talk.queue().is_empty());
         assert_eq!(talk.unread().count(), 0);
+    }
+
+    /// WHEN one that is signed out is to go on after a restart THEN it hears that once it has started
+    /// again, not before; and not at all where it is to rest after all.
+    #[test]
+    fn signed_out_it_hears_of_a_restart_with_its_next_start() {
+        for rests in [false, true] {
+            let mut talk = Talk::new(up());
+            talk.engine.chat_mut().signed_out = true;
+            talk.come_back(Some(says("[Trunkr restarted] Go on")), 0, 1);
+            assert!(talk.engine.take_out().is_empty());
+            assert!(!rests || talk.stay());
+            talk.pause();
+            talk.adopt(up());
+            talk.receive("", 3);
+            let told = talk.engine.take_out();
+            assert_eq!(told.len(), usize::from(!rests), "{told:?}");
+        }
     }
 
     #[test]
