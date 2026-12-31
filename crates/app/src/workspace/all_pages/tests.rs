@@ -250,6 +250,13 @@ fn a_page_opens_beside_or_in_a_tab(cx: &mut TestAppContext) {
     });
     let its = cx.update(|_, cx| view.read(cx).active);
     assert_eq!(shown(&view, its, cx), url(&guide));
+
+    // Somebody deleted it: that is said, and it leaves the list.
+    std::fs::remove_file(folder.join(&guide.newest().file)).unwrap();
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_page(&open, window, cx)));
+    until(cx, "it is out of the list", |cx| page("Guide", cx).is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).tabs.count()), 2);
+    assert!(page("Checkout", cx).is_some());
 }
 
 /// WHEN the answer a page is from is asked for THEN the pane with its conversation comes in front; a

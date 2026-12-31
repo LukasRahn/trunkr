@@ -38,6 +38,8 @@ use crate::page_tiles;
 use crate::pane::PageWay;
 
 pub(crate) const NAME: &str = "Pages\u{2026}";
+/// Somebody deleted its file.
+const NO_PAGE: &str = "The page is not there any more";
 /// Its answer went with the conversation, or with a part of it.
 const NO_ANSWER: &str = "Its answer is not there any more";
 /// How often is looked whether a conversation that was opened is read, and how many times at most.
@@ -181,11 +183,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let store = store(cx).read(cx);
-        let page = store.pages().page(id).cloned();
-        let file = page.as_ref().and_then(|page| store.path_of(&page.newest().file));
+        let list = store(cx).read(cx);
+        let page = list.pages().page(id).cloned();
+        let file = page.as_ref().and_then(|page| list.path_of(&page.newest().file));
         let Some((page, file)) = page.zip(file) else {
-            return flash_refused(window, cx, "It is not there");
+            return flash_refused(window, cx, NO_PAGE);
         };
         let css = page_tiles::css(cx);
         let its = file.clone();
@@ -196,7 +198,8 @@ impl Workspace {
             let _ = this.update_in(cx, |ws, window, cx| match ready {
                 Err(e) => {
                     log::warn!("a page: {e}");
-                    flash_refused(window, cx, "It is not there");
+                    store(cx).read(cx).is_missed();
+                    flash_refused(window, cx, NO_PAGE);
                 }
                 Ok(()) if !Flags::this_build().browser_pane => {
                     ws.open_page_way(ws.active, &file, PageWay::Browser, window, cx);

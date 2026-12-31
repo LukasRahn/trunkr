@@ -31,6 +31,7 @@ pub(crate) enum PageEvent {
 enum Job {
     Note { writer: Writer, pages: Vec<Written>, css: Arc<str> },
     Save,
+    Tidy,
 }
 
 pub(crate) struct PageStore {
@@ -121,6 +122,11 @@ impl PageStore {
         self.changed(true, cx);
     }
 
+    /// A page's file was not there: what has none any more leaves the list.
+    pub fn is_missed(&self) {
+        let _ = self.jobs.try_send(Job::Tidy);
+    }
+
     fn changed(&self, changed: bool, cx: &mut Context<Self>) {
         if changed {
             let _ = self.jobs.try_send(Job::Save);
@@ -152,7 +158,9 @@ async fn work(
     .ok()?;
     let mut noted = 0;
     while let Ok(job) = todo.recv().await {
-        if let Job::Note { writer, pages, css } = job {
+        if matches!(job, Job::Tidy) {
+            tidy(&this, cx).await?;
+        } else if let Job::Note { writer, pages, css } = job {
             let folder = data.as_ref().map(|data| data.join(FOLDER));
             let write = async move { files_of(folder.as_deref(), &css, pages) };
             let told = cx.background_spawn(write).await;

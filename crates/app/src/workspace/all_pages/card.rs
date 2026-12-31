@@ -68,8 +68,6 @@ const NEAR: usize = 16;
 /// How many pages are read at a time, and the longest one that is.
 const PIECE: usize = 32;
 const MAX_PAGE: u64 = 8 << 20;
-/// So much of their words is kept while the list is open; the rest is read again when it is needed.
-const MAX_WORDS: usize = 32 << 20;
 /// How long there is nothing to see while the list is read.
 const QUIET: Duration = Duration::from_millis(150);
 
@@ -433,12 +431,8 @@ impl PagesCard {
         found: Vec<(String, String, Option<(String, Range<usize>)>, Arc<str>)>,
         cx: &mut Context<Self>,
     ) {
-        let mut kept: usize = self.words.values().map(|words| words.len()).sum();
         for (id, file, said, words) in found {
-            if !self.words.contains_key(&file) && kept + words.len() <= MAX_WORDS {
-                kept += words.len();
-                self.words.insert(file, words);
-            }
+            self.words.insert(file, words);
             let row = self.rows.iter().position(|row| row.page.id == id);
             if let Some((row, said)) = row.zip(said) {
                 self.shown.push(Shown { row, id, said: Some(said) });
@@ -1051,7 +1045,9 @@ impl Render for PagesCard {
                 Some(UniformScroll::new("pages-list", &self.scroll, count, rows).into_any_element())
             }
         };
-        let scope = self.of.as_ref().map(|of| {
+        // Without a page there is nothing to choose.
+        let any = !self.read || !self.rows.is_empty();
+        let scope = self.of.as_ref().filter(|_| any).map(|of| {
             let card = cx.weak_entity();
             let cut = of.name.chars().count() > LONG_NAME;
             let short = || of.name.chars().take(LONG_NAME - 1).chain(['\u{2026}']).collect();
