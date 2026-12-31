@@ -8,7 +8,10 @@ use std::collections::HashSet;
 
 use gpui::{MouseUpEvent, relative};
 use trunkr_chat::text::{self, Block};
-use trunkr_chat::{document, text::Named};
+use trunkr_chat::{
+    document::{self, Part},
+    text::Named,
+};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::home::age;
 use trunkr_core::markdown::{Link, Rich, Run};
@@ -27,6 +30,8 @@ const AGAIN: u64 = 5 * 60 * 1000;
 /// So many lines of a text show while it is folded, of no more than so many characters.
 const FOLDED: usize = 3;
 const FOLDED_CHARS: usize = 400;
+/// An unfolded one shows all of its text, up to so many paragraphs and rows of tables.
+const SHOWN: usize = 300;
 
 /// What was read of it.
 #[derive(Default)]
@@ -64,8 +69,7 @@ impl Body {
         let short = lines[..lines.len().min(FOLDED)].join("\n");
         let cut: String = short.chars().take(FOLDED_CHARS).collect();
         let whole = lines.len() <= FOLDED && cut.len() == short.len();
-        let blocks: Vec<Block> =
-            document::read(md).into_iter().map(|part| plain_block(part.block)).collect();
+        let blocks = shown(document::read(md));
         let simple = |block: &Block| match block {
             Block::Para { text, .. } => text.runs.iter().all(|run| run.link.is_none() && !run.code),
             _ => false,
@@ -76,6 +80,27 @@ impl Body {
     fn is_empty(&self) -> bool {
         self.short.is_empty() && self.blocks.is_empty()
     }
+}
+
+/// What an unfolded text shows of `parts`.
+fn shown(parts: Vec<Part>) -> Vec<Block> {
+    let (mut blocks, mut room) = (Vec::new(), SHOWN);
+    for part in parts {
+        if room == 0 {
+            let text = text::inline("*The rest is on its page*");
+            blocks.push(Block::Para { depth: 0, text });
+            break;
+        }
+        let rows = if let Block::Table { rows, .. } = &part.block { rows.len() } else { 0 };
+        room = room.saturating_sub(rows.max(1));
+        match (blocks.last_mut(), part.block) {
+            (Some(Block::Table { rows, .. }), Block::Table { rows: more, .. }) if part.goes_on => {
+                rows.extend(more);
+            }
+            (_, block) => blocks.push(plain_block(block)),
+        }
+    }
+    blocks
 }
 
 /// A picture is somewhere on the web, and nothing here asks for it by itself: a link in its place.
@@ -283,7 +308,6 @@ impl PullRequests {
                     .child(beside.join(" \u{b7} ")),
             )
             .children(tell);
-        self.texts.borrow_mut().begin();
         let rows = read.talk.said.iter().zip(&read.said).enumerate();
         let rows = rows.map(|(at, (said, bodies))| self.render_said(at, said, bodies, t, cx));
         let rows: Vec<AnyElement> = rows.collect();
@@ -617,6 +641,15 @@ mod tests {
         assert!(Body::new("Fine by me").whole);
         assert!(!Body::new("See https://example.org").whole);
         assert!(!Body::new(&"long ".repeat(200)).whole);
+        // A table is one, however long, and a text made to be slow ends somewhere.
+        let rows = |body: &Body| match &body.blocks[0] {
+            Block::Table { rows, .. } => rows.len(),
+            block => panic!("{block:?}"),
+        };
+        let table = |rows: usize| Body::new(&format!("|a|b|\n|-|-|\n{}", "|1|2|\n".repeat(rows)));
+        assert_eq!((rows(&table(80)), table(80).blocks.len()), (80, 1));
+        assert!(rows(&table(9000)) < 400 && table(9000).blocks.len() == 2);
+        assert_eq!(Body::new(&"- a\n".repeat(9000)).blocks.len(), SHOWN + 1);
         assert!(Body::new("").is_empty());
     }
 }

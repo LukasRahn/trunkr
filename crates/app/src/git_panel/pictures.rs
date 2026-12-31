@@ -44,6 +44,11 @@ impl Shown {
     }
 }
 
+/// Whether the file of `both`, whose diff only says `note`, may have pictures to show.
+pub(super) fn has(both: &Both, note: Option<&str>) -> bool {
+    note == Some(BINARY) && is_picture(both.path) && both.at.disk == Disk::Here
+}
+
 /// The versions of the file of `both` where its diff only says `note`. `None`: it is no picture, or
 /// neither can be shown. `last` is taken again when nothing changed. Off the UI thread.
 pub(super) fn read(
@@ -53,11 +58,10 @@ pub(super) fn read(
     last: Option<&Pictures>,
     watch: &Watch,
 ) -> Option<Found> {
-    let path = both.path;
-    if note != Some(BINARY) || !is_picture(path) || both.at.disk != Disk::Here {
+    if !has(both, note) {
         return None;
     }
-    let versions = git.versions(both.at, both.side, path, both.from, watch);
+    let versions = git.versions(both.at, both.side, both.path, both.from, watch);
     let (before, after) = versions.ok()?;
     let mut seal = DefaultHasher::new();
     (&before, &after).hash(&mut seal);
@@ -66,7 +70,8 @@ pub(super) fn read(
         return Some(Found::Same);
     }
     let shown = |version: Version| {
-        version.map(|bytes| Picture::raster(bytes).map_or(Shown::Other, Shown::Picture))
+        let read = |bytes| Picture::raster(bytes, both.among);
+        version.map(|bytes| read(bytes).map_or(Shown::Other, Shown::Picture))
     };
     let pictures = Pictures { before: shown(before), after: shown(after), seal };
     let any = pictures.each().any(|picture| picture.picture().is_some());
@@ -332,7 +337,7 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         let pixels = image::RgbaImage::from_pixel(width, height, image::Rgba([9, 9, 9, 255]));
         pixels.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        Shown::Picture(Picture::raster(out.into_inner()).unwrap())
+        Shown::Picture(Picture::raster(out.into_inner(), false).unwrap())
     }
 
     /// WHEN a picture became twice as large, THEN it shows twice as large.

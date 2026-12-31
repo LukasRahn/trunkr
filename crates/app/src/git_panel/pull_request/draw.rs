@@ -646,6 +646,8 @@ pub(super) fn row(id: SharedString, t: &ChromeTheme) -> gpui::Stateful<Div> {
 impl Render for PullRequests {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
+        // What the texts on screen say of their links, they say as they are drawn.
+        self.texts.borrow_mut().begin();
         let kept = self.now();
         let content = match (self.say(), kept, &self.here) {
             (Some(say), ..) => self.render_say(say, &t, cx),

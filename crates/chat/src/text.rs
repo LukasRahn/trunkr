@@ -279,17 +279,26 @@ fn pictures(text: &str) -> (Option<String>, Vec<Named>) {
     let mut words = String::new();
     let mut from = 0;
     let mut at = 0;
+    // Whether what comes next is in code, and up to where that was looked at.
+    let (mut in_code, mut looked) = (false, 0);
     while let Some(found) = text[at..].find("![").map(|i| at + i) {
         at = found + 2;
-        let in_code = text[..found].matches('`').count() % 2 == 1;
+        in_code ^= text[looked..found].matches('`').count() % 2 == 1;
+        looked = found;
         let escaped = text[..found].ends_with('\\');
-        let Some((about, rest)) = text[at..]
-            .split_once("](")
-            .filter(|(about, _)| !in_code && !escaped && !about.contains(['[', '\n']))
-        else {
+        // What it is about has neither a bracket nor a line's end in it.
+        let about = &text[at..];
+        let about = &about[..about.find(['[', '\n']).unwrap_or(about.len())];
+        let Some((about, _)) = about.split_once("](").filter(|_| !in_code && !escaped) else {
             continue;
         };
-        let begin = text.len() - rest.len();
+        let begin = at + about.len() + 2;
+        // Nothing longer than that is a target.
+        let rest = &text[begin..];
+        let rest = match rest.char_indices().nth(crate::model::MAX_LINE) {
+            Some((end, _)) => &rest[..end],
+            None => rest,
+        };
         let (target, len) = match rest.strip_prefix('<').and_then(|r| r.split_once(">)")) {
             Some((target, _)) => (target, target.len() + 3),
             None => match closing(rest) {

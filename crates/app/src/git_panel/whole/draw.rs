@@ -8,6 +8,7 @@ use gpui::{
     Pixels, Point, ScrollStrategy, SharedString, Window, canvas, div, point, prelude::*, px, size,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_git::whole::LARGE;
 use trunkr_ui::{
     BoxState, Button, MenuFamily, MenuItem, Pressed, Size, Tip, UniformScroll, cut_text, hsla,
     link, open_menu, pressable, rpx, tick_box, ui_font,
@@ -408,7 +409,7 @@ impl DiffDoc {
                 let n = n as usize;
                 let file = self.whole.as_ref().and_then(|whole| whole.files.get(n));
                 let more = match file.map(|file| &file.what) {
-                    Some(What::Large) => Some("Show"),
+                    Some(What::Waits) => Some("Show"),
                     Some(What::Failed(_)) => Some("Try again"),
                     _ => None,
                 };
@@ -435,9 +436,11 @@ impl DiffDoc {
 
     /// The line in place of a file's own.
     pub(super) fn said_of(&self, n: usize) -> Option<SharedString> {
-        Some(match &self.whole.as_ref()?.files.get(n)?.what {
-            What::Large => "Large file".into(),
-            What::Reading => "Reading\u{2026}".into(),
+        let file = self.whole.as_ref()?.files.get(n)?;
+        Some(match &file.what {
+            What::Waits if file.own.changed() > LARGE => "Large file".into(),
+            What::Waits => "Not read yet".into(),
+            What::Reading | What::Soon(_) => "Reading\u{2026}".into(),
             What::Failed(why) => why.clone().into(),
             What::Here(sheet, _) => sheet.diff.note?.into(),
         })

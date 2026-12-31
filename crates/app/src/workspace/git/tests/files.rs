@@ -355,3 +355,39 @@ fn a_file_of_a_repository_on_a_server_opens_from_git(cx: &mut TestAppContext) {
     assert_eq!(open(&view, cx), is("both.txt", marks, false));
     shows(&[crate::files_panel::OUTSIDE], cx);
 }
+
+/// What a press on Undo says with the files out of sight, the bin as `emptied` leaves it.
+fn undone(emptied: bool, cx: &mut TestAppContext) -> Vec<String> {
+    let (dir, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    crate::recycle::TEST_BIN.set(Some(bin.path().to_owned()));
+    let [shop] = &folders(&dir, ["shop"]);
+    std::fs::write(PathBuf::from(shop).join("a.txt"), "a\n").unwrap();
+    let (view, cx) = tabs_in(&[shop], cx);
+    cx.update(|window, _| window.record_painted_text(true));
+    let tab = |tab: &str, cx: &mut VisualTestContext| {
+        let tab = ShowSideTab { tab: tab.into() };
+        change(&view, cx, |ws, window, cx| ws.show_side_tab(&tab, window, cx));
+    };
+    tab("files", cx);
+    from_menu("a.txt", "Delete", cx);
+    shows(&["Deleted a.txt"], cx);
+    if emptied {
+        std::fs::remove_dir_all(bin.path()).unwrap();
+    }
+    tab("git", cx);
+    press("Undo", MouseButton::Left, cx);
+    painted(cx).into_iter().filter(|text| text.starts_with("a.txt ")).collect()
+}
+
+/// WHEN a deleted file is brought back while the files are out of sight, THEN a message says so.
+#[gpui::test]
+fn what_comes_back_unseen_is_said(cx: &mut TestAppContext) {
+    assert_eq!(undone(false, cx), ["a.txt is back"]);
+}
+
+/// WHEN the bin was emptied meanwhile, THEN it says that the file did not come back, and nothing
+/// says that it did.
+#[gpui::test]
+fn what_the_bin_lost_is_not_said_to_be_back(cx: &mut TestAppContext) {
+    assert_eq!(undone(true, cx), ["a.txt did not come back"]);
+}

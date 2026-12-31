@@ -32,6 +32,8 @@ pub(crate) const MAX_BYTES: u64 = 40_000_000;
 /// The longer side of what is drawn: a graphics card takes no larger one everywhere, and nobody
 /// sees more.
 const DRAWN: u32 = 8192;
+/// The same among many files, where a picture gets a few lines of room.
+const SMALL: u32 = 1024;
 /// The longer side an SVG is drawn with.
 const SVG: f32 = 2048.0;
 /// The closest look, as a part of the picture's own size.
@@ -88,9 +90,9 @@ impl Picture {
         })
     }
 
-    /// [`Self::of`], of one that is no drawing.
-    pub(crate) fn raster(bytes: Vec<u8>) -> Option<Picture> {
-        apart(move || Self::pixels(&bytes, DRAWN))
+    /// [`Self::within`], of one that is no drawing. `small`: it is one of many.
+    pub(crate) fn raster(bytes: Vec<u8>, small: bool) -> Option<Picture> {
+        apart(move || Self::pixels(&bytes, if small { SMALL } else { DRAWN }))
     }
 
     fn vector(text: &str, bytes: u64, svg: &SvgRenderer) -> Option<Picture> {

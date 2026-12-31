@@ -61,6 +61,10 @@ impl Finds for DiffDoc {
         self.rows.count() > 0 && !noted
     }
 
+    fn unread(&self) -> usize {
+        self.whole.as_ref().map_or(0, |whole| whole.unread())
+    }
+
     fn look_for(&mut self, query: &str, cx: &mut Context<Self>) -> usize {
         self.open_found(query, cx);
         let any = !query.is_empty();

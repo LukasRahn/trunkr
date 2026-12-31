@@ -19,7 +19,12 @@ use crate::text::{self, Block, Source};
 pub struct Part {
     pub line: usize,
     pub block: Block,
+    /// It is the table of the part before, which goes on here without a head.
+    pub goes_on: bool,
 }
+
+/// So many rows of a table stand in one part: only the parts in view are ever drawn.
+const ROWS: usize = 25;
 
 /// Between a picture's name and how wide the text wants it, where a tag says so.
 pub const WIDTH: &str = "#width=";
@@ -28,6 +33,10 @@ pub const WIDTH: &str = "#width=";
 const TAG_LINES: usize = 20;
 /// So many lines of settings a file may begin with.
 const SETTINGS: usize = 200;
+/// A longer line is data, not words: what it has besides Markdown stays as it is written.
+const LONG: usize = 20_000;
+/// So many tags that never end are looked for in a line.
+const UNENDED: usize = 200;
 
 pub fn read(md: &str) -> Vec<Part> {
     let md = md.replace("\r\n", "\n").replace('\0', "");
@@ -35,7 +44,7 @@ pub fn read(md: &str) -> Vec<Part> {
     let settings = settings(&mut lines);
     let mut out: Vec<Part> = settings.into_iter().collect();
     tidy(&mut lines);
-    out.extend(text::parse_lines(&lines.join("\n")).into_iter().map(|(line, block)| {
+    for (line, block) in text::parse_lines(&lines.join("\n")) {
         let block = match block {
             // A page is an agent's: in a file it is what it is written as.
             Block::Page { depth, what: Source::Html(text), open, .. } => {
@@ -47,8 +56,26 @@ pub fn read(md: &str) -> Vec<Part> {
             }
             block => block,
         };
-        Part { line, block }
-    }));
+        let Block::Table { align, head, mut rows } = block else {
+            out.push(Part { line, block, goes_on: false });
+            continue;
+        };
+        // Its head and the line under that come before the first row.
+        let (mut head, mut line, mut first) = (head, line, line + 2);
+        let mut goes_on = false;
+        loop {
+            let rest = rows.split_off(rows.len().min(ROWS));
+            let count = rows.len();
+            let block =
+                Block::Table { align: align.clone(), head: std::mem::take(&mut head), rows };
+            out.push(Part { line, block, goes_on });
+            if rest.is_empty() {
+                break;
+            }
+            first += count;
+            (rows, line, goes_on) = (rest, first, true);
+        }
+    }
     out
 }
 
@@ -117,7 +144,7 @@ fn settings(lines: &mut [String]) -> Option<Part> {
     }
     lines[..=end].iter_mut().for_each(String::clear);
     let block = Block::Code { depth: 0, lang: "yaml".into(), text, open: false };
-    (end > 1).then_some(Part { line: 0, block })
+    (end > 1).then_some(Part { line: 0, block, goes_on: false })
 }
 
 /// Puts what `lines` have besides Markdown into Markdown.
@@ -127,7 +154,7 @@ fn tidy(lines: &mut [String]) {
     tags_on_one_line(lines, &code);
     let named = names(lines, &code);
     for i in 0..lines.len() {
-        if code[i] || lines[i].trim().is_empty() {
+        if code[i] || lines[i].len() > LONG || lines[i].trim().is_empty() {
             continue;
         }
         let mut line = std::mem::take(&mut lines[i]);
@@ -360,12 +387,13 @@ fn tags(text: &str) -> String {
             false => out.push_str(&format!("]({to})")),
         }
     };
-    let mut rest = text;
-    while let Some(at) = rest.find('<') {
+    let (mut rest, mut unended) = (text, 0);
+    while let Some(at) = rest.find('<').filter(|_| unended < UNENDED) {
         out.push_str(&entities(&rest[..at]));
         rest = &rest[at..];
-        let Some((name, closes, inside, len)) = tag(rest).filter(|(name, ..)| is_known(name))
-        else {
+        let found = tag(rest);
+        unended += usize::from(found.is_none());
+        let Some((name, closes, inside, len)) = found.filter(|(name, ..)| is_known(name)) else {
             out.push('<');
             rest = &rest[1..];
             continue;
@@ -656,6 +684,51 @@ mod tests {
             md.replacen("[ ]", "[x]", 1).replace("* [x]", "* [ ]").replace("[X]", "[ ]")
         );
         assert_eq!((ticked(md, 0), ticked(md, 9), ticked(md, 99)), (None, None, None));
+    }
+
+    /// WHEN a table is long, THEN it stands in parts of a few rows, each at its own line, and nothing
+    /// of it is lost.
+    #[test]
+    fn a_long_table_stands_in_parts() {
+        let row = |n: usize| format!("| {n} | x |\n");
+        let md =
+            format!("Words\n\n| a | b |\n|---|---|\n{}\nEnd", (0..60).map(row).collect::<String>());
+        let parts = read(&md);
+        let told = |part: &Part| match &part.block {
+            Block::Table { align, head, rows } => {
+                (part.line, part.goes_on, align.len(), head.len(), rows.len())
+            }
+            _ => (part.line, part.goes_on, 0, 0, 0),
+        };
+        let told: Vec<_> = parts.iter().map(told).collect();
+        let want = [
+            (0, false, 0, 0, 0),
+            (2, false, 2, 2, 25),
+            (29, true, 2, 0, 25),
+            (54, true, 2, 0, 10),
+            (65, false, 0, 0, 0),
+        ];
+        assert_eq!(told, want);
+        let Block::Table { rows, .. } = &parts[2].block else { panic!() };
+        assert_eq!((rows[0][0].text.as_str(), md.lines().nth(29)), ("25", Some("| 25 | x |")));
+        assert_eq!(words("| a |\n|---|\n").len(), 1, "a head alone");
+    }
+
+    /// WHEN a file was made to take for ever, THEN it is read all the same.
+    #[test]
+    fn a_line_made_to_be_slow_is_read() {
+        let marks = [
+            "<a ", "<a \"", "<", "[", "![", "[![", "[![a](", "`", "``` ", "*", "_", "**a", "&",
+            "|", "<!--", "> ", "- ", "http://",
+        ];
+        for mark in marks {
+            for long in [LONG - 20, 100_000] {
+                let began = std::time::Instant::now();
+                read(&mark.repeat(long / mark.len()));
+                let took = began.elapsed();
+                assert!(took.as_secs() < 20, "{mark:?}, {long} long: {took:?}");
+            }
+        }
     }
 
     #[test]

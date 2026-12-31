@@ -66,8 +66,8 @@ const MARKED_MAX: usize = 10_000;
 /// Ctrl+S saves, Esc leads out of the text to the list, Tab and Shift+Tab move the text in and out,
 /// Ctrl+E goes between what a file shows and its text, and what is shown is marked and copied as a
 /// text is. In the find bar Enter goes to the next match, Shift+Enter to the one before, and Esc
-/// closes the bar. The find chord is the user's (`FindInFile` in this context, bound with the terminal's), and so is the one that closes
-/// the file, a tab's.
+/// closes the bar. The find chord is the user's (`FindInFile` in this context, bound with the
+/// terminal's), and so is the one that closes the file, a tab's.
 pub fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
     let find = Some(FIND_CONTEXT);
