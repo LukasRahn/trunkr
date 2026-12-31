@@ -337,7 +337,7 @@ mod tests {
         assert_eq!((found.files.len(), found.lines()), (2, 3));
         let less = found.narrowed(&needle("holde"));
         assert_eq!((less.files.len(), less.lines()), (1, 1));
-        assert_eq!(less.files[0].lines[0].marks, [0..5]);
+        assert_eq!(less.files[0].lines[0].marks, std::slice::from_ref(&(0..5)));
     }
 
     #[test]

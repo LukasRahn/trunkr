@@ -617,7 +617,7 @@ fn by_recency(mut entries: Vec<Entry>, mru: &[String]) -> Vec<Entry> {
 pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
     let (scope, text) = parse_query(raw_query);
     // A whole path that was pasted may be a folder's.
-    let path = Some(raw_query.trim_matches(js_space)).filter(|_| scope == Scope::File);
+    let path = (scope == Scope::File).then_some(raw_query.trim_matches(js_space));
     let is_file = |e: &Entry| matches!(e.target, Target::File { .. });
     let path = path.filter(|path| {
         !text.is_empty() && (path.matches('/').count() > 1 || !entries.iter().any(is_file))
@@ -717,7 +717,7 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
         let at = |text_of: String| words_at(&units(&text_of), text);
         // These come in the order they were found in.
         let found = matches!(e.kind(), Kind::File | Kind::Talk);
-        let tight = Some(0).filter(|_| found).or_else(|| at(e.label.clone()));
+        let tight = found.then_some(0).or_else(|| at(e.label.clone()));
         let tight = tight.or_else(|| at(e.search_key())).unwrap_or(i64::MIN);
         (*fit, e.kind(), !e.needs_you(), std::cmp::Reverse(tight))
     });

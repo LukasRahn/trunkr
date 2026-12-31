@@ -497,7 +497,7 @@ impl FilesPanel {
             cx.notify();
         })
         .detach();
-        let search = cx.new(|cx| Search::new(cx));
+        let search = cx.new(Search::new);
         cx.subscribe_in(&search, window, Self::searched).detach();
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let keys = ListKeys::new(cx);

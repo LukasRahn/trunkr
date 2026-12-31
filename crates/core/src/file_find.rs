@@ -307,9 +307,9 @@ mod tests {
     #[test]
     fn what_was_typed_is_marked_where_it_shows() {
         let query = Query::read("seats/hold", "").unwrap();
-        assert_eq!(query.marks("on-hold.ts"), [3..7]);
-        assert_eq!(query.marks("src/seats/hold.ts"), [4..14]);
+        assert_eq!(query.marks("on-hold.ts"), std::slice::from_ref(&(3..7)));
+        assert_eq!(query.marks("src/seats/hold.ts"), std::slice::from_ref(&(4..14)));
         let both = Query::read("ol hold", "").unwrap();
-        assert_eq!(both.marks("Hold.ts"), [0..4]);
+        assert_eq!(both.marks("Hold.ts"), std::slice::from_ref(&(0..4)));
     }
 }
