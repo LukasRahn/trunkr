@@ -98,8 +98,11 @@ pub(super) struct Own {
     before: Option<Before>,
     /// Where the page is to be scrolled to, once it is there.
     place: Option<[f64; 2]>,
-    /// The way to another version, while it is on it.
+    /// The way to another version while it is on it, and which one the user asked for.
     way: Option<Task<()>>,
+    heads_for: Option<String>,
+    /// The one before fades.
+    fades: Option<Task<()>>,
     pub seat: Rc<Cell<Seat>>,
     pub notes: Notes,
     pub compare: Option<Box<Compare>>,
@@ -211,9 +214,17 @@ impl BrowserPane {
         let now = same.or_else(|| list.with_file(&file, own.talk.as_deref())).cloned();
         let other = now.as_ref().map(|page| &page.id) != own.page.as_ref().map(|page| &page.id);
         let compared = own.compare.take_if(|_| own.file != file);
+        let known = own.page.is_some();
         (own.page, own.file) = (now, file);
         own.news &= own.is_older();
-        let gone: Vec<_> = compared.into_iter().flat_map(|compare| compare.images()).collect();
+        // On the way to a version of the page before it goes no further.
+        let left = (other && known).then(|| {
+            (own.way, own.heads_for, own.place) = (None, None, None);
+            own.before.take()
+        });
+        let left = left.flatten().map(|before| before.image);
+        let compared = compared.into_iter().flat_map(|compare| compare.images());
+        let gone: Vec<_> = left.into_iter().chain(compared).collect();
         if !gone.is_empty() {
             cx.defer(move |cx| gone.into_iter().for_each(|image| cx.drop_image(image, None)));
         }
@@ -273,7 +284,7 @@ impl BrowserPane {
         cx: &mut Context<Self>,
     ) {
         let Some(own) = &self.own else { return };
-        let was_newest = !own.is_older();
+        let was_newest = !own.is_older() && own.heads_for.is_none();
         let known = own.page.is_some();
         self.note_own(window, cx);
         cx.notify();
@@ -321,10 +332,11 @@ impl BrowserPane {
         }
     }
 
-    /// The version `by` steps on, by the user's click.
+    /// The version `by` steps on, by the user's click. A second one goes on from where the first leads.
     pub(super) fn step_version(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(own) = &self.own else { return };
-        let to = own.page.as_ref().and_then(|page| page.step(&own.file, by));
+        let from = own.heads_for.as_ref().unwrap_or(&own.file);
+        let to = own.page.as_ref().and_then(|page| page.step(from, by));
         if let Some(file) = to.map(|version| version.file.clone()) {
             self.show_version(file, window, cx);
         }
@@ -339,6 +351,9 @@ impl BrowserPane {
     }
 
     fn show_version(&mut self, file: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(own) = &mut self.own {
+            own.heads_for = Some(file.clone());
+        }
         let now = self.ask_own("now", Value::Null, cx);
         let way = cx.spawn_in(window, async move |this, cx| {
             let now = now.await.and_then(|now| self::now(&now));
@@ -372,7 +387,7 @@ impl BrowserPane {
                 let Some(own) = &mut this.own else { return };
                 own.place = now.map(|now| now.place).filter(|place| *place != [0.0; 2]);
                 own.before = image.map(|image| Before { image, goes: false });
-                own.news = false;
+                (own.fades, own.heads_for, own.news) = (None, None, false);
                 match this.sleeps() {
                     // It loads that once it is shown.
                     true => {
@@ -420,7 +435,7 @@ impl BrowserPane {
         let Some(before) = own.before.as_mut().filter(|before| !before.goes) else { return };
         before.goes = true;
         let fades = Duration::from_millis(motion::ms(cx, FADE));
-        own.way = Some(cx.spawn(async move |this, cx| {
+        own.fades = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(fades).await;
             let _ = this.update(cx, |this, cx| this.drop_before(cx));
         }));

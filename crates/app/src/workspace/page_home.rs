@@ -16,6 +16,7 @@ use crate::page_store::{known, store};
 const NARROW: f32 = 420.0;
 /// What the user hears where its words have nowhere to go.
 const CLOSED: &str = "Its chat is closed";
+const UNKNOWN: &str = "Its chat is not known";
 
 impl Workspace {
     /// Before the panes are drawn: each page of an agent's among them hears where it is from.
@@ -117,7 +118,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(home) = self.home_of_page(page, cx) else {
-            trunkr_ui::flash_refused(window, cx, CLOSED);
+            let known = page.conversation.is_some();
+            trunkr_ui::flash_refused(window, cx, if known { CLOSED } else { UNKNOWN });
             return false;
         };
         let there = match self.chat_in(home, cx) {
@@ -362,8 +364,11 @@ mod tests {
         back(&mut t, -1);
         t.writes("<h1>Pay</h1> louder still", 7);
         assert_eq!(t.shown(&pane).1, Some(((2, 4), true)), "it stays where the user went");
-        back(&mut t, 1);
-        back(&mut t, 1);
+        // The second of two quick ones goes on from where the first leads.
+        for _ in 0..2 {
+            t.cx.update(|window, cx| pane.update(cx, |p, cx| p.steps_version(1, window, cx)));
+        }
+        t.draws();
         assert_eq!(t.shown(&pane).1, Some(((4, 4), false)));
         t.cx.update(|_, cx| pane.read(cx).page_answers("now", r#"{"place":[0,9],"wrote":true}"#));
         t.writes("<h1>Pay</h1> as it was", 8);

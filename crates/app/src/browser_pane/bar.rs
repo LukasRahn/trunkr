@@ -718,12 +718,17 @@ impl BrowserPane {
                 this.toggle_pick(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
-                if this.can_go_back() && this.popup.is_none() && this.own.is_none() {
+                // Of an agent's page they lead through its versions.
+                if this.popup.is_none() && this.own.is_some() {
+                    this.step_version(-1, window, cx);
+                } else if this.popup.is_none() && this.can_go_back() {
                     this.go_back(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &GoForward, _, cx| {
-                if this.shown.can_forward && this.popup.is_none() && this.own.is_none() {
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| {
+                if this.popup.is_none() && this.own.is_some() {
+                    this.step_version(1, window, cx);
+                } else if this.popup.is_none() && this.shown.can_forward {
                     this.go_forward(cx);
                 }
             }))
