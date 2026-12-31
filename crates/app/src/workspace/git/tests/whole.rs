@@ -254,3 +254,34 @@ fn a_commit_of_the_history_shows_whole(cx: &mut TestAppContext) {
     click("menu-row-0", cx);
     assert_eq!(diff(&view, cx), Some(["# a.txt", "+a", "# b.txt", "+b"].map(str::to_owned).into()));
 }
+
+/// WHEN a branch brings many pictures along THEN the first of them show, and the others once somebody
+/// asks for them; one that changes shows as it is now.
+#[gpui::test]
+fn many_pictures_wait_until_they_are_asked_for(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [shop] = &folders(&dir, ["shop"]);
+    real_repository(shop, &[("a.txt", "a\n")], cx);
+    git(shop, &["checkout", "-qb", "feat"]);
+    for n in 0..43 {
+        super::finding::png(shop, &format!("{n:02}.png"), 4, 4);
+    }
+    git(shop, &["add", "-A"]);
+    git(shop, &["commit", "-qm", "Shots"]);
+    let (view, cx) = tabs_in(&[shop], cx);
+    draw(cx);
+    click("git-all-of-branch", cx);
+    let count = |says: &str, cx: &mut VisualTestContext| {
+        diff(&view, cx).unwrap().iter().filter(|row| *row == says).count()
+    };
+    let small = "New 4 \u{d7} 4";
+    assert_eq!((count(small, cx), count("Not read yet", cx)), (40, 3));
+    super::finding::png(shop, "07.png", 9, 4);
+    look_again(&view, cx);
+    assert_eq!((count(small, cx), count("New 9 \u{d7} 4", cx)), (39, 1));
+    cx.simulate_keystrokes("end");
+    draw(cx);
+    click("whole-read-42", cx);
+    look_again(&view, cx);
+    assert_eq!((count(small, cx), count("Not read yet", cx)), (40, 2), "it stays");
+}

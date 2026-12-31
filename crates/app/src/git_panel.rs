@@ -381,6 +381,8 @@ pub struct GitPanel {
     wanted: Option<(Wanted, bool)>,
     /// All of the branch opens as soon as it was read.
     wants_all: bool,
+    /// The read that runs has the changes, and what comes after them is under way.
+    after: bool,
     /// The branch list, while it is open.
     branches: Option<(Entity<BranchList>, Option<FocusHandle>, Subscription)>,
     /// The branch's name, which has the list: Tab goes on from there.
@@ -539,6 +541,7 @@ impl GitPanel {
             wants_keys: false,
             wanted: None,
             wants_all: false,
+            after: false,
             branches: None,
             name_focus: cx.focus_handle().tab_stop(true),
             committed: false,
@@ -654,6 +657,10 @@ impl GitPanel {
     pub fn look_again(&mut self, cx: &mut Context<Self>) {
         self.refresher.hint(Why::OwnWrite);
         self.owed = true;
+        // The changes it read are old ones by now: the rest of it is not waited for.
+        if self.after {
+            self.watch.cancel();
+        }
         self.poke(cx);
     }
 
@@ -846,6 +853,7 @@ impl GitPanel {
         };
         let known = self.open().map(|open| (open.at.clone(), open.changes.status.clone()));
         self.owed = false;
+        self.after = false;
         self.watch = Watch::default();
         let (watch, epoch, writes) = (self.watch.clone(), self.epoch, self.writes);
         let vouched = self.vouched;
@@ -869,6 +877,8 @@ impl GitPanel {
                 this.take(found, cx)
             });
             let Ok(took) = took else { return };
+            let rest = took.is_some();
+            let _ = this.update(cx, |this, _| this.after |= rest && this.epoch == epoch);
             // The lines come after the rows: for a long list they take as long again.
             if let Some((at, changes)) = took {
                 let count = cx.background_executor().spawn({
@@ -892,13 +902,14 @@ impl GitPanel {
                 });
                 let all = match ask.ok().flatten() {
                     Some(ask) => {
+                        let watch = watch.clone();
                         let read = async move { ask.read(&git, &watch) };
                         cx.background_executor().spawn(read).await
                     }
                     None => Ok(None),
                 };
                 let _ = this.update(cx, |this, cx| {
-                    if this.epoch == epoch {
+                    if this.epoch == epoch && !watch.cancelled() {
                         this.take_all_of(all, cx);
                     }
                 });
@@ -906,7 +917,10 @@ impl GitPanel {
             let _ = this.update(cx, |this, cx| {
                 if this.epoch == epoch {
                     let now = mono_ms();
-                    this.refresher.done(now.saturating_sub(began), stamp, now);
+                    // The document that follows it reads as often, and its own time counts too.
+                    let took = now.saturating_sub(began) + this.doc.read(cx).takes();
+                    this.after = false;
+                    this.refresher.done(took, stamp, now);
                     this.poke(cx);
                 }
             });

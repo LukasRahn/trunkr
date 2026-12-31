@@ -137,7 +137,7 @@ fn a_commit_is_looked_for_on_every_branch(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("button:git-history-everywhere").is_none());
 }
 
-fn png(folder: &str, name: &str, width: u32, height: u32) {
+pub(super) fn png(folder: &str, name: &str, width: u32, height: u32) {
     let pixels = image::RgbaImage::from_pixel(width, height, image::Rgba([200, 60, 60, 255]));
     pixels.save(PathBuf::from(folder).join(name)).unwrap();
 }

@@ -17,19 +17,21 @@ use gpui::{Context, ScrollStrategy, UniformListScrollHandle};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::diff_more::{Gap, More};
 use trunkr_core::sftp::visible_name;
+use trunkr_git::diff::Side;
 use trunkr_git::graph::Oid;
 use trunkr_git::notes::InCommit;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_git::stash::Stash;
-use trunkr_git::whole::{Base, WholeFile, WholeFiles};
+use trunkr_git::whole::{Base, Read, WholeFile, WholeFiles};
+use trunkr_ui::mono_ms;
 
 use super::changes::split;
 use super::diff::{Both, DiffDoc, DiffOut, LINE, Sheet};
 use super::marked::Marked;
 use super::notes;
 use super::rows::{Place, Rows, Shows};
-use super::{GitPanel, stash};
+use super::{GitPanel, pictures, stash};
 use crate::finder;
 use crate::workspace::git_on;
 use crate::workspace::side_panel::DocEvent;
@@ -113,6 +115,8 @@ pub(super) struct Whole {
     here: Option<(usize, f32)>,
     /// A file, and one of its lines, to bring into view once that is read.
     wants: Option<(String, Option<At>)>,
+    /// How long the last read of all of them took, in milliseconds.
+    took: u64,
     /// The names beside them, and the one that was brought into view there last.
     names: UniformListScrollHandle,
     named: Option<usize>,
@@ -141,8 +145,8 @@ pub(super) struct File {
 }
 
 enum What {
-    /// So large that it is read once somebody asks for it.
-    Large,
+    /// It is large, or there is much before it: it is read once somebody asks for it.
+    Waits,
     /// Somebody did.
     Reading,
     Failed(String),
@@ -189,7 +193,7 @@ impl File {
 }
 
 fn of_file<'a>(at: &'a RepoAt, own: &'a WholeFile) -> Both<'a> {
-    Both { at, side: &own.side, path: &own.entry.path, from: own.from() }
+    Both { at, side: &own.side, path: &own.entry.path, from: own.from(), among: true }
 }
 
 /// Whether a tool writes the file, and nobody reads it line by line.
@@ -203,6 +207,9 @@ fn is_made(path: &str) -> bool {
         || ends(".snap")
 }
 
+/// So many files show their pictures by themselves: each stays decoded while the document is open.
+const PICTURES: usize = 40;
+
 /// What a read goes by.
 struct Ask {
     at: RepoAt,
@@ -212,11 +219,20 @@ struct Ask {
 }
 
 /// What is on screen of a file.
-#[derive(Default)]
 struct Last {
+    side: Side,
     sheet: Option<Arc<Sheet>>,
+    seal: Option<u64>,
     more: More,
     large: bool,
+}
+
+impl Last {
+    /// The pictures of `own` where they are those of `read` still: nobody has to read them again.
+    fn pictures(&self, own: &WholeFile, read: &Read) -> Option<Arc<Sheet>> {
+        let same = self.seal == Some(read.seal) && self.side == own.side;
+        self.sheet.clone().filter(|sheet| same && sheet.pictures.is_some())
+    }
 }
 
 struct Got {
@@ -238,21 +254,33 @@ impl Ask {
             (None, Of::Branch { .. }) => return Err("Nothing was read yet".into()),
         };
         let all = git.read_all(at, &files.files, watch);
+        let mut pictures = 0;
         let read = files.files.iter().zip(all).map(|(file, read)| {
-            let Last { sheet, mut more, large } =
-                self.last.remove(&file.entry.path).unwrap_or_default();
-            let read = read.or_else(|| large.then(|| git.read_one(at, file, watch)));
-            let what = match read {
-                None => What::Large,
-                Some(read) => {
-                    let sheet = read.and_then(|read| {
-                        let both = of_file(at, file);
-                        Ok((both.sheet(read.diff, git, sheet, &mut more, watch)?, read.seal))
-                    });
-                    sheet.map_or_else(What::Failed, |(sheet, seal)| What::Here(sheet, seal))
+            let last = self.last.remove(&file.entry.path);
+            let mut more = last.as_ref().map(|last| last.more.clone()).unwrap_or_default();
+            let large = last.as_ref().is_some_and(|last| last.large);
+            let read = match read.or_else(|| large.then(|| git.read_one(at, file, watch))) {
+                None => return (What::Waits, more, large),
+                Some(Err(why)) => return (What::Failed(why), more, large),
+                Some(Ok(read)) => read,
+            };
+            let both = of_file(at, file);
+            if !large && pictures::has(&both, read.diff.note) {
+                pictures += 1;
+                if pictures > PICTURES {
+                    return (What::Waits, more, large);
+                }
+            }
+            let (seal, same) =
+                (read.seal, last.as_ref().and_then(|last| last.pictures(file, &read)));
+            let sheet = match same {
+                Some(sheet) => Ok(sheet),
+                None => {
+                    let sheet = last.and_then(|last| last.sheet);
+                    both.sheet(read.diff, git, sheet, &mut more, watch)
                 }
             };
-            (what, more, large)
+            (sheet.map_or_else(What::Failed, |sheet| What::Here(sheet, seal)), more, large)
         });
         let read = read.collect();
         Ok(Got { files, read })
@@ -270,6 +298,7 @@ impl Whole {
             known: false,
             here: None,
             wants: None,
+            took: 0,
             names: UniformListScrollHandle::new(),
             named: None,
         }
@@ -277,8 +306,17 @@ impl Whole {
 
     fn ask(&self) -> Ask {
         let last = |file: &File| {
-            let last =
-                Last { sheet: file.sheet().cloned(), more: file.more.clone(), large: file.large };
+            let seal = match file.what {
+                What::Here(_, seal) => Some(seal),
+                _ => None,
+            };
+            let last = Last {
+                side: file.own.side.clone(),
+                sheet: file.sheet().cloned(),
+                seal,
+                more: file.more.clone(),
+                large: file.large,
+            };
             (file.own.entry.path.clone(), last)
         };
         let last = self.files.iter().map(last).collect();
@@ -382,6 +420,11 @@ impl DiffDoc {
         cx.notify();
     }
 
+    /// How long it takes to read all that is on screen.
+    pub(super) fn takes(&self) -> u64 {
+        self.whole.as_ref().map_or(0, |whole| whole.took)
+    }
+
     /// The branch on screen, where that shows.
     pub(super) fn shows_branch(&self) -> Option<&Whole> {
         self.whole.as_ref().filter(|whole| whole.is_branch())
@@ -412,7 +455,7 @@ impl DiffDoc {
         self.watch = Watch::default();
         let (ask, known) = (whole.ask(), whole.known);
         let (git, watch) = (git_on(&ask.at.disk, cx), self.watch.clone());
-        let (epoch, turn) = (self.epoch, self.turn);
+        let (epoch, turn, began) = (self.epoch, self.turn, mono_ms());
         let read = cx.background_executor().spawn(async move { ask.read(&git, &watch) });
         cx.spawn(async move |this, cx| {
             let read = read.await;
@@ -421,6 +464,9 @@ impl DiffDoc {
                     return;
                 }
                 this.reading = false;
+                if let Some(whole) = &mut this.whole {
+                    whole.took = mono_ms().saturating_sub(began);
+                }
                 this.take_whole(read, cx);
                 if std::mem::take(&mut this.again) {
                     this.read(cx);
@@ -595,7 +641,7 @@ impl DiffDoc {
         let seal = match &file.what {
             What::Here(_, seal) => *seal,
             // What it changed is not known before it is read.
-            What::Large | What::Failed(_) if seen => {
+            What::Waits | What::Failed(_) if seen => {
                 return self.read_file(n, None, Then::Looked, cx);
             }
             _ if seen => return,
@@ -841,7 +887,7 @@ mod tests {
     use trunkr_core::diff_lines::diff_lines;
     use trunkr_core::syntax::Lang;
     use trunkr_git::changes::{Entry, EntryKind};
-    use trunkr_git::diff::{FileDiff, Side};
+    use trunkr_git::diff::FileDiff;
     use trunkr_git::service::Disk;
 
     use super::*;

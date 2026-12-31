@@ -22,6 +22,9 @@ use super::{GitPanel, State, notes};
 use crate::icons;
 use crate::workspace::side_panel::DocEvent;
 
+/// So many large files that were looked at are read each time to see whether they changed since.
+const LARGE: usize = 20;
+
 /// What a branch changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AllOf {
@@ -47,6 +50,9 @@ impl Ask {
     /// `None`: there is nothing it could be compared with.
     pub(super) fn read(self, git: &Git, watch: &Watch) -> Result<Option<AllOf>, String> {
         let Ask { at, branch, changes, against, looks } = self;
+        if watch.cancelled() {
+            return Err("Cancelled".into());
+        }
         let Some(base) = git.base_of(&at, Some(&branch), against.as_deref())? else {
             return Ok(None);
         };
@@ -54,12 +60,17 @@ impl Ask {
         let looked = files.files.iter().filter(|file| looks.contains_key(&file.entry.path));
         let looked: Vec<WholeFile> = looked.cloned().collect();
         let read = git.read_all(&at, &looked, watch);
-        let (mut seen, mut since) = (0, 0);
+        let (mut seen, mut since, mut more) = (0, 0, LARGE);
         for (file, read) in looked.iter().zip(read) {
-            match read.unwrap_or_else(|| git.read_one(&at, file, watch)) {
-                Ok(read) if looks.get(&file.entry.path) == Some(&read.seal) => seen += 1,
-                Ok(_) => since += 1,
-                Err(_) => {}
+            let read = read.or_else(|| {
+                more = more.checked_sub(1)?;
+                Some(git.read_one(&at, file, watch))
+            });
+            match read {
+                Some(Ok(read)) if looks.get(&file.entry.path) != Some(&read.seal) => since += 1,
+                // Nobody knows better.
+                Some(Ok(_)) | None => seen += 1,
+                Some(Err(_)) => {}
             }
         }
         Ok(Some(AllOf { branch, base, files, seen, since }))

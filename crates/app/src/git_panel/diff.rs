@@ -201,7 +201,8 @@ impl Subject {
     ) -> Result<Arc<Sheet>, String> {
         let diff = self.diff(git, watch)?;
         let side = self.side();
-        let both = Both { at: &self.at, side: &side, path: &self.entry.path, from: self.from() };
+        let (at, path, from) = (&self.at, &*self.entry.path, self.from());
+        let both = Both { at, side: &side, path, from, among: false };
         both.sheet(diff, git, last, more, watch)
     }
 
@@ -216,6 +217,8 @@ pub(super) struct Both<'a> {
     pub(super) side: &'a Side,
     pub(super) path: &'a str,
     pub(super) from: Option<&'a str>,
+    /// It is one of many files on screen.
+    pub(super) among: bool,
 }
 
 impl Both<'_> {
@@ -790,7 +793,8 @@ impl DiffDoc {
         let read = cx.background_executor().spawn(async move {
             let watch = Watch::default();
             let (side, path) = (subject.side(), &*subject.entry.path);
-            let both = Both { at: &subject.at, side: &side, path, from: subject.from() };
+            let (at, from) = (&subject.at, subject.from());
+            let both = Both { at, side: &side, path, from, among: false };
             more.ask(gap, &both.in_full(&git, &watch)?);
             let sheet = subject.read(&git, None, &mut more, &watch)?;
             Ok::<_, String>((sheet, more))
