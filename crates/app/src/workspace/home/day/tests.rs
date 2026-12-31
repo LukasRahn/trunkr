@@ -197,6 +197,29 @@ fn an_empty_day_takes_no_room(cx: &mut TestAppContext) {
     assert!(!there("home-day", cx));
 }
 
+/// WHEN a day begins while Home is up THEN it has its lanes, though no agent changed its state since.
+#[gpui::test]
+fn midnight_brings_a_day_of_its_own(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    write(folder.path(), ONE, &turn(today(0.5), today(0.6), "Fix the login"));
+    let (_, _, cx) = home(folder.path(), cx);
+    // What was read was all before today.
+    cx.update(|_, cx| days(cx).read.clear());
+    draw(cx);
+    assert!(there("home-day-lane-0", cx));
+    // One without anything done is read once, and not again and again.
+    fs::remove_dir_all(folder.path().join("projects")).unwrap();
+    cx.update(|_, cx| days(cx).read.clear());
+    draw(cx);
+    let kept = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| days(cx).read.values().next().map(Rc::as_ptr))
+    };
+    let once = kept(cx);
+    draw(cx);
+    assert!(once.is_some() && once == kept(cx));
+    assert!(!there("home-day", cx));
+}
+
 /// WHEN an agent waited for a permission THEN that is kept, and its lane shows it.
 #[gpui::test]
 fn a_wait_for_the_user_is_noted(cx: &mut TestAppContext) {
