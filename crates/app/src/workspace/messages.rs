@@ -1033,7 +1033,8 @@ impl Workspace {
             those.map(|l| leaving(l, l.was.top - top, t, cx)).collect::<Vec<_>>()
         };
         let (covered, gone) = (out(true), out(false));
-        let tall = mix(pile_high, high);
+        // Opening, the whole of it at once: a pointer on its way to the last one has not left them.
+        let tall = if piled { mix(pile_high, high) } else { high };
         let moves = laid.spread.moving(now) || !laid.leaving.is_empty();
         drop(laid);
 
@@ -1881,7 +1882,7 @@ pub(super) mod tests {
     use gpui::{Entity, Point, TestAppContext, VisualTestContext, point};
     use trunkr_core::shell::PaneLaunch;
     use trunkr_pulse::{PulseInfo, Status};
-    use trunkr_ui::motion::{Mode, Motion};
+    use trunkr_ui::motion::{Mode, Motion, Speed};
 
     /// Panes 1 to `panes` side by side in the window the user is in, pane 1 active, the agents'
     /// status on. Nothing moves, so a message is drawn where it stays.
@@ -1949,8 +1950,10 @@ pub(super) mod tests {
         point_at(point(px(5.0), px(5.0)), cx);
     }
 
-    /// What came up was there long enough to be meant ([`MEANT`]).
+    /// What came up was there long enough to be meant ([`MEANT`]), and nothing is on its way any more:
+    /// a motion runs on real time, which the test's clock does not move.
     pub(in crate::workspace) fn a_moment(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| motion::set(cx, Motion { mode: Mode::Off, ..Motion::default() }));
         draw(cx);
         cx.executor().advance_clock(MEANT);
     }
@@ -2486,6 +2489,24 @@ pub(super) mod tests {
             assert_eq!(last.is_some(), opens, "{high} px");
             assert!(last.is_none_or(|last| last.bottom() <= px(high - EDGE)), "{high} px");
         }
+    }
+
+    /// WHEN the pointer goes on to the last message while the pile still opens THEN it stays open.
+    #[gpui::test]
+    fn a_pile_on_its_way_open_stays_open(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        for n in 1..=3 {
+            tell(&view, Message::failed(format!("File {n}"), "Not saved"), cx);
+        }
+        point_away(cx);
+        let front = at("message-2", cx).expect("the newest");
+        let slow = Motion { mode: Mode::On, speed: Speed::Slow };
+        cx.update(|_, cx| motion::set(cx, slow));
+        point_at(front.center(), cx);
+        let column = cx.update(|_, cx| view.read(cx).messages.at.get());
+        assert!(column.size.height >= front.size.height * 3.0, "only {column:?} counts");
+        point_at(column.bottom_right() - point(px(20.0), px(20.0)), cx);
+        assert!(cx.update(|_, cx| !view.read(cx).messages.stack.piled()), "it closed again");
     }
 
     /// WHEN news lies behind a message that does not go by itself THEN it goes after its time, and
