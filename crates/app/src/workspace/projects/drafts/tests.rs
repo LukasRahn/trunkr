@@ -11,7 +11,6 @@ use trunkr_ui::{Choice, ChoiceKind, DialogOptions, open_dialog};
 use super::*;
 use crate::workspace::projects::add::tests::untrusted;
 use crate::workspace::projects::clone::tests::draw;
-use crate::workspace::projects::make::FolderName;
 use crate::workspace::projects::tests::{change, folders, shown, tab, window};
 
 type Window<'a> = (Entity<Workspace>, &'a mut VisualTestContext);
@@ -154,7 +153,6 @@ fn it_becomes_a_project_and_nothing_restarts(cx: &mut TestAppContext) {
         let project = &ws.projects.built[1];
         assert_eq!((project.name.as_str(), project.folder.as_str()), ("Shop 2", folder.as_str()));
         assert_eq!(ws.name_of_project(&project.id, cx).as_deref(), Some("Shop 2"));
-        assert_eq!(ws.name_folder_after(&project.id.clone()), FolderName::NotYet);
         assert_eq!(ws.tabs.active_index(), 1);
         assert_eq!(ws.spot_of_tab(1), Some((1, 0)));
         assert_eq!(shell(ws), before, "the pane is another one");

@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use gpui::{AppContext as _, Context};
+use trunkr_core::folder_marks::Mark;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::is_network_path;
@@ -20,7 +22,9 @@ use trunkr_git::preflight;
 use trunkr_git::service::{Disk, Git, NoRoot};
 use trunkr_git::worktrees::Row;
 
+use super::went_to::{Seen, seek};
 use super::{WINDOWS, from_disk, on_disk};
+use crate::folder_move::is_under_way;
 use crate::workspace::Workspace;
 use crate::workspace::git::{AT_ONCE, service_on};
 
@@ -66,6 +70,33 @@ impl Watch {
     /// The repository's root of the project `key`, as git spelled it at the last listing.
     pub(super) fn root(&self, key: &str) -> Option<String> {
         self.by.get(key)?.last.as_ref()?.root.clone()
+    }
+
+    /// The folders have the names `moves` gives them: what is on its way for one was read under the old
+    /// name and does not count, and git lists there at the next look.
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        for (old, watched) in std::mem::take(&mut self.by) {
+            let Some(key) = moves.to(&old).map(|new| listing_key(&new, WINDOWS)) else {
+                self.by.entry(old).or_insert(watched);
+                continue;
+            };
+            let last = watched.last.map(|last| Last {
+                root: last.root.map(|root| moves.now(&root)),
+                there: last.there.iter().map(|(path, there)| (moves.path(path), *there)).collect(),
+                ..last
+            });
+            let generation = watched.generation + 1;
+            let moved = Watched { generation, list: true, last, ..Watched::default() };
+            // Whatever was under that name before is another folder's.
+            self.by.insert(key, moved);
+        }
+        self.queue.retain(|key| moves.to(key).is_none());
+    }
+
+    /// The folders are getting other names: a look at one that began before says nothing.
+    pub(super) fn let_go(&mut self, moves: &Moves) {
+        let concerned = self.by.iter_mut().filter(|(key, _)| moves.to(key).is_some());
+        concerned.for_each(|(_, watched)| watched.generation += 1);
     }
 
     /// Whether a look at project `key` is under way or waits for its turn.
@@ -131,15 +162,22 @@ struct Ask {
     now: Option<Listing>,
     last: Option<Last>,
     list: bool,
+    /// What was noted of the folder.
+    mark: Option<Mark>,
 }
 
+/// What a look brings: the listing, what the disk looked like, and where the folder itself is, of one on
+/// this device.
+type Answer = (Listing, Last, Option<Seen>);
+
 /// `None`: nothing changed since the last listing.
-fn look(git: &Git, ask: &Ask) -> Option<(Listing, Last)> {
+fn look(git: &Git, ask: &Ask) -> Option<Answer> {
     if !git.is_here() {
         let at = Instant::now();
         let (listing, root, _) = list(git, &ask.folder, ask.now.as_ref());
         // Never asked whether it is stale: the time alone says when git is asked again.
-        return Some((listing, Last { at, keep: THERE, root, stamp: None, there: Vec::new() }));
+        let last = Last { at, keep: THERE, root, stamp: None, there: Vec::new() };
+        return Some((listing, last, None));
     }
     if !ask.list && ask.last.as_ref().is_some_and(|last| !last.is_stale(git)) {
         return None;
@@ -155,7 +193,9 @@ fn look(git: &Git, ask: &Ask) -> Option<(Listing, Last)> {
     let there = there.map(|(there, path)| (path, there)).collect();
     let answered = listing.state != GitState::Unknown && listing.error.is_none();
     let keep = if answered { LIST_EVERY } else { ASK_AGAIN };
-    Some((listing, Last { at, keep, root, stamp, there }))
+    let last = Last { at, keep, root, stamp, there };
+    let seen = seek(&ask.folder, last.folder_there(), listing.state, ask.mark.as_ref());
+    Some((listing, last, Some(seen)))
 }
 
 /// Whether `folder`, a path on the disk of `git`, is `root` itself, the root of a repository as git
@@ -295,6 +335,7 @@ impl Workspace {
         self.prune_work();
         self.prune_setups();
         self.look_at_work(cx);
+        self.watch_name(cx);
     }
 
     /// Looks at the project on `folder`; with `list` git lists its worktrees whatever the look says.
@@ -313,8 +354,8 @@ impl Workspace {
             self.projects.listings.entry(key).or_insert_with(|| state(GitState::Folder));
             return;
         }
-        // Once it is connected git is asked anyway.
-        if !self.is_reachable(folder) {
+        // Once it is connected git is asked anyway, and once it has its other name.
+        if !self.is_reachable(folder) || is_under_way(folder, cx) {
             return;
         }
         let watch = &mut self.projects.watch;
@@ -397,13 +438,18 @@ impl Workspace {
                 continue;
             };
             let folder = folder.clone();
+            // Whoever renames it has it looked at after.
+            if is_under_way(&folder, cx) {
+                continue;
+            }
             let now = self.projects.listings.get(&key).cloned();
             let Some(watched) = self.projects.watch.by.get_mut(&key) else { continue };
             watched.running = true;
             watched.looked = Some(Instant::now());
             let list = std::mem::take(&mut watched.list);
             let (disk, _) = on_disk(&folder);
-            let ask = Ask { folder, now, last: watched.last.clone(), list };
+            let mark = self.projects.whereabouts.mark(&key);
+            let ask = Ask { folder, now, last: watched.last.clone(), list, mark };
             let generation = watched.generation;
             self.projects.watch.running += usize::from(disk == Disk::Here);
             let git = service_on(&disk, cx);
@@ -423,7 +469,7 @@ impl Workspace {
         key: &str,
         disk: &Disk,
         generation: u64,
-        answer: Option<(Listing, Last)>,
+        answer: Option<Answer>,
         cx: &mut Context<Self>,
     ) {
         let watch = &mut self.projects.watch;
@@ -435,7 +481,7 @@ impl Workspace {
                 watched.list = true;
                 watch.queue.push_back(key.to_owned());
             }
-            if let Some((listing, last)) = answer.filter(|_| current) {
+            if let Some((listing, last, seen)) = answer.filter(|_| current) {
                 let there = last.folder_there();
                 let was = watched.last.as_ref().map(Last::folder_there);
                 let root = last.root.clone();
@@ -444,6 +490,9 @@ impl Workspace {
                 // Its drive came or went.
                 if was.is_some_and(|was| was != there) {
                     self.refresh_missing(cx);
+                }
+                if let Some(seen) = seen {
+                    self.folder_seen(key, seen, cx);
                 }
             }
         }

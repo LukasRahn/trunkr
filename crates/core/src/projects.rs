@@ -245,7 +245,15 @@ pub struct Kept {
     pub setups: Vec<(String, Setup)>,
     /// The folders "Just start" made.
     pub drafts: Drafts,
+    /// The new names of repositories the user wants to hear nothing of: the old one and the new one,
+    /// the newest last.
+    pub never: Vec<(String, String)>,
+    /// Those they put the message about away for, as [`Kept::never`]: the tab Git alone says them.
+    pub heard: Vec<(String, String)>,
 }
+
+/// How many names are kept in each of [`Kept::never`] and [`Kept::heard`].
+const NAMES_KEPT: usize = 50;
 
 /// What a worktree gets its name from while the user gives it none: the work of the first agent
 /// that started in it.
@@ -310,6 +318,13 @@ impl Topic {
     }
 }
 
+/// `names` last in `all`, once, and the oldest away.
+fn keep_names(all: &mut Vec<(String, String)>, names: (String, String)) {
+    all.retain(|it| *it != names);
+    all.push(names);
+    all.drain(..all.len().saturating_sub(NAMES_KEPT));
+}
+
 impl Kept {
     pub fn load(config: &Config) -> Kept {
         let kept = config.get("ui").and_then(|ui| ui.get("projects"));
@@ -326,6 +341,11 @@ impl Kept {
         let pictures = kept.and_then(|kept| kept.get("pictures")?.as_object());
         let pictures = pictures.into_iter().flatten();
         let setups = kept.and_then(|kept| kept.get("setups")?.as_object()).into_iter().flatten();
+        let pair = |pair: &Value| Some((pair[0].as_str()?.into(), pair[1].as_str()?.into()));
+        let pairs = |key: &str| -> Vec<(String, String)> {
+            let all = kept.and_then(|kept| kept.get(key)?.as_array());
+            all.into_iter().flatten().filter_map(pair).collect()
+        };
         Kept {
             order: list("order"),
             folded: list("folded"),
@@ -337,6 +357,8 @@ impl Kept {
             pictures: pictures.filter_map(name).collect(),
             setups: setups.map(|(id, setup)| (id.clone(), Setup::from_json(setup))).collect(),
             drafts: Drafts::load(kept),
+            never: pairs("never"),
+            heard: pairs("heard"),
         }
     }
 
@@ -370,7 +392,23 @@ impl Kept {
             json["setups"] = all.collect::<Map<String, Value>>().into();
         }
         self.drafts.save(&mut json);
+        for (key, names) in [("never", &self.never), ("heard", &self.heard)] {
+            if !names.is_empty() {
+                json[key] = json!(names);
+            }
+        }
         json
+    }
+
+    /// The user wants to hear nothing of the new `names` (old and new) of a repository. Another new
+    /// one is told again.
+    pub fn never_again(&mut self, names: (String, String)) {
+        keep_names(&mut self.never, names);
+    }
+
+    /// The user put the message about the new `names` of a repository away: it does not come again.
+    pub fn heard_of(&mut self, names: (String, String)) {
+        keep_names(&mut self.heard, names);
     }
 
     /// Writes down which of `projects` the worktrees with saved tabs are part of: those of a project
@@ -430,6 +468,11 @@ impl Kept {
         for folder in self.lists.open.iter_mut().chain(&mut self.lists.shut) {
             *folder = listing_key(&moved(folder), windows);
         }
+        for (folder, host) in &mut self.hosts {
+            (*folder, *host) = (moved(folder), moved(host));
+        }
+        self.hosts.sort();
+        self.drafts.move_folders(moved);
     }
 
     /// The picture the user chose for `project`: under any of its ids, as with [`Self::is_folded`].
@@ -921,6 +964,8 @@ pub fn branch_name(checkout: &Checkout) -> Option<String> {
 pub enum Trouble {
     /// The project's folder is not on this device.
     Missing,
+    /// It is, under another name or elsewhere than it was.
+    Moved,
     /// This device has no SSH profile for the project's server.
     NoServer,
     /// The project's folder is not on its server.
@@ -971,15 +1016,28 @@ impl Trouble {
     /// Whether there is no folder to work in, as far as this device can tell.
     pub fn has_no_folder(self) -> bool {
         match self {
-            Trouble::Missing | Trouble::NoServer | Trouble::NotThere | Trouble::Gone => true,
+            Trouble::Missing
+            | Trouble::Moved
+            | Trouble::NoServer
+            | Trouble::NotThere
+            | Trouble::Gone => true,
             Trouble::Untrusted | Trouble::Unsafe => false,
         }
     }
 
-    /// Said where the branch stands otherwise; one that ends in "…" can be clicked.
+    /// Whether [`Self::text`] is something to do, and can be clicked.
+    pub fn can_be_clicked(self) -> bool {
+        match self {
+            Trouble::Missing | Trouble::Moved | Trouble::NoServer | Trouble::Untrusted => true,
+            Trouble::NotThere | Trouble::Unsafe | Trouble::Gone => false,
+        }
+    }
+
+    /// Said where the branch stands otherwise.
     pub fn text(self) -> &'static str {
         match self {
             Trouble::Missing => "Find folder\u{2026}",
+            Trouble::Moved => "Follow",
             Trouble::NoServer => "Pick a server\u{2026}",
             Trouble::NotThere => "Folder not found",
             Trouble::Untrusted => "Trust\u{2026}",
@@ -988,10 +1046,11 @@ impl Trouble {
         }
     }
 
-    /// Why, for the tooltip. `tabs`: the row still has open ones.
+    /// Why, for the tooltip; `folder` is where one that moved is now. `tabs`: the row still has open ones.
     pub fn tip(self, folder: &str, tabs: bool) -> String {
         match self {
             Trouble::Missing => format!("{folder} is not on {}", crate::here!()),
+            Trouble::Moved => format!("Now in {folder}"),
             Trouble::NoServer => NO_SERVER.into(),
             Trouble::NotThere => format!("{folder} is not on the server"),
             Trouble::Untrusted => TRUST_WHY.into(),
@@ -1050,6 +1109,17 @@ pub fn relink(
         let link = Some(path).filter(|path| !same_path(path, root, windows));
         set_path_link(&config, &ws_link_key(id), link)
     })
+}
+
+/// What the folder or the repository `now` of a project is called once that, `was` until then, is called
+/// `name`: written the way it is. "foyer-web" of "Foyer web" is "foyer-shop" for "Foyer shop"; one that has
+/// a name of its own gets `name` as it is.
+pub fn written_alike(now: &str, was: &str, name: &str) -> String {
+    let plain = |text: &str| {
+        let text = text.to_lowercase();
+        text.split_whitespace().collect::<Vec<_>>().join("-")
+    };
+    if now != was && now == plain(was) { plain(name) } else { name.to_owned() }
 }
 
 /// `name`, or with a number after it where one of `taken` has that name already, in any case.
@@ -1236,6 +1306,13 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_is_written_as_it_was() {
+        assert_eq!(written_alike("foyer-web", "Foyer web", "Foyer  Shop"), "foyer-shop");
+        assert_eq!(written_alike("shop", "shop", "My Shop"), "My Shop");
+        assert_eq!(written_alike("web-2", "Foyer web", "Foyer shop"), "Foyer shop");
+    }
+
+    #[test]
     fn a_taken_name_gets_a_number() {
         assert_eq!(free_name("shop", &["docs"]), "shop");
         assert_eq!(free_name("shop", &["Shop ", "shop 2"]), "shop 3");
@@ -1344,11 +1421,13 @@ mod tests {
         kept.topic_mut("D:\\docs", true).fixed = true;
         kept.turn_checkout("C:\\Code\\Shop\\fix", false, true);
         kept.turn_checkout("C:\\Code\\Shop", true, true);
+        kept.drafts.begin("C:\\Code\\Shop\\try", true);
         kept.move_folders(|f| crate::path_links::remap_path(f, "C:\\code\\shop", "D:\\Shop"), true);
         assert_eq!(kept.name_of("D:\\Shop\\fix", true), Some("Header"));
         assert!(kept.topic_of("D:\\docs", true).is_some());
         assert!(kept.lists_panes("D:\\Shop\\Fix", false, true));
         assert!(!kept.lists_panes("D:/Shop", true, true));
+        assert!(kept.drafts.of("D:\\Shop\\try", true).is_some());
     }
 
     /// Only a trusted repository's own root shows its worktrees.
@@ -1722,6 +1801,8 @@ mod tests {
             pictures: vec![named("shop", "shop.png"), named("docs", "docs.png")],
             setups: vec![("shop".into(), Setup::new([], "npm ci"))],
             drafts: Drafts::default(),
+            never: Vec::new(),
+            heard: Vec::new(),
         };
         let mut now = Kept {
             order: ["docs", "api"].map(String::from).into(),
@@ -1739,6 +1820,24 @@ mod tests {
         assert_eq!(now, want);
         now.take_back(&was, &["shop".into()], &["/code/shop", "/w/cart"], false);
         assert_eq!(now, want, "twice");
+    }
+
+    #[test]
+    fn a_new_name_the_user_answered_stays_answered() {
+        let names = |n: usize| ("github.com/a/shop".to_owned(), format!("github.com/a/store-{n}"));
+        let mut kept = Kept::default();
+        assert!(kept.to_json().get("never").is_none(), "not a word where there is none");
+        for n in [0, 1, 0] {
+            kept.never_again(names(n));
+        }
+        assert_eq!(kept.never, [names(1), names(0)]);
+        kept.heard_of(names(7));
+        let load = |kept: &Kept| Kept::load(&config(json!({"ui": {"projects": kept.to_json()}})));
+        assert_eq!(load(&kept), kept);
+        (0..60).for_each(|n| kept.never_again(names(n)));
+        assert_eq!((kept.never.len(), &kept.never[49]), (NAMES_KEPT, &names(59)));
+        let odd = config(json!({"ui": {"projects": {"never": [["a"], 3, "ab", ["a", "b"]]}}}));
+        assert_eq!(Kept::load(&odd).never, [("a".to_owned(), "b".to_owned())]);
     }
 
     #[test]

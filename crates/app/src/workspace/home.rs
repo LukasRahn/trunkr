@@ -266,10 +266,11 @@ impl Home {
             let server = project.server();
             let on = server.as_ref().and_then(|at| crate::servers::name(&at.profile, cx));
             let folder = on.map_or(folder.clone(), |on| format!("{on} \u{b7} {folder}"));
+            let line = || visible_name(&lists::project_line(project.checkouts.len(), &folder));
             ProjectRow {
                 id: project.id.clone(),
                 name: visible_name(&project.name),
-                line: visible_name(&lists::project_line(project.checkouts.len(), &folder)),
+                line: ws.and_then(|ws| ws.went_says(at)).unwrap_or_else(line),
                 picture: ws.map_or(NO_PICTURE, |ws| ws.picture_of(project)),
                 opened: lists::last_opened(config, project),
                 trouble: ws.and_then(|ws| ws.trouble((at, 0))).filter(|t| t.has_no_folder()),
@@ -549,6 +550,7 @@ impl Home {
                     move |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
                         match trouble {
                             Trouble::NoServer => ws.pick_project_server(&id, window, cx),
+                            Trouble::Moved => ws.follow_project(&id, window, cx),
                             _ => ws.pick_project_folder(&id, window, cx),
                         }
                     };
@@ -1094,7 +1096,7 @@ impl Home {
         let rest = div().children(age.map(|age| small(age, t.text_faint)));
         let tags = [("open", r.open, t.text), ("hidden", r.hidden && !r.open, t.text_faint)];
         let tags = tags.into_iter().filter(|(_, on, _)| *on).map(|(text, _, c)| small(text, c));
-        let find = r.trouble.filter(|t| matches!(t, Trouble::Missing | Trouble::NoServer));
+        let find = r.trouble.filter(|t| t.can_be_clicked());
         let first = div()
             .flex()
             .items_center()
@@ -1126,6 +1128,7 @@ impl Home {
             None => return row.into_any_element(),
             Some(Trouble::NoServer) => trunkr_core::projects::NO_SERVER,
             Some(Trouble::NotThere) => "The folder is not on its server",
+            Some(Trouble::Moved) => "The folder was renamed or moved",
             Some(_) => concat!("The folder is not on ", trunkr_core::here!()),
         };
         Tip::new(("home-project-tip", ix), tip, row).into_any_element()

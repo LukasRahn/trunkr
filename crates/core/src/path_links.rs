@@ -59,6 +59,19 @@ pub fn set_path_link(
     next
 }
 
+/// The folders that sync, a workspace's and a favorite's, each with its override key.
+fn synced_folders(config: &Map<String, Value>) -> impl Iterator<Item = (String, String)> {
+    fn field(v: &Value, k: &str) -> Option<String> {
+        v.get(k).and_then(Value::as_str).map(str::to_owned)
+    }
+    let list = |name: &str| config.get(name).and_then(Value::as_array).into_iter().flatten();
+    let workspaces = list("workspaces")
+        .filter_map(|w| Some((ws_link_key(&field(w, "id")?), field(w, "rootCwd")?)));
+    let favorites =
+        list("favorites").filter_map(|f| field(f, "path").map(|p| (fav_link_key(&p), p)));
+    workspaces.chain(favorites).filter(|(_, canonical)| !canonical.is_empty())
+}
+
 /// The override keys of every synced folder that is missing on this device: a workspace's or a
 /// favorite's folder, where it is here, for which `exists` says no. One the user called fine for
 /// that very path (`acks`, `<key>|<path>`) is left out.
@@ -68,20 +81,30 @@ pub fn missing_keys(config: &Map<String, Value>, exists: impl Fn(&str) -> bool) 
         let bound = format!("{key}|{canonical}");
         acks.is_some_and(|a| a.iter().any(|v| v.as_str() == Some(bound.as_str())))
     };
-    let list = |name: &str| config.get(name).and_then(Value::as_array).cloned().unwrap_or_default();
-    let field = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-    let workspaces = list("workspaces")
-        .into_iter()
-        .filter_map(|w| Some((ws_link_key(&field(&w, "id")?), field(&w, "rootCwd")?)));
-    let favorites = list("favorites")
-        .into_iter()
-        .filter_map(|f| field(&f, "path").map(|p| (fav_link_key(&p), p)));
-    workspaces
-        .chain(favorites)
-        .filter(|(key, canonical)| !canonical.is_empty() && !acked(key, canonical))
+    synced_folders(config)
+        .filter(|(key, canonical)| !acked(key, canonical))
         .filter(|(key, canonical)| !exists(effective_path(config, canonical, key)))
         .map(|(key, _)| key)
         .collect()
+}
+
+/// `config` once folders of this device are where `now` says: every synced one is looked for there,
+/// one the user called fine too. The path that syncs stays, and one that is back on it needs no
+/// override. `None`: none of them went anywhere.
+pub fn follow_links(
+    config: &Map<String, Value>,
+    now: &dyn Fn(&str) -> String,
+) -> Option<Map<String, Value>> {
+    let mut next = None;
+    for (key, canonical) in synced_folders(config) {
+        let old = effective_path(config, &canonical, &key);
+        let new = now(old);
+        if new != old {
+            let link = Some(&*new).filter(|new| *new != canonical);
+            next = Some(set_path_link(next.as_ref().unwrap_or(config), &key, link));
+        }
+    }
+    next
 }
 
 /// A synced folder missing on this device, as Settings lists it.
@@ -291,6 +314,33 @@ mod tests {
     fn obj(v: Value) -> Map<String, Value> {
         let Value::Object(m) = v else { unreachable!("an object literal") };
         m
+    }
+
+    /// A synced folder is looked for where it is now, one that was called fine too, and needs no
+    /// override once it is back.
+    #[test]
+    fn a_synced_folder_that_went_elsewhere_is_linked_and_back_it_is_not() {
+        let config = obj(json!({
+            "workspaces": [{"id": "a", "rootCwd": "/code/shop"}, {"id": "b", "rootCwd": "/x"}],
+            "favorites": [{"path": "/code/shop/src"}],
+            "pathLinks": {"links": {"workspace:b": "/code/shop"}, "acks": ["workspace:a|/code/shop"]},
+        }));
+        let to = |from: &'static str, to: &'static str| {
+            move |path: &str| {
+                path.strip_prefix(from).map_or(path.into(), |rest| format!("{to}{rest}"))
+            }
+        };
+        let went = follow_links(&config, &to("/code/shop", "/code/store")).unwrap();
+        let links = json!({
+            "workspace:a": "/code/store",
+            "workspace:b": "/code/store",
+            "favorite:/code/shop/src": "/code/store/src",
+        });
+        assert_eq!((&went["pathLinks"]["links"], &went["pathLinks"]["acks"]), (&links, &json!([])));
+        assert_eq!(went["workspaces"], config["workspaces"]);
+        assert_eq!(follow_links(&went, &to("/code/shop", "/code/store")), None);
+        let back = follow_links(&went, &to("/code/store", "/code/shop")).unwrap();
+        assert_eq!(back["pathLinks"]["links"], json!({"workspace:b": "/code/shop"}));
     }
 
     /// Measured on Windows 11, with its long paths switched on: 258 starts, 259 does not.

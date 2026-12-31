@@ -20,6 +20,7 @@ use trunkr_config::atomic::write_atomic;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::layout::PaneId;
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
@@ -36,6 +37,7 @@ use super::changes::{Group, find as find_file, grouped, split};
 use super::diff::{Columns, DiffDoc, DiffOut, LINE, Subject};
 use super::history::Picked;
 use super::{GitPanel, keeps_keys};
+use crate::folder_move::NOTES_FILE;
 use crate::icons;
 use crate::workspace::{Workspace, git_on};
 
@@ -98,14 +100,21 @@ pub(crate) struct Unsaved {
 
 impl Unsaved {
     pub(crate) fn save(self) {
+        self.is_saved();
+    }
+
+    /// Writes it; `false`: the file does not have it.
+    pub(crate) fn is_saved(&self) -> bool {
         let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
         if *written >= self.number {
-            return;
+            return true;
         }
-        match write_atomic(&self.file, self.text.as_bytes()) {
+        let saved = write_atomic(&self.file, self.text.as_bytes());
+        match &saved {
             Ok(()) => *written = self.number,
             Err(e) => log::error!("{}: not saved: {e}", self.file.display()),
         }
+        saved.is_ok()
     }
 }
 
@@ -139,7 +148,7 @@ fn load(cx: &mut App) {
     if cx.has_global::<Store>() {
         return;
     }
-    let file = crate::config::data_dir(cx).map(|folder| folder.join("git-notes.json"));
+    let file = crate::config::data_dir(cx).map(|folder| folder.join(NOTES_FILE));
     let notes = file.as_deref().map(|file| read(file, Notes::parse));
     let file = file.filter(|_| !matches!(notes, Some(None)));
     let mut notes = notes.flatten().unwrap_or_default();
@@ -211,6 +220,13 @@ pub(super) fn give_notes(notes: Vec<Note>, cx: &mut App) {
     if !notes.is_empty() {
         change(cx, |all| all.give(notes));
     }
+}
+
+/// The notes on the checkouts in the folders of `moves` are on them under their new names. What there is
+/// to be written now, if the list has a file.
+pub(super) fn move_roots(moves: &Moves, cx: &mut App) -> Option<Unsaved> {
+    change(cx, |notes| notes.move_roots(moves));
+    cx.global_mut::<Store>().unsaved()
 }
 
 /// The notes of the file on screen, and what is being picked and written.

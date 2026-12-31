@@ -967,9 +967,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<Place, &'static str> {
         let from = self.leaves_loose(tab);
+        let was_draft = self.is_draft(folder);
         let id = self.add_entry_named(folder, name, cx)?;
-        if tab.is_some() {
-            self.name_folder_after(&id);
+        if was_draft {
+            self.offer_folder_name(&id, cx);
         }
         self.arrives(&id, from, cx);
         Ok(Place::here(folder, folder))

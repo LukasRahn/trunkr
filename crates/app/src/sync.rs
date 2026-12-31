@@ -490,6 +490,11 @@ fn config_changed(cx: &mut App) {
     cx.update_global::<SettingsSync, _>(|s, _| s.debounce = Some(debounce));
 }
 
+/// The manager, for work of the app that no round may run into ([`SyncManager::between_rounds`]).
+pub fn manager(cx: &App) -> Option<Arc<SyncManager>> {
+    cx.try_global::<SettingsSync>().map(|sync| sync.manager.clone())
+}
+
 /// Runs `call` on the manager on a thread of its own. Without sync it never runs, and the task
 /// ends with `None`.
 pub fn run<T: Send + 'static>(

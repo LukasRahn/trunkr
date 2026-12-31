@@ -14,6 +14,7 @@ mod doc_head;
 mod editor_dialogs;
 mod files_panel;
 mod find_bar;
+mod folder_move;
 mod gallery;
 mod git_panel;
 mod global_key;
@@ -678,6 +679,14 @@ fn main() {
         }
         config.config = followed;
     }
+    // A project's folder that was getting another name as the last run ended: all that names it follows
+    // before anything reads there.
+    let cut_off = match &data_dir {
+        Some(dir) if !options.gallery && (instance.is_some() || options.data_dir.is_some()) => {
+            folder_move::finish_cut_off(dir, &mut config, &folder_move::Kept::here)
+        }
+        _ => Vec::new(),
+    };
     // #500, #864: the commands this device confirmed, each entry opened with its key; one that
     // does not open (written outside Trunkr, left from before the seal) goes, and its command
     // asks again. The keystore only for a list: off Windows, opening it asks the OS. Saved only
@@ -889,6 +898,7 @@ fn main() {
                         if !chats.is_empty() {
                             ws.begin_chats(chats, window, cx);
                         }
+                        ws.tell_cut_off(cut_off, cx);
                         ws
                     })
                 })

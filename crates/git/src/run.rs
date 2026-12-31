@@ -211,6 +211,8 @@ pub enum Failed {
     NoFolder,
     /// The connection to the server is gone, or was not there. What ran may have done its work.
     Lost,
+    /// It was not started: the folder is being renamed ([`crate::folder_move`]).
+    Held,
 }
 
 /// Runs one call of git ([`run_git`], or a server's) or of gh ([`run_gh`]), or a fake in tests.

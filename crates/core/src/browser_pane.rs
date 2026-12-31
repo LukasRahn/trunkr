@@ -832,6 +832,15 @@ pub fn file_page_parts(url: &str) -> Option<(String, String)> {
     Some((name, path.parent()?.display().to_string()))
 }
 
+/// The address of the file page `url` once folders have other names: `now` says what a path is called
+/// then. `None`: it is no file's, or its file is where it was.
+pub fn page_went_along(url: &str, now: &dyn Fn(&str) -> String) -> Option<String> {
+    let path = Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok()?;
+    let path = path.to_str()?;
+    let new = Some(now(path)).filter(|new| new != path)?;
+    Url::from_file_path(new).ok().map(String::from)
+}
+
 /// An address as the field shows it while it has no focus: what is before the host (nothing for
 /// https and for this computer, where http is as good), the host with its port, and the rest
 /// without its last `/`. The host stays as the parser gives it (punycode), so look-alike letters

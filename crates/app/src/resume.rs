@@ -103,6 +103,10 @@ impl Resumes {
         };
         if there {
             launch.lines = lines;
+            let home = self.codex_home(launch);
+            if thread.agent == Agent::Codex && codex::folder::lost_its_folder(home, &thread.id) {
+                codex::folder::resume_here(&thread.id, &mut launch.lines);
+            }
         } else {
             let far = launch.far.as_mut().filter(|_| thread.agent == Agent::Claude)?;
             let (resumes, sid, account) = (self.clone(), thread.id.clone(), pane.account.clone());
@@ -374,6 +378,15 @@ mod tests {
         assert_eq!((resumed(3, &mut other), other.lines), (None, vec!["codex".to_owned()]));
         has_it(&account);
         assert!(resumed(3, &mut on_account()).is_some());
+
+        // The folder it went on in last has another name by now: Codex is not left to ask.
+        let day = m.tmp.path().join("dot-codex/sessions/2026/12/25");
+        let row = json!({"type": "turn_context", "payload": {"cwd": m.tmp.path().join("shop")}});
+        let file = day.join(format!("rollout-2026-12-25T07-16-00-{SID}.jsonl"));
+        fs::write(file, row.to_string()).unwrap();
+        let mut renamed = launch(&m.project, &["codex"]);
+        assert!(resumed(3, &mut renamed).is_some());
+        assert_eq!(renamed.lines, [format!("codex resume --cd . {SID}")]);
     }
 
     /// What only a launch of the app reaches, so read in its code: the start puts each restored

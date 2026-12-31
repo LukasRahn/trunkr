@@ -15,6 +15,7 @@ use std::sync::atomic::AtomicBool;
 
 use chrono::{Datelike, Duration, NaiveDate, TimeZone};
 use serde_json::{Map, Value, json};
+use trunkr_core::folder_move::Past;
 use trunkr_core::picker::label_from_cwd;
 use trunkr_core::token_format::format_tokens;
 
@@ -94,6 +95,22 @@ pub fn read_days<Tz: TimeZone>(
         }
     }
     Some(days)
+}
+
+/// The folders of `days` by the names they have now: a transcript names a folder that was renamed
+/// since by its old one for good. `zone` is the user's time zone. A second time changes nothing.
+pub fn follow<Tz: TimeZone>(days: &mut BTreeMap<NaiveDate, Day>, past: &Past, zone: &Tz) {
+    if past.is_empty() {
+        return;
+    }
+    for (date, day) in days {
+        let Some(midnight) = date.and_hms_opt(0, 0, 0) else { continue };
+        // A day may begin with an hour the clocks leave out.
+        let at = zone.from_local_datetime(&midnight).earliest();
+        let at = at.map_or(midnight.and_utc().timestamp_millis(), |at| at.timestamp_millis());
+        let at = u64::try_from(at).unwrap_or(0);
+        day.folders = day.folders.iter().map(|folder| past.now(folder, at)).collect();
+    }
 }
 
 /// The calendar's record: each day as read so far, and when the last read began.

@@ -16,6 +16,7 @@ use trunkr_pulse::Agent;
 
 use super::projects::{RowMenu, locked};
 use super::*;
+use crate::folder_move::is_under_way;
 use crate::icons::{self, agent_lead};
 use crate::servers::{self, Link, Servers};
 use crate::sftp::Host;
@@ -481,6 +482,11 @@ impl Workspace {
             .icon(if hidden { icons::EYE } else { icons::HIDE }),
         ]);
         let mut of_agents = Vec::new();
+        if trouble == Some(Trouble::Moved) {
+            let to = self.went_to(at).and_then(|to| to.rsplit(['/', '\\']).next());
+            let follow = item("Follow", on(Workspace::follow_project), cx).icon(icons::FOLDER);
+            items.push(follow.right(visible_name(to.unwrap_or_default())));
+        }
         if there.is_none() {
             items.push(item(find, on(Workspace::pick_project_folder), cx).icon(icons::FOLDER));
         }
@@ -579,6 +585,7 @@ impl Workspace {
                 _ if checkout.main => Some("The repository itself is in this folder".to_owned()),
                 None if self.is_removing(folder) => Some("Something is done in it now".to_owned()),
                 None if self.is_setting_up(folder) => Some("Its setup is running".to_owned()),
+                None if is_under_way(folder, cx) => Some("It is being renamed".to_owned()),
                 locked => locked,
             };
             items.push(MenuItem::Separator);

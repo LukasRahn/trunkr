@@ -32,6 +32,7 @@ use crate::plugins_copy::same_path;
 use crate::usage::date_parse;
 use crate::{Agent, is_session_id};
 
+pub mod folder;
 pub mod plan;
 
 /// The variable that names Codex's folder.

@@ -41,12 +41,20 @@ impl Workspace {
             _ if on_server => "Change server\u{2026}",
             _ => "Find folder\u{2026}",
         };
-        let find = Button::new("find-folder", label_of).variant(ButtonVariant::Primary).on_press(
-            cx.listener(move |ws, _, window, cx| match on_server {
+        let moved = trouble == Some(Trouble::Moved);
+        let follows = id.clone();
+        let follow = moved.then(|| {
+            Button::new("follow-folder", "Follow").variant(ButtonVariant::Primary).on_press(
+                cx.listener(move |ws, _, window, cx| ws.follow_project(&follows, window, cx)),
+            )
+        });
+        let main = if moved { ButtonVariant::Standard } else { ButtonVariant::Primary };
+        let find = Button::new("find-folder", label_of).variant(main).on_press(cx.listener(
+            move |ws, _, window, cx| match on_server {
                 true => ws.pick_project_server(&id, window, cx),
                 false => ws.pick_project_folder(&id, window, cx),
-            }),
-        );
+            },
+        ));
         // What a click on the project does, should it not have worked or have been ended.
         let profile = place.server().map(|at| at.profile);
         let connect = there.as_ref().zip(profile).and_then(|(there, profile)| match there.link {
@@ -96,7 +104,9 @@ impl Workspace {
             None => start,
         };
         let buttons = match trouble {
-            Some(Trouble::Missing | Trouble::NoServer | Trouble::NotThere) => buttons.child(find),
+            Some(Trouble::Missing | Trouble::Moved | Trouble::NoServer | Trouble::NotThere) => {
+                buttons.children(follow).child(find)
+            }
             Some(Trouble::Gone) => buttons,
             None | Some(Trouble::Untrusted | Trouble::Unsafe) => match connect {
                 Some(connect) => buttons.child(connect),
@@ -145,6 +155,7 @@ impl Workspace {
                 .children(saved)
         });
         let line = match (trouble.filter(|_| away), &there) {
+            _ if moved => self.went_says(spot.0).unwrap_or_default(),
             (Some(trouble), _) => trouble.tip(&shown_folder(&folder), false),
             (None, Some(there)) => there.place(&on_disk(&folder).1),
             (None, None) => shown_folder(&folder),

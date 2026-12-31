@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
+use trunkr_core::folder_move;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::{Checkout, GitState, Project, listing_key};
@@ -128,6 +129,25 @@ pub(super) struct Works {
 }
 
 impl Works {
+    /// The checkouts have the names `moves` gives them. Git finds them anew.
+    pub(super) fn move_folders(&mut self, moves: &folder_move::Moves) {
+        let by_now = |key: String| listing_key(&moves.now(&key), WINDOWS);
+        let files = std::mem::take(&mut self.files).into_iter();
+        self.files = files
+            .map(|(key, known)| match moves.to(&key) {
+                Some(_) => (by_now(key), Files { now: known.now, ..Files::default() }),
+                None => (key, known),
+            })
+            .collect();
+        let branches = std::mem::take(&mut self.branches).into_iter();
+        self.branches = branches.map(|(key, known)| (by_now(key), known)).collect();
+        for Clash { sides: (one, other), .. } in
+            self.branches.values_mut().flat_map(|known| &mut known.clashes)
+        {
+            (*one, *other) = (moves.now(one), moves.now(other));
+        }
+    }
+
     /// What the user knows of the main branch of the project kept under `key`.
     pub(super) fn trunk_news(&mut self, key: &str) -> Option<&mut TrunkNews> {
         self.branches.get_mut(key).map(|known| &mut known.news)

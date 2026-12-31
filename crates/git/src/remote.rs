@@ -719,7 +719,9 @@ impl Git {
             Failed::Lost => "Connection lost. The push may have gone through".into(),
             failed => not_run(failed),
         });
-        let pushed = answer(&ran?)?;
+        let out = ran?;
+        let pushed = answer(&out)?;
+        self.hear_name(at, remote, &out.stderr);
         if to.apart.is_none() {
             self.follow(at, remote, to);
         }

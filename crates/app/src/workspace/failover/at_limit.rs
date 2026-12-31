@@ -331,7 +331,7 @@ impl Workspace {
                 self.leave_switch(pane, cx)
             }
             // What they answer there may be what the agent asked before it goes on.
-            Some(Phase::Arriving { .. } | Phase::Moving { .. }) | None => {}
+            Some(Phase::Arriving { .. } | Phase::Moving { .. } | Phase::Resting { .. }) | None => {}
         }
     }
 
@@ -421,7 +421,7 @@ impl Workspace {
             Phase::Counting(Count { name: to, .. }) => {
                 Some(format!("Limit reached \u{b7} switching to {}", inside(to)))
             }
-            Phase::Moving { to: None, .. } => Some("Restarting".to_owned()),
+            Phase::Moving { to: None, .. } | Phase::Resting { .. } => Some("Restarting".to_owned()),
             Phase::Moving { to: Some(to), .. } | Phase::Arriving { to, told: false, .. } => {
                 Some(format!("Switching to {to}"))
             }

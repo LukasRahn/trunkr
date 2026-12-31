@@ -5,12 +5,14 @@
 //! agent can be asked to merge it. Nothing is pushed, and one Undo takes all of it back.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem::take;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
 use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::same_path;
 use trunkr_core::projects::{Checkout, GitState, checkout_name, listing_key};
 use trunkr_core::sftp::visible_name;
@@ -76,6 +78,11 @@ impl News {
         self.moved = false;
     }
 
+    /// What was told is gone, and is to be told once more.
+    fn tell_again(&mut self) {
+        (self.told, self.moved) = (None, true);
+    }
+
     fn follows(&mut self, tip: &str) {
         let tip = Some(tip.to_owned());
         *self = News { since: tip.clone(), now: tip, ..News::default() };
@@ -114,6 +121,20 @@ pub(super) struct Following {
     /// The message that said how it went, for those whose agent was at rest. Those that come later have
     /// one of their own.
     said: Option<u64>,
+}
+
+impl Following {
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        self.project = moves.now(&self.project);
+        self.root = moves.now(&self.root);
+        let went = &mut *self.went.borrow_mut();
+        let clash = self.clash.iter_mut().map(|(goes, _)| goes);
+        let stays = self.stays.iter_mut().map(|(goes, _)| goes);
+        let went = went.iter_mut().map(|(goes, _)| goes);
+        for goes in self.left.iter_mut().chain(clash).chain(stays).chain(went) {
+            goes.folder = moves.now(&goes.folder);
+        }
+    }
 }
 
 /// `cart.rs and 2 more`: the files without their folders.
@@ -296,6 +317,21 @@ impl Workspace {
         // The one before said less.
         let before = self.projects.told_of_trunk.insert(key.to_owned(), id).filter(|&it| it != id);
         before.into_iter().for_each(|id| drop(self.take_message(id, cx)));
+    }
+
+    /// The message about new commits in a folder of `moves` would bring worktrees along that are called
+    /// otherwise now: it goes, and comes again.
+    pub(super) fn tell_trunk_anew(&mut self, moves: &Moves, cx: &mut Context<Self>) {
+        let told = take(&mut self.projects.told_of_trunk).into_iter();
+        let (old, stay): (HashMap<_, _>, _) = told.partition(|(key, _)| moves.to(key).is_some());
+        self.projects.told_of_trunk = stay;
+        for (key, id) in old {
+            let there = self.take_message(id, cx).is_some();
+            let key = listing_key(&moves.now(&key), WINDOWS);
+            if let Some(news) = self.projects.works.trunk_news(&key).filter(|_| there) {
+                news.tell_again();
+            }
+        }
     }
 
     fn is_following(&self, project: &str) -> bool {
@@ -659,7 +695,10 @@ impl Workspace {
         }
         let mut stays = Vec::new();
         for (goes, moved) in went.take().into_iter().rev() {
-            let Some(spot) = self.spot_in(&goes.folder) else { continue };
+            let Some(spot) = self.spot_in(&goes.folder) else {
+                stays.push(format!("{}: Its folder is not there any more", goes.name));
+                continue;
+            };
             if self.works_at(spot, cx) || self.is_removing(&goes.folder) {
                 stays.push(format!("{}: An agent works in it", goes.name));
                 continue;

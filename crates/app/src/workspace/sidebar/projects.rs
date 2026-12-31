@@ -44,10 +44,6 @@ impl Word {
     }
 }
 
-fn can_be_clicked(trouble: Trouble) -> bool {
-    trouble.text().ends_with('\u{2026}')
-}
-
 /// The panes open in each checkout, by its spot, in the tabs' order.
 type Open = HashMap<(usize, usize), Vec<PaneId>>;
 
@@ -537,18 +533,17 @@ impl Workspace {
         let text =
             there.map(|there| there.says(live)).or(branch.map(|branch| visible_name(&branch)));
         let text = text.filter(|_| trouble.is_none()).map(SharedString::from);
-        let work = if alone { self.work_at((at, 0)) } else { Default::default() };
-        let more = if trouble.is_none() { texts(&work) } else { Vec::new() };
-        let cut_end = Cut::default();
-        let end = End {
-            trouble,
-            text,
-            more,
-            server: there.is_some(),
-            now: false,
-            failed: false,
-            cut: cut_end,
+        // Nothing else counts while its folder gets another name.
+        let renames = self.projects.rename_says(&project.folder);
+        let (trouble, text) = match renames {
+            Some(says) => (None, Some(says.into())),
+            None => (trouble, text.or_else(|| self.went_says_shortly(at).map(Into::into))),
         };
+        let now = renames.is_some();
+        let work = if alone { self.work_at((at, 0)) } else { Default::default() };
+        let more = if trouble.is_none() && !now { texts(&work) } else { Vec::new() };
+        let (server, failed) = (there.is_some(), false);
+        let end = End { trouble, text, more, server, now, failed, cut: Cut::default() };
         let cut = Cut::default();
         let mut tip = vec![Said::cut(title.clone(), &cut)];
         tip.extend(self.place_says(&project.folder, trouble, (at, 0)));
@@ -678,7 +673,7 @@ impl Workspace {
         let filled = line.probed && self.page.is_none();
         let fill = filled.then(|| tab_fill(true, t, cx)).flatten();
         let ground = fill.map_or(t.bg, |fill| fill.over(t.bg));
-        let act = end.trouble.filter(|trouble| can_be_clicked(*trouble));
+        let act = end.trouble.filter(|trouble| trouble.can_be_clicked());
         let act = act.map(Word::Trouble).or(end.failed.then_some(Word::SetupFailed));
         let word = act.map(|act| self.word(spot, act, &key, t, cx));
         let alone = self.projects.built[spot.0].checkouts.len() == 1;
@@ -959,6 +954,7 @@ impl Workspace {
                     Word::Trouble(Trouble::NoServer) => {
                         this.pick_project_server(&project, window, cx)
                     }
+                    Word::Trouble(Trouble::Moved) => this.follow_project(&project, window, cx),
                     Word::Trouble(_) => this.pick_project_folder(&project, window, cx),
                 }
             }))
@@ -980,6 +976,9 @@ impl Workspace {
         };
         let tabs = || (0..self.tabs.count()).any(|index| self.spot_of_tab(index) == Some(spot));
         let plain = self.shown_folder(folder);
+        if let Some(now) = self.went_says(spot.0).filter(|_| spot.1 == 0) {
+            return vec![Said::always(now), Said::always(format!("Was {plain}"))];
+        }
         let trouble_says = trouble.map(|trouble| trouble.tip(&plain, tabs()));
         // One that is missing names the folder itself.
         let folder = (trouble != Some(Trouble::Missing)).then_some(shown);

@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use gpui::Context;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::workspace_files::{resolve, terminal_path_resolver};
 use trunkr_term::link::Found;
 
@@ -13,8 +14,13 @@ use crate::show_in_folder;
 use crate::workspace::chat_ways::on_disk;
 
 /// What each of `raws` is on this disk: a file of the project, else whatever is there outside of it
-/// (never on a share, never through a link). Reads the disk.
-pub(super) fn look_up(context: &PathContext, raws: Vec<String>) -> Vec<(String, Option<Found>)> {
+/// (never on a share, never through a link). What was printed before the folders of `moves` got their
+/// names is looked for under those too. Reads the disk.
+pub(super) fn look_up(
+    context: &PathContext,
+    moves: &Moves,
+    raws: Vec<String>,
+) -> Vec<(String, Option<Found>)> {
     let home = trunkr_config::paths::home_dir().unwrap_or_default();
     let mut inside = terminal_path_resolver(&context.root, Some(&context.base), &home);
     let mut found = |raw: &str| {
@@ -30,7 +36,7 @@ pub(super) fn look_up(context: &PathContext, raws: Vec<String>) -> Vec<(String, 
     };
     raws.into_iter()
         .map(|raw| {
-            let is = found(&raw);
+            let is = found(&raw).or_else(|| found(&moves.printed(&raw, &home.to_string_lossy())?));
             (raw, is)
         })
         .collect()
@@ -71,7 +77,7 @@ mod tests {
         let whole = all.join("other.txt").to_string_lossy().into_owned();
         let asked =
             ["b.rs", "../a.rs", "../../other.txt", &whole, "../../gone.txt", "//host/x.txt"];
-        let found = look_up(&context, asked.map(str::to_owned).into());
+        let found = look_up(&context, &Moves::default(), asked.map(str::to_owned).into());
         let outside = || Some(Found::Outside(all.join("other.txt")));
         let want = [
             Some(Found::Inside("src/b.rs".into())),

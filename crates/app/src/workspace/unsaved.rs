@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use gpui::{App, ClipboardItem, Context, Window};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::file_stamp::FileStamp;
+use trunkr_core::folder_move::{Moves, Past};
+use trunkr_core::path_links::is_network_path;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::unsaved::{At, Unsaved, parse, to_json, together};
 use trunkr_core::workspace_files::Unreadable;
@@ -19,9 +21,13 @@ use trunkr_sftp::text::NotOpened;
 use trunkr_ui::{confirm, flash};
 
 use super::Workspace;
+use super::memory::moved::NewNames;
 use super::messages::Message;
 use super::side_panel::SideTab;
+use crate::config::AppConfig;
 use crate::editor_dialogs::unreadable;
+use crate::files_panel::moved::key_now;
+use crate::files_panel::{pane_folder, pane_folder_key};
 
 /// The second takes the text where another program holds the first: the next start reads both.
 const FILES: [&str; 2] = ["unsaved.sealed", "unsaved-2.sealed"];
@@ -131,6 +137,41 @@ fn set_aside(file: &Path) -> io::Result<PathBuf> {
     std::fs::rename(file, &aside).map(|()| aside)
 }
 
+/// `at` once the folders have the names of `moves`, and Claude Code's those of `names`.
+fn follow(at: &mut At, moves: &Moves, names: &NewNames) {
+    match at {
+        At::File { folder, .. } => *folder = key_now(moves, folder),
+        At::Sftp { server: None, path } => *path = moves.now(path),
+        At::Note { project, .. } => {
+            if let Some(now) = names.now(project) {
+                *project = now.to_owned();
+            }
+        }
+        At::Sftp { .. } | At::Forward { .. } => {}
+    }
+}
+
+/// `at`, whose folder got another name after the text was kept. One that is there is meant.
+fn find_moved(at: &mut At, past: &Past) {
+    let gone = |folder: &str| !is_network_path(folder) && !Path::new(folder).exists();
+    match at {
+        At::File { folder, .. } => {
+            let dir = pane_folder(folder).map(|dir| dir.to_string_lossy().into_owned());
+            if let Some(dir) = dir.filter(|dir| gone(dir)) {
+                *folder = pane_folder_key(Path::new(&past.now(&dir, 0))).unwrap_or_default();
+            }
+        }
+        At::Sftp { server: None, path } if gone(path) => *path = past.now(path, 0),
+        // A note's is told by what is in it, when it is opened.
+        At::Note { .. } | At::Sftp { .. } | At::Forward { .. } => {}
+    }
+}
+
+fn past(cx: &App) -> Past {
+    let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+    config.map(|config| Past::load(config, cfg!(windows))).unwrap_or_default()
+}
+
 fn files(cx: &App) -> Option<[PathBuf; 2]> {
     crate::config::data_dir(cx).map(|folder| FILES.map(|file| folder.join(file)))
 }
@@ -172,6 +213,20 @@ impl Workspace {
         let all = self.left.texts.len();
         self.left.texts.retain(|kept| kept.back.as_ref().is_none_or(|back| now.contains(back)));
         if self.left.texts.len() < all {
+            self.write_left(cx);
+        }
+    }
+
+    /// The folders have the names `moves` gives them: what the last run left there is for them.
+    pub(super) fn move_left(&mut self, moves: &Moves, names: &NewNames, cx: &App) {
+        let was: Vec<At> = self.left.texts.iter().map(|kept| kept.text.at.clone()).collect();
+        for kept in &mut self.left.texts {
+            follow(&mut kept.text.at, moves, names);
+            if let Some((_, Some(at))) = &mut kept.back {
+                follow(at, moves, names);
+            }
+        }
+        if self.left.texts.iter().zip(&was).any(|(kept, was)| kept.text.at != *was) {
             self.write_left(cx);
         }
     }
@@ -221,6 +276,7 @@ impl Workspace {
     /// or not under this key, come back.
     fn read_left(&mut self, files: Vec<PathBuf>, cx: &App) -> Vec<PathBuf> {
         let mut strange = Vec::new();
+        let past = past(cx);
         for file in files {
             let sealed = match std::fs::read_to_string(&file) {
                 Ok(sealed) => Some(sealed),
@@ -244,7 +300,8 @@ impl Workspace {
                 strange.push(file);
                 continue;
             };
-            for text in texts {
+            for mut text in texts {
+                find_moved(&mut text.at, &past);
                 if self.left.texts.iter().all(|kept| kept.text != text) {
                     self.left.texts.push(Kept::new(text));
                 }

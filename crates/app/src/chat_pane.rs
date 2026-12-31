@@ -62,6 +62,7 @@ use gpui::{
 use trunkr_chat::engine::{Engine, Message, Starting};
 use trunkr_chat::model::{Answer, Chat, Phase};
 use trunkr_chat::offer::{Choice, Offer};
+use trunkr_chat::picture::Data;
 use trunkr_chat::rows::{self, Folds, Row};
 use trunkr_chat::talk::Talk;
 use trunkr_chat::text::Block;
@@ -69,11 +70,13 @@ use trunkr_chat::trail::is_command;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::zoom::ZoomIntent;
 use trunkr_process::{Io, Running};
 use trunkr_pulse::{Agent, PulseInfo};
 use trunkr_ui::text_input_actions as text;
 
+use crate::folder_move;
 use crate::pane::{ChatAsks, Face};
 use trunkr_ui::{MenuItem, TextArea, TextFieldEvent, chrome, hsla, ui_font};
 
@@ -184,6 +187,8 @@ pub(crate) struct ChatView {
     offered: Option<Offer>,
     /// The folder it works in.
     folder: PathBuf,
+    /// Where the files are that the conversation names, as it may be older than a folder's name.
+    moves: Moves,
     ground: Ground,
     accounts: Option<Accounts>,
     composer: Entity<TextArea>,
@@ -326,6 +331,7 @@ impl ChatView {
             files: files::Files::of(folder.clone()),
             ground: Ground { folder: folder.clone(), checkout: None },
             accounts: None,
+            moves: folder_move::past(cx).seen_from(&folder.to_string_lossy()),
             folder,
             composer,
             shots: Vec::new(),
@@ -420,9 +426,10 @@ impl ChatView {
     }
 
     /// The next start in `folder`, which `first` is said to once it is up.
-    pub(crate) fn starts(&mut self, folder: PathBuf, first: Option<String>) {
+    pub(crate) fn starts(&mut self, folder: PathBuf, first: Option<String>, cx: &App) {
         // What waits from before the folder was trusted stays.
         self.first = first.or(self.first.take());
+        self.moves = folder_move::past(cx).seen_from(&folder.to_string_lossy());
         if self.folder != folder {
             self.files = files::Files::of(folder.clone());
             self.folder = folder;
@@ -694,7 +701,21 @@ impl ChatView {
         cx.notify();
     }
 
+    /// `path`, which the conversation names, as it is called now.
+    fn by_now(&self, path: &str) -> String {
+        let home = trunkr_config::paths::home_dir().unwrap_or_default();
+        self.moves.printed(path, &home.to_string_lossy()).unwrap_or_else(|| path.to_owned())
+    }
+
+    fn data_by_now(&self, data: &Data) -> Data {
+        match data {
+            Data::File(path) => Data::File(self.by_now(path)),
+            other => other.clone(),
+        }
+    }
+
     fn open_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+        let path = self.by_now(&path);
         cx.emit(ChatEvent::Asks(ChatAsks::Open { path, line }));
     }
 

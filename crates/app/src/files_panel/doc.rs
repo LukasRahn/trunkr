@@ -14,6 +14,7 @@ use gpui::{
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::file_stamp::{FileStamp, SaveExpect};
 use trunkr_core::find_text;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::syntax::{Kind, Lang, highlight};
 use trunkr_core::terminal_paths::text_position;
@@ -22,6 +23,7 @@ use trunkr_core::text_eol::Eol;
 use trunkr_core::theme_file::Palette;
 use trunkr_core::unsaved::{At, Unsaved};
 use trunkr_core::workspace_files::{BOM, FileError, FileText};
+use trunkr_git::folder_move::RENAMING;
 use trunkr_sftp::Files;
 use trunkr_ui::{
     Align, FieldLook, IconButton, IconKind, Pressed, Problem, Size as UiSize, TextField,
@@ -31,6 +33,7 @@ use trunkr_ui::{
 use crate::doc_head::{DocHead, EDGE, SAVE_TIP, close_tip, save_button};
 use crate::editor_dialogs::{CHANGED_SINCE, Conflict, GONE_SINCE, ask_over, unmark};
 use crate::find_bar::{FindPress, Over, find_bar};
+use crate::folder_move::is_under_way;
 use crate::icons;
 use crate::theme::ActiveTheme;
 use crate::workspace::nav_button;
@@ -262,6 +265,14 @@ impl FileDoc {
         }
     }
 
+    /// The folders have the names `moves` gives them: the open file is saved where it is now.
+    pub(super) fn move_folders(&mut self, moves: &Moves, cx: &mut Context<Self>) {
+        if let Some(Open { files: Files::Here(folder), .. }) = &mut self.open {
+            *folder = moves.now(&folder.to_string_lossy()).into();
+            cx.notify();
+        }
+    }
+
     /// Back to the text as last read or saved: the user does not want what was typed since.
     pub fn drop_changes(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
@@ -403,6 +414,12 @@ impl FileDoc {
             return;
         }
         let Some(open) = &self.open else { return };
+        if matches!(&open.files, Files::Here(folder) if is_under_way(&folder.to_string_lossy(), cx))
+        {
+            self.after_save = None;
+            self.problem.set(RENAMING);
+            return cx.notify();
+        }
         let text = self.input.read(cx).text();
         let (files, path, eol) = (open.files.clone(), open.path.clone(), open.eol);
         let expect = expect.unwrap_or(SaveExpect::Stamp(open.stamp));

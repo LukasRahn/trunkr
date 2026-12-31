@@ -205,6 +205,7 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let at = self.as_it_is(at);
         if self.is_at(&at) {
             self.word = None;
         }

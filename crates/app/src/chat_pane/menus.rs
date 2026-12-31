@@ -125,6 +125,13 @@ fn peek(file: &Path, line: u32) -> Vec<(u32, String)> {
 }
 
 impl ChatView {
+    fn to_by_now(&self, to: &To) -> To {
+        match to {
+            To::File(path, line) => To::File(self.by_now(path), *line),
+            url => url.clone(),
+        }
+    }
+
     /// A click on a link: the way the user chose for all of its kind, else it asks.
     pub(super) fn follow(
         &mut self,
@@ -133,6 +140,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let to = &self.to_by_now(to);
         let (kept, other) = (setting_value(cx, CHAT_LINKS), window.modifiers().secondary());
         let go = match to {
             To::Url(url) => {
@@ -556,6 +564,7 @@ impl ChatView {
     }
 
     fn link_menu(&self, to: To, label: String, cx: &Context<Self>) -> Vec<MenuItem> {
+        let to = self.to_by_now(&to);
         let goes = |go: Go| {
             let to = to.clone();
             self.does(cx, move |this, window, cx| this.go_way(&to, go, window, cx))
@@ -725,6 +734,46 @@ mod tests {
     use trunkr_core::markdown::around_host;
 
     use super::*;
+    use trunkr_chat::picture::Data;
+
+    /// A file the conversation named before its folder got another name reads as before, and opens where
+    /// it is now; what is asked now names what is there now.
+    #[gpui::test]
+    fn a_file_named_before_a_rename_is_found(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |path: &str| dir.path().join(path).to_string_lossy().into_owned();
+        let claude = trunkr_core::agents::AGENTS.iter().find(|a| a.id == "claude").unwrap();
+        cx.update(|cx| crate::folder_move::note_for_test(&dir.path().join("shop"), "store", cx));
+        let store = dir.path().join("store");
+        let (old, now) = (at("shop/a.ts").replace('\\', "/"), format!("{}/a.ts", at("store")));
+        let view = cx.new(|cx| ChatView::new(claude, store, None, 13.0, cx));
+        view.update(cx, |view, cx| {
+            assert_eq!((view.short_now(&old), view.short(&old)), ("a.ts".into(), old.clone()));
+            assert_eq!(view.short_now("a.ts"), "a.ts");
+            let to = view.to_by_now(&To::File(old.clone(), Some(3)));
+            assert_eq!(to, To::File(now.clone(), Some(3)));
+            assert!(view.data_by_now(&Data::File(old.clone())) == Data::File(now.clone()));
+            assert!(view.data_by_now(&Data::Gone) == Data::Gone);
+            // The way back: it is where it was.
+            view.starts(dir.path().join("shop"), None, cx);
+            assert_eq!(view.short(&old), "a.ts");
+        });
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let to = opened.clone();
+        cx.update(|cx| {
+            let heard = move |_, event: &ChatEvent, _: &mut gpui::App| {
+                if let ChatEvent::Asks(ChatAsks::Open { path, line }) = event {
+                    *to.borrow_mut() = Some((path.clone(), *line));
+                }
+            };
+            cx.subscribe(&view, heard).detach();
+            view.update(cx, |view, cx| {
+                view.starts(dir.path().join("store"), None, cx);
+                view.open_file(old, Some(3), cx);
+            });
+        });
+        assert_eq!(opened.take(), Some((now, Some(3))));
+    }
 
     /// WHEN a link opens a card THEN the host that shows is the one a browser goes to.
     #[test]

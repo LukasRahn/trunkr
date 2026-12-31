@@ -18,6 +18,7 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::{age, same_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::{GitState, Project, checkout_name};
@@ -705,6 +706,12 @@ pub(super) struct Cleaning {
     outputs: Vec<String>,
     /// What is still there, and why.
     stays: Vec<(String, String)>,
+}
+
+impl Cleaning {
+    pub(super) fn is_in(&self, moves: &Moves) -> bool {
+        moves.to(&self.project).is_some()
+    }
 }
 
 impl Workspace {

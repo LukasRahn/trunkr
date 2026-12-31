@@ -35,6 +35,8 @@ use crate::memory::{extract_cwd, mangle_project_dir};
 use crate::plugins_copy::same_path;
 use crate::{Agent, is_session_id};
 
+pub mod folder;
+
 /// Far above any conversation; what is larger stays where it is.
 const MOST_FILES: usize = 20_000;
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -51,6 +53,9 @@ const QUIET: Duration = Duration::from_millis(300);
 const QUIET_MOST: Duration = Duration::from_secs(3);
 /// How long Claude Code's lock on its `.claude.json` is waited for.
 const LOCK: Duration = Duration::from_secs(1);
+/// How old one is that nobody will take off any more: it is held while a small file is written, and an
+/// agent that was ended just then leaves it. Claude Code itself waits longer before it says so.
+const LEFT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(50);
 
 /// Why a conversation cannot go along, as the user reads it.
@@ -531,10 +536,26 @@ pub(crate) fn change_config(
     file: &Path,
     change: impl FnOnce(&mut Map<String, Value>),
 ) -> io::Result<()> {
+    change_config_within(LOCK, file, change)
+}
+
+/// [`change_config`], where the lock is waited for so `long`.
+fn change_config_within(
+    long: Duration,
+    file: &Path,
+    change: impl FnOnce(&mut Map<String, Value>),
+) -> io::Result<()> {
     let lock = with_end(file, ".lock");
+    let is_left = || {
+        let made = fs::metadata(&lock).and_then(|lock| lock.modified()).ok()?;
+        Some(made.elapsed().ok()? >= LEFT)
+    };
     let since = Instant::now();
     while let Err(e) = fs::create_dir(&lock) {
-        if since.elapsed() >= LOCK {
+        if is_left() == Some(true) && fs::remove_dir(&lock).is_ok() {
+            continue;
+        }
+        if since.elapsed() >= long {
             return Err(e);
         }
         std::thread::sleep(POLL);

@@ -32,6 +32,7 @@ use trunkr_ui::flash_refused;
 use super::Workspace;
 use super::about::note_there;
 use crate::config::AppConfig;
+use crate::folder_move::is_under_way;
 use crate::launch::NOT_HERE;
 
 mod add;
@@ -46,19 +47,24 @@ mod drafts;
 mod empty;
 mod finish;
 mod follow;
+mod found_folder;
 mod make;
 mod manage;
+mod moved;
 mod new_worktree;
 mod pending;
 mod picture;
 mod pull_news;
 mod remove;
+mod rename_folder;
+mod renamed;
 mod setup;
 mod setup_form;
 mod setup_output;
 mod there;
 mod topics;
 mod watch;
+mod went_to;
 mod work;
 
 pub(crate) use add::{bindings, subfolders};
@@ -134,6 +140,17 @@ pub(super) struct Projects {
     setups: Vec<setup::Run>,
     /// What this run knows of the folders "Just start" made.
     drafting: drafts::Drafting,
+    /// The repositories that go by another name at GitHub now.
+    names: renamed::Names,
+    /// The folder that gets another name, or is looked at for that.
+    renaming: Option<rename_folder::Renaming>,
+    /// The folder a project had, by its id, where what hangs on it did not come along yet, as the
+    /// one the user picked was not it ([`found_folder`]).
+    left_behind: HashMap<String, String>,
+    /// How many are on their way to a folder that was found.
+    coming: usize,
+    /// Where the folders are that went elsewhere without the app.
+    whereabouts: went_to::Whereabouts,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.
@@ -256,6 +273,7 @@ impl Projects {
             keeps,
             keeps_worktrees: !listings.is_empty(),
             listings,
+            whereabouts: went_to::Whereabouts::load(cx),
             ..Projects::default()
         }
     }
@@ -432,7 +450,10 @@ impl Workspace {
             Some(there) => there.name.is_none(),
             None => self.saved.missing.contains(&ws_link_key(&project.id)),
         };
-        let trouble = Trouble::of(project, spot.1, missing)?;
+        let mut trouble = Trouble::of(project, spot.1, missing)?;
+        if trouble == Trouble::Missing && self.projects.whereabouts.knows(project) {
+            trouble = Trouble::Moved;
+        }
         // What git found on a server has to wait until that is connected.
         let waits = there.is_some_and(|there| !there.is_on()) && trouble != Trouble::NoServer;
         (!waits).then_some(trouble)
@@ -452,8 +473,10 @@ impl Workspace {
     pub(super) fn can_start_in(&self, place: &Place, window: &Window, cx: &mut App) -> bool {
         let why = match self.spot_of_place(place).and_then(|spot| self.trouble(spot)) {
             _ if self.is_ending(&place.folder) => "It is being removed",
+            _ if is_under_way(&place.folder, cx) => rename_folder::RENAMING,
             Some(Trouble::Gone) => "The folder is gone",
             Some(Trouble::Missing) => NOT_HERE,
+            Some(Trouble::Moved) => "Its folder went elsewhere. Follow it first",
             Some(Trouble::NoServer) => trunkr_core::projects::NO_SERVER,
             Some(Trouble::NotThere) => "The folder is not on the server",
             None | Some(Trouble::Untrusted | Trouble::Unsafe) => return true,
@@ -894,6 +917,13 @@ pub(super) mod tests {
         out
     }
 
+    /// None of the panes counts as one whose shell ended, as those of [`window`] do, which have none.
+    pub(in crate::workspace) fn forget_ends(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        let heard = |ws: &Workspace| ws.panes.keys().all(|pane| ws.ssh_panes.contains_key(pane));
+        clone::tests::until(view, cx, heard);
+        change(view, cx, |ws, _, _| ws.ssh_panes.clear());
+    }
+
     /// The project folder each tab belongs to.
     fn places(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Option<String>> {
         cx.update(|_, cx| {
@@ -1196,7 +1226,12 @@ pub(super) mod tests {
             assert_eq!(ws.trouble((0, 0)), None);
         });
         assert_eq!(asked(cx), 0, "none of its saved tabs is open");
-        change(&view, cx, |ws, window, cx| ws.move_project_folder("docs", other, window, cx));
+        // A pane of the other's still runs.
+        forget_ends(&view, cx);
+        change(&view, cx, |ws, window, cx| {
+            ws.panes.get_mut(&2).unwrap().refusal = None;
+            ws.move_project_folder("docs", other, window, cx);
+        });
         assert_eq!(asked(cx), 1);
     }
 

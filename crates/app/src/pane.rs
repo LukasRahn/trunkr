@@ -350,8 +350,13 @@ impl Shell {
     /// The shell of a pane between two programs, the last one in `cwd`: it runs nothing until
     /// another start takes its place, and remembers the conversation `thread` meanwhile.
     pub fn waiting(cwd: PathBuf, thread: Thread, palette: Palette) -> Shell {
+        Shell { resumed: Some(thread), ..Shell::resting(cwd, palette) }
+    }
+
+    /// [`Self::waiting`], of a pane that is in no conversation.
+    pub fn resting(cwd: PathBuf, palette: Palette) -> Shell {
         let pending = Shell::pending(&Err(String::new()), None, palette);
-        Shell { cwd, refusal: None, resumed: Some(thread), ..pending }
+        Shell { cwd, refusal: None, ..pending }
     }
 
     /// This shell in the folder that `pane` names, where it did not start: its header says which
@@ -2409,7 +2414,10 @@ impl TerminalView {
             return;
         }
         let asked = context.clone();
-        let answers = cx.background_executor().spawn(async move { links::look_up(&asked, raws) });
+        // What was printed before a folder got another name still leads to its files.
+        let moves = crate::folder_move::past(cx).seen_from(&asked.root.to_string_lossy());
+        let look = async move { links::look_up(&asked, &moves, raws) };
+        let answers = cx.background_executor().spawn(look);
         self.path_lookup = Some(cx.spawn(async move |view, cx| {
             let answers = answers.await;
             let _ = view.update(cx, |view, cx| {
@@ -4182,6 +4190,33 @@ mod window_tests {
         let known =
             cx.update(|_, cx| pane.update(cx, |p, _| p.path_answers.known(&context, "src/a.ts")));
         assert_eq!(known, Some((Some(Found::Inside("src/a.ts".into())), true)));
+    }
+
+    /// What an agent printed before its folder got another name is a link to the same file still.
+    #[gpui::test]
+    fn a_path_printed_before_a_rename_leads_to_its_file(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let dir = tempfile::tempdir().unwrap();
+        let (was, root) = (dir.path().join("shop"), dir.path().join("store"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.ts"), "").unwrap();
+        let context = PathContext { workspace: "w".into(), root: root.clone(), base: root };
+        let raw = was.join("a.ts").to_string_lossy().into_owned();
+        let known = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                pane.update(cx, |p, cx| {
+                    p.path_answers = PathAnswers::default();
+                    assert_eq!(p.path_answers.known(&context, &raw), None);
+                    p.look_up_paths(context.clone(), vec![raw.clone()], cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| pane.update(cx, |p, _| p.path_answers.known(&context, &raw)))
+        };
+        assert_eq!(known(cx), Some((None, true)), "nobody knows of a rename");
+        cx.update(|_, cx| crate::folder_move::note_for_test(&was, "store", cx));
+        let file = trunkr_term::link::Found::Inside("a.ts".into());
+        assert_eq!(known(cx), Some((Some(file), true)));
     }
 
     /// Shift+PageUp/PageDown page through the scrollback, as in xterm.js: sent to the shell, they

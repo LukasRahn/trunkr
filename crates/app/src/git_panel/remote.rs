@@ -32,7 +32,7 @@ pub(super) struct News {
     /// When it answered last.
     heard: Option<SystemTime>,
     /// Ends the question that runs.
-    watch: Watch,
+    pub(super) watch: Watch,
 }
 
 /// Why there is nothing a pull could take in, as far as the last fetch says.

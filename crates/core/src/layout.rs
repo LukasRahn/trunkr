@@ -9,8 +9,10 @@ use serde_json::{Map, Value, json};
 
 use std::collections::HashSet;
 
+use crate::folder_move::Moves;
 use crate::pane_names::{clamp_pane_name, free_pane_name, is_first_name, name_note};
 use crate::projects::Place;
+use crate::rename::follow_in;
 use crate::sftp::visible_name;
 use crate::shell::PaneLaunch;
 use crate::tree::{self, Edge, Ids, Node};
@@ -1202,6 +1204,33 @@ impl Tabs {
         self.closed.push(closed);
     }
 
+    /// The folders that have another name now have it in every tab, and in what Alt+T brings back.
+    pub fn move_folders(&mut self, moves: &Moves) {
+        self.move_folders_of(moves, |_| true);
+    }
+
+    /// [`Self::move_folders`] in those of the open tabs that `which` takes.
+    pub fn move_folders_of(&mut self, moves: &Moves, which: impl Fn(&Tab) -> bool) {
+        let now = |folder: &str| moves.now(folder);
+        let follow = |tree: &mut Node| {
+            follow_in(tree, &now);
+        };
+        for (_, was, rest) in self.closed.iter_mut().filter_map(|closed| closed.out_of.as_mut()) {
+            follow(was);
+            follow(rest);
+        }
+        let open = self.tabs.iter_mut().filter(|tab| which(tab));
+        for tab in open.chain(self.closed.iter_mut().map(|closed| &mut closed.tab)) {
+            follow(&mut tab.tree);
+            let place = tab.place.as_mut().map(|Place { project, folder, from }| {
+                [Some(project), Some(folder), from.as_mut()].into_iter().flatten()
+            });
+            for folder in place.into_iter().flatten().chain(&mut tab.open_root) {
+                *folder = now(folder);
+            }
+        }
+    }
+
     /// Opens the tab closed last again, active, with its title and layout (names, folders and sizes
     /// with it). Its shells are gone, so the app starts one for each pane returned. A pane id that
     /// is in use again by now gets a fresh one. A workspace lives in one tab: one that is open
@@ -2216,6 +2245,40 @@ mod tests {
         assert_eq!(tabs.count(), 1);
         tabs.reopen();
         assert_eq!((tabs.count(), tabs.tabs[1].title.as_str()), (2, "Mine"));
+    }
+
+    /// The folder of a project gets another name: every tab in it is in the new one, those closed too.
+    #[test]
+    fn the_tabs_follow_a_folder_that_was_renamed() {
+        let of = |id: u64, cwd: &str| tree::create_leaf(&leaf_id(id), Some(cwd));
+        let tab = |tree: Node, folder: &str, from: Option<&str>| {
+            let from = from.map(str::to_owned);
+            let place = Some(Place { from, ..Place::here("/code/shop", folder) });
+            Tab { place, open_root: Some(folder.into()), ..plain_tab("Web".into(), tree) }
+        };
+        let split = serde_json::json!({"type": "split", "id": "split-9", "direction": "row",
+            "sizes": [0.5, 0.5], "children": [of(1, "/code/shop/src"), of(2, "/code/shop-old")]});
+        let mut tabs = Tabs::empty();
+        tabs.open_tab_as(tab(split, "/code/shop.worktrees/fix", Some("/code/shop")));
+        tabs.open_tab_as(tab(of(3, "/code/shop"), "/code/shop", None));
+        let leaf = tabs.leaf(1).unwrap().clone();
+        tabs.remember_pane(tabs.tab_key(0).unwrap(), &leaf);
+        tabs.close_pane(1);
+        tabs.close_tab(1);
+
+        tabs.move_folders(&Moves::rename("/code/shop", "store", true, false));
+        let place = |tabs: &Tabs| tabs.place(tabs.active_index()).unwrap().to_json();
+        let fix = serde_json::json!({"project": "/code/store",
+            "folder": "/code/store.worktrees/fix", "from": "/code/store"});
+        assert_eq!(place(&tabs), fix);
+        assert_eq!(tabs.tab(0).unwrap().open_root.as_deref(), Some("/code/store.worktrees/fix"));
+        assert_eq!(tabs.leaf(2).unwrap()["cwd"], "/code/shop-old", "a neighbour");
+        assert_eq!(tabs.reopen(), Some(vec![3]));
+        assert_eq!(tabs.leaf(3).unwrap()["cwd"], "/code/store");
+        assert_eq!(place(&tabs)["folder"], "/code/store");
+        assert_eq!(tabs.reopen(), Some(vec![1]));
+        assert_eq!(tabs.leaf(1).unwrap()["cwd"], "/code/store/src");
+        assert_eq!(panes(tabs.active()), [1, 2], "in its old place");
     }
 
     /// A web page closed beside terminals comes back as that page, also where the others were moved

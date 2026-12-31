@@ -20,6 +20,7 @@ pub mod discard;
 pub mod drafts;
 pub mod finish;
 mod folder_links;
+pub mod folder_move;
 pub mod follow;
 pub mod github;
 pub mod graph;

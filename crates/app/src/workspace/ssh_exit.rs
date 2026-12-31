@@ -26,6 +26,7 @@ use trunkr_ui::{Button, ButtonVariant, ForcedState, Tip, focus_visible, hsla};
 
 use super::pulse::PanePulse;
 use super::{Message, Workspace};
+use crate::launch::NOT_HERE;
 use crate::pane::TerminalView;
 use crate::servers;
 
@@ -512,7 +513,7 @@ impl Workspace {
         let state = self.ssh_panes.get(&id)?;
         let before = state.before.as_ref().map(|before| before.view.clone());
         let look = match &state.ended {
-            Some(ended) => look_of(ended),
+            Some(ended) => self.follows_first(id, look_of(ended)),
             None => {
                 before.as_ref()?;
                 let to = self.panes.get(&id)?.ssh_label.clone();
@@ -522,6 +523,23 @@ impl Workspace {
             }
         };
         Some(EndedLook { before, ..look })
+    }
+
+    /// The project pane `id` is in, if the pane did not start as its folder was not there.
+    fn project_without_folder(&self, id: PaneId) -> Option<usize> {
+        self.panes.get(&id).filter(|pane| pane.refusal.as_deref() == Some(NOT_HERE))?;
+        Some(self.spot_of_tab(self.tab_index_of_pane(id)?)?.0)
+    }
+
+    /// `look` of pane `id`; or where its folder is now, if that is known, and the way there.
+    fn follows_first(&self, id: PaneId, look: EndedLook) -> EndedLook {
+        let Some(project) = self.project_without_folder(id) else { return look };
+        let (message, buttons) = match self.went_says(project) {
+            Some(says) => (says, vec![(Press::Follow, "Follow")]),
+            None if self.comes_along(project) => ("Starting\u{2026}".to_owned(), Vec::new()),
+            None => return look,
+        };
+        EndedLook { message, buttons, ..look }
     }
 
     /// What starts pane `id` again while it has ended, as its overlay's first button says it.
@@ -550,10 +568,13 @@ impl Workspace {
         if !view.is_some_and(|focus| focus.is_focused(window)) {
             return;
         }
+        let buttons = self.ssh_ended_look(id).map(|look| look.buttons).unwrap_or_default();
+        if buttons.is_empty() {
+            return;
+        }
         let Some(ended) = self.ssh_panes.get_mut(&id).and_then(|s| s.ended.as_mut()) else {
             return;
         };
-        let buttons = look_of(ended).buttons;
         let (count, k) = (buttons.len(), &e.keystroke);
         let press = match k.key.as_str() {
             "tab" if k.modifiers == gpui::Modifiers::shift() => {
@@ -605,6 +626,12 @@ impl Workspace {
             Press::Stop => self.stop_reconnect(id, window, cx),
             Press::Again => self.restart_ended(id, false, window, cx),
             Press::Edit => self.edit_server_of(id, cx),
+            Press::Follow => {
+                let project = self.project_without_folder(id);
+                if let Some(project) = project.map(|at| self.projects.built[at].id.clone()) {
+                    self.follow_project(&project, window, cx);
+                }
+            }
         }
     }
 
@@ -679,6 +706,8 @@ enum Press {
     Again,
     /// "Edit server…", where it never connected.
     Edit,
+    /// "Follow", where the project's folder is elsewhere now.
+    Follow,
 }
 
 /// The buttons of the overlay over pane `id`. The terminal under them has the keyboard, so that the
@@ -701,6 +730,7 @@ impl RenderOnce for EndedButtons {
                 Press::Stop => "ssh-stop",
                 Press::Again => "ssh-again",
                 Press::Edit => "ssh-edit",
+                Press::Follow => "ended-follow",
             };
             let workspace = self.workspace.clone();
             // The quiet one of the two.

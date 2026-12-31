@@ -22,6 +22,7 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::age;
 use trunkr_core::placement::Align;
 use trunkr_git::github::Remote;
@@ -441,6 +442,21 @@ impl History {
             self.look(cx);
         }
         cx.notify();
+    }
+
+    /// What reads here ends, and nothing it says counts.
+    pub(super) fn let_go(&mut self) {
+        self.epoch += 1;
+        self.watch.cancel();
+        (self.reading, self.again, self.slow) = (false, false, false);
+    }
+
+    /// The folders have the names `moves` gives them.
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        if let Some(here) = &mut self.here {
+            here.at = here.at.moved(moves);
+        }
+        self.kept.iter_mut().for_each(|(root, _)| *root = moves.now(root));
     }
 
     fn go_to_checkout(&mut self, was: Option<String>, now: Option<String>) {

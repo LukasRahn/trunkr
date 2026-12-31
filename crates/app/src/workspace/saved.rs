@@ -36,10 +36,12 @@ use super::about::{about_held, note_there};
 use super::projects::home;
 use super::{EditWorkspace, Kept, Message, NewWorkspacePane, OpenWorkspace, Workspace};
 use crate::config::{self, AppConfig};
+use crate::folder_move::is_any_under_way;
 use crate::launch::Launcher;
 use crate::wizard::{Pickers, Wizard, WizardEvent, WizardStart};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::confirmed_commands;
+use trunkr_core::folder_move::Moves;
 
 /// How many recent folders the config keeps (`addRecent`).
 pub(super) const RECENTS_MAX: usize = 20;
@@ -51,6 +53,14 @@ pub(super) struct Saved {
     committed: HashMap<String, (Node, String)>,
     /// The re-link keys (`workspace:<id>`) of synced folders that are missing on this device.
     pub(super) missing: HashSet<String>,
+}
+
+impl Saved {
+    /// The folders have the names `moves` gives them, in the saved layouts as in the open ones: nothing
+    /// changed that is to be saved again.
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        self.committed.values_mut().for_each(|(tree, _)| moves.follow_tree(tree));
+    }
 }
 
 /// The page of a saved tab while it is up: what it says goes to the workspace.
@@ -500,6 +510,10 @@ impl Workspace {
     /// server a synced config names.
     pub(super) fn refresh_missing(&mut self, cx: &mut Context<Self>) {
         let Some(config) = saved_config(cx) else { return };
+        // One on its way to another name is nowhere for a moment: whoever renames it asks anew.
+        if is_any_under_way(cx) {
+            return;
+        }
         let there = |p: &str| is_network_path(p) || Path::new(p).exists();
         let task = cx.background_executor().spawn(async move { missing_keys(&config, there) });
         cx.spawn(async move |this, cx| {

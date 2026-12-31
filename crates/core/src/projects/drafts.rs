@@ -139,6 +139,12 @@ impl Drafts {
         *draft != before
     }
 
+    pub(super) fn move_folders(&mut self, moved: impl Fn(&str) -> String) {
+        for draft in &mut self.0 {
+            draft.folder = moved(&draft.folder);
+        }
+    }
+
     /// Its folder is gone, or the user wants it off the list.
     pub fn forget(&mut self, folder: &str, windows: bool) {
         self.0.retain(|draft| !same_path(&draft.folder, folder, windows));

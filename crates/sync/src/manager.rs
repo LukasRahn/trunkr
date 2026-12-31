@@ -2066,8 +2066,8 @@ impl SyncManager {
 mod memory;
 pub use memory::{
     FileMemory, Held, MEMORY_KEYS, MEMORY_PACE, MemoryBucket, MemoryDisk, MemoryProblem,
-    MemoryState, Moved, Profiles, Through, Waiting, key_label, memory_keys, memory_switched,
-    set_memory_sync, switch_memory_sync,
+    MemoryState, Moved, Profiles, Through, Waiting, follow_picked_folders, key_label, memory_keys,
+    memory_switched, set_memory_sync, switch_memory_sync,
 };
 use memory::{MemoryJoin, empty_notes};
 

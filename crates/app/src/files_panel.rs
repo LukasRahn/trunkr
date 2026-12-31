@@ -11,6 +11,7 @@
 //! for them once it shows ([`Reach`]). What was read stays while a lost connection is tried again.
 
 pub(crate) mod doc;
+pub(crate) mod moved;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -79,7 +80,7 @@ pub fn pane_folder_key(dir: &Path) -> Option<String> {
 }
 
 /// The folder a [`pane_folder_key`] stands for.
-fn pane_folder(id: &str) -> Option<PathBuf> {
+pub(crate) fn pane_folder(id: &str) -> Option<PathBuf> {
     id.strip_prefix(PANE_FOLDER).map(PathBuf::from)
 }
 
@@ -842,7 +843,7 @@ impl FilesPanel {
 
     /// Reads `dirs` off the UI thread; they are taken in unless a change made here came first.
     fn read_dirs(&self, dirs: Vec<String>, cx: &mut Context<Self>) {
-        let Some(files) = self.files() else { return };
+        let Some(files) = self.files().filter(|_| !self.waits_for_its_name(cx)) else { return };
         let look = Look { generation: self.generation, files, dirs, file: None };
         let read = cx.background_executor().spawn(async move { look.run() });
         cx.spawn(async move |this, cx| {
@@ -885,7 +886,7 @@ impl FilesPanel {
         let file = self.doc.read(cx).clean_file();
         Some(Look {
             generation: self.generation,
-            files: self.files()?,
+            files: self.files().filter(|_| !self.waits_for_its_name(cx))?,
             dirs: self.open_dirs(),
             file,
         })

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, Context, IntoElement, SharedString, Task, Window, div, prelude::*, px};
 use trunkr_askpass::peer;
 use trunkr_core::chrome::tokens;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::{Place, checkout_name, listing_key};
@@ -55,6 +56,12 @@ pub(in crate::workspace) struct Removing {
     says: Option<&'static str>,
     /// Its programs end and git deletes it: nothing new starts there.
     ends: bool,
+}
+
+impl Removing {
+    pub(super) fn is_in(&self, moves: &Moves) -> bool {
+        moves.to(&self.folder).is_some()
+    }
 }
 
 /// What a removal is a part of.

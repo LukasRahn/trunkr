@@ -8,12 +8,15 @@ use gpui::{Context, Window, actions};
 use trunkr_core::home::{inside, same_path};
 use trunkr_core::layout::{PaneId, TabKey};
 use trunkr_core::path_links::is_network_path;
-use trunkr_core::projects::{self, Place, begins_here, folder_name, suggested_name};
+use trunkr_core::projects::{
+    self, Place, begins_here, folder_name, folder_name_problem, suggested_name,
+};
 use trunkr_core::sftp::visible_name;
 use trunkr_ui::{PromptOptions, prompt_saying};
 
+use super::rename_folder::Wish;
 use super::{WINDOWS, shown_folder};
-use crate::workspace::{RenameAt, Renamed, Workspace};
+use crate::workspace::{Message, RenameAt, Renamed, Workspace};
 
 actions!(workspace, [MakeProject]);
 
@@ -24,13 +27,6 @@ pub(super) struct Making {
     pub(super) name: String,
     /// The folder is a draft's own.
     pub(super) draft: bool,
-}
-
-/// Whether a project's folder on the disk was given its name too.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::workspace) enum FolderName {
-    /// It stays as it is: panes run in it.
-    NotYet,
 }
 
 impl Workspace {
@@ -172,13 +168,29 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A project of a new name keeps the name its folder has: "draft-…" says nothing once it is one.
-    /// Renaming the folder takes what a rename does with the panes that run in it, their
-    /// conversations and the worktrees. This is where that is asked for.
-    pub(in crate::workspace) fn name_folder_after(&mut self, project: &str) -> FolderName {
-        let folder = self.project_of_entry(project).map(|project| folder_name(&project.folder));
-        log::debug!("the folder {} keeps its name", folder.unwrap_or_default());
-        FolderName::NotYet
+    /// A draft's folder, "draft-…", says nothing once it is the project `id`: it can be called as that is.
+    /// What runs in it would start again with that, so the user is offered it and nothing is renamed by
+    /// itself.
+    pub(super) fn offer_folder_name(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(project) = self.project_of_entry(id) else { return };
+        if folder_name_problem(&project.name).is_some() {
+            return;
+        }
+        let (folder, name) = (project.folder.clone(), project.name.clone());
+        let wish = Wish { folder, name, ..Wish::default() };
+        let can = self.can_be_called(wish.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            if can.await.is_err() {
+                return;
+            }
+            let line = format!("Its folder is still {}", visible_name(&folder_name(&wish.folder)));
+            let offer = Message::news(visible_name(&wish.name), line);
+            let offer = offer.action("Rename folder\u{2026}", move |ws, window, cx| {
+                ws.rename_folder(wish.clone(), None, window, cx)
+            });
+            let _ = this.update(cx, |ws, cx| ws.say(offer, cx));
+        })
+        .detach();
     }
 
     /// The name in the config of the project that leads `id`.

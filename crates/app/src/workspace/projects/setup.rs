@@ -12,6 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, SharedString, Window};
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::same_path;
 use trunkr_core::projects::setup::short_name;
 use trunkr_core::projects::{Place, Project, Setup, checkout_name, launch_of, listing_key};
@@ -79,6 +80,14 @@ pub(in crate::workspace) struct Run {
 }
 
 impl Run {
+    pub(super) fn is_in(&self, moves: &Moves) -> bool {
+        moves.to(&self.place.folder).is_some()
+    }
+
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        self.place = moves.place(&self.place);
+    }
+
     pub(super) fn runs(&self) -> bool {
         self.state == State::Runs
     }
@@ -123,7 +132,7 @@ fn why(ended: Result<i32, Failed>) -> Option<String> {
     let line = match ended {
         Ok(0) => return None,
         Ok(code) => return Some(format!("exit code {code}")),
-        Err(Failed::Spawn | Failed::Broken) => "it did not start",
+        Err(Failed::Spawn | Failed::Broken | Failed::Held) => "it did not start",
         Err(Failed::TimedOut) => "it took over an hour",
         Err(Failed::Cancelled | Failed::NoFolder | Failed::Lost) => "it was ended",
     };
@@ -574,6 +583,7 @@ mod tests {
         claude(cx);
         let (view, cx) = on(&shop, "claude", cx);
         let go = PathBuf::from(&shop).with_file_name("go");
+        let renamed = Moves::rename(&shop, "store", true, WINDOWS);
         runs(&view, &waits_for(&go), cx);
         ask(&view, "fix", cx);
         enter(cx);
@@ -583,6 +593,7 @@ mod tests {
             let ws = view.read(cx);
             assert!(ws.is_setting_up(&folder) && ws.on_empty_place(), "the agent did not wait");
             assert_eq!(ws.quit_says_setup(), Some(QUIT));
+            assert!(ws.is_at_work_in(&renamed, cx), "its folder would go from under the command");
         });
         assert!(has("Start Claude Code now", cx), "{:?}", shown(cx));
         std::fs::write(&go, "").unwrap();
@@ -590,6 +601,7 @@ mod tests {
         assert!(PathBuf::from(&folder).join("made.txt").is_file(), "it started before the setup");
         change(&view, cx, |ws, window, cx| {
             assert!(!ws.is_setting_up(&folder) && ws.messages().is_empty());
+            assert!(!ws.is_at_work_in(&renamed, cx));
             ws.close_pane(ws.active, window, cx);
         });
     }

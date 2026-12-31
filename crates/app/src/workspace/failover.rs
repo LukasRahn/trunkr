@@ -13,7 +13,7 @@
 //! Library has by now and goes on with its conversation.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use gpui::{App, Context, EntityId, Window};
@@ -26,6 +26,7 @@ use trunkr_pulse::accounts::Prepare;
 pub(super) use trunkr_pulse::agent_session::Say;
 use trunkr_pulse::agent_session::{Thread, move_lines, starts_agent};
 use trunkr_pulse::carry::{Move, Refused, Side};
+use trunkr_pulse::codex::folder::resume_here;
 use trunkr_pulse::program;
 
 use super::{Message, Workspace};
@@ -34,6 +35,7 @@ use crate::launch::Launch;
 use crate::pane::Shell;
 
 mod at_limit;
+pub(super) mod rest;
 
 pub(super) use at_limit::bar;
 use at_limit::{Count, Stop};
@@ -50,6 +52,11 @@ pub(super) enum Phase {
     /// Its program started under `to`, and `agent` is to go on there: nothing was heard of it yet.
     /// `told`: the user knows, as that took too long.
     Arriving { to: String, agent: Agent, since: Instant, told: bool },
+    /// Its program ended until its folder has another name ([`rest`]).
+    Resting {
+        /// Where its shell was, if that is not where it started.
+        folder: Option<PathBuf>,
+    },
 }
 
 /// Why a pane stays with its account.
@@ -97,6 +104,8 @@ pub(super) struct Continue {
     say: Say,
     /// The folder the agent finds it from.
     folder: Option<PathBuf>,
+    /// The conversation names no folder that is still there: Codex stays in this one, unasked.
+    here: bool,
     /// To the agents nothing ended here: nobody picked the switch, or it only started again.
     pub(super) by_itself: bool,
     /// Nothing was said in it yet, so there is none to go on with: the agent starts as it began.
@@ -107,6 +116,11 @@ impl Continue {
     /// The conversation that waits in the pane where its program does not start.
     pub(super) fn waits(&self) -> Option<Thread> {
         (!self.fresh).then(|| self.thread.clone())
+    }
+
+    /// The folder it starts in, where that is not the pane's own.
+    pub(super) fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
     }
 
     /// `launch` starts the agent with the conversation, and nothing else: a command the pane holds
@@ -121,6 +135,9 @@ impl Continue {
             true => launch.lines = vec![def.commands[0].to_owned()],
             false => {
                 launch.lines = move_lines(def, &launch.lines, &self.thread.id, self.say)?;
+                if self.here && self.thread.agent == Agent::Codex {
+                    resume_here(&self.thread.id, &mut launch.lines);
+                }
             }
         }
         launch.held = None;
@@ -221,7 +238,7 @@ impl Workspace {
                     }
                     let thread = it.thread().clone();
                     // Where it does not say, the one the pane was in.
-                    let folder = it.folder.clone();
+                    let (folder, here) = (it.folder.clone(), it.folder.is_none());
                     let folder = folder.or_else(|| Some(ws.panes.get(&pane)?.cwd.clone()));
                     let by_itself = say == Say::Continue || again;
                     match copied {
@@ -229,7 +246,8 @@ impl Workspace {
                             ws.edit_leaf(pane, |tabs| tabs.set_account(pane, to.as_deref()));
                             let launch = PaneLaunch { account: to, ..launch };
                             let on = thread.clone();
-                            let on = Continue { thread: on, say, folder, by_itself, fresh: false };
+                            let on =
+                                Continue { thread: on, say, folder, here, by_itself, fresh: false };
                             ws.put_in_place(pane, launch, on, window, cx);
                             match name {
                                 None => ws.hint(pane, "Restarted".to_owned(), false, cx),
@@ -247,8 +265,14 @@ impl Workspace {
                         Err(why) => {
                             settle_switch(&thread, cx);
                             let say_on = Say::Nothing;
-                            let on =
-                                Continue { thread, say: say_on, folder, by_itself, fresh: false };
+                            let on = Continue {
+                                thread,
+                                say: say_on,
+                                folder,
+                                here,
+                                by_itself,
+                                fresh: false,
+                            };
                             ws.put_in_place(pane, launch, on, window, cx);
                             // It is where it was, at its limit too.
                             if let Some(p) = ws.panes.get_mut(&pane) {
@@ -327,9 +351,9 @@ impl Workspace {
         same && self.moving(pane) && !self.quit.under_way
     }
 
-    /// Whether pane `pane` is between two programs, on its way to another account.
+    /// Whether pane `pane` is between two programs, on its way to another account or at rest.
     pub(super) fn moving(&self, pane: PaneId) -> bool {
-        matches!(self.failover.get(&pane), Some(Phase::Moving { .. }))
+        matches!(self.failover.get(&pane), Some(Phase::Moving { .. } | Phase::Resting { .. }))
     }
 
     /// The agent pane `pane` is on its way with: its place looks no other meanwhile.
@@ -377,7 +401,14 @@ impl Workspace {
         drop(old);
         self.launcher.ssh_ended(pane);
         self.ssh_panes.remove(&pane);
-        let on = Continue { thread, say: Say::Nothing, folder, by_itself: true, fresh: true };
+        let on = Continue {
+            thread,
+            say: Say::Nothing,
+            folder,
+            here: false,
+            by_itself: true,
+            fresh: true,
+        };
         self.start_pane_on(pane, launch, Some(on), None, window, cx);
         self.keep_keys(pane, typing, window, cx);
         self.hint(pane, "Restarted".to_owned(), false, cx);
@@ -451,11 +482,13 @@ impl Workspace {
 
     /// What lies over pane `pane` while it is on its way.
     pub(super) fn cover_text(&self, pane: PaneId) -> Option<String> {
-        let Phase::Moving { to, .. } = self.failover.get(&pane)? else { return None };
-        Some(match to {
-            Some(to) => format!("Switching to {to}\u{2026}"),
-            None => "Restarting\u{2026}".to_owned(),
-        })
+        match self.failover.get(&pane)? {
+            Phase::Moving { to: Some(to), .. } => Some(format!("Switching to {to}\u{2026}")),
+            Phase::Moving { to: None, .. } | Phase::Resting { .. } => {
+                Some("Restarting\u{2026}".to_owned())
+            }
+            _ => None,
+        }
     }
 
     /// Whether pane `pane` waits at its plan's limit, or a switch the user did not ask for holds it:
@@ -465,7 +498,7 @@ impl Workspace {
         let held = match self.failover.get(&pane) {
             Some(Phase::Moving { say, .. }) => *say == Say::Continue,
             Some(Phase::Counting(_) | Phase::Arriving { .. }) => true,
-            Some(Phase::Checking(_)) | None => false,
+            Some(Phase::Checking(_) | Phase::Resting { .. }) | None => false,
         };
         held || self.panes.get(&pane).is_some_and(|p| p.limit.is_met())
     }
@@ -473,7 +506,7 @@ impl Workspace {
     /// Pane `pane`'s agent is gone: a switch nobody picked ends with it, the countdown to one too.
     pub(super) fn switch_over(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         match self.failover.get(&pane) {
-            None | Some(Phase::Moving { say: Say::Nothing, .. }) => {}
+            None | Some(Phase::Moving { say: Say::Nothing, .. } | Phase::Resting { .. }) => {}
             // The account it was to go on under says nothing any more: that is told, if it was not.
             Some(Phase::Arriving { .. }) => {
                 let (this, main) = (cx.weak_entity(), self.main_window);
@@ -498,6 +531,7 @@ impl Workspace {
             Phase::Moving { .. } | Phase::Arriving { .. } => {
                 self.panes.get(&pane).and_then(|p| p.agent.remembered.clone())
             }
+            Phase::Resting { .. } => None,
         };
         if let Some(thread) = thread {
             settle_switch(&thread, cx);

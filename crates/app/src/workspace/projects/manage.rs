@@ -5,7 +5,8 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use gpui::{Context, PathPromptOptions, Window};
+use gpui::{App, Context, PathPromptOptions, Window};
+use trunkr_core::folder_move::Moves;
 use trunkr_core::path_links::{is_network_path, remap_path};
 use trunkr_core::projects::{self, GitState, Kept, Place, Project, Trouble, checkout_name, names};
 use trunkr_core::sftp::visible_name;
@@ -21,11 +22,22 @@ use super::add::HOME;
 use super::watch::is_whole;
 use super::{WINDOWS, change_server, on_disk, shown_folder};
 use crate::config::{self, AppConfig};
+use crate::folder_move::{Rename, mend_worktrees, past};
 use crate::sync::Whose;
 use crate::workspace::git::ask_trust;
 use crate::workspace::{Message, Workspace};
 
 pub(super) const REMOVED: &str = "This project was removed";
+
+/// Whether a project or saved tab (`noun`), the one with entry `id`, can be called so.
+pub(super) fn name_check(noun: &'static str, id: &str, cx: &App) -> CheckText {
+    let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+    let taken = config.map(|config| names(config, Some(id))).unwrap_or_default();
+    Rc::new(move |name: &str| {
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        workspaces::validate_unique_name(name, &taken, noun).map_or(Ok(()), |why| Err(why.into()))
+    })
+}
 
 /// A project that was taken off the list, for Undo.
 struct RemovedProject {
@@ -125,6 +137,7 @@ impl Workspace {
             return flash_refused(window, cx, REMOVED);
         }
         let (disk, on) = on_disk(&folder);
+        let past = past(cx);
         let work = move |git: &Git| {
             if new {
                 git.init(&on)?;
@@ -134,7 +147,11 @@ impl Workspace {
                 return Err("The folder changed. Try again".to_owned());
             }
             match git.trust(&PaneRoot { root, reported: false }, None) {
-                Trust::Trusted(_) => Ok(()),
+                // Its folder may have gone elsewhere without the app.
+                Trust::Trusted(root) => {
+                    mend_worktrees(git, &root, &past, &Moves::default());
+                    Ok(())
+                }
                 Trust::Refused(why) => Err(why.into()),
                 Trust::Confirm(_) => Err("The folder changed. Try again".into()),
             }
@@ -216,7 +233,8 @@ impl Workspace {
             return self.put_and_offer(&project, path, window, cx);
         };
         let at = self.projects.built.iter().position(|p| p.id == project.id);
-        if at.and_then(|at| self.trouble((at, 0))) != Some(Trouble::Missing) {
+        let trouble = at.and_then(|at| self.trouble((at, 0)));
+        if !matches!(trouble, Some(Trouble::Missing | Trouble::Moved)) {
             let line = format!("That folder is in \u{201c}{name}\u{201d} already");
             return flash_refused(window, cx, line);
         }
@@ -247,8 +265,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.put_project_on(project, path, cx);
-        self.offer_restart(&project.entries, window, cx);
+        match self.project_goes_to(project, path, cx) {
+            Some(along) => self.come_along(along, project.entries.clone(), cx),
+            None => self.offer_restart(&project.entries, window, cx),
+        }
     }
 
     /// `project` is on `path` on this device from now on, every saved tab of its folder with it. Its
@@ -259,11 +279,24 @@ impl Workspace {
         path: &str,
         cx: &mut Context<Self>,
     ) {
+        if let Some(along) = self.project_goes_to(project, path, cx) {
+            self.come_along(along, Vec::new(), cx);
+        }
+    }
+
+    /// [`Self::put_project_on`]: what hung on its old folder, if that is to come along.
+    fn project_goes_to(
+        &mut self,
+        project: &Project,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Rename> {
         // Another folder of a server is `put_project_there`'s.
         if project.server().is_some() {
-            return;
+            return None;
         }
         let from = project.folder.as_str();
+        let along = self.notes_found(project, path, cx);
         config::update(cx, |c| projects::relink(c, project, &self.saved.missing, path, WINDOWS));
         if !from.is_empty() {
             let moved = |place: &Place| {
@@ -287,6 +320,7 @@ impl Workspace {
         self.refresh_missing(cx);
         self.look_at_project(path, true, cx);
         cx.notify();
+        along
     }
 
     /// The open tabs of the saved `entries` that run in another folder than theirs is now restart
@@ -332,18 +366,6 @@ impl Workspace {
         self.projects.built.iter().any(|project| project.id == id)
     }
 
-    /// Asks for a new name of project `id`: its saved tabs keep theirs.
-    pub(in crate::workspace) fn ask_rename_project(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.project_of_entry(id) else { return };
-        let (id, name) = (project.id.clone(), project.name.clone());
-        self.ask_name(("Rename project", "project"), &id, name, Self::rename_project, window, cx);
-    }
-
     /// Asks for a new name of closed saved tab `id`: its project keeps its own.
     pub(in crate::workspace) fn ask_rename_saved(
         &mut self,
@@ -366,20 +388,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
-        let taken = config.map(|config| names(config, Some(id))).unwrap_or_default();
-        let validate: CheckText = Rc::new(move |name: &str| {
-            let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-            workspaces::validate_unique_name(name, &taken, noun)
-                .map_or(Ok(()), |why| Err(why.into()))
-        });
         let opts = PromptOptions {
             title: title.into(),
             initial: initial.into(),
             placeholder: "Name".into(),
             ok_label: "Rename".into(),
             cancel_label: "Cancel".into(),
-            validate: Some(validate),
+            validate: Some(name_check(noun, id, cx)),
         };
         let (this, id) = (cx.weak_entity(), id.to_owned());
         prompt(window, cx, opts, move |name, window, cx| {

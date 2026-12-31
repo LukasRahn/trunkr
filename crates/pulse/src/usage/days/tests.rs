@@ -3,6 +3,7 @@ use std::path::Path;
 
 use chrono::{FixedOffset, Utc};
 use serde_json::json;
+use trunkr_core::folder_move::Moves;
 
 use super::*;
 
@@ -334,4 +335,37 @@ fn a_days_tooltip_says_what_was_done_and_where() {
     let agent_times = [0.0, 29_000.0, 45.0 * 60_000.0, 3.0 * 3_600_000.0];
     let said: Vec<String> = agent_times.into_iter().map(agent_time).collect();
     assert_eq!(said, ["< 1 min", "< 1 min", "45 min", "3 h"]);
+}
+
+/// A folder that was renamed counts as the one it is now, on the days before and on that day; a
+/// folder that took its old name later is another one.
+#[test]
+fn a_day_s_folders_follow_a_rename() {
+    let (old, new) = ("/code/shop", "/code/store");
+    let at = |time: &str| chrono::DateTime::parse_from_rfc3339(time).unwrap().timestamp_millis();
+    let mut config = serde_json::Map::new();
+    let moves = Moves::rename(old, "store", true, false);
+    Past::note(&mut config, &moves, at("2026-09-21T09:00:00Z") as u64);
+    let past = Past::load(&config, false);
+    let worked = |folders: &[&str]| Day {
+        prompts: 1,
+        folders: folders.iter().map(|f| f.to_string()).collect(),
+        ..Day::default()
+    };
+    let mut days = BTreeMap::from([
+        (day("2026-09-20"), worked(&[old, new, "/code/shop/api", "/code/shop-old"])),
+        (day("2026-09-21"), worked(&[old])),
+        (day("2026-09-22"), worked(&[old])),
+    ]);
+    let zone = FixedOffset::east_opt(2 * 3600).unwrap();
+    follow(&mut days, &past, &zone);
+    let has = |days: &BTreeMap<_, Day>, date: &str| {
+        days[&day(date)].folders.iter().cloned().collect::<Vec<String>>()
+    };
+    assert_eq!(has(&days, "2026-09-20"), ["/code/shop-old", "/code/store", "/code/store/api"]);
+    assert_eq!(has(&days, "2026-09-21"), [new]);
+    assert_eq!(has(&days, "2026-09-22"), [old]);
+    let once = days.clone();
+    follow(&mut days, &past, &zone);
+    assert_eq!(days, once);
 }

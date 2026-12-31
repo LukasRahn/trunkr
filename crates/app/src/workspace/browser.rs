@@ -20,6 +20,7 @@ use trunkr_core::browser_pane::{
     LeafState, LivePage, Store, is_browser_leaf, printed_ports, sleeps, stored_url,
 };
 use trunkr_core::flags::Flags;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::layout::{self, Dir, PaneId};
 use trunkr_core::page_downloads::State;
 use trunkr_core::projects::Place;
@@ -473,6 +474,13 @@ impl Workspace {
         id
     }
 
+    /// The folders have the names `moves` gives them: the pages of files in them follow.
+    pub(super) fn move_pages(&self, moves: &Moves, window: &mut Window, cx: &mut Context<Self>) {
+        for browser in self.browsers.panes.values() {
+            browser.view.update(cx, |pane, cx| pane.move_folders(moves, window, cx));
+        }
+    }
+
     /// Browser pane `pane`'s view.
     #[cfg(test)]
     pub(super) fn browser_view(&self, pane: PaneId) -> Entity<BrowserPane> {
@@ -780,6 +788,36 @@ mod tests {
         show_tab(&view, 0, cx);
         assert_eq!(loaded(&view, cx), [1, 2, 5, 6, 7, 8, 9, 10]);
         first.update(cx, |p, _| assert_eq!((p.sleeps(), p.url()), (false, token)));
+    }
+
+    /// The page of a file whose folder gets another name is opened anew where the file is now, one that
+    /// sleeps once it is shown. A page of the net stays as it is.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_files_page_goes_along_with_its_folder(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
+        let code = if cfg!(windows) { "C:/code" } else { "/code" };
+        let page = |name: &str| format!("file:///{}/{name}/a.html", code.trim_start_matches('/'));
+        let (view, cx) = setup_tabs(cx, 3);
+        for tab in [1, 2] {
+            show_tab(&view, tab, cx);
+        }
+        let views = view.update(cx, |ws, _| [1, 2, 3].map(|pane| ws.browser_view(pane)));
+        cx.update(|window, cx| {
+            for view in &views[..2] {
+                view.update(cx, |pane, cx| pane.come_to(&page("shop"), window, cx));
+            }
+        });
+        show_tab(&view, 0, cx);
+        assert_eq!(loaded(&view, cx), [1, 3], "nobody looked at the second one's file yet");
+        let moves = Moves::rename(&format!("{code}/shop"), "store", true, cfg!(windows));
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.move_pages(&moves, window, cx)));
+        cx.run_until_parked();
+        let at = views.each_ref().map(|view| view.update(cx, |pane, _| pane.bar_url().to_owned()));
+        assert_eq!(at, [page("store"), page("store"), "http://localhost:5173/".to_owned()]);
+        assert_eq!(loaded(&view, cx), [1, 3]);
+        show_tab(&view, 1, cx);
+        assert_eq!(loaded(&view, cx), [1, 2, 3]);
     }
 
     /// Pages on the screen are all loaded, however many; the next that is hidden goes.

@@ -49,6 +49,8 @@ use crate::branches::Branch;
 use crate::clone::remove_made;
 use crate::diff::{GIT_DIRS_ARGS, is_linked_git_dir, is_object_id};
 use crate::folder_links::Aside;
+use crate::folder_move::{Holds, RENAMING};
+use crate::github::Repository;
 use crate::merged::Taken;
 use crate::preflight;
 use crate::refresh::Stamp;
@@ -126,6 +128,7 @@ pub(crate) fn not_run(failed: Failed) -> String {
         Failed::Cancelled => "Cancelled".into(),
         Failed::NoFolder => NoRoot::NoFolder.message().into(),
         Failed::Lost => "Connection lost".into(),
+        Failed::Held => RENAMING.into(),
     }
 }
 
@@ -292,16 +295,23 @@ pub struct Git {
     run: Run,
     disk: Disk,
     trust: Arc<Mutex<TrustStore>>,
+    /// The keys that were on the trust list at the start, those since forgotten too.
+    at_start: Vec<String>,
     /// Locked before `trust` where both are needed.
-    linked: Mutex<Linked>,
+    pub(crate) linked: Mutex<Linked>,
     /// What each root's last status said.
-    said: Mutex<HashMap<String, Said>>,
+    pub(crate) said: Mutex<HashMap<String, Said>>,
     /// The checkouts whose new folders are listed as one row each ([`crate::changes`]).
     pub(crate) whole_folders: Mutex<HashSet<String>>,
     /// What a lost connection kept from being taken back on the server.
     unfinished: Mutex<Vec<Unfinished>>,
     /// Which branches are merged though their commits are not in the base ([`crate::merged`]).
     pub(crate) taken: Mutex<Taken>,
+    /// The folders that are being renamed.
+    pub(crate) holds: Holds,
+    /// What a repository that was pushed to goes by there, and when that was said
+    /// ([`crate::github`]).
+    pub(crate) names: Mutex<HashMap<Repository, (Instant, Repository)>>,
 }
 
 /// What [`Git::add_worktree`] leaves when it does not finish.
@@ -317,7 +327,7 @@ pub(crate) struct Unfinished {
 /// A status, when it ran, and what the files it depends on looked like before; `None`: nobody knew
 /// yet which those are.
 #[derive(Clone)]
-struct Said {
+pub(crate) struct Said {
     at: Instant,
     stamp: Option<Stamp>,
     status: RepoStatus,
@@ -327,18 +337,18 @@ struct Said {
 /// memory only: a worktree's trust is cheap to look at again, and one on disk would outlive a folder
 /// somebody replaced.
 #[derive(Default)]
-struct Linked {
+pub(crate) struct Linked {
     /// The folders `git worktree list` named last, the main one first, by the root it was asked in.
-    rows: HashMap<String, Vec<String>>,
+    pub(crate) rows: HashMap<String, Vec<String>>,
     /// The worktrees that count as trusted, and the root on the trust list each has that from.
-    adopted: HashMap<String, String>,
+    pub(crate) adopted: HashMap<String, String>,
     /// git's common folder by root, for [`Git::worktrees_stamp`], which looks every few seconds.
-    common: HashMap<String, PathBuf>,
+    pub(crate) common: HashMap<String, PathBuf>,
 }
 
 impl Linked {
     /// Everything known of the folders `keys`, and every trust taken from one of them.
-    fn forget(&mut self, keys: &[String]) {
+    pub(crate) fn forget(&mut self, keys: &[String]) {
         self.rows.retain(|root, _| !keys.contains(root));
         self.rows.values_mut().for_each(|rows| rows.retain(|row| !keys.contains(row)));
         self.adopted.retain(|path, from| !keys.contains(path) && !keys.contains(from));
@@ -354,10 +364,10 @@ impl Git {
         let read = trust.take_read();
         let trust = Arc::new(Mutex::new(trust));
         if !read.is_empty() {
-            let store = trust.clone();
+            let (store, read) = (trust.clone(), read.clone());
             thread::spawn(move || forget_gone(&store, &read));
         }
-        Git::make(run, Disk::Here, trust)
+        Git { at_start: read, ..Git::make(run, Disk::Here, trust) }
     }
 
     /// The git of the server SSH profile `profile` names, over a [`Run`] that reaches it. `trust`
@@ -372,11 +382,14 @@ impl Git {
             run,
             disk,
             trust,
+            at_start: Vec::new(),
             linked: Mutex::default(),
             said: Mutex::default(),
             whole_folders: Mutex::default(),
             unfinished: Mutex::default(),
             taken: Mutex::default(),
+            holds: Holds::default(),
+            names: Mutex::default(),
         }
     }
 
@@ -398,8 +411,14 @@ impl Git {
         }
     }
 
-    /// The ONLY way to git: every call gets the guard in front.
+    /// The ONLY way to git: every call gets the guard in front. None runs in a folder that is being
+    /// renamed ([`Self::hold`]).
     pub(crate) fn run(&self, call: &Call) -> Result<Output, Failed> {
+        if self.is_held(call.cwd) { Err(Failed::Held) } else { self.run_held(call) }
+    }
+
+    /// [`Self::run`] for whoever renames the folder.
+    pub(crate) fn run_held(&self, call: &Call) -> Result<Output, Failed> {
         let args: Vec<&str> = UNTRUSTED_REPO_ARGS.iter().chain(call.args).copied().collect();
         (self.run)(&Call { args: &args, ..*call })
     }
@@ -482,7 +501,7 @@ impl Git {
         !matches!(self.run(&Call::new(&args, cwd, &LOCAL)), Ok(out) if out.code == 1)
     }
 
-    fn store(&self) -> MutexGuard<'_, TrustStore> {
+    pub(crate) fn store(&self) -> MutexGuard<'_, TrustStore> {
         lock(&self.trust)
     }
 
@@ -490,6 +509,12 @@ impl Git {
     /// they vouched for ([`Self::adopt_linked`]).
     pub fn is_trusted(&self, root: &str) -> bool {
         self.trusted_by(root).is_some()
+    }
+
+    /// Whether `root` is a repository the user vouched for, or was one at the start and its folder is
+    /// gone since. No reason to run anything there.
+    pub fn was_trusted(&self, root: &str) -> bool {
+        self.is_trusted(root) || self.key(root).is_some_and(|key| self.at_start.contains(&key))
     }
 
     /// The key the trust list keeps `path` under.
@@ -523,6 +548,10 @@ impl Git {
     /// runs where that look went: the cwd with its links resolved, not a link that may lead
     /// elsewhere by now. A server's folder has no such look: see the module's own words.
     pub fn resolve_root(&self, cwd: &str) -> Result<String, NoRoot> {
+        // Before the look at its files: they may be on their way.
+        if self.is_held(cwd) {
+            return Err(NoRoot::Failed(RENAMING.into()));
+        }
         let mut real = PathBuf::from(cwd);
         if self.is_here() {
             real = preflight::real(&real);
@@ -687,6 +716,9 @@ impl Git {
     /// Every action starts here: checkout, pull and worktree add run the repository's own filters and
     /// hooks, so an untrusted one is not reached by clicking around.
     pub(crate) fn gate(&self, root: &str) -> Result<(), String> {
+        if self.is_held(root) {
+            return Err(RENAMING.into());
+        }
         if self.is_trusted(root) { Ok(()) } else { Err(UNTRUSTED_ACTION_MESSAGE.into()) }
     }
 
@@ -988,10 +1020,19 @@ impl Git {
 
     /// What `git worktree list` names, the main worktree first.
     fn worktree_entries(&self, root: &str) -> Result<Vec<Entry>, String> {
-        let mut out = self.run(&Call::new(&LIST_ARGS, root, &LOCAL)).map_err(not_run)?;
+        self.entries_by(root, |call| self.run(call))
+    }
+
+    /// [`Self::worktree_entries`] by `run`.
+    pub(crate) fn entries_by(
+        &self,
+        root: &str,
+        run: impl Fn(&Call) -> Result<Output, Failed>,
+    ) -> Result<Vec<Entry>, String> {
+        let mut out = run(&Call::new(&LIST_ARGS, root, &LOCAL)).map_err(not_run)?;
         // A git before 2.36 knows no `-z` (a usage error): the list as lines then.
         if out.code == 129 {
-            out = self.run(&Call::new(&LIST_ARGS[..3], root, &LOCAL)).map_err(not_run)?;
+            out = run(&Call::new(&LIST_ARGS[..3], root, &LOCAL)).map_err(not_run)?;
         }
         if out.code != 0 {
             return Err(failure(&out.stderr, "git worktree list failed"));
@@ -1152,6 +1193,7 @@ fn no_answer(failed: Failed, at: &str) -> NoRoot {
         Failed::Broken => NoRoot::Failed(COULD_NOT_RUN.into()),
         Failed::TimedOut | Failed::Cancelled | Failed::Lost => NoRoot::Unknown,
         Failed::NoFolder => NoRoot::NoFolder,
+        Failed::Held => NoRoot::Failed(RENAMING.into()),
     }
 }
 
@@ -2396,9 +2438,14 @@ mod tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         // Every line of every file, but comments and what comes behind the tests module's start.
         let mut code: Vec<(String, String)> = Vec::new();
-        for file in fs::read_dir(src).unwrap().map(|e| e.unwrap().path()) {
-            let name = file.file_name().unwrap().to_str().unwrap().to_owned();
-            assert!(name.ends_with(".rs"), "{name}: look into folders too, now that there is one");
+        let mut files: Vec<PathBuf> = vec![src.clone()];
+        while let Some(folder) = files.iter().position(|file| file.is_dir()) {
+            let inside = fs::read_dir(files.swap_remove(folder)).unwrap();
+            files.extend(inside.map(|e| e.unwrap().path()));
+        }
+        for file in files {
+            let name = file.strip_prefix(&src).unwrap().to_str().unwrap().to_owned();
+            assert!(name.ends_with(".rs"), "{name} is no code");
             let source = fs::read_to_string(&file).unwrap();
             let lines = source.lines().take_while(|l| *l != "mod tests {");
             let lines = lines.filter(|l| !l.trim_start().starts_with("//"));
@@ -2415,8 +2462,12 @@ mod tests {
             sites[0]
         };
         let call = only(&["(self", ".run)("], "service.rs", "git is reached around the guard");
-        let wrapper = only(&["fn run(&self, ", "call: &Call)"], "service.rs", "run() is gone");
+        let wrapper = only(&["fn run_held(&self, ", "call: &Call)"], "service.rs", "run() is gone");
         assert!(call > wrapper && call <= wrapper + 3, "the call is outside the guarded run()");
+        // Nobody but the rename itself works in a folder that is being renamed.
+        let held = sites(&[".run_held", "("]).into_iter().map(|i| code[i].0.as_str());
+        let held: Vec<&str> = held.filter(|file| *file != "folder_move.rs").collect();
+        assert_eq!(held, ["service.rs"], "git runs in a folder that is held");
         // And nothing starts git but `run_git`, which nothing here calls past the guard.
         only(&["Command", "::new("], "run.rs", "git is started outside run_git");
         only(&["run_git", "("], "run.rs", "run_git is called past the guard");
@@ -2473,7 +2524,8 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(git.is_trusted(&roots[0]) && git.is_trusted(&roots[1]));
-        assert!(!git.is_trusted(&roots[2]));
+        assert!(!git.is_trusted(&roots[2]) && git.was_trusted(&roots[2]));
+        assert!(!git.was_trusted(&at("other")));
     }
 
     #[test]

@@ -44,6 +44,35 @@ pub fn runs((pid, start): (u32, u64)) -> bool {
     }
 }
 
+/// `roots` and every process they started, and those started, that runs now: what ends with a pane.
+/// Where the system's list cannot be read, `roots` alone.
+pub fn trees(roots: &[(u32, u64)]) -> Vec<(u32, u64)> {
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(list) = sys::processes() {
+        return trees_in(roots, &list);
+    }
+    roots.to_vec()
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+fn trees_in(roots: &[(u32, u64)], list: &[Listed]) -> Vec<(u32, u64)> {
+    let mut all = roots.to_vec();
+    let mut next = 0;
+    while let Some(&(pid, start)) = all.get(next) {
+        next += 1;
+        // Another process may have the id of one that is gone.
+        if !list.iter().any(|p| (p.pid, p.start) == (pid, start)) {
+            continue;
+        }
+        for child in children_in(pid, list) {
+            if !all.contains(&(child.pid, child.start)) {
+                all.push((child.pid, child.start));
+            }
+        }
+    }
+    all
+}
+
 /// Whether process `pid` (a pane's shell) has a child running: a program it started. Where that
 /// cannot be read, yes, so a program's status stays rather than going while it runs. The answer is
 /// from `since` or later: every pane asks, and those that ask at about the same time share one list
@@ -645,6 +674,16 @@ mod tests {
         assert!(has_child(40, &[shell, older, program]));
         // A shell the list does not name (gone, or never read): yes, so its status stays.
         assert!(has_child(41, &[shell, older]));
+    }
+
+    #[test]
+    fn a_tree_is_the_process_and_all_that_come_from_it() {
+        let p = |pid, parent, start| Listed { pid, parent, start };
+        let list = [p(40, 8, 100), p(50, 40, 200), p(60, 50, 300), p(61, 50, 90), p(70, 8, 300)];
+        assert_eq!(trees_in(&[(40, 100)], &list), [(40, 100), (50, 200), (60, 300)]);
+        // Its id is another's by now.
+        assert_eq!(trees_in(&[(40, 99)], &list), [(40, 99)]);
+        assert_eq!(trees_in(&[(40, 100), (50, 200)], &list).len(), 3);
     }
 
     /// #1083: the list, read without opening a process (so also one this user may not open),

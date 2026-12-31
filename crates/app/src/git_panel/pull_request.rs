@@ -25,9 +25,10 @@ use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::checks::{Check, Job, Log, State, Tally, duration};
 use trunkr_git::drafts::Pull;
+use trunkr_git::folder_move::join;
 use trunkr_git::github::{
-    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, STILL_CHECKING, Shown, Stage,
-    Taken, Trouble, Way, installed,
+    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Renamed, STILL_CHECKING, Shown,
+    Stage, Taken, Trouble, Way, installed,
 };
 use trunkr_git::graph::Oid;
 use trunkr_git::notes::same_checkout;
@@ -43,9 +44,11 @@ use trunkr_ui::{
     open_dropdown, open_menu, pressable,
 };
 
+use super::moved::under;
 use super::next::Until;
 use super::{GitPanel, Job as Step, PATIENCE, Part, Shows, middle, notes, running};
 use crate::account::clock_label;
+use crate::folder_move::is_under_way;
 use crate::icons::{self, icon};
 use crate::list_keys::{asks_for_menu, off_row};
 use crate::pane::open_link;
@@ -191,6 +194,8 @@ pub(super) enum PullOut {
     Finish(Key, RowPull),
     /// "Update from main": takes in what is new there.
     Update(There),
+    /// What the repository's remotes go by now.
+    Names(RepoAt, Vec<Renamed>),
     /// The keyboard goes back to the panes.
     Leave,
     /// What GitHub has for a branch now, for the row of its checkout.
@@ -477,6 +482,29 @@ impl PullRequests {
         self.poke(cx);
     }
 
+    /// What is asked here ends, and nothing it says counts.
+    pub(super) fn let_go(&mut self) {
+        self.epoch += 1;
+        self.watch.cancel();
+        self.pace.forget();
+        (self.by_hand, self.slow) = (false, false);
+    }
+
+    /// The folders have the names `moves` gives them.
+    pub(super) fn move_folders(&mut self, moves: &trunkr_core::folder_move::Moves) {
+        if let Some(here) = &mut self.here {
+            here.at = here.at.moved(moves);
+        }
+        let now = |(root, branch): &Key| (moves.now(root), branch.clone());
+        under(&mut self.kept, now, |kept, left| {
+            match (&mut kept.form, left.form.filter(|form| form.own)) {
+                (Some(form), Some(left)) if form.own => join(&mut form.new.text, &left.new.text),
+                (form, Some(left)) => *form = Some(left),
+                (_, None) => {}
+            }
+        });
+    }
+
     /// Room for one more branch. One the user wrote something for stays.
     fn keep(&mut self, key: Option<Key>) {
         let Some(key) = key else { return };
@@ -515,19 +543,22 @@ impl PullRequests {
     pub(super) fn poke(&mut self, cx: &mut Context<Self>) {
         let ask = self.here.as_ref().filter(|_| self.shown).and_then(Here::ask);
         let (Some(ask), Some(key)) = (ask, self.key()) else { return };
-        if !self.pace.due(mono_ms()) {
+        let waits = ask.at.disk == Disk::Here && is_under_way(&ask.at.root, cx);
+        if waits || !self.pace.due(mono_ms()) {
             return;
         }
         self.watch = Watch::default();
         let last = self.now().and_then(Kept::shown).map(|shown| shown.pull.clone());
         let (gh, git) = (gh_on(&ask.at.disk, cx), git_on(&ask.at.disk, cx));
         let (watch, epoch) = (self.watch.clone(), self.epoch);
-        let found = cx
-            .background_executor()
-            .spawn(async move { gh.look(&git, &ask, last.as_ref(), &watch) });
+        let found = cx.background_executor().spawn(async move {
+            let found = gh.look(&git, &ask, last.as_ref(), &watch);
+            (found, gh.renamed(&git, &ask.at), ask.at)
+        });
         cx.spawn(async move |this, cx| {
-            let found = found.await;
+            let (found, names, at) = found.await;
             let _ = this.update(cx, |this, cx| {
+                cx.emit(PullOut::Names(at, names));
                 if this.epoch == epoch {
                     this.take(key, found, cx);
                 }
@@ -994,6 +1025,9 @@ impl GitPanel {
                 let _ = self.workspace.update(cx, |ws, cx| {
                     ws.pull_was_read(root, branch, pull.clone(), shown, cx);
                 });
+            }
+            PullOut::Names(at, names) => {
+                let _ = self.workspace.update(cx, |ws, cx| ws.heard_names(at, names.clone(), cx));
             }
             PullOut::Leave => {
                 let workspace = self.workspace.clone();

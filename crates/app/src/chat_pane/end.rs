@@ -245,7 +245,7 @@ impl ChatView {
                         icons::icon(icons::FILE, 13.0).flex_none().text_color(hsla(t.text_faint)),
                     )
                     .child(
-                        cut_text(("changed-path", i), self.short(&file.path))
+                        cut_text(("changed-path", i), self.short_now(&file.path))
                             .flex_1()
                             .min_w(px(0.0)),
                     )

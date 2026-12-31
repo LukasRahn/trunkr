@@ -18,6 +18,7 @@ mod history;
 mod identity;
 mod marked;
 mod message;
+mod moved;
 mod next;
 mod notes;
 mod operation;
@@ -40,6 +41,7 @@ use gpui::{
     WeakEntity, Window, actions, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::same_path;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::visible_name;
@@ -56,8 +58,9 @@ use trunkr_git::steps::{After, Next, next};
 use trunkr_git::ticks::{Tick, Ticked, Ticks};
 use trunkr_git::unpushed::Unpushed;
 use trunkr_ui::{
-    AreaLook, Button, ChoiceKind, DialogOptions, Size, TextArea, TextFieldEvent, Tip, chrome,
-    cut_text, flash_by, flash_refused, hsla, mono_ms, motion, open_dialog, tabbing_in,
+    AreaLook, Button, ChoiceKind, DialogOptions, IconButton, IconKind, Size, TextArea,
+    TextFieldEvent, Tip, chrome, cut_text, flash_by, flash_refused, hsla, mono_ms, motion,
+    open_dialog, tabbing_in,
 };
 
 use crate::list_keys::ListKeys;
@@ -71,6 +74,7 @@ pub(crate) use diff::{Line as DrawnLine, drawn as drawn_lines};
 use drafts::DraftFile;
 pub(crate) use drafts::{Written, give_written, take_written};
 use history::{Here, History, HistoryOut, Picked};
+pub(crate) use moved::move_notes;
 use next::{Until, Word};
 use notes::Strip;
 pub(crate) use notes::{
@@ -348,6 +352,8 @@ pub struct GitPanel {
     /// What comes behind a commit, by the repository ([`RepoAt::repository`]), as is `news`.
     ways: HashMap<String, After>,
     news: HashMap<String, News>,
+    /// The folders that got another name in this run.
+    moves: Vec<Moves>,
     /// The tab came into view: the remote may have something new.
     came: bool,
     message: Entity<TextArea>,
@@ -509,6 +515,7 @@ impl GitPanel {
             ticked_last: None,
             ways: begun.ways.into_iter().collect(),
             news: HashMap::new(),
+            moves: Vec::new(),
             came: false,
             message,
             writing: None,
@@ -788,6 +795,9 @@ impl GitPanel {
 
     /// Reads when the refresher wants to.
     fn poke(&mut self, cx: &mut Context<Self>) {
+        if self.waits_for_its_name(cx) {
+            return;
+        }
         self.refresher.front(self.front || self.owed);
         if self.at.key().is_some() && self.refresher.due(mono_ms()) {
             self.read(cx);
@@ -1147,6 +1157,7 @@ impl GitPanel {
         work: impl FnOnce(&Git, &RepoAt) -> T + Send + 'static,
         done: impl FnOnce(&mut Self, T, bool, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        let at = self.as_it_is(at);
         if job.watch.is_some() {
             self.stop_news(&at);
         }
@@ -1428,6 +1439,38 @@ impl GitPanel {
         Some(div().flex_none().px(px(tokens::SPACE_MD)).pb(px(tokens::SPACE_SM)).child(line))
     }
 
+    /// The repository goes by another name at GitHub: what to do about it, until the user did.
+    fn render_renamed(&self, open: &Open, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
+        let (line, tip, here_too) = self.workspace.upgrade()?.read(cx).names_line(&open.at)?;
+        let repository = open.at.repository();
+        let follow = {
+            let (workspace, repository) = (self.workspace.clone(), repository.clone());
+            let word = if here_too { "Rename\u{2026}" } else { "Change" };
+            next::word_button("git-renamed-follow", word, t, move |_, window, cx| {
+                let _ = workspace.update(cx, |ws, cx| ws.change_names(&repository, window, cx));
+            })
+        };
+        let does = match here_too {
+            true => "Rename the folder here too, or change the address",
+            false => "Change the address to the new name",
+        };
+        let workspace = self.workspace.clone();
+        let never = IconButton::close("git-renamed-never", IconKind::Nav).chrome(*t);
+        let never = never.on_press(move |_, _, cx| {
+            let _ = workspace.update(cx, |ws, cx| ws.never_these_names(&repository, cx));
+        });
+        let line = Tip::new("git-renamed", tip, line).truncate();
+        let line = line.flex_1().min_w(px(0.0)).text_color(hsla(t.text_dim));
+        let row = keeps_keys(div()).debug_selector(|| "git-renamed".into());
+        let row = row.flex().flex_none().items_center().gap(px(tokens::SPACE_XS));
+        // The × stands where the list's buttons do.
+        let row = row.pl(px(tokens::SPACE_MD)).pr(px(tokens::SPACE_MD - tokens::SPACE_XS));
+        let row = row.pb(px(tokens::SPACE_XS)).child(line);
+        let follow = Tip::new("git-renamed-follow-tip", does, follow);
+        let never = Tip::new("git-renamed-never-tip", "Never for this name", never);
+        Some(row.child(follow.flex_none()).child(never.flex_none()))
+    }
+
     /// Why the rows are from an earlier read.
     fn render_stale(&self, open: &Open, t: &ChromeTheme) -> Option<AnyElement> {
         let why = open.stale.as_ref()?;
@@ -1637,6 +1680,7 @@ impl Render for GitPanel {
             }
             let word = self.render_word(&t, cx).map(|word| word.mb(px(tokens::SPACE_SM)));
             return body
+                .children(self.render_renamed(open, &t, cx))
                 .children(self.render_stale(open, &t))
                 .children(word)
                 .child(div().flex_1().min_h(px(0.0)).child(view))
@@ -1671,7 +1715,8 @@ impl Render for GitPanel {
             self.committed = false;
         }
         let State::Open(open) = &self.state else { return body };
-        body.children(self.render_stale(open, &t))
+        body.children(self.render_renamed(open, &t, cx))
+            .children(self.render_stale(open, &t))
             .children(self.render_changes(open, &t, cx))
             .children(self.render_to_push(open, &t, cx))
             .children(self.render_branches(cx))

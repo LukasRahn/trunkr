@@ -20,12 +20,17 @@ use trunkr_core::sftp::visible_name;
 use trunkr_core::workspace_files::read_file;
 
 use crate::checks::{Check, Job, Log, State, Tally, checks};
+use crate::folder_move::RENAMING;
 use crate::graph::Oid;
 use crate::remote::{Standing, There};
 use crate::run::{
     Call, Failed, GH, GH_LOG, GH_WRITE, LOCAL, Output, Run, SCAN, Watch, one_line, run_gh,
 };
 use crate::service::{Disk, Git, RepoAt, failure, not_run};
+
+mod renamed;
+
+pub use renamed::{ELSEWHERE, Readdress, Renamed, name_problem};
 
 const GITHUB: &str = "github.com";
 
@@ -35,6 +40,12 @@ pub struct Repository {
     host: String,
     pub(crate) owner: String,
     pub(crate) name: String,
+}
+
+/// Whether `part` can be a host, an owner or a name.
+fn is_plain(part: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+    !matches!(part, "" | "." | "..") && !part.starts_with('-') && part.bytes().all(plain)
 }
 
 /// A remote of a repository that is one at GitHub.
@@ -69,10 +80,7 @@ impl Repository {
         if ssh && (host == "ssh.github.com" || host.starts_with("github.com-")) {
             host = GITHUB.into();
         }
-        let is_plain = |part: &str| {
-            let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
-            !matches!(part, "" | "." | "..") && !part.starts_with('-') && part.bytes().all(plain)
-        };
+
         // One letter is a drive.
         if host.len() < 2 || !is_plain(&host) {
             return None;
@@ -107,8 +115,17 @@ impl Repository {
         format!("{}/{}", self.owner, self.name)
     }
 
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The one of the same owner that is called `name`.
+    pub fn called(&self, name: &str) -> Repository {
+        Repository { name: name.to_owned(), ..self.clone() }
+    }
+
     /// As gh takes it: with its host, so none of gh's settings names another.
-    fn arg(&self) -> String {
+    pub fn arg(&self) -> String {
         format!("{}/{}/{}", self.host, self.owner, self.name)
     }
 
@@ -407,6 +424,8 @@ fn trouble(out: &Output, repository: &Repository, now: u64) -> Trouble {
         Trouble::NoAccess(repository.shown())
     } else if NO_NETWORK.iter().any(|words| has(words)) {
         Trouble::Offline
+    } else if has("name already exists") {
+        Trouble::Failed("The name is taken on GitHub".into())
     } else {
         // The first line says it, what follows is advice for the command line.
         let line = out.stderr.lines().map(str::trim).find(|line| !line.is_empty());
@@ -424,6 +443,8 @@ pub struct Rules {
     pub ways: Vec<Way>,
     /// Whoever is signed in may merge.
     may_write: bool,
+    /// They may give it another name.
+    may_rename: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -458,6 +479,7 @@ fn rules(answer: &Value) -> Rules {
         ways: ways.into_iter().filter(|(_, key)| yes(key)).map(|(way, _)| way).collect(),
         // Without a word GitHub decides.
         may_write: !matches!(rights, "READ" | "TRIAGE" | "NONE"),
+        may_rename: rights == "ADMIN" && !yes("isArchived"),
     }
 }
 
@@ -718,6 +740,8 @@ struct Known {
     /// Whether gh is signed in to a host that is not github.com.
     hosts: HashMap<String, bool>,
     rules: HashMap<Repository, (Instant, Rules)>,
+    /// What a repository that was asked for goes by, and when that was said.
+    names: HashMap<Repository, (Instant, Repository)>,
     /// Nothing is asked before then.
     until: u64,
 }
@@ -779,6 +803,7 @@ impl Gh {
             Failed::Broken => Trouble::Failed("gh could not be started".into()),
             Failed::TimedOut | Failed::Lost => Trouble::Offline,
             Failed::Cancelled => Trouble::Cancelled,
+            Failed::Held => Trouble::Failed(RENAMING.into()),
         })
     }
 
@@ -827,9 +852,11 @@ impl Gh {
             return Ok(rules.clone());
         }
         let fields = "--json=defaultBranchRef,isArchived,squashMergeAllowed,mergeCommitAllowed,\
-                      rebaseMergeAllowed,viewerPermission";
+                      rebaseMergeAllowed,viewerPermission,nameWithOwner";
         let answer = self.json(repository, &["repo", "view", &repository.arg(), fields], watch)?;
         let rules = rules(&answer);
+        // It leads an old name on, and says the new one.
+        self.note_name(repository, answer["nameWithOwner"].as_str().unwrap_or_default());
         held(&self.known).rules.insert(repository.clone(), (Instant::now(), rules.clone()));
         Ok(rules)
     }

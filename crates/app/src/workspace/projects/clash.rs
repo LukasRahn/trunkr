@@ -9,6 +9,7 @@ use gpui::{
     prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::same_path;
 use trunkr_core::projects::{Checkout, listing_key};
 use trunkr_core::sftp::visible_name;
@@ -406,6 +407,12 @@ impl Workspace {
 }
 
 /// What tells one clash from another: who, and in which files.
+/// What was [`seen_as`] this is known by that once its folders have the names `moves` gives them.
+pub(super) fn seen_by_now(seen: &str, moves: &Moves) -> String {
+    let lines: Vec<String> = seen.lines().map(|line| moves.now(line)).collect();
+    lines.join("\n")
+}
+
 fn seen_as(clash: &Clash) -> String {
     let files: Vec<&str> = clash.files.iter().map(|met| met.path.as_str()).collect();
     format!("{}\n{}\n{}", clash.sides.0, clash.sides.1, files.join("\n"))

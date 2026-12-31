@@ -59,6 +59,8 @@ const BELL_MS: u64 = 900;
 /// A line this long may not fit its three rows, one with a button beside it: it shows whole on hover.
 const LINE_FITS: usize = 90;
 const LINE_FITS_BESIDE: usize = 58;
+/// A button of this many characters stands under the line: beside it the line would have no room.
+const WIDE_BUTTON: usize = 16;
 /// The × of a message, and of its line in the title bar.
 const CLOSE: f32 = 28.0;
 const CLOSE_IN_LINE: f32 = 22.0;
@@ -924,6 +926,7 @@ impl Workspace {
             && let Some(key) = key
         {
             self.close_question(key, window, cx);
+            self.names_put_away(key, cx);
         }
     }
 
@@ -986,8 +989,9 @@ impl Workspace {
         let close = self.message_close(card, index, CLOSE, t, cx);
         let words = div().line_clamp(3).text_ellipsis().child(said.clone());
         let line = self.read_whole(card, &line, 2.0, words);
-        let fits =
-            if card.action.is_some() && card.or.is_empty() { LINE_FITS_BESIDE } else { LINE_FITS };
+        let wide = card.action.as_ref().is_some_and(|(l, _)| l.chars().count() >= WIDE_BUTTON);
+        let is_beside = card.action.is_some() && card.or.is_empty() && !wide;
+        let fits = if is_beside { LINE_FITS_BESIDE } else { LINE_FITS };
         let long = said.chars().count() > fits;
         let more: Vec<&str> =
             long.then_some(&*said).into_iter().chain(card.why.as_deref()).collect();
@@ -1002,12 +1006,13 @@ impl Workspace {
         let action = self.message_button(card, None, cx);
         let or = (0..card.or.len()).filter_map(|or| self.message_button(card, Some(or), cx));
         let or: Vec<Button> = or.collect();
-        // Several buttons stand under the line, which would have no room beside them; where the
-        // message is narrow, in rows.
-        let (beside, under) = if or.is_empty() {
+        // Several buttons stand under the line, which would have no room beside them, and so does a
+        // wide one; where the message is narrow, in rows.
+        let (beside, under) = if or.is_empty() && !wide {
             (action, None)
         } else {
-            let row = div().flex().flex_wrap().items_center().justify_end();
+            // As far as below the ×, which stands at the top.
+            let row = div().flex().flex_wrap().items_center().justify_end().mr(px(-CLOSE - 10.0));
             (None, Some(row.gap(px(8.0)).pt(px(4.0)).children(or).children(action)))
         };
         let tall = under.is_some();

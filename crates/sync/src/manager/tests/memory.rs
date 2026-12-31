@@ -4,8 +4,10 @@
 
 use super::*;
 use crate::memory::{Payload, conflict_name};
+use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use trunkr_core::path_links::{set_path_link, ws_link_key};
 use trunkr_pulse::memory::sync::{self as folders, Found, MemoryFolder, ReadBucket, Wait};
 use trunkr_pulse::memory::{Profile, mangle_project_dir};
@@ -1230,6 +1232,67 @@ fn a_delete_on_the_receiving_device_sticks_for_a_note_without_a_row_at_its_origi
     p.a.sync();
     assert!(p.b.names().is_empty(), "{:?}", p.b.names());
     assert!(p.a.names().is_empty(), "{:?}", p.a.names());
+}
+
+/// WHEN the app gave a project's folder another name and its memory folder went along THEN nobody is
+/// asked, and what is deleted or written there from then on goes to the other devices. One that a note did
+/// not reach joins the vault's: nothing is deleted anywhere.
+#[test]
+fn a_memory_folder_the_app_moved_syncs_on() {
+    for all in [true, false] {
+        let mut p = pair();
+        claude_writes(&p.a.dir, "a.md", "A.");
+        claude_writes(&p.a.dir, "b.md", "B.");
+        p.start();
+        assert_eq!(p.b.names(), ["a.md", "b.md"]);
+        let other = checkout(&p.base.join("code").join("shop"));
+        let was = p.b.dir.clone();
+        let dir =
+            p.b.disk.profiles[0].root.join("projects").join(mangle_project_dir(&text(&other)));
+        p.b.dir = dir.join("memory");
+        if all {
+            fs::rename(was.parent().unwrap(), &dir).unwrap();
+        } else {
+            // One was there already: they went one by one.
+            fs::create_dir_all(&p.b.dir).unwrap();
+            for file in ["a.md", "MEMORY.md"] {
+                fs::rename(was.join(file), p.b.dir.join(file)).unwrap();
+            }
+        }
+        let linked = set_path_link(&p.b.d.config(), &ws_link_key("w1"), Some(&text(&other)));
+        *p.b.d.cfg.lock().unwrap() = linked;
+        let (was, now) = (text(&was), text(&p.b.dir));
+        let went = p.b.d.mgr.between_rounds(Duration::from_secs(5), || was.clone());
+        p.b.d.mgr.memory_went(&|path| (path == went).then(|| now.clone()));
+        p.b.sync();
+        assert!(p.b.memory().moved.is_empty(), "nobody is asked");
+        assert_eq!(p.b.names(), ["a.md", "b.md"], "whole: {all}");
+        claude_writes(&p.b.dir, "new.md", "New.");
+        claude_deletes(&p.b.dir, "a.md");
+        p.b.sync();
+        p.a.sync();
+        assert_eq!(p.a.names(), ["b.md", "new.md"], "whole: {all}");
+    }
+}
+
+/// WHEN a folder that was picked for the memory sync gets another name THEN its key stays, which the other
+/// devices know it by, and leads to the folder as it is called now.
+#[test]
+fn a_picked_folder_is_found_under_its_new_name() {
+    let config = |links: Value| {
+        let ui = json!({"memorySync": {"x": ["folder:~/code/app", "folder:/srv/old", "ws:w1"]}});
+        json!({"ui": ui, "pathLinks": {"links": links}}).as_object().unwrap().clone()
+    };
+    let now = |path: &str| {
+        let path = path.replace('\\', "/");
+        path.strip_suffix("/code/app").map(|before| format!("{before}/code/shop"))
+    };
+    let went = follow_picked_folders(&config(json!({})), "/home/me", &now);
+    assert_eq!(went["pathLinks"]["links"], json!({"memory:~/code/app": "/home/me/code/shop"}));
+    let linked = config(json!({"memory:/srv/old": "/data/code/app"}));
+    let went = follow_picked_folders(&linked, "", &now);
+    assert_eq!(went["pathLinks"]["links"], json!({"memory:/srv/old": "/data/code/shop"}));
+    assert_eq!(went["ui"], linked["ui"]);
 }
 
 /// #849: a moved folder waits for the user also after the base was dropped

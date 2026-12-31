@@ -307,6 +307,11 @@ impl Notes {
         self.0.sort_by_key(|note| note.id);
     }
 
+    /// The checkout of each.
+    pub(crate) fn roots(&mut self) -> impl Iterator<Item = &mut String> {
+        self.0.iter_mut().map(|note| &mut note.root)
+    }
+
     /// Drops what was sent long ago.
     pub fn expire(&mut self, now: u64) {
         self.0.retain(|note| note.sent_at.is_none_or(|sent| now.saturating_sub(sent) < KEPT));
