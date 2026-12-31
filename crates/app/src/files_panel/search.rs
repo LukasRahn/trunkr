@@ -1,5 +1,6 @@
-//! The search in Files, in the tree's place while it is open: a field, under it the files called so,
-//! at once, and the lines that have what is typed, by their files, a moment after the last letter.
+//! The search in Files: a field over the tree, and in the tree's place once something is typed the
+//! files called so, at once, and the lines that have it, by their files, a moment after the last
+//! letter.
 //! The field keeps the keyboard, and the arrows go over the hits. Both are looked for off the UI's
 //! thread ([`file_lists`]); a new letter ends what still runs for the ones before it.
 
@@ -57,7 +58,9 @@ pub(crate) enum SearchEvent {
     Open { path: String, at: Option<(u32, String)> },
     /// What can be done with it.
     Menu { path: String, at: Point<Pixels> },
-    /// The tree is to be there again.
+    /// Nothing is typed, and the arrows go on into the tree.
+    IntoTree,
+    /// The tree is to be there alone again.
     Closed,
 }
 
@@ -211,6 +214,16 @@ impl Search {
         self.folded.clear();
         self.whole.clear();
         self.rows.clear();
+    }
+
+    /// Whether nothing is typed: the tree is there still.
+    pub(super) fn is_blank(&self) -> bool {
+        self.typed.is_none()
+    }
+
+    /// The keyboard back in the field.
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.field.focus_handle(cx), cx);
     }
 
     /// Nobody waits for it any more.
@@ -660,8 +673,16 @@ impl Search {
                 line.with_animation("found-late", slow, |el, d| el.opacity(d)).into_any_element(),
             );
         }
-        let nothing = self.typed.is_some() && self.rows.is_empty();
-        nothing.then(|| line.child("Nothing found").into_any_element())
+        if self.typed.is_none() || !self.rows.is_empty() {
+            return None;
+        }
+        if !self.found.cut {
+            return Some(line.child("Nothing found").into_any_element());
+        }
+        // Not to be taken for the whole of it.
+        let says = line.child("Nothing found in the files looked at");
+        let why = "There are too many here to look into all of them";
+        Some(Tip::new("found-part", why, says).into_any_element())
     }
 }
 
@@ -711,12 +732,14 @@ impl Render for Search {
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| match this.is_blank() {
+                true => cx.emit(SearchEvent::IntoTree),
+                false => this.step(1, cx),
+            }))
             .on_action(cx.listener(move |this, _: &PageUp, _, cx| up(this, cx)))
             .on_action(cx.listener(move |this, _: &PageDown, _, cx| down(this, cx)))
             .on_action(cx.listener(|_, _: &CloseSearch, _, cx| cx.emit(SearchEvent::Closed)))
-            .flex_1()
-            .min_h(px(0.0))
+            .map(|d| if self.is_blank() { d.flex_none() } else { d.flex_1().min_h(px(0.0)) })
             .flex()
             .flex_col()
             .child(field)

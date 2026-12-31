@@ -84,8 +84,13 @@ fn a_line_that_is_found_opens_where_it_is(cx: &mut TestAppContext) {
     );
     let (view, cx) = projects(&[shop], cx);
     search(&view, "", cx);
-    shows(&["Search in files\u{2026}"], cx);
-    hides(&["README.md", "Nothing found"], cx);
+    // The tree stays under the field until something is typed, and the arrows go into it and back.
+    shows(&["Search in files\u{2026}", "README.md"], cx);
+    hides(&["Nothing found", "cart.ts"], cx);
+    cx.simulate_keystrokes("down enter");
+    look(cx);
+    shows(&["cart.ts"], cx);
+    cx.simulate_keystrokes("up");
     types("cart", cx);
     shows(&["Files", "cart.ts", "Text", "4 in 2 files", "checkout.ts", "src/pages"], cx);
     shows(&["// the cart", "function addToCart(item) {"], cx);

@@ -169,7 +169,7 @@ impl Lists {
                     let names = cx.background_spawn(async move {
                         Some(match fs.ok()? {
                             Some(fs) => by_walk_there(&*fs, &path),
-                            None => by_walk(Path::new(&path)),
+                            None => by_walk(Path::new(&path), &|| false),
                         })
                     });
                     (names.await, FRESH_WALK)
@@ -225,9 +225,8 @@ fn by_git(git: &Git, folder: &str) -> Option<Names> {
     Some(Names::new(files.paths, files.cut))
 }
 
-fn by_walk(folder: &Path) -> Names {
-    let Walked { paths, cut } =
-        file_walk::walk(folder, &Until { most: MOST, time: TIME, stop: &|| false });
+fn by_walk(folder: &Path, stop: &(dyn Fn() -> bool + Sync)) -> Names {
+    let Walked { paths, cut } = file_walk::walk(folder, &Until { most: MOST, time: TIME, stop });
     Names::new(paths, cut)
 }
 
@@ -281,14 +280,14 @@ pub(crate) fn search(
         Err(_) => {}
     }
     let folder = Path::new(&folder.path);
+    let stop = || watch.cancelled();
     let walked;
     let names = match names {
         Some(names) => names,
         None => {
-            walked = by_walk(folder);
+            walked = by_walk(folder, &stop);
             &walked
         }
     };
-    let stop = || watch.cancelled();
     Ok(in_folder(folder, names, needle, &Until { most: MOST, time: LOOK_TIME, stop: &stop }))
 }

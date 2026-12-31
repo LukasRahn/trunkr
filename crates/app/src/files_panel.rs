@@ -458,7 +458,7 @@ pub struct FilesPanel {
     scroll: ScrollHandle,
     /// The keyboard in the tree: a file or folder by its path.
     keys: ListKeys<String>,
-    /// Stands in the tree's place while it is open.
+    /// Its field stands over the tree while it is open, what it finds in the tree's place.
     search: Entity<Search>,
     searching: bool,
     doc: Entity<FileDoc>,
@@ -499,6 +499,7 @@ impl FilesPanel {
         .detach();
         let search = cx.new(|cx| Search::new(cx));
         cx.subscribe_in(&search, window, Self::searched).detach();
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let keys = ListKeys::new(cx);
         let keyboard = doc.read(cx).whole_focus();
         for focus in [&keyboard, &keys.focus] {
@@ -855,7 +856,7 @@ impl FilesPanel {
         self.search.update(cx, |search, cx| search.go_to(folder, open, cx));
     }
 
-    /// The search in the tree's place, with the keyboard, on `text`, else on what is marked in the
+    /// The search over the tree, with the keyboard, on `text`, else on what is marked in the
     /// open file, else as it was left.
     pub(crate) fn open_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.root.is_none() {
@@ -870,7 +871,12 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// The tree again; the search keeps its words for the next time.
+    /// Whether what the search finds stands in the tree's place.
+    fn finds(&self, cx: &App) -> bool {
+        self.searching && !self.search.read(cx).is_blank()
+    }
+
+    /// The tree alone again; the search keeps its words for the next time.
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.searching = false;
         self.search.update(cx, |search, _| search.stop());
@@ -887,6 +893,7 @@ impl FilesPanel {
     ) {
         match event {
             SearchEvent::Closed => self.close_search(window, cx),
+            SearchEvent::IntoTree => window.focus(&self.keys.focus.clone(), cx),
             SearchEvent::Menu { path, at } => {
                 let items = self.entry_items(path.clone(), false, cx);
                 open_menu(window, cx, MenuFamily::Context, *at, items);
@@ -1843,7 +1850,7 @@ impl FilesPanel {
         if !self.keys.focus.is_focused(window) {
             return;
         }
-        if self.searching {
+        if self.finds(cx) {
             if self.search.update(cx, |search, cx| search.list_key(key, cx)) {
                 cx.stop_propagation();
             }
@@ -1852,6 +1859,11 @@ impl FilesPanel {
         let rows = tree_rows(&self.listings, &self.expanded);
         let rows: Vec<(&String, bool, bool)> = rows.iter().filter_map(Row::entry).collect();
         let Some(at) = self.keys.place(&rows, |row, mark| row.0 == mark) else { return };
+        // Up out of the tree is the field over it.
+        if self.searching && at == 0 && key == RowKey::Up {
+            cx.stop_propagation();
+            return self.search.update(cx, |search, cx| search.focus(window, cx));
+        }
         let page = f32::from(self.scroll.bounds().size.height) / ROW;
         let (rel, dir, open) = (rows[at].0.clone(), rows[at].1, rows[at].2);
         let next = (at + 1).min(rows.len() - 1);
@@ -2183,11 +2195,8 @@ impl Render for FilesPanel {
                     this.row_menu(None, e.position, window, cx)
                 }),
             );
-        // The search stands in the tree's place.
-        let content = match self.searching && self.files().is_some() {
-            true => self.search.clone().into_any_element(),
-            false => tree.into_any_element(),
-        };
+        let is_on = self.searching && self.files().is_some();
+        let tree = (!is_on || !self.finds(cx)).then_some(tree);
         let close = cx.listener(|this, _: &Pressed, _, cx| {
             this.problem.clear();
             cx.notify();
@@ -2202,7 +2211,8 @@ impl Render for FilesPanel {
             .children(self.problem.row("files-problem", &t, close))
             .children(pathbar)
             .children(stale)
-            .child(content)
+            .children(is_on.then(|| self.search.clone()))
+            .children(tree)
     }
 }
 
