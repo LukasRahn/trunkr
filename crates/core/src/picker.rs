@@ -561,7 +561,7 @@ fn by_recency(mut entries: Vec<Entry>, mru: &[String]) -> Vec<Entry> {
 ///   letters only where nothing does better. Hits stand under their kind's heading, the section
 ///   with the best hit first and best first inside each.
 ///
-/// Under an empty query and an `@` one stands what adds a project or a server ([`Row::Last`]). No
+/// Under an empty query and an `@` one stands what begins something new ([`Row::Last`]). No
 /// entry is listed twice, and no heading stands without an entry under it.
 pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
     let (scope, text) = parse_query(raw_query);
@@ -573,13 +573,16 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
             Scope::Ssh => e.kind() == Kind::Server,
         })
         .collect();
-    let last = match scope {
-        Scope::All if text.is_empty() => "add-project",
-        Scope::Ssh => "add-server",
-        _ => "",
+    let last: &[&str] = match scope {
+        Scope::All if text.is_empty() => &["just-start", "add-project"],
+        Scope::Ssh => &["add-server"],
+        _ => &[],
     };
-    let is_last = |e: &&Entry| matches!(e.target, Target::Action { id, .. } if id == last);
-    let last = entries.iter().find(is_last).cloned().map(Row::Last);
+    let action = |last: &&str| {
+        let is = |e: &&Entry| matches!(e.target, Target::Action { id, .. } if id == *last);
+        entries.iter().find(is).cloned().map(Row::Last)
+    };
+    let last = last.iter().filter_map(action);
 
     if text.is_empty() {
         let of = |kind: Kind| -> Vec<Entry> {
@@ -833,6 +836,8 @@ enum Needs {
     Clears,
     /// An active pane that is a terminal.
     Terminal,
+    /// A tab of no project, on a folder that can be one.
+    Loose,
 }
 
 /// An action a user can run by name. The ids are those of the keybinding registry where both
@@ -859,9 +864,24 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 75] = [
+pub static ACTIONS: [ActionDef; 78] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
+    act(
+        "just-start",
+        "Just start",
+        "new agent draft folder without project try scratch",
+        Needs::Nothing,
+        None,
+    ),
+    act(
+        "just-start-terminal",
+        "Just start a terminal",
+        "new shell draft folder without project try scratch",
+        Needs::Nothing,
+        None,
+    ),
+    act("make-project", "Make it a project\u{2026}", "add draft folder keep", Needs::Loose, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
     act("new-worktree", "New worktree\u{2026}", "branch git checkout", Needs::Repo, None),
     act("add-project", "Add project\u{2026}", "open folder workspace", Needs::Nothing, None),
@@ -1037,6 +1057,8 @@ pub struct ActionState {
     pub clears: bool,
     /// The active pane is a terminal.
     pub terminal: bool,
+    /// The user is in a tab of no project whose folder can be one.
+    pub makes_project: bool,
 }
 
 /// The actions worth offering now, in [`ACTIONS`] order. A flagged-off feature is absent: the
@@ -1056,6 +1078,7 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
         Needs::Lost => s.reconnects,
         Needs::Clears => s.clears,
         Needs::Terminal => s.terminal,
+        Needs::Loose => s.makes_project,
     };
     let flag_on = |a: &ActionDef| a.flag.is_none_or(|f| s.flags.contains(&f));
     ACTIONS.iter().filter(|a| flag_on(a) && allowed(a)).collect()
@@ -1395,6 +1418,7 @@ mod tests {
             "# Folders",
             "folder:lib",
             "folder:scratch",
+            "+ Just start",
             "+ Add project…",
         ];
         assert_eq!(shape(&rows(&fixture().entries(), "", &[])), want);
@@ -1418,6 +1442,7 @@ mod tests {
             "# Folders",
             "folder:lib",
             "folder:scratch",
+            "+ Just start",
             "+ Add project…",
         ];
         assert_eq!(shape(&rows(&fixture().entries(), "", &recent)), want);
@@ -1529,11 +1554,11 @@ mod tests {
         f.panes = vec![pane(1, "Quiet", ""), pane(2, "Agent", NEEDS_YOU)];
         let shown = shape(&rows(&f.entries(), "", &mru(&["ws:w1"])));
         assert_eq!(shown[..4], ["# Needs you", "pane:Agent", "# Recent", "project:Backend"]);
-        assert_eq!(shown[shown.len() - 3..shown.len() - 1], ["# Panes", "pane:Quiet"]);
+        assert_eq!(shown[shown.len() - 4..shown.len() - 2], ["# Panes", "pane:Quiet"]);
         f.panes.remove(1);
         let shown = shape(&rows(&f.entries(), "", &mru(&["ws:w1"])));
         assert_eq!(shown[0], "# Recent");
-        assert_eq!(shown[shown.len() - 3..shown.len() - 1], ["# Panes", "pane:Quiet"]);
+        assert_eq!(shown[shown.len() - 4..shown.len() - 2], ["# Panes", "pane:Quiet"]);
     }
 
     #[test]
@@ -1585,8 +1610,8 @@ mod tests {
         let shown = rows(&fixture().entries(), "", &[]);
         let at: Vec<usize> =
             (0..shown.len()).filter(|&i| matches!(shown[i], Row::Entry(_))).collect();
-        // Under the last one stands "Add project…", which the arrows reach too.
-        let last = *at.last().unwrap() + 1;
+        // Under the last one stand "Just start" and "Add project…", which the arrows reach too.
+        let last = *at.last().unwrap() + 2;
         assert!(matches!(shown[last], Row::Last(_)));
         // Row 1 is the favorite, row 2 the Projects heading, row 3 the first project.
         assert_eq!(move_selection(&shown, Some(1), 1), Some(3));
@@ -1795,6 +1820,7 @@ mod tests {
             reconnects: true,
             clears: true,
             terminal: true,
+            makes_project: true,
         }
     }
 

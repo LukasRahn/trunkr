@@ -13,7 +13,7 @@ use trunkr_core::agents;
 use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::setup::short_name;
-use trunkr_core::projects::{Kept, Place, Project, Setup};
+use trunkr_core::projects::{Kept, Place, Project, Setup, Topic};
 use trunkr_core::sftp::visible_name;
 use trunkr_git::branches::Branch;
 use trunkr_git::run::Watch;
@@ -126,9 +126,7 @@ impl Workspace {
             }
         };
         let own = project.checkouts[spot.1].branch.clone();
-        let kept = self.setup_of(&project).cloned().unwrap_or_default();
-        let run = self.setup_command(&project, cx).unwrap_or_default();
-        let setup = Setup { run, ..kept };
+        let setup = self.setup_agreed(&project, cx);
         let git = service_on(&Disk::Here, cx);
         let asked = cx.background_executor().spawn(async move {
             let repo = look(&git, &root)?;
@@ -248,7 +246,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let name = opens.name.clone();
-        let Some(place) = self.enter_made(project, &mut new, false, cx) else {
+        let topic = Topic { fixed: true, ..Topic::default() };
+        let Some(place) = self.enter_made(project, &mut new, topic, cx) else {
             ask.tell(Err("the project was removed from Trunkr".into()));
             return self.say(Message::news(name, "Created. The project is gone"), cx);
         };
@@ -305,7 +304,7 @@ impl Workspace {
     /// The new worktree of the project in `folder` got no command to run. Where that is because nobody
     /// picked anything yet, or agreed to it on this device, a message says so and leads to where one
     /// does.
-    fn offer_setup(&mut self, folder: &str, cx: &mut Context<Self>) {
+    pub(super) fn offer_setup(&mut self, folder: &str, cx: &mut Context<Self>) {
         let is = |p: &&Project| same_path(&p.folder, folder, super::WINDOWS);
         let Some(project) = self.projects.built.iter().find(is).cloned() else { return };
         if let Some(setup) = self.projects.kept.setup_of(&project) {

@@ -35,7 +35,7 @@ mod review;
 mod rich;
 mod said;
 mod sign_in;
-mod stage;
+pub(crate) mod stage;
 #[cfg(test)]
 mod standing;
 pub(crate) mod stills;

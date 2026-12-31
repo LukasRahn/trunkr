@@ -2,7 +2,7 @@
 //! nothing to come back to shows. Actions on the left; on the right the search, the activity
 //! calendar (`calendar`, #677: a picked day narrows both lists), and Projects | Recent folders, side
 //! by side or in a narrow page under each other; without a recent folder the projects alone. Before
-//! the first project it is one step: `Add project`, the other ways small under it.
+//! the first project it is one step: `Just start`, the other ways small under it.
 //!
 //! The projects are the window's own (`Workspace::projects`), read as the page is drawn. The lists,
 //! the search and the keys are `trunkr_core::home`; this file draws them and does what a row asks.
@@ -38,7 +38,7 @@ use trunkr_ui::{
     menu_anchor, open_dropdown, open_menu, pressable, row_ring, tabbing_in, ui_font, walk,
 };
 
-use super::projects::Picture;
+use super::projects::{JustStart, Picture, what_starts};
 use super::sidebar::{BUTTON, ROW, row_button, swap};
 use super::{AddProject, AddServerProject, CloneRepository, OpenFolder, OpenHome, Workspace};
 use crate::config::{self, AppConfig};
@@ -79,6 +79,8 @@ const BAR: f32 = 8.0;
 const COLUMNS_GAP: f32 = 20.0;
 /// The tile of an action's icon, and the room of a row's.
 const TILE: f32 = 32.0;
+/// How much of a name fits on a button.
+const ON_BUTTON: usize = 28;
 const NO_PICTURE: Picture = Picture::Letter { hides: false };
 const CLEAR: Rgba = Rgba::hexa(0, 0.0);
 /// Said for a saved tab that went meanwhile.
@@ -471,7 +473,7 @@ impl Home {
                 walk(&self.focus, matches!(nav, NavKey::Up | NavKey::Left), window, cx);
             } else if plain && k.key == "enter" {
                 cx.stop_propagation();
-                window.dispatch_action(Box::new(AddProject), cx);
+                window.dispatch_action(Box::new(JustStart::default()), cx);
             }
             return;
         }
@@ -758,24 +760,44 @@ impl Home {
         self.workspace.upgrade().is_some_and(|ws| starting(ws.read(cx), cx))
     }
 
+    /// The draft worked in last that no pane is in: its folder and its name.
+    fn last_draft(&self, cx: &App) -> Option<(String, String)> {
+        let ws = self.workspace.upgrade()?;
+        let drafts = ws.read(cx).resting_drafts();
+        drafts.first().map(|draft| (draft.folder.clone(), visible_name(&draft.name())))
+    }
+
+    /// Goes on with the draft on `folder`.
+    fn go_on(&self, folder: String, window: &mut Window, cx: &mut App) {
+        self.in_window(move |ws, window, cx| ws.go_on_with(&folder, window, cx), window, cx);
+    }
+
     /// Before the first project: the one next step, the other ways to begin small under it, and
     /// that no account is needed.
     fn render_start(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let tabs = self.workspace.upgrade().map_or(0, |ws| ws.read(cx).tabs.count());
-        let add = Button::new("home-start", "Add project")
+        let start = Button::new("home-start", "Just start")
             .variant(ButtonVariant::Primary)
             .focus_handle(&self.first)
+            .on_press(|_, window, cx| window.dispatch_action(Box::new(JustStart::default()), cx));
+        let draft = self.last_draft(cx).map(|(folder, name)| {
+            let name = match name.chars().count() > ON_BUTTON {
+                true => name.chars().take(ON_BUTTON).chain(['\u{2026}']).collect(),
+                false => name,
+            };
+            Button::new("home-start-draft", format!("Go on with {name}")).on_press(
+                cx.listener(move |this, _, window, cx| this.go_on(folder.clone(), window, cx)),
+            )
+        });
+        let add = Button::new("home-start-add", "Add project")
             .on_press(|_, window, cx| window.dispatch_action(Box::new(AddProject), cx));
         let resume = Button::new("home-start-resume", "Resume").on_press(
             cx.listener(|this, _, window, cx| this.in_window(Workspace::resume, window, cx)),
         );
         let clone = Button::new("home-start-clone", "Clone a repository")
             .on_press(|_, window, cx| window.dispatch_action(Box::new(CloneRepository), cx));
-        let terminal = Button::new("home-start-terminal", "Empty terminal").on_press(cx.listener(
-            |this, _, window, cx| {
-                this.in_window(|ws, window, cx| ws.new_tab_in(None, window, cx), window, cx)
-            },
-        ));
+        let terminal = Button::new("home-start-terminal", "Terminal")
+            .on_press(|_, window, cx| window.dispatch_action(Box::new(JustStart::terminal()), cx));
         let server = Button::new("home-start-ssh", "Folder on a server")
             .on_press(|_, window, cx| window.dispatch_action(Box::new(AddServerProject), cx));
         let others = div()
@@ -784,8 +806,10 @@ impl Home {
             .justify_center()
             .gap(px(tokens::SPACE_SM))
             .children((tabs > 0).then_some(resume))
-            .child(clone)
+            .children(draft)
             .child(terminal)
+            .child(add)
+            .child(clone)
             .child(server);
         let signed_out = crate::account::state(cx).status == trunkr_account::AuthStatus::LoggedOut;
         let account = signed_out.then(|| {
@@ -821,7 +845,7 @@ impl Home {
                     .mt(px(tokens::SPACE_XL))
                     .text_size(px(tokens::UI_FONT_LG * 1.6))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Start with a project"),
+                    .child("Where to begin"),
             )
             .child(
                 div()
@@ -829,13 +853,10 @@ impl Home {
                     .text_center()
                     .text_size(px(tokens::UI_FONT_MD))
                     .text_color(hsla(t.text_dim))
-                    .child(concat!(
-                        "A folder on ",
-                        trunkr_core::here!(),
-                        " or a server, with its terminals, agents and branches"
-                    )),
+                    .child(format!("{} in a new folder of its own", what_starts(cx)))
+                    .child("Make it a project whenever you like"),
             )
-            .child(div().mt(px(tokens::SPACE_XL)).child(add))
+            .child(div().mt(px(tokens::SPACE_XL)).child(start))
             .child(div().mt(px(tokens::SPACE_LG)).child(others))
             .children(account.map(|line| div().mt(px(40.0)).child(line)))
     }
@@ -857,7 +878,21 @@ impl Home {
             hovering(id, action_row(id, glyph, label, sub, false, t), action_look(t))
         };
         let round = tokens::RADIUS_MD;
+        let draft = self.last_draft(cx).map(|(folder, name)| {
+            let row = action_row("draft", icons::EARLIER, "Go on with", name, false, t);
+            hovering("draft", row, action_look(t)).on_press(
+                round,
+                cx.listener(move |this, _, window, cx| this.go_on(folder.clone(), window, cx)),
+            )
+        });
+        let just =
+            action_row("just-start", icons::BOLT, "Just start", "Without a project", false, t);
         let actions = actions
+            .child(
+                hovering("just-start", just, action_look(t))
+                    .on_press(round, press(JustStart::default())),
+            )
+            .children(draft)
             .child(
                 row(
                     "add-project",
@@ -1270,6 +1305,7 @@ fn empty_note(text: &'static str, t: &ChromeTheme) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::Agents;
     use crate::workspace::projects::tests::{change, folders, repository, tab, window};
     use gpui::EntityInputHandler;
     use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, size};
@@ -1561,6 +1597,7 @@ mod tests {
     #[gpui::test]
     fn without_a_project_home_is_one_step(cx: &mut TestAppContext) {
         let (view, cx) = window(json!([]), Vec::new(), cx);
+        cx.update(|_, cx| cx.set_global(Agents { looked_at: Some(0), ..Agents::default() }));
         change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
         draw(cx);
         assert!(cx.debug_bounds("home-start").is_some());
@@ -1571,9 +1608,11 @@ mod tests {
         cx.simulate_keystrokes("enter");
         draw(cx);
         cx.update(|_, cx| {
-            assert!(view.read(cx).overlay.read(cx).dialog_count() > 0, "Add project")
+            let ws = view.read(cx);
+            assert!(ws.page.is_none() && ws.tabs.count() == 1, "it did not just start");
+            assert!(ws.draft_of_tab(0).is_some());
         });
-        cx.simulate_keystrokes("escape");
+        change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
         cx.update(|_, cx| {
             config::update(cx, |c| {
                 let mut next = c.clone();

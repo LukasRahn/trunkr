@@ -18,6 +18,9 @@ use trunkr_ui::{
     Align, MenuFamily, MenuItem, Tip, hsla, menu_anchor, open_dropdown, open_menu, ui_font,
 };
 
+mod shift;
+pub(super) use shift::Shift;
+
 use super::block_pane::stays;
 use super::names::split_number;
 use super::pulse::mark_shape;
@@ -134,6 +137,7 @@ impl Workspace {
         let wants: Vec<f32> = chips.iter().map(|chip| self.chip_width(chip, window, cx)).collect();
         let fit = header_fit::chips(&wants, front, CLOSE, self.strip_width - END);
         let (mut shown, mut folded) = (Vec::new(), Vec::new());
+        self.step_shift(cx);
         for (i, chip) in chips.into_iter().enumerate() {
             let width = fit.iter().find(|(shown, _)| *shown == i).map(|(_, width)| px(*width));
             shown.push(match (width, chip) {
@@ -142,7 +146,15 @@ impl Workspace {
                     continue;
                 }
                 (Some(width), Chip::Tab { index, first }) => {
-                    self.tab_chip(index, first, t, cx).w(width).flex_none().into_any_element()
+                    let (dx, wide) = self.shifted(index, width.into(), cx);
+                    let chip = self.tab_chip(index, first, t, cx).w(px(wide)).flex_none();
+                    if dx == 0.0 && px(wide) == width {
+                        chip.into_any_element()
+                    } else {
+                        // Its place is kept as wide as it will be.
+                        let place = div().relative().left(px(dx)).w(width).flex_none();
+                        place.child(chip).into_any_element()
+                    }
                 }
                 (Some(width), Chip::Doc(doc)) => {
                     self.doc_chip(&doc, t, cx).w(width).flex_none().into_any_element()
@@ -190,6 +202,7 @@ impl Workspace {
             .w_full()
             .h(px(HEIGHT))
             .child(super::onboarding::probe(&self.strip_at))
+            .children(self.chips_going(t, cx))
             .children(shown)
             .children(more)
             .child(free.child(super::onboarding::probe(&self.strip_free)))
@@ -534,7 +547,9 @@ impl Workspace {
             cx,
         )
         .icon(icons::PENCIL);
-        let mut items = vec![rename, save, window];
+        let mut items = vec![rename, save];
+        items.extend(self.make_project_item(pane, cx));
+        items.push(window);
         items.extend(self.close_rows(pane, cx));
         items
     }

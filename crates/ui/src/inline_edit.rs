@@ -22,6 +22,8 @@ pub struct InlineEdit {
     input: Entity<TextInput>,
     /// Set once it committed or was cancelled, so a blur after Enter does not commit twice.
     settled: bool,
+    /// Only Enter commits it: leaving it is no answer to what it asks.
+    asks: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -30,6 +32,16 @@ impl EventEmitter<InlineEditEvent> for InlineEdit {}
 impl InlineEdit {
     /// A field holding `value`, all of it selected and focused.
     pub fn new(value: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::over(value, false, window, cx)
+    }
+
+    /// One whose name makes something: Enter commits it, leaving it drops it, and it waits while
+    /// another window is in front.
+    pub fn asking(value: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::over(value, true, window, cx)
+    }
+
+    fn over(value: &str, asks: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             let mut input = TextInput::new(false, value, cx);
             input.select_all(cx);
@@ -41,15 +53,25 @@ impl InlineEdit {
             }
         });
         let focus = input.focus_handle(cx);
-        let blur = cx.on_blur(&focus, window, |this, _, cx| this.finish(true, cx));
+        let blur = cx.on_blur(&focus, window, |this, _, cx| this.finish(!this.asks, cx));
         // An input in a page blurs when its window goes to the background; gpui's focus does not.
         let away = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            if !window.is_window_active() && !this.asks {
                 this.finish(true, cx);
             }
         });
         window.focus(&focus, cx);
-        InlineEdit { input, settled: false, _subscriptions: vec![submit, blur, away] }
+        InlineEdit { input, settled: false, asks, _subscriptions: vec![submit, blur, away] }
+    }
+
+    /// The name is taken, as with Enter.
+    pub fn commit(&mut self, cx: &mut Context<Self>) {
+        self.finish(true, cx);
+    }
+
+    /// It is left as it was, as with Esc.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.finish(false, cx);
     }
 
     pub fn text(&self, cx: &App) -> SharedString {
@@ -94,7 +116,9 @@ impl Render for InlineEdit {
             // A click in it places the caret; it must not start a header drag or select a row.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // One elsewhere leaves it, also where nothing takes the keyboard.
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.finish(true, cx)))
+            .when(!self.asks, |d| {
+                d.on_mouse_down_out(cx.listener(|this, _, _, cx| this.finish(true, cx)))
+            })
             .child(self.input.clone())
     }
 }

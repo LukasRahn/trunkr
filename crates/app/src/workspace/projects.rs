@@ -36,14 +36,17 @@ use crate::launch::NOT_HERE;
 
 mod add;
 mod bring_back;
+mod by_agent;
 mod change_server;
 mod clash;
 mod clean_up;
 mod clone;
 mod commands;
+mod drafts;
 mod empty;
 mod finish;
 mod follow;
+mod make;
 mod manage;
 mod new_worktree;
 mod pending;
@@ -59,12 +62,16 @@ mod watch;
 mod work;
 
 pub(crate) use add::{bindings, subfolders};
+pub(super) use by_agent::{Asked, NewProject, Of};
 pub(super) use clean_up::CLEAN_UP;
 pub(crate) use clean_up::CleanUpWorktrees;
 pub(crate) use commands::{ShowProject, ShowWorktree};
+pub(crate) use drafts::JustStart;
+pub(super) use drafts::what_starts;
 pub(super) use follow::UPDATE_ALL;
 pub(crate) use follow::UpdateWorktrees;
-pub(super) use new_worktree::{Plan, PlannedFor};
+pub(crate) use make::MakeProject;
+pub(super) use new_worktree::{AskedWorktree, Plan, PlannedFor};
 pub(super) use pending::Pending;
 pub(crate) use picture::{Picture, tile};
 pub(super) use setup::{FAILED as SETUP_FAILED, WORKTREE_SETUP};
@@ -125,6 +132,8 @@ pub(super) struct Projects {
     works: work::Works,
     /// What runs, or ran last, as the setup of a worktree.
     setups: Vec<setup::Run>,
+    /// What this run knows of the folders "Just start" made.
+    drafting: drafts::Drafting,
 }
 
 /// How often it was tried to rename a worktree's branch in this run, and whether git is at it.
@@ -685,6 +694,8 @@ pub(super) mod tests {
     use trunkr_git::service::Git;
     use trunkr_git::trust::TrustStore;
     use trunkr_pulse::Status;
+
+    pub(in crate::workspace) use super::clone::tests::until;
 
     /// A git that knows one repository: `folders`, its main checkout first, the others its
     /// worktrees on the branches "fix-1", "fix-2" and so on.

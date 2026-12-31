@@ -275,6 +275,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             while let Ok(round) = this.update(cx, |ws, cx| ws.refresh_panes(None, cx)) {
                 round.await;
+                let _ = this.update(cx, |ws, cx| ws.look_at_drafts(cx));
                 let front = cx.update(|cx| cx.active_window().is_some());
                 cx.background_executor().timer(if front { POLL } else { BEHIND }).await;
             }

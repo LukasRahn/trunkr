@@ -24,6 +24,7 @@ use trunkr_ui::{
 };
 
 use super::messages::Message;
+use super::projects::JustStart;
 use super::settings::{self, card, heading, note_row, row_box};
 use super::{AddProject, AddServerProject, CloneRepository, Workspace};
 use crate::agents::Agents;
@@ -503,6 +504,13 @@ impl FirstSteps {
         };
         let here = concat!("A folder on ", trunkr_core::here!());
         let rows = vec![
+            way(
+                "first-steps-start",
+                icons::BOLT,
+                "Just start",
+                "An agent in a new folder. Make it a project later",
+                || Box::new(JustStart::default()),
+            ),
             way("first-steps-folder", icons::FOLDER, "Add a folder", here, || Box::new(AddProject)),
             way(
                 "first-steps-clone",

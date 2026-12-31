@@ -17,6 +17,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::folder_input::{completing, completion, resolve_folder_input};
 use trunkr_core::home::{inside, same_path, short_path};
+use trunkr_core::layout::TabKey;
 use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path};
 use trunkr_core::projects::{
     self, Candidate, CloneAddress, NO_FILES, OFFERED, Place, clone_address, folder_candidates,
@@ -34,6 +35,7 @@ use trunkr_ui::{
 };
 
 use super::clone::{Begun, CloneForm, ClonePart};
+use super::make::Making;
 use super::watch::is_whole;
 use super::{WINDOWS, home, on_disk};
 use crate::config::{self, AppConfig};
@@ -624,7 +626,7 @@ fn usable(folder: &Path) -> Result<(), &'static str> {
 
 /// What a folder is, as the disk and git say.
 #[derive(Debug, PartialEq)]
-enum Found {
+pub(super) enum Found {
     /// Nothing that can be a project, and why.
     Not(&'static str),
     /// `untrusted`: it is a repository the user has not vouched for.
@@ -633,7 +635,7 @@ enum Found {
     Part { folder: String, untrusted: bool, whole: String },
 }
 
-fn look_into(git: &Git, folder: &str, home: &str) -> Found {
+pub(super) fn look_into(git: &Git, folder: &str, home: &str) -> Found {
     if same_path(folder, home, WINDOWS) {
         return Found::Not(HOME);
     }
@@ -669,6 +671,8 @@ struct Adding {
     place: Option<Place>,
     /// The entries whose repositories the user has to vouch for.
     untrusted: Vec<String>,
+    /// The tab the project is made of.
+    making: Option<Making>,
 }
 
 /// What to do with a folder that is a part of a repository.
@@ -836,6 +840,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let found = match found {
+            // It lies in that repository only because its folder was made there.
+            Found::Part { folder, untrusted, .. }
+                if adding.making.as_ref().is_some_and(|making| making.draft) =>
+            {
+                Found::Own { folder, untrusted }
+            }
+            found => found,
+        };
         match found {
             Found::Not(why) => flash_refused(window, cx, why),
             Found::Own { folder, untrusted } => {
@@ -863,7 +876,7 @@ impl Workspace {
 
     /// The checkout on `folder`, or the one it lies in, of the project that has the repository in
     /// `whole`.
-    fn checkout_with(&self, folder: &str, whole: &str) -> Option<Place> {
+    pub(super) fn checkout_with(&self, folder: &str, whole: &str) -> Option<Place> {
         let built = &self.projects.built;
         let is = |path: &str, other: &str| same_path(path, other, WINDOWS);
         let has = |p: &&projects::Project| {
@@ -934,10 +947,44 @@ impl Workspace {
             adding.place = Some(self.shown(place, window, cx));
             return Ok(());
         }
-        let id = self.add_entry(folder, cx)?;
-        adding.place = Some(Place::here(folder, folder));
-        adding.untrusted.extend(untrusted.then_some(id));
+        let Some(making) = &adding.making else {
+            let id = self.add_entry(folder, cx)?;
+            self.arrives(&id, None, cx);
+            adding.place = Some(Place::here(folder, folder));
+            adding.untrusted.extend(untrusted.then_some(id));
+            return Ok(());
+        };
+        adding.place = Some(self.add_as(folder, &making.name, Some(making.tab), cx)?);
         Ok(())
+    }
+
+    /// `folder` as the project `name`, which comes out of the row of the `tab` it is made of.
+    pub(super) fn add_as(
+        &mut self,
+        folder: &str,
+        name: &str,
+        tab: Option<TabKey>,
+        cx: &mut Context<Self>,
+    ) -> Result<Place, &'static str> {
+        let from = self.leaves_loose(tab);
+        let id = self.add_entry_named(folder, name, cx)?;
+        if tab.is_some() {
+            self.name_folder_after(&id);
+        }
+        self.arrives(&id, from, cx);
+        Ok(Place::here(folder, folder))
+    }
+
+    /// The folder of a tab as the project the user named.
+    pub(super) fn add_named(
+        &mut self,
+        folder: String,
+        making: Making,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let left = VecDeque::from([folder]);
+        self.add_next(Adding { left, making: Some(making), ..Adding::default() }, window, cx);
     }
 
     /// The entry of a new project on `folder`: a plain terminal, called as the folder is. The list
@@ -952,8 +999,20 @@ impl Workspace {
         let taken = projects::names(config, None);
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
         let name = projects::free_name(&folder_name(folder), &taken);
+        self.add_entry_named(folder, &name, cx)
+    }
+
+    /// [`Self::add_entry`] called `name`.
+    fn add_entry_named(
+        &mut self,
+        folder: &str,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String, &'static str> {
+        let none = Config::new();
+        let config = cx.try_global::<AppConfig>().map_or(&none, |c| &c.0.config);
         let (id, now) = (new_id(), epoch_now_ms());
-        let entry = workspaces::new_workspace(&id, &name, folder, (1, 1), now, None, None, None);
+        let entry = workspaces::new_workspace(&id, name, folder, (1, 1), now, None, None, None);
         let next = match on_disk(folder).0 {
             Disk::Here => workspaces::upsert(config, &entry)?,
             // Not under the folders of this device.
@@ -970,6 +1029,9 @@ impl Workspace {
     /// All folders are in the list: the last one is chosen, and the user is asked once about the
     /// repositories among them.
     fn added(&mut self, adding: Adding, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(making) = adding.making {
+            return self.made(making.tab, adding.place, window, cx);
+        }
         if let Some(place) = adding.place {
             self.go_to_place(place, window, cx);
         }
@@ -997,7 +1059,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use gpui::{FileDropEvent, Modifiers, TestAppContext, VisualTestContext};
     use serde_json::json;
     use trunkr_config::repair::Platform;
@@ -1009,7 +1071,7 @@ mod tests {
     use crate::workspace::projects::tests::{change, folders, tab, window};
 
     /// A git that knows the repositories in `roots`, none of which the user has vouched for.
-    fn untrusted(roots: &[&String], cx: &mut TestAppContext) {
+    pub(in crate::workspace::projects) fn untrusted(roots: &[&String], cx: &mut TestAppContext) {
         let roots: Vec<String> = roots.iter().map(|root| root.to_string()).collect();
         for root in &roots {
             std::fs::create_dir(Path::new(root).join(".git")).unwrap();

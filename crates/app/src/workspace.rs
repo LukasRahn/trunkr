@@ -472,6 +472,7 @@ pub struct Workspace {
     strip_free: Rc<Cell<Bounds<Pixels>>>,
     /// Where the whole strip was drawn last.
     strip_at: Rc<Cell<Bounds<Pixels>>>,
+    strip_shift: tab_strip::Shift,
     /// How wide the body has the tab strip.
     strip_width: f32,
     /// The panes and the columns beside them on their way to another layout.
@@ -743,6 +744,8 @@ struct Closing {
 pub(crate) enum Renamed {
     Pane(PaneId),
     Tab(PaneId),
+    /// The project the tab becomes: nothing yet, unless Enter says so.
+    Project(PaneId),
 }
 
 /// Where an inline name field is drawn: one is only ever in one place.
@@ -943,6 +946,7 @@ impl Workspace {
             sidebar: sidebar::SidebarState::load(cx),
             strip_free: Rc::default(),
             strip_at: Rc::default(),
+            strip_shift: Default::default(),
             strip_width: 0.0,
             gliding: gliding::Gliding::default(),
             servers: servers::Servers::default(),
@@ -1093,6 +1097,7 @@ impl Workspace {
             this.tell_kept_running(window, cx);
             // The switches the last run announced: once the window is up.
             cx.defer_in(window, Self::resume_switches);
+            this.tend_drafts(cx);
             this.offer_unsaved(cx);
         }
         let ws = cx.entity().downgrade();
@@ -1149,6 +1154,7 @@ impl Workspace {
             cx.observe(&overlay, |this, _, cx| {
                 this.header_menu_closed(cx);
                 this.row_menu_closed(cx);
+                this.arrival_goes_on(cx);
             })
             .detach();
         }
@@ -2493,6 +2499,9 @@ impl Workspace {
     /// Ctrl+T: a terminal in the folder of the checkout the user is in, under a page (Home's
     /// "Empty terminal") in the home folder.
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page.is_none() && self.new_tab_in_draft(window, cx) {
+            return;
+        }
         let place = if self.page.is_none() { self.chosen_place() } else { None };
         self.new_tab_in(place, window, cx);
     }
@@ -2515,6 +2524,7 @@ impl Workspace {
             return;
         }
         let kept = self.kept_for(closed, &ids);
+        self.bring_draft_back(&ids);
         // The reopened tab came last, so tab `before` kept its index.
         self.start_tab(ids, kept, None, before, window, cx);
     }
@@ -2549,6 +2559,7 @@ impl Workspace {
     pub(super) fn forget_pane(&mut self, id: PaneId, cx: &mut Context<Self>) {
         self.leave_switch(id, cx);
         self.leave_unsent(id, cx);
+        self.note_draft(id, cx);
         self.panes.remove(&id);
         self.chats.remove(&id);
         self.drags.pane_bounds.remove(&id);
@@ -2562,6 +2573,7 @@ impl Workspace {
         self.maximized.remove(&id);
         self.handoffs.remove(&id);
         self.forget_messages(id);
+        self.tend_drafts(cx);
     }
 
     /// A sign-in or -out from anywhere (a submit, the heartbeat, the clock): the account button
@@ -2593,6 +2605,9 @@ impl Workspace {
         let (title, kept) = (self.tab_label(index, cx), self.kept_of(&self.panes_in_tab(index)));
         // The torn-off ones too, while they are still there.
         self.end_there(&self.panes_in_tab(index), cx);
+        for id in self.panes_in_tab(index) {
+            self.note_draft(id, cx);
+        }
         self.take_back_detached(index, cx);
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);
@@ -3015,6 +3030,7 @@ impl Workspace {
             clears: has_tab
                 && ended.is_none()
                 && self.panes.get(&self.active).is_some_and(|pane| pane.view.read(cx).clears()),
+            makes_project: has_tab && self.folder_to_make(self.active).is_some(),
         };
         let panes = self.open_panes(cx);
         let projects = &self.projects.built;
@@ -3311,14 +3327,17 @@ impl Workspace {
         };
         match what {
             Renamed::Pane(p) if p == pane => self.renaming = None,
-            Renamed::Tab(p) if p == pane => {
+            Renamed::Tab(p) | Renamed::Project(p) if p == pane => {
                 let other = self
                     .tab_index_of_pane(pane)
                     .and_then(|index| self.panes_in_tab(index).into_iter().find(|&q| q != pane));
                 match other {
                     Some(q) => {
                         if let Some(rename) = self.renaming.as_mut() {
-                            rename.what = Renamed::Tab(q);
+                            rename.what = match what {
+                                Renamed::Project(_) => Renamed::Project(q),
+                                _ => Renamed::Tab(q),
+                            };
                         }
                     }
                     None => self.renaming = None,
@@ -3382,14 +3401,17 @@ impl Workspace {
             // One out in a window of its own has a row here, and no header.
             Renamed::Pane(pane) if at == RenameAt::Row => self.leaf(pane).is_some(),
             Renamed::Pane(pane) => self.tabs.leaf(pane).is_some(),
-            Renamed::Tab(pane) => self.tab_index_of_pane(pane).is_some(),
+            Renamed::Tab(pane) | Renamed::Project(pane) => self.tab_index_of_pane(pane).is_some(),
         };
         if self.renaming.is_some() || !present {
             return;
         }
         // Begun from the sidebar's list, it gives the keyboard back there.
         let list = self.list_has_keys(window);
-        let field = cx.new(|cx| InlineEdit::new(value, window, cx));
+        let field = cx.new(|cx| match what {
+            Renamed::Project(_) => InlineEdit::asking(value, window, cx),
+            _ => InlineEdit::new(value, window, cx),
+        });
         let done = cx.subscribe_in(&field, window, move |this, field, event, window, cx| {
             // What the field is over now: a tab's rename moves to another of its panes when the
             // one it named closes (`end_rename_of`).
@@ -3416,6 +3438,7 @@ impl Workspace {
                     Renamed::Tab(pane) => {
                         this.rename_workspace_tab(pane, typed, cx);
                     }
+                    Renamed::Project(pane) => this.make_project_of(pane, typed, window, cx),
                 }
             }
             let at = this.renaming.take().map(|rename| rename.at);
@@ -3487,6 +3510,8 @@ impl Workspace {
     /// The workspace's chords, which stand down while a name is being typed.
     fn with_actions(&self, d: Div, cx: &mut Context<Self>) -> Div {
         d.on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::just_start))
+            .on_action(cx.listener(Self::make_project))
             .on_action(|_: &crate::account_card::SignIn, window, cx| {
                 crate::account_card::open(trunkr_account::copy::Mode::Login, window, cx)
             })
@@ -3774,7 +3799,8 @@ impl Render for Workspace {
             .child(self.title_bar(cx))
             .child(body)
             // Over the title bar and the panes, under the menus, dialogs and cards.
-            .children(self.render_cat(window, cx));
+            .children(self.render_cat(window, cx))
+            .children(self.arrival_light(cx));
         // The overlay beside the content, not in it: no workspace key acts behind a dialog. The
         // messages and the bell lie over Settings, under the menus and the dialogs' dim (#1182).
         let content = self

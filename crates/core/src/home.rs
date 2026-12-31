@@ -55,7 +55,7 @@ pub fn listed_projects(
 pub fn projects_empty_note(searching: bool, total: usize) -> &'static str {
     match (searching, total) {
         (true, _) => "No project matches.",
-        (false, 0) => "No projects yet. Add a folder to start.",
+        (false, 0) => "No projects yet.",
         (false, _) => "All hidden. Search finds them.",
     }
 }
@@ -471,7 +471,7 @@ mod tests {
     fn the_empty_projects_column_says_why() {
         assert_eq!(projects_empty_note(true, 0), "No project matches.");
         assert_eq!(projects_empty_note(true, 3), "No project matches.");
-        assert_eq!(projects_empty_note(false, 0), "No projects yet. Add a folder to start.");
+        assert_eq!(projects_empty_note(false, 0), "No projects yet.");
         assert_eq!(projects_empty_note(false, 2), "All hidden. Search finds them.");
     }
 

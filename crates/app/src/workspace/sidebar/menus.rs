@@ -22,9 +22,9 @@ use crate::sftp::Host;
 use crate::workspace::accounts::room_label;
 use crate::workspace::pane_agent::NewAgent;
 use crate::workspace::projects::{
-    CLEAN_UP, Picture, UPDATE_ALL, WORKTREE_SETUP, agents_there, on_disk,
+    CLEAN_UP, JustStart, Picture, UPDATE_ALL, WORKTREE_SETUP, agents_there, on_disk,
 };
-use crate::workspace::{ConnectServer, EditWorkspace, ReopenTab};
+use crate::workspace::{ConnectServer, EditWorkspace, NewTab, ReopenTab};
 
 /// The most agents and the most saved tabs a menu lists itself; more go into a submenu, so the menu
 /// keeps to a dozen rows.
@@ -55,6 +55,15 @@ fn with_key(row: MenuItem, action: KeyAction, cx: &App) -> MenuItem {
     }
 }
 
+/// Stands in these menus for a new folder of its own, no checkout: what starts there just starts.
+pub(super) fn own_folder() -> Place {
+    Place::here("", "")
+}
+
+fn is_own_folder(place: &Place) -> bool {
+    place.project.is_empty() && place.folder.is_empty()
+}
+
 /// What starts `def` in `place`, under `account` ([`NewAgent`]).
 fn starts(
     def: &AgentDef,
@@ -65,7 +74,13 @@ fn starts(
     let (this, place) = (cx.weak_entity(), place.cloned());
     let action = NewAgent { id: Some(def.id.into()), account };
     move |window, cx| {
-        let _ = this.update(cx, |ws, cx| ws.new_agent_in(&action, place.clone(), window, cx));
+        let _ = this.update(cx, |ws, cx| match &place {
+            Some(place) if is_own_folder(place) => {
+                let NewAgent { id, account } = action.clone();
+                ws.just_start(&JustStart { terminal: false, id, account }, window, cx)
+            }
+            _ => ws.new_agent_in(&action, place.clone(), window, cx),
+        });
     }
 }
 
@@ -257,11 +272,17 @@ impl Workspace {
         }
     }
 
-    fn terminal_item(&self, place: Option<&Place>, cx: &Context<Self>) -> MenuItem {
+    pub(super) fn terminal_item(&self, place: Option<&Place>, cx: &Context<Self>) -> MenuItem {
         let there = place.and_then(|place| self.server_of(place)?.name.as_ref());
         let label = there.map_or("Terminal".to_owned(), |name| format!("Terminal on {name}"));
         let place = place.cloned();
-        let act: Act = Box::new(move |ws, window, cx| ws.new_tab_in(place.clone(), window, cx));
+        let act: Act = Box::new(move |ws, window, cx| match &place {
+            Some(place) if is_own_folder(place) => {
+                ws.just_start(&JustStart::terminal(), window, cx)
+            }
+            None => ws.new_tab(&NewTab, window, cx),
+            _ => ws.new_tab_in(place.clone(), window, cx),
+        });
         item(label, act, cx).icon(icons::SHELL)
     }
 
@@ -312,7 +333,11 @@ impl Workspace {
     }
 
     /// The agents' part of [`Self::start_items`], no longer than [`AGENTS`] rows.
-    fn start_agent_items(&self, place: Option<&Place>, cx: &mut Context<Self>) -> Vec<MenuItem> {
+    pub(super) fn start_agent_items(
+        &self,
+        place: Option<&Place>,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
         if let Some(place) = place.filter(|place| place.server().is_some()) {
             let mut items = self.agents_on_server(place, cx);
             if items.len() > AGENTS {
@@ -704,10 +729,7 @@ impl Workspace {
             item("Rename\u{2026}", on(Workspace::begin_rename_tab), cx).icon(icons::PENCIL),
             if can_save { save } else { save.disabled() },
         ];
-        if self.addable_folder(pane).is_some() {
-            let add = item("Add as project", on(Workspace::add_as_project), cx);
-            items.push(add.icon(icons::FOLDER_NEW));
-        }
+        items.extend(self.make_project_item(pane, cx));
         items.extend(self.close_rows(pane, cx));
         items
     }
@@ -1007,7 +1029,7 @@ mod tests {
         });
         assert_eq!(
             read(items.clone()),
-            ["Rename\u{2026}", save, "Add as project", "--", close.as_str()]
+            ["Rename\u{2026}", save, "Make it a project\u{2026}", "--", close.as_str()]
         );
         pick(items, save, cx);
         cx.simulate_input("Solo");
@@ -1037,14 +1059,17 @@ mod tests {
         assert_eq!(close(2, cx), "Close tab (red)");
     }
 
-    /// "Add as project" makes the folder a project under its own name, with the tab in it.
+    /// "Make it a project…" asks for the name over the tab's row, with that of the folder in it, and
+    /// Enter makes it one, with the tab in it.
     #[gpui::test]
     fn a_loose_tabs_folder_becomes_a_project(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let [solo] = &folders(&root, ["solo"]);
         let (view, cx) = window(json!([]), vec![tab(1, "Tab 1", solo, None)], cx);
         let items = change(&view, cx, |ws, _, cx| ws.tab_menu(1, cx));
-        pick(items, "Add as project", cx);
+        pick(items, "Make it a project\u{2026}", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
         change(&view, cx, |ws, _, cx| {
             assert_eq!(ws.projects.built[0].name, "solo");
             assert_eq!(ws.place_of_tab(0).unwrap().folder, *solo);

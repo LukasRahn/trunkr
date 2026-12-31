@@ -19,12 +19,13 @@ use gpui::{
 };
 use trunkr_askpass::peer;
 use trunkr_core::agent_tools::{
-    ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, HAND_OFF, HandOffTo, InCodex,
-    NOTHING_STARTED, OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, PAGE_PICTURE,
-    READ_PAGE, RUN_IN_PANE, SSH_RUN_SECS, SSH_TEST_COMMAND, SSH_TEST_SECS, START_FORWARD,
-    STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, UNKNOWN_PANE, allowed, context_list,
-    opens_on_allow, output_text, ssh_command_whole, ssh_host_user, ssh_login, ssh_profile_there,
-    ssh_profiles_text, ssh_run_outcome, ssh_run_status, ssh_test_outcome,
+    ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_PROJECT, CREATE_WORKSPACE, CREATE_WORKTREE,
+    ForwardAsk, HAND_OFF, HandOffTo, InCodex, NOTHING_STARTED, OPEN_FILE, OPEN_FOLDER, OPEN_URL,
+    OPEN_WORKSPACE, Outcome, PAGE_PICTURE, READ_PAGE, RUN_IN_PANE, SSH_RUN_SECS, SSH_TEST_COMMAND,
+    SSH_TEST_SECS, START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk,
+    UNKNOWN_PANE, allowed, context_list, opens_on_allow, output_text, ssh_command_whole,
+    ssh_host_user, ssh_login, ssh_profile_there, ssh_profiles_text, ssh_run_outcome,
+    ssh_run_status, ssh_test_outcome,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
@@ -33,6 +34,7 @@ use trunkr_core::dialog::Ends;
 use trunkr_core::home::same_path;
 use trunkr_core::layout::{self, Dir, PaneId, TabKey};
 use trunkr_core::path_links::{is_network_path, path_issues};
+use trunkr_core::projects::Setup;
 use trunkr_core::seen_text::SeenText;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::{PaneLaunch, ShellKind, start_command_lines};
@@ -47,7 +49,9 @@ use trunkr_ui::{
 use super::about::about_held;
 use super::agent_place::Opened;
 use super::conversation::STILL_THERE;
-use super::projects::{Plan, PlannedFor, on_disk, shown_folder};
+use super::projects::{
+    Asked, AskedWorktree, NewProject, Of, Plan, PlannedFor, on_disk, shown_folder,
+};
 use super::{Message, Pane, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
 use crate::launch::is_there;
@@ -57,6 +61,7 @@ use trunkr_pulse::bell::{Kind, Target};
 use trunkr_pulse::{Agent, Key, PulseInfo};
 
 mod keys;
+mod projects;
 
 /// A press on an ask this soon after it was first drawn is not for it: a double click or a held
 /// Enter meant for the one before.
@@ -205,6 +210,18 @@ enum Card {
         ssh: bool,
         logins: Vec<Line>,
     },
+    /// A project, as `plan` has it; the call stops waiting for what comes of it at `until`.
+    CreateProject {
+        plan: Box<NewProject>,
+        until: Instant,
+    },
+    /// A worktree in one of the user's projects, and an agent that starts in it with the brief: the
+    /// file it is in, and all of it.
+    CreateWorktree {
+        plan: Box<AskedWorktree>,
+        brief: Option<(PathBuf, String)>,
+        until: Instant,
+    },
     /// Pane `target` (`name`) of the asking pane's tab, closed as from its × (#627). `command`:
     /// what the asking agent started in it with `run_in_pane`, while it is still its to read and
     /// nobody typed into it; such a card is a notice that closes the pane after [`CLOSE_NOTICE`]
@@ -348,8 +365,9 @@ const ASKS_NAME: &str = "The user named this pane themselves: Trunkr asks them w
     rename it.";
 const KEEPS_NAME: &str = "The user keeps this pane's name.";
 /// What `update_workspace_about` hears in a tab of no project (#1091).
-const NO_PROJECT: &str = "This tab is in no project, and only a project has a note: the user \
-    can add its folder as one (Add project).";
+const NO_PROJECT: &str = "This tab is in no project, and only a project has a note. Once its work \
+    is something the user will come back to, create_project with `from` \"session\" offers to make \
+    it one.";
 /// What it hears in a project another account's sync brought in that the user has not kept.
 const ABOUT_HELD: &str = "Not saved: this project came in through another account's Settings \
     Sync and the user has not kept it yet.";
@@ -683,7 +701,7 @@ fn good_theme(id: &str, cx: &App) -> Option<trunkr_core::theme_file::Palette> {
 /// The tool card `card` asks for, where a setting can let it through without a click (#621).
 /// None for what always asks: `ssh_run`, which logs in over SSH with what Trunkr keeps (#510),
 /// a new port forward, which lasts, syncs to the user's other devices and logs in (#690), a new
-/// SSH profile, which lasts and syncs (#706), a site of the web, whose address the agent wrote, and
+/// SSH profile, which lasts and syncs (#706), a repository cloned from an address the agent wrote, a site of the web, whose address the agent wrote, and
 /// a pane the agent did not start or the user typed into since (#627). What lasts with nothing on
 /// screen to show it, logs in, ends a tab, or shows the agent the whole window (#1025) or a page
 /// goes through on its tool's own sealed Allow only ([`needs_seal`]). Every card is named, no
@@ -700,6 +718,8 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         Card::OpenWorkspace { .. } => OPEN_WORKSPACE,
         Card::ClosePane { command: Some(_), .. } => CLOSE_PANE,
         Card::CreateWorkspace { .. } => CREATE_WORKSPACE,
+        Card::CreateProject { plan, .. } if !matches!(plan.of, Of::Clone(_)) => CREATE_PROJECT,
+        Card::CreateWorktree { .. } => CREATE_WORKTREE,
         Card::CloseTab { .. } => CLOSE_TAB,
         Card::PortForward { .. } => START_FORWARD,
         Card::StopForward { mine: true, .. } => STOP_FORWARD,
@@ -707,6 +727,7 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         Card::SwitchFolder { .. } => SWITCH_FOLDER,
         Card::WindowPicture => trunkr_core::agent_tools::WINDOW_PICTURE,
         Card::ClosePane { command: None, .. }
+        | Card::CreateProject { .. }
         | Card::StopForward { mine: false, .. }
         | Card::OpenUrl(_)
         | Card::AddForward { .. }
@@ -744,7 +765,8 @@ fn tools_for_agent(cx: &App) -> serde_json::Value {
 const TOOLS_NOTE: &str = "Tools in without_card run at once, as the user allowed in Settings; \
     those in ask show the user a card first. Even an allowed call asks when it logs in over SSH \
     (that needs the tool's own Allow and a server the user agreed to on a card), when open_url \
-    names a site that is not on this computer (but a claude.ai artifact), or when \
+    names a site that is not on this computer (but a claude.ai artifact), when create_project \
+    clones, or when \
     close_pane or stop_port_forward reaches a pane or forward you did not start, or a pane the \
     user typed into or kept. ssh_run asks once per server while this pane is open; \
     test_ssh_profile asks each time unless ssh_run is allowed there. send_to_pane asks for a pane \
@@ -821,6 +843,8 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
         | Card::ClosePane { .. }
         | Card::CloseTab { .. }
         | Card::HandOff { .. }
+        | Card::CreateProject { .. }
+        | Card::CreateWorktree { .. }
         | Card::StopForward { .. }
         | Card::SetTheme { .. }
         | Card::AddSsh(_)
@@ -898,7 +922,7 @@ const KEPT_ON_SERVER: &str = " What ran on an SSH profile that keeps its session
 
 /// Which of `names` is `wanted`: exactly, else in any case. `Err`: none (`false`) or more than
 /// one (`true`), which is the user's to pick from. An empty name is nobody's.
-fn named(names: &[String], wanted: &str) -> Result<usize, bool> {
+pub(super) fn named(names: &[String], wanted: &str) -> Result<usize, bool> {
     let lower = wanted.to_lowercase();
     let at = |exact: bool| -> Vec<usize> {
         let same = |n: &str| if exact { n == wanted } else { n.to_lowercase() == lower };
@@ -943,6 +967,10 @@ enum Look {
     /// A folder's path: one line cut in the middle in a project of the window, else all of it
     /// ([`AgentAsk::known`]).
     Folder,
+    /// The project it is about, as the sidebar has it: its picture and its name.
+    Project,
+    /// Of what another agent starts with: all of it on a ground of its own, its first line in front.
+    Brief,
 }
 
 impl Line {
@@ -1106,6 +1134,10 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             all.extend(lines.iter().cloned());
             (format!("Add saved tab {}?", create.name), all, "Add")
         }
+        Card::CreateProject { plan, .. } => projects::project_text(plan),
+        Card::CreateWorktree { plan, brief, .. } => {
+            projects::worktree_text(plan, brief.as_ref().map(|(_, brief)| brief.as_str()))
+        }
         Card::OpenWorkspace { name, folder, runs, logins, .. } => {
             let mut lines = plain(vec![folder.clone()]);
             if !runs.is_empty() {
@@ -1141,12 +1173,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
                         Line::at(&from, Some(on_disk(&plan.folder).1)),
                         Line::row("Branch", &visible_name(&plan.branch)),
                     ];
-                    let files = plan.setup.files.iter().map(|file| visible_name(file));
-                    let files = files.collect::<Vec<_>>().join(", ");
-                    lines.extend((!files.is_empty()).then(|| Line::row("Copies", &files)));
-                    let run = &plan.setup.run;
-                    let run = (!run.is_empty()).then(|| Line::row("Runs", &visible_name(run)));
-                    lines.extend(run);
+                    lines.extend(setup_lines(&plan.setup));
                     lines
                 }
                 (None, Some(place), cwd) => {
@@ -1158,9 +1185,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
             lines.push("The agent can read it and send it messages.".into());
             let away = place.is_some() || apart.is_some();
             let which = if away { "another agent" } else { "an agent beside it" };
-            let mut said = brief.lines().map(visible_name).filter(|l| !l.trim().is_empty());
-            lines.extend(said.next().map(|first| Line::row("Brief", &first)));
-            lines.extend(said.map(Line::from));
+            lines.extend(brief_lines(brief));
             (format!("Start {which}?"), lines, "Start")
         }
         // What it forwards, then where it logs in (#740).
@@ -1276,6 +1301,22 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
     }
 }
 
+/// What a new worktree gets by `setup`: its files, and the command that runs in it.
+fn setup_lines(setup: &Setup) -> impl Iterator<Item = Line> {
+    let files = setup.files.iter().map(|file| visible_name(file)).collect::<Vec<_>>().join(", ");
+    let rows = [("Copies", files), ("Runs", visible_name(&setup.run))];
+    rows.into_iter().filter(|(_, says)| !says.is_empty()).map(|(row, says)| Line::row(row, &says))
+}
+
+/// The lines of an agent's `brief`, whole and as they are.
+fn brief_lines(brief: &str) -> impl Iterator<Item = Line> {
+    let said = brief.lines().map(visible_name).filter(|line| !line.trim().is_empty());
+    said.enumerate().map(|(at, line)| {
+        let line = if at == 0 { Line::row("Brief", &line) } else { Line::from(line) };
+        Line { look: Look::Brief, ..line }
+    })
+}
+
 /// What `card` asks in one short line, where the card itself is not: "Run npm run dev?".
 fn asks_in_short(card: &Card) -> String {
     let first = |command: &str| {
@@ -1290,6 +1331,7 @@ fn asks_in_short(card: &Card) -> String {
         Card::RunOnServer { command, name, .. } => {
             format!("Run {} on {}?", first(command), visible_name(name))
         }
+        Card::CreateProject { plan, .. } => projects::project_in_short(plan),
         Card::SshRun(run) if !run.test => {
             format!("Run {} on {}?", first(&run.command), visible_name(&run.name))
         }
@@ -1317,7 +1359,7 @@ fn keep_brief(brief: &str, cx: &App) -> Option<PathBuf> {
 
 /// A hand-off's brief whose agent never started: nobody reads it.
 fn drop_brief(card: &Card) {
-    if let Card::HandOff { path, .. } = card {
+    if let Card::HandOff { path, .. } | Card::CreateWorktree { brief: Some((path, _)), .. } = card {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -1436,6 +1478,26 @@ impl Workspace {
                     return self.refuse(pane, &reply, UNKNOWN_PANE);
                 }
                 return self.ask_workspace(pane, name, folder, &panes, reply, cx);
+            }
+            ToolRequest::CreateProject { ask, until, reply, .. } => {
+                if gone {
+                    return self.refuse(pane, &reply, UNKNOWN_PANE);
+                }
+                return self.ask_create_project(pane, ask, until, reply, window, cx);
+            }
+            ToolRequest::CreateWorktree { ask, until, reply, .. } => {
+                if gone {
+                    return self.refuse(pane, &reply, UNKNOWN_PANE);
+                }
+                return self.ask_create_worktree(pane, ask, until, reply, window, cx);
+            }
+            ToolRequest::ListProjects { reply, .. } => {
+                let outcome = match gone {
+                    true => Outcome::error(UNKNOWN_PANE),
+                    false => self.projects_for_agent(pane, cx),
+                };
+                let _ = reply.try_send(outcome);
+                return;
             }
             ToolRequest::OpenWorkspace { name, reply, .. } => {
                 if gone {
@@ -2292,8 +2354,17 @@ impl Workspace {
                 }
                 return;
             }
+            // Nor does the row of a tab that is to stay as it is offer it from then on.
+            let session = match &ask.card {
+                Card::CreateProject { plan, .. } => matches!(plan.of, Of::Session(_)),
+                _ => false,
+            };
+            if session {
+                self.offer_no_more(pane, cx);
+            }
             if let Some(reply) = &ask.reply {
-                let _ = reply.try_send(Outcome::ok("The user declined."));
+                let says = if session { projects::NOT_AGAIN } else { "The user declined." };
+                let _ = reply.try_send(Outcome::ok(says));
             }
             return;
         }
@@ -2380,6 +2451,15 @@ impl Workspace {
             }
             return;
         }
+        // The call hears of a project or a worktree once that is made.
+        let agreed = agreed_by(&ask);
+        let asked = |until| {
+            let (reply, clicked) = (ask.reply.clone(), !ask.auto);
+            Asked { pane, reply, until, agreed, clicked }
+        };
+        if self.make_for_agent(&ask.card, asked, window, cx) {
+            return;
+        }
         // A profile pointed elsewhere since the card came up is not what the user agreed to
         // (#663): an agent can edit the config meanwhile.
         let done = match servers_of(&ask.card, cx) == ask.servers {
@@ -2396,7 +2476,6 @@ impl Workspace {
         if let (Ok(_), false, Some(servers)) = (&done, ask.auto, &ask.servers) {
             super::settings::trust_servers(servers, cx);
         }
-        let agreed = agreed_by(&ask);
         // Switching on: the call hears what came of it once it is known (#639).
         if let (Card::PortForward { id, name, listens, until, .. }, Ok(_), Some(reply)) =
             (&ask.card, &done, &ask.reply)
@@ -2717,6 +2796,8 @@ impl Workspace {
             }
             // Answered in `answer`: what came of it is the run's, heard once it ended.
             Card::SshRun(_) => Ok(String::new()),
+            // Answered before, too: made in the background.
+            Card::CreateProject { .. } | Card::CreateWorktree { .. } => Ok(String::new()),
             // Answered in `answer`, with the other panes that hold the same command.
             Card::Held(_) => Ok(String::new()),
             // Answered in `answer`: what came of it is the send's, heard once it went.
@@ -3839,6 +3920,10 @@ impl Workspace {
             "started_panes": context_list(started),
             "workspaces": context_list(workspaces.collect()),
         });
+        if index.is_some_and(|index| self.project_declined(index)) {
+            context["project_offer"] =
+                "the user said no: do not offer to make this a project".into();
+        }
         // #1091: the project's About and the version `update_workspace_about` takes.
         if trunkr_core::agent_tools::about_on() {
             context["about"] = match self.about_entry_of_pane(pane, cx) {
@@ -4230,12 +4315,14 @@ impl Workspace {
     }
 
     /// What the About server tells its agent at the start (#1091): the line that names pane
-    /// `pane`'s project and its folder on this device, then the About. Nothing for a pane of a
-    /// loose tab, where there is no About, nor of a project another account's sync brought in that
+    /// `pane`'s project and its folder on this device, then the About; for a pane of a loose tab, that
+    /// it can offer to make one of it. Nothing of a project another account's sync brought in that
     /// the user has not kept: its About is not theirs yet, nor is its name told where only a saved
     /// tab in it is the user's own.
     fn about_start(&self, pane: PaneId, cx: &App) -> Outcome {
-        let Some(entry) = self.about_entry_of_pane(pane, cx) else { return Outcome::ok("") };
+        let Some(entry) = self.about_entry_of_pane(pane, cx) else {
+            return Outcome::ok(self.loose_start(pane));
+        };
         let lead = self.project_of_entry(&entry).map(|project| project.id.clone());
         let id = lead.filter(|lead| !about_held(lead, cx)).unwrap_or_else(|| entry.clone());
         let Some(name) = self.entry_name(&id, cx) else { return Outcome::ok("") };
@@ -4532,6 +4619,7 @@ impl Workspace {
                 let info = div().debug_selector(move || format!("agent-ask-info-{pane}"));
                 row.flex().items_center().child(info.flex_none().child(tip))
             });
+        let picture = self.picture_on(&ask.card);
         // A row's label in a column of its own and another weight (#740): a value's wrap stays
         // under the value, and never reads as a row of its own.
         let line = |line: &Line| {
@@ -4551,6 +4639,17 @@ impl Workspace {
                     let tip = Tip::new(id, path, row.child(folder.to_owned())).chrome(base);
                     return tip.w_full().min_w(px(0.0)).into_any_element();
                 }
+                (_, name) if line.look == Look::Project => row
+                    .mt(px(4.0))
+                    .mb(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_size(px(tokens::UI_FONT_MD))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hsla(t.text))
+                    .child(picture.draw(name))
+                    .child(div().flex_1().min_w_0().child(name.to_owned())),
                 (Some(label), value) => row
                     .flex()
                     .gap(px(6.0))
@@ -4572,9 +4671,10 @@ impl Workspace {
                 None => row.into_any_element(),
             }
         };
-        // What will run stands together on a ground of its own.
+        // What will run stands together on a ground of its own, and so does what an agent is told.
+        let block = |look: Look| matches!(look, Look::Command | Look::Brief);
         let lines: Vec<AnyElement> = lines
-            .chunk_by(|a, b| a.look == Look::Command && b.look == Look::Command)
+            .chunk_by(|a, b| a.look == b.look && block(a.look))
             .map(|part| match part[0].look {
                 Look::Command => div()
                     .debug_selector(move || format!("agent-ask-command-{pane}"))
@@ -4590,6 +4690,22 @@ impl Workspace {
                     .line_height(relative(1.45))
                     .text_color(hsla(t.text))
                     .children(part.iter().map(|line| div().child(line.text.clone())))
+                    .into_any_element(),
+                Look::Brief => div()
+                    .my(px(6.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .bg(hsla(t.bg))
+                    .border_1()
+                    .border_color(hsla(t.border))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                    .text_size(px(tokens::UI_FONT_SM))
+                    .line_height(relative(1.45))
+                    .text_color(hsla(t.text_dim))
+                    .children(part.iter().map(|line| match line.parts() {
+                        (Some(_), first) => div().text_color(hsla(t.text)).child(first.to_owned()),
+                        (None, text) => div().child(text.to_owned()),
+                    }))
                     .into_any_element(),
                 _ => line(&part[0]),
             })
@@ -5280,7 +5396,7 @@ pub(super) mod tests {
 
     /// A request as the listener sends it (`make` gets its reply): the call's receiver, for what it
     /// hears now or after a click.
-    fn asked(
+    pub(in crate::workspace) fn asked(
         view: &Entity<Workspace>,
         make: impl FnOnce(crate::agent_tools::Reply) -> ToolRequest,
         cx: &mut VisualTestContext,
@@ -5299,6 +5415,31 @@ pub(super) mod tests {
         cx: &mut VisualTestContext,
     ) -> Outcome {
         asked(view, make, cx).try_recv().unwrap_or_else(|_| Outcome::ok(CARD_UP))
+    }
+
+    /// What pane `pane`'s card says, while it has one: its title, its lines and its yes.
+    pub(in crate::workspace) fn card_of(
+        view: &Entity<Workspace>,
+        pane: PaneId,
+        cx: &mut VisualTestContext,
+    ) -> Option<(String, Vec<String>, &'static str)> {
+        cx.update(|_, cx| {
+            let ask = view.read(cx).asks.iter().find(|ask| ask.pane == pane)?;
+            let (title, lines, yes) = card_text(&ask.card);
+            Some((title, lines.into_iter().map(|line| line.text).collect(), yes))
+        })
+    }
+
+    /// The tool whose setting could answer pane `pane`'s card.
+    pub(in crate::workspace) fn allowable(
+        view: &Entity<Workspace>,
+        pane: PaneId,
+        cx: &mut VisualTestContext,
+    ) -> Option<&'static str> {
+        cx.update(|_, cx| {
+            let ask = view.read(cx).asks.iter().find(|ask| ask.pane == pane)?;
+            allowable_tool(&ask.card)
+        })
     }
 
     fn cards(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
@@ -12292,8 +12433,9 @@ steps"
     fn a_plain_tabs_agent_hears_no_about_and_cannot_keep_one(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, data.path());
+        // But that it can offer to make its tab a project.
         let told = done(&view, |reply| ToolRequest::AboutStart { pane: 1, reply }, cx);
-        assert_eq!(told, Outcome::ok(""));
+        assert!(!told.is_error && told.text.contains("in no Trunkr project"), "{told:?}");
         assert_eq!(done(&view, update("Notes", ""), cx), Outcome::error(NO_PROJECT));
         send(&view, update("Notes", "")(noreply()), cx);
         assert!(!asking(&view, 1, cx), "refused: the pane may ask again");

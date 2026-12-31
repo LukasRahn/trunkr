@@ -15,53 +15,55 @@ use gpui::{
 use trunkr_core::chrome::{ChromeTheme, Rgba};
 use trunkr_ui::ui_font;
 
+pub(crate) mod light;
+
 // ---- numbers ------------------------------------------------------------------------------------
 
-pub(super) fn part(x: f32) -> f32 {
+pub(crate) fn part(x: f32) -> f32 {
     x.clamp(0.0, 1.0)
 }
 
-pub(super) fn lerp(a: f32, b: f32, p: f32) -> f32 {
+pub(crate) fn lerp(a: f32, b: f32, p: f32) -> f32 {
     a + (b - a) * p
 }
 
 /// 0 up to `from`, 1 from `to` on, and soft in between.
-pub(super) fn smooth(from: f32, to: f32, x: f32) -> f32 {
+pub(crate) fn smooth(from: f32, to: f32, x: f32) -> f32 {
     let x = part((x - from) / (to - from));
     x * x * (3.0 - 2.0 * x)
 }
 
 /// Fast first, then slower: how something arrives.
-pub(super) fn arrives(p: f32) -> f32 {
+pub(crate) fn arrives(p: f32) -> f32 {
     1.0 - (1.0 - part(p)).powi(3)
 }
 
 /// A number out of `n`, from 0 to 1, always the same one.
-pub(super) fn dice(n: f32) -> f32 {
+pub(crate) fn dice(n: f32) -> f32 {
     ((n * 127.1 + 311.7).sin() * 43_758.547).rem_euclid(1.0)
 }
 
 // ---- springs ------------------------------------------------------------------------------------
 
 /// How a spring pulls and how it is held back, for a mass of 1.
-pub(super) type Pull = (f32, f32);
+pub(crate) type Pull = (f32, f32);
 /// What moves from place to place.
-pub(super) const GLIDE: Pull = (460.0, 40.0);
+pub(crate) const GLIDE: Pull = (460.0, 40.0);
 /// What changes its shape.
-pub(super) const MORPH: Pull = (330.0, 34.0);
-pub(super) const KNOB: Pull = (620.0, 36.0);
-pub(super) const LIFT: Pull = (760.0, 46.0);
-pub(super) const FADE: Pull = (900.0, 60.0);
-pub(super) const SOFT: Pull = (200.0, 27.0);
+pub(crate) const MORPH: Pull = (330.0, 34.0);
+pub(crate) const KNOB: Pull = (620.0, 36.0);
+pub(crate) const LIFT: Pull = (760.0, 46.0);
+pub(crate) const FADE: Pull = (900.0, 60.0);
+pub(crate) const SOFT: Pull = (200.0, 27.0);
 /// What the pointer holds.
-pub(super) const HELD: Pull = (3000.0, 105.0);
-pub(super) const SHUT: Pull = (1000.0, 62.0);
+pub(crate) const HELD: Pull = (3000.0, 105.0);
+pub(crate) const SHUT: Pull = (1000.0, 62.0);
 
 /// One step of a spring, in seconds: small enough for the stiffest one.
 const STEP: f32 = 0.004;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Spring {
+pub(crate) struct Spring {
     pub now: f32,
     pub to: f32,
     pub speed: f32,
@@ -69,11 +71,11 @@ pub(super) struct Spring {
 }
 
 impl Spring {
-    pub(super) fn new(at: f32, pull: Pull) -> Spring {
+    pub(crate) fn new(at: f32, pull: Pull) -> Spring {
         Spring { now: at, to: at, speed: 0.0, pull }
     }
 
-    pub(super) fn set(&mut self, at: f32) {
+    pub(crate) fn set(&mut self, at: f32) {
         (self.now, self.to, self.speed) = (at, at, 0.0);
     }
 
@@ -88,30 +90,30 @@ impl Spring {
         }
     }
 
-    pub(super) fn run(&mut self, secs: f32) {
+    pub(crate) fn run(&mut self, secs: f32) {
         steps(secs).for_each(|dt| self.step(dt));
     }
 
-    pub(super) fn rests(&self) -> bool {
+    pub(crate) fn rests(&self) -> bool {
         self.now == self.to && self.speed == 0.0
     }
 }
 
 /// `secs` in steps a spring stays calm in.
-pub(super) fn steps(secs: f32) -> impl Iterator<Item = f32> {
+pub(crate) fn steps(secs: f32) -> impl Iterator<Item = f32> {
     let n = (secs / STEP).ceil().max(0.0) as usize;
     (0..n).map(move |_| secs / n as f32)
 }
 
 /// The time since the last frame. After a rest a drawing goes on as if none had passed.
 #[derive(Default)]
-pub(super) struct Beat {
+pub(crate) struct Beat {
     last: Option<f64>,
 }
 
 impl Beat {
     /// Seconds since the last frame; `moves`: whether it moved in that one.
-    pub(super) fn passed(&mut self, moves: bool) -> f32 {
+    pub(crate) fn passed(&mut self, moves: bool) -> f32 {
         static START: OnceLock<Instant> = OnceLock::new();
         let now = START.get_or_init(Instant::now).elapsed().as_secs_f64();
         let last = self.last.replace(now).filter(|_| moves);
@@ -128,7 +130,7 @@ fn key(of: impl Hash) -> u64 {
 
 /// How a spring of a [`Stage`] begins and follows.
 #[derive(Clone, Copy, Default)]
-pub(super) struct How {
+pub(crate) struct How {
     /// Where it stands when it is asked for first; `None`: at its goal.
     pub from: Option<f32>,
     /// Milliseconds it waits before it follows a new goal.
@@ -137,16 +139,16 @@ pub(super) struct How {
     pub snap: bool,
 }
 
-pub(super) const fn from(at: f32) -> How {
+pub(crate) const fn from(at: f32) -> How {
     How { from: Some(at), delay: 0.0, snap: false }
 }
 
 impl How {
-    pub(super) const fn after(self, delay: f32) -> How {
+    pub(crate) const fn after(self, delay: f32) -> How {
         How { delay, ..self }
     }
 
-    pub(super) const fn snaps(self, snap: bool) -> How {
+    pub(crate) const fn snaps(self, snap: bool) -> How {
         How { snap, ..self }
     }
 }
@@ -171,7 +173,7 @@ struct Turning {
 
 /// The springs of a drawing by name: one asked for in a frame is there, one not asked for goes.
 #[derive(Default)]
-pub(super) struct Stage {
+pub(crate) struct Stage {
     springs: HashMap<u64, Slot>,
     words: HashMap<u64, Turning>,
     beat: Beat,
@@ -185,7 +187,7 @@ pub(super) struct Stage {
 impl Stage {
     /// Begins a frame; how many seconds passed since the last one. `busy`: something else in the
     /// drawing moved.
-    pub(super) fn begin(&mut self, still: bool, busy: bool) -> f32 {
+    pub(crate) fn begin(&mut self, still: bool, busy: bool) -> f32 {
         let secs = self.beat.passed(busy || self.moves());
         self.still = still;
         self.pass(secs);
@@ -206,7 +208,7 @@ impl Stage {
     }
 
     /// Ends a frame: what was not asked for in it is forgotten. Whether another frame is needed.
-    pub(super) fn end(&mut self) -> bool {
+    pub(crate) fn end(&mut self) -> bool {
         let frame = self.frame;
         self.springs.retain(|_, slot| slot.frame == frame);
         self.words.retain(|_, word| word.frame == frame);
@@ -220,7 +222,7 @@ impl Stage {
     }
 
     /// The spring `name` on its way to `to`.
-    pub(super) fn go(&mut self, name: impl Hash, to: f32, pull: Pull, how: How) -> f32 {
+    pub(crate) fn go(&mut self, name: impl Hash, to: f32, pull: Pull, how: How) -> f32 {
         let (time, frame) = (self.time, self.frame);
         let slot = self.springs.entry(key(name)).or_insert_with(|| {
             let at = how.from.unwrap_or(to);
@@ -239,22 +241,22 @@ impl Stage {
         slot.spring.now
     }
 
-    pub(super) fn glide(&mut self, name: impl Hash, to: f32) -> f32 {
+    pub(crate) fn glide(&mut self, name: impl Hash, to: f32) -> f32 {
         self.go(name, to, GLIDE, How::default())
     }
 
-    pub(super) fn fade(&mut self, name: impl Hash, on: bool) -> f32 {
+    pub(crate) fn fade(&mut self, name: impl Hash, on: bool) -> f32 {
         self.go(name, f32::from(u8::from(on)), FADE, How::default())
     }
 
     /// Where `name` is and how fast, if it was asked for in the last frame or this one.
-    pub(super) fn at(&self, name: impl Hash) -> Option<(f32, f32)> {
+    pub(crate) fn at(&self, name: impl Hash) -> Option<(f32, f32)> {
         self.springs.get(&key(name)).map(|slot| (slot.spring.now, slot.spring.speed))
     }
 
     /// Words that turn into others over `far` px: the old ones leave upwards (`up`) and the new
     /// ones come from below, or the other way round.
-    pub(super) fn turn<K>(
+    pub(crate) fn turn<K>(
         &mut self,
         name: impl Hash,
         text: Text,
@@ -301,7 +303,7 @@ impl Stage {
 
     /// Whether `name` turns into `text`, or is about to in the [`Stage::turn`] that follows. While
     /// it does not, its words can be painted together with those beside them.
-    pub(super) fn turns(&mut self, name: impl Hash, text: &Text) -> bool {
+    pub(crate) fn turns(&mut self, name: impl Hash, text: &Text) -> bool {
         let (still, since, frame) = (self.still, self.time, self.frame);
         let word = self.words.entry(key(name)).or_insert_with(|| Turning {
             now: text.words.clone(),
@@ -327,7 +329,7 @@ impl Stage {
 
 /// A colour to mix with: its channels from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Ink([f32; 3]);
+pub(crate) struct Ink([f32; 3]);
 
 impl From<Rgba> for Ink {
     fn from(c: Rgba) -> Ink {
@@ -340,12 +342,12 @@ fn beyond(a: Ink, b: Ink, p: f32) -> Ink {
     Ink(std::array::from_fn(|i| part(lerp(a.0[i], b.0[i], p))))
 }
 
-pub(super) fn mix(a: Ink, b: Ink, p: f32) -> Ink {
+pub(crate) fn mix(a: Ink, b: Ink, p: f32) -> Ink {
     beyond(a, b, part(p))
 }
 
 impl Ink {
-    pub(super) fn a(self, alpha: f32) -> Hsla {
+    pub(crate) fn a(self, alpha: f32) -> Hsla {
         let [r, g, b] = self.0;
         gpui::Rgba { r, g, b, a: part(alpha) }.into()
     }
@@ -359,7 +361,7 @@ impl Ink {
 /// The theme as materials: the ground of a floating card, what can be chosen on it, what is chosen
 /// (raised and lit), and what is sunk into it.
 #[derive(Clone, Copy)]
-pub(super) struct Paints {
+pub(crate) struct Paints {
     pub dark: bool,
     pub elev: Ink,
     pub active: Ink,
@@ -385,7 +387,7 @@ pub(super) struct Paints {
 }
 
 impl Paints {
-    pub(super) fn of(t: &ChromeTheme) -> Paints {
+    pub(crate) fn of(t: &ChromeTheme) -> Paints {
         let dark = !t.is_light();
         let (bg, elev, active) = (Ink::from(t.bg), Ink::from(t.bg_elev), Ink::from(t.bg_active));
         let ground = mix(elev, bg, if dark { 0.10 } else { 0.34 });
@@ -420,7 +422,7 @@ impl Paints {
     }
 
     /// The agent `id`'s own colour.
-    pub(super) fn agent(&self, id: &str, t: &ChromeTheme) -> Ink {
+    pub(crate) fn agent(&self, id: &str, t: &ChromeTheme) -> Ink {
         crate::icons::agent_colour(id, t).into()
     }
 
@@ -430,47 +432,47 @@ impl Paints {
     }
 
     /// A light around a shape.
-    pub(super) fn glow(colour: Ink, alpha: f32, blur: f32) -> BoxShadow {
+    pub(crate) fn glow(colour: Ink, alpha: f32, blur: f32) -> BoxShadow {
         BoxShadow::new(px(0.0), px(0.0), colour.a(alpha)).blur_radius(px(blur))
     }
 
     /// A line of 1 px just inside a shape.
-    pub(super) fn rim_of(colour: Ink, alpha: f32) -> BoxShadow {
+    pub(crate) fn rim_of(colour: Ink, alpha: f32) -> BoxShadow {
         let line = BoxShadow::new(px(0.0), px(0.0), colour.a(alpha));
         line.spread_radius(px(1.0)).inset()
     }
 
-    pub(super) fn rim(&self) -> BoxShadow {
+    pub(crate) fn rim(&self) -> BoxShadow {
         Paints::rim_of(self.ink, if self.dark { 0.055 } else { 0.075 })
     }
 
     /// Under a floating card.
-    pub(super) fn under_card(&self) -> Vec<BoxShadow> {
+    pub(crate) fn under_card(&self) -> Vec<BoxShadow> {
         vec![self.falls(16.0, 44.0, 0.50), self.falls(2.0, 8.0, 0.34)]
     }
 
     /// Under a large plate that floats over another card.
-    pub(super) fn under_plate(&self) -> Vec<BoxShadow> {
+    pub(crate) fn under_plate(&self) -> Vec<BoxShadow> {
         vec![self.falls(12.0, 30.0, 0.46), self.falls(2.0, 6.0, 0.34), self.rim()]
     }
 
     /// Under a card on the ground, `lifted` as much as it is.
-    pub(super) fn under_tile(&self, lifted: f32) -> Vec<BoxShadow> {
+    pub(crate) fn under_tile(&self, lifted: f32) -> Vec<BoxShadow> {
         vec![self.falls(6.0, 18.0, 0.30 * lifted), self.falls(1.0, 3.0, 0.34 * lifted), self.rim()]
     }
 
     /// Under a small plate.
-    pub(super) fn under_key(&self) -> Vec<BoxShadow> {
+    pub(crate) fn under_key(&self) -> Vec<BoxShadow> {
         vec![self.falls(3.0, 8.0, 0.20), self.falls(1.0, 2.0, 0.34), self.rim()]
     }
 
     /// Inside of what is sunk.
-    pub(super) fn in_well(&self) -> Vec<BoxShadow> {
+    pub(crate) fn in_well(&self) -> Vec<BoxShadow> {
         vec![self.falls(1.0, 3.0, if self.dark { 0.55 } else { 0.30 }).inset()]
     }
 
     /// How bright the light on a plate's upper edge is: none on a light theme.
-    pub(super) fn lamp(&self) -> f32 {
+    pub(crate) fn lamp(&self) -> f32 {
         if self.dark { 0.5 } else { 0.0 }
     }
 }
@@ -478,7 +480,7 @@ impl Paints {
 // ---- the list of what is drawn -------------------------------------------------------------------
 
 /// x, y, width, height.
-pub(super) type Rect = (f32, f32, f32, f32);
+pub(crate) type Rect = (f32, f32, f32, f32);
 
 fn holds((x, y, w, h): Rect, at: (f32, f32)) -> bool {
     at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h
@@ -491,7 +493,7 @@ fn cut(a: Rect, b: Rect) -> Rect {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Fill {
+pub(crate) enum Fill {
     None,
     Flat(Hsla),
     /// From the top down.
@@ -502,7 +504,7 @@ pub(super) enum Fill {
 
 /// A box: rounded, filled, with a line around it and its shadows.
 #[derive(Clone)]
-pub(super) struct Shape {
+pub(crate) struct Shape {
     pub at: Rect,
     pub round: f32,
     pub fill: Fill,
@@ -512,47 +514,47 @@ pub(super) struct Shape {
     pub z: i16,
 }
 
-pub(super) fn shape(at: Rect) -> Shape {
+pub(crate) fn shape(at: Rect) -> Shape {
     Shape { at, round: 0.0, fill: Fill::None, edge: None, shadows: Vec::new(), fade: 1.0, z: 1 }
 }
 
 impl Shape {
-    pub(super) fn round(self, round: f32) -> Shape {
+    pub(crate) fn round(self, round: f32) -> Shape {
         Shape { round, ..self }
     }
 
-    pub(super) fn flat(self, colour: Hsla) -> Shape {
+    pub(crate) fn flat(self, colour: Hsla) -> Shape {
         Shape { fill: Fill::Flat(colour), ..self }
     }
 
-    pub(super) fn down(self, top: Hsla, foot: Hsla) -> Shape {
+    pub(crate) fn down(self, top: Hsla, foot: Hsla) -> Shape {
         Shape { fill: Fill::Down(top, foot), ..self }
     }
 
-    pub(super) fn along(self, left: Hsla, right: Hsla) -> Shape {
+    pub(crate) fn along(self, left: Hsla, right: Hsla) -> Shape {
         Shape { fill: Fill::Along(left, right), ..self }
     }
 
-    pub(super) fn edge(self, colour: Hsla) -> Shape {
+    pub(crate) fn edge(self, colour: Hsla) -> Shape {
         Shape { edge: Some(colour), ..self }
     }
 
-    pub(super) fn shadows(self, shadows: Vec<BoxShadow>) -> Shape {
+    pub(crate) fn shadows(self, shadows: Vec<BoxShadow>) -> Shape {
         Shape { shadows, ..self }
     }
 
-    pub(super) fn fade(self, fade: f32) -> Shape {
+    pub(crate) fn fade(self, fade: f32) -> Shape {
         Shape { fade, ..self }
     }
 
-    pub(super) fn z(self, z: i16) -> Shape {
+    pub(crate) fn z(self, z: i16) -> Shape {
         Shape { z, ..self }
     }
 }
 
 /// How `len` bytes of a text look.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Look {
+pub(crate) struct Look {
     pub len: usize,
     pub colour: Hsla,
     pub bold: bool,
@@ -561,7 +563,7 @@ pub(super) struct Look {
 }
 
 #[derive(Clone)]
-pub(super) struct Text {
+pub(crate) struct Text {
     pub at: (f32, f32),
     pub words: SharedString,
     pub looks: Vec<Look>,
@@ -576,7 +578,7 @@ pub(super) struct Text {
 }
 
 /// `words` with their upper left at `at`, `size` high in lines of `line`.
-pub(super) fn text(
+pub(crate) fn text(
     words: impl Into<SharedString>,
     at: (f32, f32),
     size: (f32, f32),
@@ -589,32 +591,32 @@ pub(super) fn text(
 }
 
 impl Text {
-    pub(super) fn bold(mut self) -> Text {
+    pub(crate) fn bold(mut self) -> Text {
         self.looks.iter_mut().for_each(|look| look.bold = true);
         self
     }
 
-    pub(super) fn looks(self, looks: Vec<Look>) -> Text {
+    pub(crate) fn looks(self, looks: Vec<Look>) -> Text {
         Text { looks, ..self }
     }
 
-    pub(super) fn wide(self, wide: f32) -> Text {
+    pub(crate) fn wide(self, wide: f32) -> Text {
         Text { wide: Some(wide), ..self }
     }
 
-    pub(super) fn lines(self, lines: usize) -> Text {
+    pub(crate) fn lines(self, lines: usize) -> Text {
         Text { lines, ..self }
     }
 
-    pub(super) fn align(self, align: TextAlign) -> Text {
+    pub(crate) fn align(self, align: TextAlign) -> Text {
         Text { align, ..self }
     }
 
-    pub(super) fn fade(self, fade: f32) -> Text {
+    pub(crate) fn fade(self, fade: f32) -> Text {
         Text { fade, ..self }
     }
 
-    pub(super) fn z(self, z: i16) -> Text {
+    pub(crate) fn z(self, z: i16) -> Text {
         Text { z, ..self }
     }
 
@@ -695,7 +697,7 @@ fn shaped_part(
 }
 
 /// How wide `words` are in one line.
-pub(super) fn wide(words: &str, high: f32, bold: bool, window: &Window) -> f32 {
+pub(crate) fn wide(words: &str, high: f32, bold: bool, window: &Window) -> f32 {
     let words = SharedString::from(words.to_owned());
     let look = Look { len: words.len(), colour: gpui::black(), bold, under: None };
     let line = window.text_system().shape_line(words, px(high), &[run(&look, 1.0)], None);
@@ -703,7 +705,7 @@ pub(super) fn wide(words: &str, high: f32, bold: bool, window: &Window) -> f32 {
 }
 
 /// How many of `most` lines `words` take in `room`.
-pub(super) fn lines(
+pub(crate) fn lines(
     words: &str,
     high: f32,
     bold: bool,
@@ -743,7 +745,7 @@ struct Item {
 }
 
 /// Everything of one frame, and what is where for the pointer: `K` says what a click does.
-pub(super) struct Sheet<K> {
+pub(crate) struct Sheet<K> {
     items: Vec<Item>,
     hits: Vec<(i16, Rect, K)>,
     /// What is added next is moved by this much, and as clear as this.
@@ -771,7 +773,7 @@ impl<K> Sheet<K> {
         self.items.push(Item { z, clip: self.clip, what });
     }
 
-    pub(super) fn shape(&mut self, mut shape: Shape) {
+    pub(crate) fn shape(&mut self, mut shape: Shape) {
         shape.fade = part(shape.fade * self.fade);
         shape.at = self.moved(shape.at);
         let empty = shape.at.2 <= 0.0 || shape.at.3 <= 0.0 && shape.shadows.is_empty();
@@ -781,11 +783,11 @@ impl<K> Sheet<K> {
     }
 
     /// A stroke: a box of one colour with its ends 1 px round.
-    pub(super) fn stroke(&mut self, at: Rect, colour: Hsla, z: i16) {
+    pub(crate) fn stroke(&mut self, at: Rect, colour: Hsla, z: i16) {
         self.shape(shape(at).round(1.0).flat(colour).z(z));
     }
 
-    pub(super) fn text(&mut self, mut text: Text) {
+    pub(crate) fn text(&mut self, mut text: Text) {
         text.fade = part(text.fade * self.fade);
         text.at = (text.at.0 + self.by.0, text.at.1 + self.by.1);
         if text.fade >= SEEN && !text.words.is_empty() {
@@ -794,7 +796,7 @@ impl<K> Sheet<K> {
     }
 
     /// `turn` in degrees, around its middle.
-    pub(super) fn icon(
+    pub(crate) fn icon(
         &mut self,
         data: &'static [u8],
         at: Rect,
@@ -811,7 +813,7 @@ impl<K> Sheet<K> {
     }
 
     /// The pointer at `at` means `k`; what lies higher comes first, then what was added later.
-    pub(super) fn hit(&mut self, at: Rect, z: i16, k: K) {
+    pub(crate) fn hit(&mut self, at: Rect, z: i16, k: K) {
         let at = self.moved(at);
         let at = self.clip.map_or(at, |clip| cut(at, clip));
         if at.2 > 0.0 && at.3 > 0.0 {
@@ -820,14 +822,14 @@ impl<K> Sheet<K> {
     }
 
     /// What is where, the topmost last.
-    pub(super) fn places(&mut self) -> Vec<(Rect, K)> {
+    pub(crate) fn places(&mut self) -> Vec<(Rect, K)> {
         let mut all = std::mem::take(&mut self.hits);
         all.sort_by_key(|(z, ..)| *z);
         all.into_iter().map(|(_, at, k)| (at, k)).collect()
     }
 
     /// The element that paints it, with its upper left in the element's.
-    pub(super) fn paint(mut self) -> Canvas<()> {
+    pub(crate) fn paint(mut self) -> Canvas<()> {
         self.items.sort_by_key(|item| item.z);
         let items = self.items;
         canvas(
@@ -847,7 +849,7 @@ impl<K> Sheet<K> {
 }
 
 /// What lies at `at`, of the topmost first.
-pub(super) fn found<K>(places: &[(Rect, K)], at: (f32, f32)) -> Option<&K> {
+pub(crate) fn found<K>(places: &[(Rect, K)], at: (f32, f32)) -> Option<&K> {
     places.iter().rev().find(|(rect, _)| holds(*rect, at)).map(|(_, k)| k)
 }
 

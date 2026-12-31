@@ -18,6 +18,7 @@ use std::collections::hash_map::Entry;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     NewTab,
+    JustStart,
     CloseTab,
     Home,
     Launcher,
@@ -86,7 +87,7 @@ pub struct ActionDef {
     pub hud: &'static str,
 }
 
-const N: usize = 38;
+const N: usize = 39;
 
 const fn def(
     action: Action,
@@ -102,6 +103,8 @@ const fn def(
 /// between two overrides on one chord.
 pub static ACTIONS: [ActionDef; N] = [
     def(Action::NewTab, "new-tab", "New tab", Group::App, "new tab"),
+    // An agent in a folder of its own, without a project.
+    def(Action::JustStart, "just-start", "Just start", Group::App, "just start"),
     def(Action::CloseTab, "close-tab", "Close tab", Group::App, "close tab"),
     def(Action::Home, "home", "Home", Group::App, "home"),
     def(Action::Launcher, "launcher", "Search", Group::App, "folders"),
@@ -278,6 +281,7 @@ pub fn default_bindings(mac: bool, global_keys: bool, pane: PaneModifier) -> [Op
     put(Action::SidePanel, format!("{m}+J"));
     // Each with Shift: the keyboard goes where the chord without it shows or hides.
     let shift = if mac { "Shift+Cmd" } else { "Ctrl+Shift" };
+    put(Action::JustStart, format!("{shift}+N"));
     put(Action::ProjectList, format!("{shift}+B"));
     put(Action::PanelKeys, format!("{shift}+J"));
     put(Action::Messages, format!("{shift}+M"));
@@ -1014,6 +1018,7 @@ mod tests {
             table(&default_bindings(WIN, true, PaneModifier::Alt)),
             [
                 ("new-tab", Some("Ctrl+T")),
+                ("just-start", Some("Ctrl+Shift+N")),
                 ("close-tab", Some("Ctrl+W")),
                 ("home", Some("Ctrl+Shift+H")),
                 ("launcher", Some("Ctrl+K")),
@@ -1073,6 +1078,7 @@ mod tests {
             table(&default_bindings(MAC, false, PaneModifier::Cmd)),
             [
                 ("new-tab", Some("Cmd+T")),
+                ("just-start", Some("Shift+Cmd+N")),
                 ("close-tab", Some("Cmd+W")),
                 ("home", Some("Shift+Cmd+H")),
                 ("launcher", Some("Cmd+K")),

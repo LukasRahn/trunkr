@@ -15,7 +15,7 @@ use trunkr_core::git_names::{validate_branch_name, worktree_path, worktree_path_
 use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::{
-    Checkout, GitState, Kept, NEW_WORK, Place, Project, Setup, Topic, listing_key,
+    Checkout, GitState, NEW_WORK, Place, Project, Setup, Topic, listing_key,
 };
 use trunkr_core::sftp::visible_name;
 use trunkr_git::branches::{Branch, Branches};
@@ -46,8 +46,10 @@ use crate::workspace::accounts::room_label;
 use crate::workspace::git::service_on;
 use crate::workspace::{Message, Workspace};
 
+mod by_tool;
 mod for_agent;
 
+pub(in crate::workspace) use by_tool::AskedWorktree;
 pub(in crate::workspace) use for_agent::{Plan, PlannedFor};
 
 const WORDS: Words = Words {
@@ -993,7 +995,13 @@ impl Workspace {
     ) {
         let unnamed = is_named_later(form, project);
         let name = if unnamed { NEW_WORK.to_owned() } else { visible_name(&new.branch) };
-        let Some(place) = self.enter_made(project, &mut new, unnamed, cx) else {
+        // The user's own word for it is the branch; without one its agent names both.
+        let topic = Topic {
+            branch: unnamed.then(|| new.branch.clone()),
+            fixed: !unnamed,
+            ..Topic::default()
+        };
+        let Some(place) = self.enter_made(project, &mut new, topic, cx) else {
             return self.say(Message::news(name, format!("Created. {REMOVED}")), cx);
         };
         let stayed = self.stayed(stand);
@@ -1032,13 +1040,12 @@ impl Workspace {
         }
     }
 
-    /// The new worktree `new` gets its row, called by its branch, or by what its agent works on while
-    /// it is `unnamed`. `None`: its project is no more.
+    /// The new worktree `new` gets its row, called as `topic` has it. `None`: its project is no more.
     fn enter_made(
         &mut self,
         project: &str,
         new: &mut NewWorktree,
-        unnamed: bool,
+        topic: Topic,
         cx: &mut Context<Self>,
     ) -> Option<Place> {
         if let Some(folder) = from_disk(&on_disk(project).0, &new.path) {
@@ -1050,16 +1057,7 @@ impl Workspace {
             return None;
         }
         self.list_checkout(project, new, cx);
-        // The user's own word for it is the branch; without one its agent names both.
-        let made = |kept: &mut Kept| {
-            let topic = kept.topic_mut(&new.path, WINDOWS);
-            *topic = Topic {
-                branch: unnamed.then(|| new.branch.clone()),
-                fixed: !unnamed,
-                ..Topic::default()
-            };
-        };
-        self.keep(|kept, _| made(kept), cx);
+        self.keep(|kept, _| *kept.topic_mut(&new.path, WINDOWS) = topic, cx);
         Some(Place::here(project, &new.path))
     }
 

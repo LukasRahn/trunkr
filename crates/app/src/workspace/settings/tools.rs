@@ -54,12 +54,23 @@ pub(super) const TOOL_GROUPS: [(&str, &[Tool]); 6] = [
     (
         "Projects",
         &[
-            ("open_workspace", "Open a project", "Opens a project or a saved tab by its name."),
             (
-                "create_workspace",
-                "Create a project",
-                "Creates a project or a saved tab, on a server too.",
+                "list_projects",
+                "List your projects",
+                "Reads their names and folders, and what runs there.",
             ),
+            (
+                "create_project",
+                "Create a project",
+                "Allow is for its own tab and your folders. Clones ask.",
+            ),
+            (
+                "create_worktree",
+                "Create a worktree",
+                "Creates one in a project, and starts an agent in it.",
+            ),
+            ("open_workspace", "Open a project", "Opens a project or a saved tab by its name."),
+            ("create_workspace", "Save a tab", "Saves a tab with its panes, on a server too."),
             (
                 "switch_workspace_folder",
                 "Move the project",
@@ -290,7 +301,7 @@ fn ssh_ran_row(ran: &agent_asks::SshLogEntry, now_ms: u64, t: &ChromeTheme) -> A
 /// Most tools' Allow, once the user agrees: it is many tools at one click.
 fn ask_allow_most(window: &mut Window, cx: &mut App) {
     let body = "Agents then run commands in new panes, open files and folders and start other \
-        agents at once. Your servers, websites and new projects still ask.";
+        agents at once. Servers, websites, new projects and worktrees still ask.";
     let title = "Allow most tools without asking?";
     agree(window, cx, title, body, "Allow", "Cancel", |yes, _, cx| {
         if yes {
@@ -435,10 +446,20 @@ pub(super) fn allow_warning(tool: &str) -> Option<(&'static str, &'static str)> 
              until its settings change.",
         ),
         agent_tools::CREATE_WORKSPACE => (
+            "Save tabs without asking?",
+            "An agent's saved tab is created at once, with a project where its folder is none, \
+             and its panes' commands run, on your SSH servers too (logged in with what Trunkr \
+             keeps, each once you allowed it on a card); it syncs to your other devices.",
+        ),
+        agent_tools::CREATE_PROJECT => (
             "Create projects without asking?",
-            "An agent's project or saved tab is created at once and its panes' commands run, on your SSH \
-             servers too (logged in with what Trunkr keeps, each once you allowed it on a \
-             card); it syncs to your other devices.",
+            "An agent makes its tab, any folder of yours or a new one a project at once; it syncs \
+             to your other devices. Cloning a repository still asks, and you alone trust one.",
+        ),
+        agent_tools::CREATE_WORKTREE => (
+            "Create worktrees without asking?",
+            "An agent creates branches and worktrees at once, in any project whose repository you \
+             trust, and starts other agents in them.",
         ),
         agent_tools::CLOSE_TAB => (
             "Close tabs without asking?",

@@ -51,7 +51,7 @@ impl Step {
             Step::Agent => "Who works with you",
             Step::Away => "While you are away",
             Step::Account => "Take it with you",
-            Step::Project => "Start with a project",
+            Step::Project => "Where to begin",
         }
     }
 
@@ -63,7 +63,7 @@ impl Step {
             Step::Agent => "The agent Trunkr starts unless you pick another.",
             Step::Away => "Agents take their time. You need not watch them.",
             Step::Account => "An account brings your setup along. Trunkr works without one.",
-            Step::Project => "Any folder will do.",
+            Step::Project => "With a folder, or without one.",
         }
     }
 

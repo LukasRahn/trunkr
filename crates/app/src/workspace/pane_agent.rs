@@ -7,6 +7,7 @@ use gpui::{Action, App, Context, Window};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use trunkr_core::agents::{AgentDef, find, of_line};
+use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
@@ -14,7 +15,7 @@ use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 use trunkr_ui::flash_refused;
 
 use super::Workspace;
-use super::projects::agents_there;
+use super::projects::{JustStart, agents_there};
 use crate::agents::{default_agent, found, look_if_old};
 use crate::pane::{LIST_AGE, TerminalView, lately, runs_one};
 use crate::servers;
@@ -182,7 +183,19 @@ impl Workspace {
         self.new_agent_in(action, self.chosen_place(), window, cx);
     }
 
-    /// [`NewAgent`] in checkout `place`; without one, in the folder of the pane in front.
+    /// Whether the pane in front has a folder for an agent to work in: not the home folder, which is
+    /// nobody's work.
+    fn works_somewhere(&self) -> bool {
+        let front = self.panes.get(&self.active).filter(|_| self.page.is_none());
+        let at_home = |cwd: &Path| {
+            let home = trunkr_config::paths::home_dir().unwrap_or_default();
+            same_path(&cwd.to_string_lossy(), &home.to_string_lossy(), cfg!(windows))
+        };
+        front.is_some_and(|p| p.launch.ssh.is_none() && !at_home(&p.cwd))
+    }
+
+    /// [`NewAgent`] in checkout `place`; without one, in the folder of the pane in front, or in one of
+    /// its own.
     pub(super) fn new_agent_in(
         &mut self,
         action: &NewAgent,
@@ -195,6 +208,10 @@ impl Workspace {
         }
         if let Some(there) = place.clone().filter(|place| place.server().is_some()) {
             return self.new_agent_there(action, there, window, cx);
+        }
+        if place.is_none() && !self.works_somewhere() {
+            let NewAgent { id, account } = action.clone();
+            return self.just_start(&JustStart { terminal: false, id, account }, window, cx);
         }
         let def = match action.id.as_deref() {
             Some(id) => found(cx).iter().map(|(def, _)| *def).find(|def| def.id == id),

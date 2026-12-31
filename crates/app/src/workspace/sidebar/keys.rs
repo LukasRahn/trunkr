@@ -10,6 +10,7 @@ use trunkr_ui::{RowKey, open_menu, row_ring};
 
 use super::projects::RowMenu;
 use super::*;
+use crate::workspace::projects::JustStart;
 use crate::workspace::{GoToProjects, onboarding};
 
 /// What a row stands for.
@@ -30,6 +31,12 @@ pub(super) enum RowIs {
     Hidden,
     /// "3 more" of a project.
     More(String),
+    /// "Just start", where no tab is loose.
+    Begin,
+    /// A closed draft, by its folder.
+    Draft(String),
+    /// "Make it a project" under the tab with that first pane.
+    Offer(PaneId),
 }
 
 /// A row as it was drawn last.
@@ -72,7 +79,16 @@ impl Keys {
     }
 
     pub(super) fn top_of(&self, is: &RowIs) -> Option<Pixels> {
-        self.rows().into_iter().find(|row| row.is == *is).map(|row| row.at.get().top())
+        self.place_of(is).map(|at| at.top())
+    }
+
+    /// Where the row was drawn last.
+    pub(super) fn place_of(&self, is: &RowIs) -> Option<Bounds<Pixels>> {
+        self.place_where(|row| row == is)
+    }
+
+    pub(super) fn place_where(&self, is: impl Fn(&RowIs) -> bool) -> Option<Bounds<Pixels>> {
+        self.rows().into_iter().find(|row| is(&row.is)).map(|row| row.at.get())
     }
 }
 
@@ -326,6 +342,9 @@ impl Workspace {
                 self.projects.all_shown.insert(project.clone());
                 cx.notify();
             }
+            RowIs::Begin => self.just_start(&JustStart::default(), window, cx),
+            RowIs::Draft(folder) => self.go_on_with(folder, window, cx),
+            RowIs::Offer(first) => self.ask_to_make(*first, window, cx),
         }
     }
 
@@ -372,7 +391,13 @@ impl Workspace {
             }
             RowIs::Pane(id) => self.rename_in_row(*id, window, cx),
             RowIs::Tab(first) => self.begin_rename_tab(*first, window, cx),
-            RowIs::Pending(_) | RowIs::Hidden | RowIs::Others | RowIs::More(_) => {}
+            RowIs::Offer(first) => self.ask_to_make(*first, window, cx),
+            RowIs::Pending(_)
+            | RowIs::Hidden
+            | RowIs::Others
+            | RowIs::More(_)
+            | RowIs::Begin
+            | RowIs::Draft(_) => {}
         }
     }
 
@@ -390,7 +415,9 @@ impl Workspace {
             RowIs::Pending(key) => self.pending_menu(*key, cx),
             RowIs::Pane(id) => self.row_menu_items(*id, at.bottom_left(), cx),
             RowIs::Tab(first) => self.tab_menu(*first, cx),
-            RowIs::Hidden | RowIs::Others | RowIs::More(_) => return,
+            RowIs::Draft(folder) => self.draft_menu(folder, cx),
+            RowIs::Offer(first) => self.offer_menu(*first, cx),
+            RowIs::Hidden | RowIs::Others | RowIs::More(_) | RowIs::Begin => return,
         };
         open_menu(window, cx, MenuFamily::Context, at, items);
     }

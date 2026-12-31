@@ -197,6 +197,13 @@ impl Workspace {
         (!run.is_empty() && config::confirmed(cx, run)).then(|| run.clone())
     }
 
+    /// What a new worktree of `project` gets that an agent asks for: the files, and the command only
+    /// where the user agreed to it.
+    pub(super) fn setup_agreed(&self, project: &Project, cx: &gpui::App) -> Setup {
+        let kept = self.setup_of(project).cloned().unwrap_or_default();
+        Setup { run: self.setup_command(project, cx).unwrap_or_default(), ..kept }
+    }
+
     /// Runs `command` in the worktree `place`, then what waits for it. One that runs there already goes
     /// on, and takes over what waits.
     pub(super) fn begin_setup(
