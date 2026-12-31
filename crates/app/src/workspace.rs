@@ -207,7 +207,8 @@ actions!(
         RemoveWorktree,
         RenameTab,
         RenamePane,
-        StartAgain
+        StartAgain,
+        WaitingGoOn
     ]
 );
 
@@ -1741,6 +1742,7 @@ impl Workspace {
             PaneEvent::MayHaveStarted => this.look_for_start(id, cx),
             PaneEvent::Typed => {
                 this.typed_at_limit(id, window, cx);
+                this.typed_on_the_way(id, cx);
                 this.typed_in_started(id, cx);
                 this.pulse_seen(id, cx)
             }
@@ -2947,6 +2949,7 @@ impl Workspace {
             has_worktree: self.page.is_none() && self.chosen_worktree().is_some(),
             restarts: ended == Some(false),
             reconnects: ended == Some(true),
+            agents_rest: self.any_rests(),
         };
         let panes = self.open_panes(cx);
         let projects = &self.projects.built;
@@ -3473,6 +3476,7 @@ impl Workspace {
             .on_action(
                 cx.listener(|ws, _: &StartAgain, window, cx| ws.start_again(ws.active, window, cx)),
             )
+            .on_action(cx.listener(|ws, _: &WaitingGoOn, window, cx| ws.go_on_all(window, cx)))
             .on_action(cx.listener(Self::go_to_projects))
             .on_action(cx.listener(Self::go_to_panel))
             .on_action(cx.listener(Self::open_messages))

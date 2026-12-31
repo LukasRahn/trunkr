@@ -40,10 +40,15 @@ impl ChatView {
         self.at_composer(window, cx) && !over && self.field_is_empty(cx)
     }
 
+    /// Whether there is something to stop: its turn, or that it goes on after a restart.
+    pub(super) fn goes(&self) -> bool {
+        self.chat().working() || self.coming.is_some()
+    }
+
     /// The first Esc only says what the next one does.
     pub(super) fn esc_stops(&mut self, cx: &mut Context<Self>) {
         if self.esc.take().is_some() {
-            return self.stop(cx);
+            return self.stays_back(cx);
         }
         let ends = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AGAIN).await;
@@ -58,7 +63,7 @@ impl ChatView {
 
     /// Over the stop, while the next Esc would press it.
     pub(super) fn render_esc(&self, t: &ChromeTheme, cx: &App) -> Option<AnyElement> {
-        let esc = self.esc.as_ref().filter(|_| self.chat().working())?;
+        let esc = self.esc.as_ref().filter(|_| self.goes())?;
         let words = div()
             .debug_selector(|| "chat-esc-again".into())
             .px(px(10.0))

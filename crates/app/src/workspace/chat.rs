@@ -336,6 +336,7 @@ impl Workspace {
                 crate::prompt_form::new_prompt(None, text, saved, window, cx);
             }
             ChatAsks::Restart => self.restart_chat(id, window, cx),
+            ChatAsks::Rest => self.stays_put(id, window, cx),
             ChatAsks::FullAccess => self.ask_full_access(id, window, cx),
             ChatAsks::AsTerminal => self.ask_view(id, false, window, cx),
             ChatAsks::SignIn => self.chat_signs_in(id, window, cx),

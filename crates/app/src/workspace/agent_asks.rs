@@ -2262,7 +2262,7 @@ impl Workspace {
         if matches!(ask.card, Card::Asked(_)) {
             return match yes {
                 true => self.go_on(pane, window, cx),
-                false => self.stays_put(pane, cx),
+                false => self.stays_put(pane, window, cx),
             };
         }
         if !yes {

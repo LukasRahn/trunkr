@@ -280,7 +280,7 @@ impl ChatView {
                 } else if self.place.is_some() {
                     self.go_to(None, cx);
                 } else if self.pick.take().is_some() {
-                } else if self.chat().working() {
+                } else if self.goes() {
                     // Held down it is still the first.
                     if !e.is_held {
                         self.esc_stops(cx);

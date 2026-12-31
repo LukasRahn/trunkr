@@ -8,6 +8,7 @@
 //! of the user's alone.
 
 mod ask;
+mod back;
 mod composer;
 mod down;
 mod end;
@@ -241,6 +242,8 @@ pub(crate) struct ChatView {
     face: Rc<Face>,
     /// There was something the agent had not read when that was looked at last.
     leaves_unsent: bool,
+    /// The word on a restart that its agent is about to hear.
+    coming: Option<String>,
     /// Esc was pressed once while the agent works.
     esc: Option<keys::Esc>,
     tick: Option<Task<()>>,
@@ -360,6 +363,7 @@ impl ChatView {
             last: None,
             face: Rc::default(),
             leaves_unsent: false,
+            coming: None,
             esc: None,
             tick: None,
             pump: None,
@@ -643,6 +647,9 @@ impl ChatView {
         let Some(thread) = chat.thread_of(self.place.as_deref()) else { return };
         let mut all = rows::rows(thread, folds, main);
         self.with_marks(&mut all);
+        if main && self.has_line_to_come() {
+            all.push(back::ROW);
+        }
         let now: Vec<(Row, u64)> = all
             .into_iter()
             .map(|row| {
@@ -853,6 +860,7 @@ impl ChatView {
         let row_of = |this: &Self| {
             this.shown.iter().position(|(row, _)| match row {
                 Row::User(e) | Row::Text(e) | Row::Notice(e) | Row::Compacted(e) => *e == id,
+                Row::Back(e) => *e == id,
                 Row::Step { id: e, .. } => *e == id,
                 _ => false,
             })
@@ -921,7 +929,7 @@ impl ChatView {
         self.changed(cx);
     }
 
-    fn stop(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         self.esc = None;
         if self.chat().working() {
             cx.emit(ChatEvent::Typed);
@@ -1007,6 +1015,7 @@ impl ChatView {
         let id = match row {
             Row::Bar { turn, .. } | Row::End { turn, .. } => return Some(*turn),
             Row::User(id) | Row::Text(id) | Row::Notice(id) | Row::Compacted(id) => id,
+            Row::Back(id) => id,
             Row::Step { id, .. } | Row::Run { first: id, .. } => id,
             _ => return None,
         };

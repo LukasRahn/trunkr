@@ -403,7 +403,7 @@ impl ChatView {
         if let Some((entry, _)) = self.away.since {
             let last = |row: &Row| match row {
                 Row::User(id) | Row::Text(id) | Row::Notice(id) | Row::Compacted(id) => *id,
-                Row::Step { id, .. } | Row::Day(id) => *id,
+                Row::Step { id, .. } | Row::Day(id) | Row::Back(id) => *id,
                 Row::Run { last, .. } => *last,
                 _ => 0,
             };

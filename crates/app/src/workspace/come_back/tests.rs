@@ -19,6 +19,8 @@ use crate::pane::Shell;
 use crate::workspace::chat_unsent::tests::{shop, started};
 use crate::workspace::projects::tests::change;
 
+mod seen;
+
 type Cx = VisualTestContext;
 /// What a pane's start typed.
 type Typed = Arc<Mutex<Vec<(PaneId, String)>>>;
@@ -358,7 +360,7 @@ fn one_that_asked_comes_back_with_its_question(cx: &mut TestAppContext) {
     assert_eq!(typed.len(), 1);
     assert!(typed[0].1.contains("Put it to them again") && !typed[0].1.contains("go on with your"));
     // The other one the user lets be: nobody asks about it again.
-    change(&view, cx, |ws, _, cx| ws.stays_put(2, cx));
+    change(&view, cx, |ws, window, cx| ws.stays_put(2, window, cx));
     settle(cx);
     after(GAP * 2, cx);
     assert!(steps(&view, cx).iter().all(|(id, _)| *id == 1));
@@ -525,18 +527,18 @@ fn a_text_of_another_agent_starts_nobody_who_waits(cx: &mut TestAppContext) {
     let agent = Agent::Claude;
     let world = World { agent, tmp: data, folder: folder.into(), typed: Typed::default() };
     let left = |ws: &Workspace| queue::list(&ws.launcher.queue_root().unwrap(), &leaf_id(1)).len();
-    change(&view, cx, |ws, _, cx| {
+    change(&view, cx, |ws, window, cx| {
         ws.launcher.set_queues(world.tmp.path().into(), "key");
         let back = world.back(1, Fate::Asked).1;
-        ws.comes_back.who.insert(1, Comes { back, step: Step::Asked, start: None, gate: None });
+        ws.comes_back.who.insert(1, Comes::new(back, Step::Asked));
         let root = ws.launcher.queue_root().unwrap();
         queue::enqueue(&root, &leaf_id(1), "Are you done?").unwrap();
         chat.update(cx, |chat, cx| chat.stands(cx));
         assert!(chat.read(cx).is_free(), "it would take it");
         ws.feed_chat(1, cx);
         assert_eq!(left(ws), 1, "it goes on with its question open");
-        ws.stays_put(1, cx);
-        ws.feed_chat(1, cx);
+        // Its No does.
+        ws.stays_put(1, window, cx);
         assert_eq!(left(ws), 0);
     });
 }
@@ -545,18 +547,20 @@ fn a_text_of_another_agent_starts_nobody_who_waits(cx: &mut TestAppContext) {
 /// nobody asks about it.
 #[gpui::test]
 fn a_pane_that_closes_takes_its_word_along(cx: &mut TestAppContext) {
-    let (view, cx, world) = window(3, cx);
+    let (view, cx, world) = window(4, cx);
     let who = vec![
         world.back(1, Fate::GoesOn),
         world.back(2, Fate::GoesOn),
         world.back(3, Fate::Waits(Why::Setting)),
+        world.back(4, Fate::Waits(Why::Setting)),
     ];
     comes_back(&view, who, &world, cx);
     assert_eq!(world.started(), [1]);
-    assert_eq!(line(&view, cx), Some(("1 agent waits".into(), Why::Setting.line().into())));
+    assert_eq!(line(&view, cx), Some(("2 agents wait".into(), "Since the restart".into())));
     change(&view, cx, |ws, _, cx| {
         ws.gone_for_good(2, cx);
         ws.gone_for_good(3, cx);
+        ws.gone_for_good(4, cx);
     });
     after(TURN * 2, cx);
     assert!(world.started().is_empty());

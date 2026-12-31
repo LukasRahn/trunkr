@@ -47,7 +47,7 @@ use crate::workspace::{
     GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, OpenFolder,
     OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane, RenameProject, RenameTab,
     ShowPane, ShowSetting, ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh,
-    WriteCommit, row_button,
+    WaitingGoOn, WriteCommit, row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -606,6 +606,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "rename-project" => Box::new(RenameProject),
         "remove-worktree" => Box::new(RemoveWorktree),
         "restart" | "reconnect" => Box::new(StartAgain),
+        "go-on" => Box::new(WaitingGoOn),
         "rename-tab" => Box::new(RenameTab),
         "rename-pane" => Box::new(RenamePane),
         // Its shortcut is the terminal's alone.
@@ -640,6 +641,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
 fn action_icon(id: &str) -> Option<&'static [u8]> {
     Some(match id {
         "restart" | "reconnect" => icons::RELOAD,
+        "go-on" => icons::PLAY,
         "new-tab" => icons::SHELL,
         "new-worktree" | "clone-repository" | "git" | "git-switch" | "next-worktree"
         | "prev-worktree" => icons::BRANCH,
@@ -802,6 +804,7 @@ mod tests {
             has_worktree: true,
             restarts: true,
             reconnects: true,
+            agents_rest: true,
         };
         let offered: Vec<&str> = available_actions(&state).iter().map(|a| a.id).collect();
         assert!(offered.contains(&"sftp"), "{offered:?}");

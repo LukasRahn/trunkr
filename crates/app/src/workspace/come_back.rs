@@ -7,7 +7,7 @@
 //! What is at work in this run is written down as it changes ([`Workspace::note_work`]): for the
 //! start after this run, however that ends. Who has yet to go on stands in it too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,7 +26,7 @@ use trunkr_pulse::come_back::note::Note;
 use trunkr_pulse::come_back::words::{Now, Told, behind};
 use trunkr_pulse::come_back::{At, Entry, Fate, GoOn, Way, Why, server};
 use trunkr_pulse::state::AgentState;
-use trunkr_pulse::{Key, PulseInfo, Status};
+use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 use trunkr_ui::mono_ms;
 
 use super::{Message, Workspace};
@@ -43,6 +43,8 @@ const SILENT: Duration = Duration::from_secs(90);
 const SPOKEN: Duration = Duration::from_secs(30);
 /// Until what waits in the chats was read, which the system's keystore may hold up.
 const READ: Duration = Duration::from_secs(10);
+/// Between the two keys that stop an agent which takes the first for a question.
+const SECOND_ESC: Duration = Duration::from_millis(150);
 /// Between two writes of the note.
 const GAP: Duration = Duration::from_millis(500);
 
@@ -76,6 +78,8 @@ pub(crate) enum Step {
     InLine,
     /// It was told to go on, when (`mono_ms`), and has yet to begin.
     Told(u64),
+    /// The user stopped it before it began: it is stopped as it does.
+    Stops,
     /// It goes on, in its first turn.
     Goes,
     /// Its question is up again.
@@ -87,6 +91,12 @@ pub(crate) enum Step {
 pub(super) struct Comes {
     pub(super) back: Back,
     pub(super) step: Step,
+    /// Since when that is so (`mono_ms`).
+    pub(super) since: u64,
+    /// What it was told, once it was.
+    said: Option<String>,
+    /// The line under its terminal has said for long enough that it goes on.
+    known: bool,
     /// A terminal's that has not started yet.
     start: Option<(Box<Launch>, Option<String>)>,
     /// A chat starts once this says so, or is gone.
@@ -96,6 +106,8 @@ pub(super) struct Comes {
 #[derive(Default)]
 pub(super) struct ComeBack {
     who: HashMap<PaneId, Comes>,
+    /// Those that went on and have got done, until the user looks.
+    went: HashSet<PaneId>,
     /// The one whose turn it is, and since when.
     turn: Option<(PaneId, u64)>,
     /// Looks whether the next one's turn has come.
@@ -126,6 +138,21 @@ struct Disk {
     has: AtomicU64,
     /// One write at a time.
     turn: Mutex<()>,
+}
+
+impl Comes {
+    fn new(back: Back, step: Step) -> Comes {
+        Comes { back, step, since: mono_ms(), said: None, known: false, start: None, gate: None }
+    }
+
+    /// `false`: it is there already.
+    fn steps_to(&mut self, step: Step) -> bool {
+        let new = self.step != step;
+        if new {
+            (self.step, self.since, self.known) = (step, mono_ms(), false);
+        }
+        new
+    }
 }
 
 struct Page {
@@ -220,15 +247,18 @@ impl Workspace {
             let Some(pane) = self.panes.get(&id) else { continue };
             let ran_on = pane.view.read(cx).ran_on();
             // One that waits since an earlier end does so still, at rest in its terminal.
-            let waits = back.entry.waits.is_some_and(Why::stands);
+            let waits = back.entry.waits.filter(|why| why.stands() || why.broke_off());
             let step = match back.fate {
-                _ if ran_on && !waits => Step::RanOn,
+                _ if ran_on && waits.is_none() => Step::RanOn,
                 Fate::Idle => continue,
-                Fate::GoesOn | Fate::Unread => Step::InLine,
+                Fate::GoesOn | Fate::Unread => match waits.filter(|_| ran_on) {
+                    Some(why) => Step::Waits(why),
+                    None => Step::InLine,
+                },
                 Fate::Asked => Step::Asked,
                 Fate::Waits(why) => Step::Waits(why),
             };
-            let mut comes = Comes { back, step, start: None, gate: None };
+            let mut comes = Comes::new(back, step);
             match later.remove(&id) {
                 Some(Later::Starts(launch, label)) => comes.start = Some((launch, label)),
                 Some(Later::Cannot(why)) => comes.step = Step::Waits(why),
@@ -255,6 +285,7 @@ impl Workspace {
             _ => known(id, comes),
         });
         self.comes_back.began = mono_ms();
+        self.learn_limits(cx);
         for (id, comes) in self.who_comes_back() {
             if comes.step == Step::Asked && !self.chats.contains_key(&id) {
                 cx.defer_in(window, move |ws, _, cx| ws.puts_its_question(id, cx));
@@ -273,6 +304,24 @@ impl Workspace {
         .detach();
     }
 
+    /// When the plans have room again of those that wait at their limit, if anybody knows.
+    fn learn_limits(&mut self, cx: &App) {
+        for (id, comes) in &self.comes_back.who {
+            let Some(pane) = self.panes.get(id).filter(|_| comes.step == Step::Waits(Why::Limit))
+            else {
+                continue;
+            };
+            let plan = self.plan_of(*id, comes.back.entry.thread.agent);
+            let mark = plan.and_then(|key| crate::agents::full(&key, cx));
+            if let Some(mark) = mark.filter(|mark| !mark.guess && !pane.limit.is_met()) {
+                let until = Some(mark.until);
+                if let Some(pane) = self.panes.get_mut(id) {
+                    pane.limit.wait_at(Some(until));
+                }
+            }
+        }
+    }
+
     /// Pane `id`'s agent waited for the user, and does not say with what itself: a card does.
     fn puts_its_question(&mut self, id: PaneId, cx: &mut Context<Self>) {
         let Some(comes) = self.comes_back.who.get(&id).filter(|c| c.step == Step::Asked) else {
@@ -287,21 +336,27 @@ impl Workspace {
         self.put_asked(id, lines, cx);
     }
 
-    /// One line for all that only the user lets go on, and why.
+    /// One line for all that only the user lets go on, and why. Not for one alone in view, which says
+    /// so itself, nor over Home, which lists them.
     fn tell_who_waits(&mut self, cx: &mut Context<Self>) {
-        let why = |comes: &Comes| match comes.step {
-            Step::Waits(why) if why.stands() => Some(why),
+        let why = |(id, comes): (&PaneId, &Comes)| match comes.step {
+            Step::Waits(why) if why.stands() => Some((*id, why)),
             _ => None,
         };
-        let all: Vec<Why> = self.comes_back.who.values().filter_map(why).collect();
+        let who: Vec<(PaneId, Why)> = self.comes_back.who.iter().filter_map(why).collect();
+        let seen = matches!(who[..], [(id, _)] if self.panes_in_view().contains(&id));
+        if self.on_home() || seen {
+            return;
+        }
+        let all: Vec<Why> = who.into_iter().map(|(_, why)| why).collect();
         let Some(first) = all.first() else { return };
         let title = match all.len() {
             1 => "1 agent waits".to_owned(),
             n => format!("{n} agents wait"),
         };
-        let line =
-            if all.iter().all(|why| why == first) { first.line() } else { "Since the restart" };
-        let said = Message::news(title, line).stays(WAITS);
+        let twice = all.iter().all(|why| *why == Why::Twice);
+        let line = if twice || all.len() == 1 { first.line() } else { "Since the restart" };
+        let said = Message::news(title, line).of_who_waits().stays(WAITS);
         self.say(said.action("Go on", |ws, window, cx| ws.go_on_all(window, cx)), cx);
     }
 
@@ -418,6 +473,7 @@ impl Workspace {
         let (start, gate) = (comes.start.take(), comes.gate.take());
         let (thread, since) = (comes.back.entry.thread.clone(), comes.back.entry.since);
         let unread = comes.back.fate == Fate::Unread;
+        comes.said = (!unread).then(|| words.clone());
         self.is_told_now(id, cx);
         if let Some((mut launch, label)) = start {
             if !says(&mut launch, &thread, &words) {
@@ -432,9 +488,10 @@ impl Workspace {
         };
         // Without its conversation there is nothing to tell it of, only what waits for it.
         let first = (!unread && self.goes_on_with(id, &thread, cx)).then_some(words);
+        // Signed out, it only hears of a sign-in as it starts.
         let runs = chat.update(cx, |chat, cx| {
             chat.comes_back(first, since, cx);
-            chat.runs()
+            chat.runs() && !chat.chat().signed_out
         });
         match gate {
             Some(gate) => _ = gate.try_send(()),
@@ -453,12 +510,13 @@ impl Workspace {
     pub(super) fn comes_along(&mut self, id: PaneId, on: Option<&Thread>, cx: &mut Context<Self>) {
         let Some(comes) = self.comes_back.who.get_mut(&id) else { return };
         let again = on == Some(&comes.back.entry.thread);
-        let held = |why| matches!(why, Why::Folder | Why::Start | Why::Account | Why::Command);
+        use Why::{Account, Command, Folder, SignedOut, Start};
+        let held = |why| matches!(why, Folder | Start | Account | Command | SignedOut);
         let goes = match comes.step {
             Step::Told(_) => return,
             Step::InLine => true,
             Step::Waits(why) => held(why),
-            Step::RanOn | Step::Goes | Step::Asked => false,
+            Step::RanOn | Step::Stops | Step::Goes | Step::Asked => false,
         };
         if !again || !goes {
             self.comes_back.who.remove(&id);
@@ -466,8 +524,11 @@ impl Workspace {
         }
         (comes.start, comes.gate) = (None, None);
         let since = comes.back.entry.since;
-        self.is_told_now(id, cx);
         let words = self.told(id, false, cx);
+        if let Some(comes) = self.comes_back.who.get_mut(&id) {
+            comes.said = Some(words.clone());
+        }
+        self.is_told_now(id, cx);
         match self.chats.get(&id).cloned() {
             Some(chat) => chat.update(cx, |chat, cx| chat.comes_back(Some(words), since, cx)),
             None => _ = self.comes_back.says.insert(id, words),
@@ -497,7 +558,7 @@ impl Workspace {
 
     fn waits_now(&mut self, id: PaneId, why: Why) {
         if let Some(comes) = self.comes_back.who.get_mut(&id) {
-            comes.step = Step::Waits(why);
+            comes.steps_to(Step::Waits(why));
         }
     }
 
@@ -511,6 +572,7 @@ impl Workspace {
             Some(Step::RanOn) => Now::RunsOn,
             Some(Step::InLine | Step::Told(_) | Step::Goes) => Now::GoesOn,
             Some(Step::Asked | Step::Waits(_)) => Now::Waits,
+            Some(Step::Stops) => Now::Rests,
             None if self.agent_works(helper, cx) => Now::RunsOn,
             None => Now::Rests,
         };
@@ -528,7 +590,7 @@ impl Workspace {
     fn is_told_now(&mut self, id: PaneId, cx: &mut Context<Self>) {
         let Some(comes) = self.comes_back.who.get_mut(&id) else { return };
         let told = Step::Told(mono_ms());
-        comes.step = told;
+        comes.steps_to(told);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SILENT).await;
             let _ = this.update(cx, |ws, cx| {
@@ -550,7 +612,7 @@ impl Workspace {
         let Some(comes) = self.comes_back.who.get_mut(&id) else { return };
         let again = comes.step == Step::Asked;
         if again || matches!(comes.step, Step::Waits(_)) {
-            comes.step = Step::InLine;
+            comes.steps_to(Step::InLine);
             self.goes_on_now(id, again, window, cx);
             self.none_waits(cx);
             self.note_work(cx);
@@ -566,11 +628,21 @@ impl Workspace {
         }
     }
 
+    /// Whether any rests until the user lets it go on.
+    pub(super) fn any_rests(&self) -> bool {
+        self.comes_back.who.values().any(|comes| matches!(comes.step, Step::Waits(_)))
+    }
+
+    /// Home shows, which lists them all.
+    pub(super) fn home_says_who_waits(&mut self, cx: &mut Context<Self>) {
+        self.unsay(WAITS, cx);
+    }
+
     /// All that wait, one after the other.
     pub(super) fn go_on_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for comes in self.comes_back.who.values_mut() {
             if matches!(comes.step, Step::Waits(_)) {
-                comes.step = Step::InLine;
+                comes.steps_to(Step::InLine);
             }
         }
         self.unsay(WAITS, cx);
@@ -579,20 +651,68 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The user leaves pane `id` as it is: nobody asks about it again.
-    pub(super) fn stays_put(&mut self, id: PaneId, cx: &mut Context<Self>) {
-        let Some(comes) = self.comes_back.who.remove(&id) else { return };
+    /// The user leaves the agent of pane `id` at rest, or stops it on its way: nobody asks about it
+    /// again. Its conversation is there, in a terminal that waited for its turn too.
+    pub(super) fn stays_put(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut comes) = self.comes_back.who.remove(&id) else { return };
         self.comes_back.says.remove(&id);
-        if let Some(chat) = self.chats.get(&id).filter(|_| comes.step != Step::Goes) {
+        if let Some(chat) = self.chats.get(&id).cloned() {
+            // A turn that runs it stopped itself.
             chat.update(cx, |chat, _| chat.stays());
+        } else if let Some((launch, label)) = comes.start.take() {
+            let theme = crate::theme::palette(cx);
+            self.start_shell(id, Ok(*launch), label, theme, window, cx);
+        } else {
+            match comes.step {
+                // It has its word already: it is stopped as it begins with it.
+                Step::Told(_) => {
+                    comes.steps_to(Step::Stops);
+                    self.comes_back.who.insert(id, comes);
+                    return self.after_that(id, window, cx);
+                }
+                Step::Goes => self.stop_terminal(id, cx),
+                _ => {}
+            }
         }
         // Its start still waits for its turn.
         if let Some(gate) = comes.gate {
             let _ = gate.try_send(());
         }
+        self.after_that(id, window, cx);
+    }
+
+    /// The user had their say about pane `id`.
+    fn after_that(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_over(id, window, cx);
         self.none_waits(cx);
         self.note_work(cx);
+        self.feed_chat(id, cx);
         cx.notify();
+    }
+
+    /// Stops the turn of the agent in terminal `id`, as the user's Esc does.
+    fn stop_terminal(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(&id) else { return };
+        let view = pane.view.clone();
+        view.update(cx, |view, cx| view.stop_turn(cx));
+        // One Esc only asks for the other there.
+        if pane.agent.remembered.as_ref().is_some_and(|t| t.agent == Agent::OpenCode) {
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(SECOND_ESC).await;
+                view.update(cx, |view, cx| view.stop_turn(cx));
+            })
+            .detach();
+        }
+    }
+
+    /// The user types into pane `id`: whatever its agent does next is theirs.
+    pub(super) fn typed_on_the_way(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let step = self.comes_back.who.get(&id).map(|comes| comes.step);
+        if matches!(step, Some(Step::Stops | Step::Goes)) {
+            self.comes_back.who.remove(&id);
+            self.note_work(cx);
+            cx.notify();
+        }
     }
 
     // ---- what the panes say --------------------------------------------------------------------
@@ -613,9 +733,13 @@ impl Workspace {
                 cx.defer_in(window, move |ws, _, cx| ws.puts_its_question(id, cx));
             }
             let over = info.status == Status::Exited || info.key == Some(Key::Idle);
+            if step == Step::Stops && works {
+                self.stop_terminal(id, cx);
+            }
             let next = match step {
                 Step::Told(_) if over => Some(Step::Waits(Why::Start)),
-                Step::Goes if over => None,
+                Step::Goes | Step::Stops if over => None,
+                Step::Stops => Some(step).filter(|_| !works),
                 Step::Asked if asks == Some(true) => None,
                 Step::Told(_) if works => Some(Step::Goes),
                 Step::Told(_) | Step::Goes => self.stopped_by(id, info, step, cx).or(Some(step)),
@@ -624,17 +748,27 @@ impl Workspace {
                 Step::InLine | Step::Asked | Step::Waits(_) if works => None,
                 Step::InLine | Step::Asked | Step::Waits(_) => Some(step),
             };
-            // Its first turn is over, and well.
-            let rests = step == Step::Goes && self.raw_state(id) == Some(AgentState::Done);
+            // Its first turn is over, well or by the user's stop.
+            let at_it =
+                matches!(self.raw_state(id), Some(AgentState::Working | AgentState::NeedsYou));
+            let rests = step == Step::Goes && !at_it;
             match next.filter(|next| !(rests && *next == Step::Goes)) {
                 Some(next) => {
-                    if let Some(comes) = self.comes_back.who.get_mut(&id) {
-                        comes.step = next;
+                    let new = self.comes_back.who.get_mut(&id).is_some_and(|c| c.steps_to(next));
+                    if new && next == Step::Goes {
+                        self.line_ends(id, cx);
+                    }
+                    if new {
+                        cx.notify();
                     }
                 }
                 None => {
+                    if rests && self.raw_state(id) == Some(AgentState::Done) {
+                        self.comes_back.went.insert(id);
+                    }
                     self.comes_back.who.remove(&id);
                     self.drop_asked(id, cx);
+                    cx.notify();
                 }
             }
             self.none_waits(cx);
@@ -654,7 +788,8 @@ impl Workspace {
         if self.chats.get(&id).is_some_and(|chat| chat.read(cx).chat().signed_out) {
             return Some(Step::Waits(Why::SignedOut));
         }
-        (step == Step::Goes && info.failed).then_some(Step::Waits(Why::Failed))
+        let failed = step == Step::Goes && info.failed;
+        failed.then(|| Step::Waits(info.broke.unwrap_or(Why::Failed)))
     }
 
     /// The start of pane `id` came to nothing: `why` its agent does not go on.
@@ -688,6 +823,7 @@ impl Workspace {
     /// Pane `id` closes.
     pub(super) fn gone_for_good(&mut self, id: PaneId, cx: &mut Context<Self>) {
         self.comes_back.who.remove(&id);
+        self.comes_back.went.remove(&id);
         self.comes_back.says.remove(&id);
         self.none_waits(cx);
         self.note_work(cx);
@@ -736,6 +872,7 @@ impl Workspace {
             let kept = pane.view.read(cx).on_holder() && !self.chats.contains_key(&id);
             if let Some(comes) = self.comes_back.who.get(&id).filter(|c| c.step != Step::Goes) {
                 let (at, waits) = match comes.step {
+                    Step::Stops => return None,
                     Step::Waits(why) => (comes.back.entry.at, Some(why)),
                     Step::Asked => (At::Asks, Some(Why::Asked)),
                     _ => (comes.back.entry.at, None),
@@ -770,6 +907,7 @@ impl Workspace {
     /// Writes down who is at work, if that is news: at once, away from the window, and one write
     /// after the other.
     pub(super) fn note_work(&mut self, cx: &mut Context<Self>) {
+        self.tell_chats(cx);
         if self.comes_back.book.as_ref().is_none_or(|book| book.over || book.writes.is_some()) {
             return;
         }
@@ -823,6 +961,10 @@ impl Workspace {
         }
     }
 }
+
+mod line;
+
+pub(super) use line::{Came, Since};
 
 #[cfg(test)]
 mod tests;

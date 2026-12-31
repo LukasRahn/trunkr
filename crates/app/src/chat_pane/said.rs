@@ -10,6 +10,7 @@ use trunkr_chat::model::Kind;
 use trunkr_chat::when;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
+use trunkr_pulse::come_back::words::is_told;
 use trunkr_ui::{IconButton, IconKind, Tip, hsla};
 
 use super::ChatView;
@@ -40,6 +41,8 @@ impl ChatView {
         let of = |text: &str| known.iter().rev().find(|(whole, _)| whole == text);
         let entries = self.chat().thread.entries().iter();
         let said = entries.filter_map(|e| match &e.kind {
+            // Nobody wrote that.
+            Kind::User { text, .. } if is_told(text) => None,
             Kind::User { text, .. } => {
                 let message = of(text).map(|(_, said)| said.message.clone());
                 Some(Said { message: message.unwrap_or_else(|| Message::says(text)), at: e.at })

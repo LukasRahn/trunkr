@@ -35,7 +35,7 @@ const LONG_MESSAGE: usize = 1800;
 /// The room over a row.
 pub(super) fn gap(row: &Row) -> f32 {
     match row {
-        Row::User(_) => tokens::SPACE_XL,
+        Row::User(_) | Row::Back(_) => tokens::SPACE_XL,
         Row::Bar { .. } => tokens::SPACE_SM,
         Row::Step { inside: true, .. } => 2.0,
         Row::Day(_) => 28.0,
@@ -229,6 +229,7 @@ impl ChatView {
             }
             Row::End { turn, open } => self.render_end(*turn, *open, t, cx),
             Row::Since(_) => self.render_since(t, cx),
+            Row::Back(id) => self.render_back(*id, t, cx),
         }
     }
 

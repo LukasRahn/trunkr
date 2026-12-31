@@ -87,7 +87,7 @@ impl Workspace {
         let terminal = ssh_exit::with_ended_keys(div(), ended.as_ref(), id, ws);
         let ended = ended
             .map(|ended| ssh_exit::render_ssh_ended(ended, id, keys, cx.weak_entity(), &t, cx));
-        let limit = self.limit_bar(id, &t, cx);
+        let limit = self.limit_bar(id, &t, cx).or_else(|| self.come_back_bar(id, &t, cx));
         let kind = self.pane_mark(id, cx);
         let header = self.render_header(id, look, kind, self.pane_label(id, cx), &t, cx);
         let card = div()

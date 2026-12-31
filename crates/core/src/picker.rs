@@ -825,6 +825,8 @@ enum Needs {
     Ended,
     /// An active pane whose server is gone.
     Lost,
+    /// Agents that rest since a restart.
+    Resting,
 }
 
 /// An action a user can run by name. The ids are those of the keybinding registry where both
@@ -851,9 +853,10 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 68] = [
+pub static ACTIONS: [ActionDef; 69] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
+    act("go-on", "Waiting agents go on", "restart continue resume all", Needs::Resting, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
     act("new-worktree", "New worktree\u{2026}", "branch git checkout", Needs::Repo, None),
     act("add-project", "Add project\u{2026}", "open folder workspace", Needs::Nothing, None),
@@ -996,6 +999,8 @@ pub struct ActionState {
     pub restarts: bool,
     /// The active pane's connection ended, and can be made again.
     pub reconnects: bool,
+    /// Agents rest since a restart until the user lets them go on.
+    pub agents_rest: bool,
 }
 
 /// The actions worth offering now, in [`ACTIONS`] order. A flagged-off feature is absent: the
@@ -1011,6 +1016,7 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
         Needs::Worktree => s.has_worktree,
         Needs::Ended => s.restarts,
         Needs::Lost => s.reconnects,
+        Needs::Resting => s.agents_rest,
     };
     let flag_on = |a: &ActionDef| a.flag.is_none_or(|f| s.flags.contains(&f));
     ACTIONS.iter().filter(|a| flag_on(a) && allowed(a)).collect()
@@ -1746,6 +1752,7 @@ mod tests {
             has_worktree: true,
             restarts: true,
             reconnects: true,
+            agents_rest: true,
         }
     }
 
@@ -1843,6 +1850,8 @@ mod tests {
         assert!(!own_folder.contains(&"remove-worktree"));
         let runs = ids(&ActionState { restarts: false, reconnects: false, ..state(&ALL_FLAGS) });
         assert!(!runs.contains(&"restart") && !runs.contains(&"reconnect"));
+        let none_rests = ids(&ActionState { agents_rest: false, ..state(&ALL_FLAGS) });
+        assert!(!none_rests.contains(&"go-on") && runs.contains(&"go-on"));
     }
 
     /// What a shortcut does stands here too, all but what needs no command: this list, the

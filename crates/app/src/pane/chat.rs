@@ -88,6 +88,8 @@ pub enum ChatAsks {
     SavePrompt(String),
     /// Start the agent again, with its conversation.
     Restart,
+    /// It was at work when the app went, and is not to go on after all.
+    Rest,
     /// Start it again with Full access, which the user turned on.
     FullAccess,
     /// Go on with the same conversation in the terminal.
