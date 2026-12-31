@@ -150,6 +150,19 @@ impl Workspace {
             && self.open.settings.is_none()
     }
 
+    /// Home comes up: what its list says of an agent is no message any more.
+    pub(in crate::workspace) fn home_says_it(&mut self, cx: &mut Context<Self>) {
+        if !self.home_lists(cx) {
+            return;
+        }
+        let listed: Vec<PaneId> = self.now_rows(cx).into_iter().map(|row| row.id).collect();
+        for id in listed {
+            if self.messages.stack.listed_pane(&leaf_id(id), mono_ms()) {
+                self.message_gone();
+            }
+        }
+    }
+
     /// The pane whose question stands open on Home.
     pub(in crate::workspace) fn home_opens(&self, cx: &App) -> Option<PaneId> {
         self.home_lists(cx).then(|| self.home.read(cx).opened.of(&self.askers(cx))).flatten()
@@ -432,12 +445,13 @@ impl Home {
         let does = line(("home-now-line", id), row.line.clone(), tokens::UI_FONT_SM, does);
         let held = row.held.filter(|_| !row.may_go_on).map(|ms| small(age(ms), t.text_faint));
         let acts = self.now_acts(row, t);
+        // As wide in every row, and one that asks has a button more beside it: the places stand in line.
+        let room = if row.asks { BUTTON } else { 2.0 * BUTTON + tokens::SPACE_MD };
         let right = match acts.is_empty() {
-            true => div().flex_none().children(held),
+            true => div().flex().flex_none().justify_end().min_w(px(room)).children(held),
             false => {
-                let many = acts.len() as f32;
                 let acts = div().flex().gap(px(2.0)).children(acts);
-                swap(many * BUTTON + (many - 1.0) * 2.0, div().children(held), acts)
+                swap(room, div().children(held), acts)
             }
         };
         let ws = self.workspace.clone();

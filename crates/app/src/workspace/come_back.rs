@@ -679,6 +679,7 @@ impl Workspace {
     /// Home shows, which lists them all.
     pub(super) fn home_says_who_waits(&mut self, cx: &mut Context<Self>) {
         self.unsay(WAITS, cx);
+        self.home_says_it(cx);
     }
 
     /// All that wait, one after the other.

@@ -272,6 +272,29 @@ fn the_open_question_is_never_folded_up(cx: &mut TestAppContext) {
     assert!(there("home-now-asks-9", cx) && there("home-now-more", cx));
 }
 
+/// WHEN Home comes up THEN what it lists is no message any more; what comes meanwhile is none.
+#[gpui::test]
+fn what_home_lists_is_no_message(cx: &mut TestAppContext) {
+    let (view, _, cx) = home(3, cx);
+    cx.update(|_, cx| {
+        let says = json!({"pulse": {"enabled": true, "inAppNotifications": true}});
+        cx.global_mut::<AppConfig>().0.config.insert("settings".into(), says);
+    });
+    change(&view, cx, |ws, window, cx| _ = ws.leave_home(window, cx));
+    let gets_done = |id, cx: &mut VisualTestContext| {
+        set_status(&view, id, Status::Working, cx);
+        set_status(&view, id, Status::Done, cx);
+    };
+    gets_done(2, cx);
+    assert_eq!(messages(&view, cx), 1);
+    change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+    assert_eq!(messages(&view, cx), 0, "it is in the list");
+    gets_done(3, cx);
+    assert_eq!(messages(&view, cx), 0);
+    draw(cx);
+    assert!(there("home-now-2", cx) && there("home-now-3", cx));
+}
+
 /// Many agents: the first rows, and the rest on a click.
 #[gpui::test]
 fn many_agents_fold_up(cx: &mut TestAppContext) {
