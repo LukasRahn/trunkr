@@ -43,9 +43,16 @@ pub(crate) struct Notes {
     prompts: u64,
     failed: VecDeque<u64>,
     failed_set: HashSet<u64>,
+    /// Whether the last command failed, until somebody asked.
+    ended: Option<bool>,
 }
 
 impl Notes {
+    /// Whether the last command failed; `None` where the shell said nothing since the last call.
+    pub(crate) fn take_ended(&mut self) -> Option<bool> {
+        self.ended.take()
+    }
+
     /// What the parser is to get before the end of the OSC that said `note`, onto `out`. Whether
     /// the word it opens is for the next character alone.
     pub(crate) fn take(&mut self, note: &Note, out: &mut Vec<u8>) -> Option<bool> {
@@ -63,7 +70,8 @@ impl Notes {
                 return Some(true);
             }
             Note::Done(code) => {
-                if code.is_some_and(|code| code != 0) && self.prompts > 0 {
+                self.ended = code.map(|code| code != 0);
+                if self.ended == Some(true) && self.prompts > 0 {
                     self.fail(self.prompts);
                 }
                 return None;

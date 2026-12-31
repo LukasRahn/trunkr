@@ -151,8 +151,8 @@ fn is_its_address(title: &str, url: &str) -> bool {
 }
 
 /// Those of `ports` a server answers on right now, asked on loopback in both families at once.
-#[cfg(not(test))]
-fn listening_ports(ports: Vec<u16>) -> Vec<u16> {
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn listening_ports(ports: Vec<u16>) -> Vec<u16> {
     use trunkr_core::browser_pane::dev_url;
     let wait = Duration::from_millis(150);
     std::thread::scope(|s| {
@@ -1392,6 +1392,11 @@ impl BrowserPane {
         }
     }
 
+    /// Its card is where it belongs from this frame on.
+    pub fn arrive(&self) {
+        self.way.left.set(self.way.left.get().map(|_| [0.0; 4]));
+    }
+
     /// Whether something of the app lies over the whole pane, and where cards lie over the window:
     /// their parts of a page are theirs, or the page hides where it would lie over them. The
     /// page's keys come back once it is free again.
@@ -1966,7 +1971,6 @@ pub fn note_page_support(window: Option<&Window>) {
     trunkr_core::flags::set_page_support(yes);
 }
 
-/// The page's box in the window, from its place in the stage.
 /// The stage of a page whose card glides to another place.
 #[derive(Default)]
 struct Way {
@@ -1986,8 +1990,10 @@ impl Way {
         };
         let end = Edges::of(rect_of(now)).moved(left);
         let before = self.stage.get().unwrap_or(self.last.get());
+        // One that is squeezed out shows until then.
+        let goes = end.rect().w < 1.0 || end.rect().h < 1.0;
         // Where the page lies over the window's drawing, it would lie over the other cards.
-        let stays = LIES_UNDER && Edges::of(rect_of(before)).holds(end);
+        let stays = LIES_UNDER && (goes || Edges::of(rect_of(before)).holds(end));
         let stage = if stays { before } else { bounds_of(end.rect()) };
         self.stage.set(Some(stage));
         self.last.set(stage);
@@ -1995,6 +2001,7 @@ impl Way {
     }
 }
 
+/// The page's box in the window, from its place in the stage.
 fn page_bounds(stage: Bounds<Pixels>, b: PageBox) -> Bounds<Pixels> {
     let origin = point(stage.origin.x + px(b.x as f32), stage.origin.y + px(b.y as f32));
     Bounds { origin, size: size(px(b.width as f32), px(b.height as f32)) }

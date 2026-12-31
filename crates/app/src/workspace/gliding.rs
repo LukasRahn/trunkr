@@ -23,6 +23,7 @@ const THIN: f32 = 2.0;
 
 /// What of the window's body is on its way.
 pub(super) struct Gliding {
+    #[cfg_attr(test, allow(dead_code))]
     since: Instant,
     /// Seconds a test sets. Without one nothing glides in a test: the others look at what stands.
     #[cfg(test)]
@@ -71,7 +72,7 @@ pub(super) struct Stand {
 
 impl Workspace {
     /// Where the columns and the panes are in this frame. Before the panes are made ready for it.
-    pub(super) fn stand(&mut self, window: &Window, cx: &mut Context<Self>) -> Stand {
+    pub(super) fn body_stands(&mut self, window: &Window, cx: &mut Context<Self>) -> Stand {
         #[cfg(not(test))]
         let now = Some(self.gliding.since.elapsed().as_secs_f64());
         #[cfg(test)]
@@ -96,8 +97,7 @@ impl Workspace {
         }
         let panel = self.side.beside();
         let (left, right) = fit_side_columns(wide, sidebar, panel, GUTTER);
-        let (left, right) =
-            (sidebar.map(|_| left + GUTTER), panel.map(|_| right + GUTTER));
+        let (left, right) = (sidebar.map(|_| left + GUTTER), panel.map(|_| right + GUTTER));
         // Nothing slides in beside what was not there before: the panes, after a page.
         if first_steps {
             self.gliding.left = Slide::default();
@@ -119,12 +119,8 @@ impl Workspace {
         };
         let top = f32::from(at.origin.y);
         let h = (self.window_size.1 - GUTTER - top).max(0.0);
-        let area = |left: f32, right: f32| Rect {
-            x: GUTTER + left,
-            y: top,
-            w: wide - left - right,
-            h,
-        };
+        let area =
+            |left: f32, right: f32| Rect { x: GUTTER + left, y: top, w: wide - left - right, h };
         let (tree, alone) = (self.tabs.active(), self.maximized_in_tab());
         let held = self.drags.divider.is_some();
         let moves = self.gliding.panes.begin(key.number(), (tree, alone), held, now, pull);
@@ -161,6 +157,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stand {
         self.gliding.moves = moves;
+        if !moves && self.gliding.told {
+            // This frame has them where they belong; the one after it tells their programs.
+            self.panes.values().for_each(|pane| pane.view.read(cx).arrive());
+            self.browser_views().for_each(|page| page.read(cx).arrive());
+        }
         if (moves || self.gliding.told) && !std::mem::replace(&mut self.gliding.asked, true) {
             let this = cx.weak_entity();
             window.on_next_frame(move |_, cx| {
@@ -176,8 +177,10 @@ impl Workspace {
         self.gliding.asked = false;
         self.gliding.step = self.gliding.moves;
         if !self.gliding.moves && std::mem::take(&mut self.gliding.told) {
-            for pane in self.panes.values().filter(|pane| pane.view.read(cx).set_way(None)) {
-                pane.view.update(cx, |_, cx| cx.notify());
+            for pane in self.panes.values() {
+                if pane.view.read(cx).set_way(None) {
+                    pane.view.update(cx, |_, cx| cx.notify());
+                }
             }
             for page in self.browser_views() {
                 page.read(cx).set_way(None);
@@ -289,8 +292,10 @@ mod tests {
         cx.update(|_, cx| view.read(cx).panes[&pane].view.read(cx).drawn_size())
     }
 
+    /// The card of `pane`, with the line around it.
     fn card(view: &Entity<Workspace>, pane: PaneId, cx: &mut VisualTestContext) -> Bounds<Pixels> {
-        cx.update(|_, cx| view.read(cx).drags.pane_bounds[&pane].bounds.get())
+        let inner = cx.update(|_, cx| view.read(cx).drags.pane_bounds[&pane].bounds.get());
+        inner.dilate(px(1.0))
     }
 
     /// Two terminals side by side, at rest at second 1.
@@ -300,6 +305,8 @@ mod tests {
         frame(&view, 0.9, cx);
         settle(&view, 0.9, cx);
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(1, window, cx)));
+        // The programs take the window's size a moment after it.
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
         frame(&view, 1.0, cx);
         assert!(!glides(&view, cx), "a window that opens glides");
         (view, cx)
@@ -326,11 +333,15 @@ mod tests {
         assert_eq!(grid(&view, 2, cx), small, "the hidden one is told of nothing");
         // Back: the other one shows from the first frame on.
         cx.dispatch_action(ToggleMaximize);
-        frame(&view, end + 1.05, cx);
+        frame(&view, end + 0.05, cx);
         assert!(card(&view, 2, cx).size.width > px(20.0));
         assert_eq!(grid(&view, 1, cx), large);
-        settle(&view, end + 1.05, cx);
+        let end = settle(&view, end + 0.05, cx);
         assert_eq!((grid(&view, 1, cx), card(&view, 1, cx)), (small, before));
+        // A frame that comes so late that nothing is on its way any more.
+        cx.dispatch_action(ToggleMaximize);
+        settle(&view, end + 1.0, cx);
+        assert_eq!((grid(&view, 1, cx), card(&view, 1, cx)), (large, area));
     }
 
     /// WHEN a pane closes THEN the one beside it grows into its room; WHEN the sidebar goes THEN it
@@ -374,9 +385,8 @@ mod tests {
     #[gpui::test]
     fn a_drag_and_reduced_motion_glide_nothing(cx: &mut TestAppContext) {
         let (view, cx) = two(cx);
-        let split = cx.update(|_, cx| {
-            trunkr_core::tree::id_of(view.read(cx).tabs.active()).to_owned()
-        });
+        let split =
+            cx.update(|_, cx| trunkr_core::tree::id_of(view.read(cx).tabs.active()).to_owned());
         let sizes = |a: f64, held: bool, cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 view.update(cx, |ws, cx| {
@@ -402,9 +412,9 @@ mod tests {
         frame(&view, 2.5, cx);
         assert!(!glides(&view, cx), "a divider let go glides");
         cx.dispatch_action(EvenPanes);
-        frame(&view, 3.0, cx);
+        frame(&view, 2.54, cx);
         assert!(glides(&view, cx), "panes made even jump");
-        settle(&view, 3.0, cx);
+        settle(&view, 2.54, cx);
         assert!(card(&view, 1, cx).size.width > narrow.size.width);
         cx.update(|_, cx| motion::set_os_reduced(cx, true));
         sizes(0.3, false, cx);

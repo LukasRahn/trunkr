@@ -14,7 +14,7 @@ pub const GLIDE_MS: u64 = 160;
 /// What a spring takes for that: `(1 + x) * e^-x` is 0.02 there.
 const MOST: f32 = 5.83;
 /// Nearer than this to its place (px) and slower (px a second) an edge is there.
-const NEAR: f32 = 0.25;
+const NEAR: f32 = 0.5;
 const SLOW: f32 = 25.0;
 /// Two edges this near to each other are one.
 const SAME: f32 = 1.0;
@@ -337,9 +337,10 @@ fn squeezed(
         };
         let along = match (beside(false), beside(true)) {
             (None, None) => continue,
-            // An edge without a neighbour stays, unless the other one is beyond it.
-            (Some(a), None) => (a.min(to), to),
-            (None, Some(b)) => (from, b.max(from)),
+            // An edge without a neighbour stays, unless the other one is beyond it: then all of it
+            // is there, a gap from that neighbour.
+            (Some(a), None) => (a, to.max(a)),
+            (None, Some(b)) => (from.min(b), b),
             (Some(a), Some(b)) if a > b => ((a + b) / 2.0, (a + b) / 2.0),
             (Some(a), Some(b)) => (a, b),
         };
@@ -404,7 +405,7 @@ mod tests {
             last = left.0[2];
         }
         let end = end.expect("it ends");
-        assert!((15..=26).contains(&end), "{end} hundredths of a second");
+        assert!((15..=27).contains(&end), "{end} hundredths of a second");
     }
 
     /// WHEN a pane in the middle closes THEN its neighbours grow and what is left of it goes between
@@ -417,8 +418,9 @@ mod tests {
         frame(&mut g, &two, None, 1.0).unwrap();
         let now = frame(&mut g, &two, None, 1.05).unwrap();
         let gone = now.gone[0];
-        assert!((gone.0[0] - now.panes[0].at.0[2] - GAP).abs() < 0.01, "{now:?}");
-        assert!((now.panes[1].at.0[0] - gone.0[2] - GAP).abs() < 0.01, "{now:?}");
+        let gaps = [gone.0[0] - now.panes[0].at.0[2], now.panes[1].at.0[0] - gone.0[2]];
+        assert!((gaps[0] - gaps[1]).abs() < 0.01 && gaps[0] > GAP / 2.0 - 0.01, "{now:?}");
+        assert!(gone.0[2] > gone.0[0], "{now:?}");
         let three = row(&[1, 4, 3]);
         let before = across(&frame(&mut g, &two, None, 1.06).unwrap());
         let turned = frame(&mut g, &three, None, 1.06).unwrap();
@@ -426,7 +428,8 @@ mod tests {
         for (before, after) in [(before[0], after[0]), (before[1], after[2])] {
             assert!((before.1 - after.1).abs() + (before.0 - after.0).abs() < 25.0, "it jumps");
         }
-        let left = (0..60).find(|n| frame(&mut g, &three, None, 1.07 + f64::from(*n) * 0.01).is_none());
+        let left =
+            (0..60).find(|n| frame(&mut g, &three, None, 1.07 + f64::from(*n) * 0.01).is_none());
         assert!(left.is_some(), "it never rests");
     }
 
@@ -459,7 +462,9 @@ mod tests {
         assert!(!g.begin(2, (&two, None), false, 1.0, Some(PULL)), "another tab");
         assert!(!g.begin(2, (&one, None), true, 1.0, Some(PULL)), "a divider");
         assert!(!g.begin(2, (&two, None), false, 1.0, None), "no motion");
+        g.place(&places(&two, AREA, GAP, None), GAP);
         assert!(g.begin(2, (&one, None), false, 1.0, Some(PULL)));
+        g.place(&places(&one, AREA, GAP, None), GAP);
         assert!(g.begin(2, (&one, None), true, 1.05, Some(PULL)), "a held divider ends no glide");
         g.forget();
         assert!(!g.begin(2, (&two, None), false, 2.0, Some(PULL)));

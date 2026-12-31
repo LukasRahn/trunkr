@@ -286,10 +286,13 @@ impl Workspace {
         tip.extend(
             signs.iter().filter(|(_, word)| !word.is_empty()).map(|&(_, w)| Said::always(w)),
         );
-        let signs = signs.into_iter().map(|(glyph, _)| {
+        // Its number while the key for it is held, where its first icon is otherwise.
+        let number = self.tab_number(index);
+        let signs = signs.into_iter().skip(usize::from(number.is_some())).map(|(glyph, _)| {
             icon(glyph, SIGN).flex_none().text_color(hsla(t.text_faint)).into_any_element()
         });
-        let lone = self.lone_pane(index).map(|pane| {
+        let number = number.map(|number| super::tab_numbers::number_cap(index, number, t));
+        let lone = self.lone_pane(index).filter(|_| number.is_none()).map(|pane| {
             let mark = self.pane_mark(pane, cx).draw_own(DOC_ICON, t.text_faint, t);
             div()
                 .debug_selector(move || format!("tab-mark-{index}"))
@@ -358,6 +361,7 @@ impl Workspace {
                     if own.contains(&drag.pane) { s } else { s.bg(hsla(hover)) }
                 },
             )
+            .children(number)
             .children(signs)
             .children(lone)
             .child(name);
@@ -544,10 +548,15 @@ impl Workspace {
                 _ => "A window holds one pane",
             });
         };
+        self.leaves_window(pane).map(|()| pane)
+    }
+
+    /// Whether pane `pane` can have a window of its own, or why not.
+    pub(super) fn leaves_window(&self, pane: PaneId) -> Result<(), &'static str> {
         match self.block_of(pane).map(stays) {
             Some(Some(why)) => Err(why),
             None if !self.panes.contains_key(&pane) => Err("A page stays in this window"),
-            _ => Ok(pane),
+            _ => Ok(()),
         }
     }
 }

@@ -296,7 +296,12 @@ pub fn default_bindings(mac: bool, global_keys: bool, pane: PaneModifier) -> [Op
     if global_keys {
         put(Action::BringToFront, "Ctrl+Alt+1".into());
     }
-    // Flip split and the worktrees have no default: every free candidate collides somewhere, most
+    // Beside the tabs' fixed Ctrl+PageDown and Ctrl+PageUp, one level up. No program in a terminal is
+    // known to have them. The panes have them with their other modifier, whose keys are free then.
+    let worktree = if pane == PaneModifier::CtrlShift { "Alt" } else { "Ctrl+Shift" };
+    put(Action::NextWorktree, format!("{worktree}+PageDown"));
+    put(Action::PrevWorktree, format!("{worktree}+PageUp"));
+    // Flip split and a new worktree have no default: every free candidate collides somewhere, most
     // of them with a program in the terminal.
     let arrows = [
         ("Left", Action::FocusLeft, Action::SwapLeft),
@@ -404,6 +409,15 @@ pub fn fixed_chords(mac: bool) -> Vec<(&'static str, Fixed)> {
 /// What `chord` always does, if it is a fixed one.
 fn fixed(chord: &str, mac: bool) -> Option<Fixed> {
     fixed_chords(mac).into_iter().find(|(fixed, _)| *fixed == chord).map(|(_, does)| does)
+}
+
+/// How many tabs of the strip have a number.
+pub const TAB_NUMBERS: usize = 9;
+
+/// The chord that goes to tab `number` of the strip, from 1, unless the user has it for an action.
+/// Cmd on macOS, where Option and a digit type a character.
+pub fn tab_number_chord(mac: bool, number: usize) -> String {
+    format!("{}+{number}", if mac { "Cmd" } else { "Alt" })
 }
 
 /// The way back to Graphite (#815): fixed, so a theme that cannot be read can always be left.
@@ -1014,8 +1028,8 @@ mod tests {
                 ("next-session", Some("Ctrl+Tab")),
                 ("prev-session", Some("Ctrl+Shift+Tab")),
                 ("new-worktree", None),
-                ("next-worktree", None),
-                ("prev-worktree", None),
+                ("next-worktree", Some("Ctrl+Shift+PageDown")),
+                ("prev-worktree", Some("Ctrl+Shift+PageUp")),
                 ("next-waiting", Some("Ctrl+Shift+A")),
                 ("copy", Some("Ctrl+Shift+C")),
                 ("paste", Some("Ctrl+Shift+V")),
@@ -1073,8 +1087,8 @@ mod tests {
                 ("next-session", Some("Ctrl+Tab")),
                 ("prev-session", Some("Ctrl+Shift+Tab")),
                 ("new-worktree", None),
-                ("next-worktree", None),
-                ("prev-worktree", None),
+                ("next-worktree", Some("Ctrl+Shift+PageDown")),
+                ("prev-worktree", Some("Ctrl+Shift+PageUp")),
                 ("next-waiting", Some("Shift+Cmd+A")),
                 ("copy", None),
                 ("paste", None),

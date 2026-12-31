@@ -813,6 +813,10 @@ enum Needs {
     Tab,
     /// A split the active pane sits in.
     Flip,
+    /// Other tabs beside the one in front.
+    OtherTabs,
+    /// Tabs there whose agents are done.
+    FinishedTabs,
     /// A closed tab to reopen.
     ClosedTab,
     /// A chosen project the sidebar shows.
@@ -855,7 +859,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 70] = [
+pub static ACTIONS: [ActionDef; 72] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
@@ -879,6 +883,8 @@ pub static ACTIONS: [ActionDef; 70] = [
     act("add-server", "Add server\u{2026}", "ssh host profile remote new", Needs::Nothing, None),
     act("new-saved-tab", "New saved tab\u{2026}", "workspace layout grid", Needs::Nothing, None),
     act("close-tab", "Close tab", "", Needs::Tab, None),
+    act("close-others", "Close other tabs", "all but this one", Needs::OtherTabs, None),
+    act("close-finished", "Close finished tabs", "done agents tidy", Needs::FinishedTabs, None),
     act("reopen-tab", "Reopen closed tab", "", Needs::ClosedTab, None),
     act("rename-tab", "Rename tab\u{2026}", "name title", Needs::Tab, None),
     act("rename-pane", "Rename pane\u{2026}", "name title", Needs::Tab, None),
@@ -990,6 +996,10 @@ pub struct ActionState {
     pub has_tab: bool,
     /// The active pane sits in a split that can be flipped.
     pub can_flip: bool,
+    /// Other tabs beside the one in front.
+    pub other_tabs: bool,
+    /// Tabs there whose agents are done.
+    pub finished_tabs: bool,
     /// A closed tab to reopen.
     pub has_closed_tab: bool,
     /// The user is in a project the sidebar shows.
@@ -1015,6 +1025,8 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
         Needs::Nothing => true,
         Needs::Tab => s.has_tab,
         Needs::Flip => s.has_tab && s.can_flip,
+        Needs::OtherTabs => s.other_tabs,
+        Needs::FinishedTabs => s.finished_tabs,
         Needs::ClosedTab => s.has_closed_tab,
         Needs::Project => s.has_project,
         Needs::Repo => s.has_repo,
@@ -1752,6 +1764,8 @@ mod tests {
             flags: flags.to_vec(),
             has_tab: true,
             can_flip: true,
+            other_tabs: true,
+            finished_tabs: true,
             has_closed_tab: true,
             has_project: true,
             has_repo: true,
@@ -1848,6 +1862,9 @@ mod tests {
         assert!(!no_flip.contains(&"flip-split"));
         let nothing_closed = ids(&ActionState { has_closed_tab: false, ..state(&ALL_FLAGS) });
         assert!(!nothing_closed.contains(&"reopen-tab"));
+        let alone =
+            ids(&ActionState { other_tabs: false, finished_tabs: false, ..state(&ALL_FLAGS) });
+        assert!(!alone.contains(&"close-others") && !alone.contains(&"close-finished"));
         let folder = ids(&ActionState { has_repo: false, ..state(&ALL_FLAGS) });
         assert!(!folder.contains(&"new-worktree") && folder.contains(&"hide-project"));
         let hidden = ids(&ActionState { has_project: false, ..state(&ALL_FLAGS) });

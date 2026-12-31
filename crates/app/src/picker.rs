@@ -43,11 +43,11 @@ use crate::workspace::page_icon;
 use crate::workspace::projects::{Picture, ShowProject, ShowWorktree, shown_folder};
 use crate::workspace::tour::ShowTour;
 use crate::workspace::{
-    AddProject, AddServer, AddServerProject, ClearTerminal, CloneRepository, ConnectServer,
-    FindInPane, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent,
-    NewSavedTab, OpenFolder, OpenSsh, OpenWorkspace, ProjectNote, ROW, RemoveWorktree, RenamePane,
-    RenameProject, RenameTab, SelectTerminal, ShowPane, ShowSetting, ShowSideTab, SplitBrowser,
-    StartAgain, SwitchBranch, SwitchPaneSsh, WriteCommit, row_button,
+    AddProject, AddServer, AddServerProject, ClearTerminal, CloneRepository, CloseFinished,
+    CloseOthers, ConnectServer, FindInPane, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush,
+    HideProject, NewAgent, NewSavedTab, OpenFolder, OpenSsh, OpenWorkspace, ProjectNote, ROW,
+    RemoveWorktree, RenamePane, RenameProject, RenameTab, SelectTerminal, ShowPane, ShowSetting,
+    ShowSideTab, SplitBrowser, StartAgain, SwitchBranch, SwitchPaneSsh, WriteCommit, row_button,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -611,6 +611,8 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         // Its shortcut is the terminal's alone.
         "find" => Box::new(FindInPane),
         "clear-terminal" => Box::new(ClearTerminal),
+        "close-others" => Box::new(CloseOthers),
+        "close-finished" => Box::new(CloseFinished),
         "select-terminal" => Box::new(SelectTerminal),
         "git" => Box::new(ShowSideTab { tab: "git".into() }),
         "commit" => Box::new(WriteCommit),
@@ -649,7 +651,7 @@ fn action_icon(id: &str) -> Option<&'static [u8]> {
         "git-fetch" => icons::FETCH,
         "add-server-project" | "connect-server" | "add-server" => icons::SERVER,
         "new-saved-tab" => icons::SAVED,
-        "close-tab" | "close-pane" => icons::CLOSE,
+        "close-tab" | "close-pane" | "close-others" | "close-finished" => icons::CLOSE,
         "reopen-tab" => icons::EARLIER,
         "rename-tab" | "rename-pane" | "rename-project" => icons::PENCIL,
         "split-row" | "split-col" => icons::SPLIT,
@@ -800,6 +802,8 @@ mod tests {
             flags: crate::workspace::picker_flags(),
             has_tab: true,
             can_flip: true,
+            other_tabs: true,
+            finished_tabs: true,
             has_closed_tab: true,
             has_project: true,
             has_repo: true,

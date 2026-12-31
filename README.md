@@ -110,6 +110,8 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 | Ctrl+K | Cmd+K | Search projects, agents and actions |
 | Ctrl+T / Ctrl+W | Cmd+T / Cmd+W | New tab / close tab |
 | Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp | the same | Next / previous tab |
+| Alt+1 to Alt+9 | Cmd+1 to Cmd+9 | A tab by its number, which it shows while Alt (Cmd) is held |
+| Ctrl+Shift+PgDn / Ctrl+Shift+PgUp | the same | Next / previous worktree |
 | Alt+S / Alt+E | Cmd+D / Shift+Cmd+D | Split right / down |
 | Alt+W | Shift+Cmd+W | Close pane |
 | Ctrl+B / Ctrl+J | Cmd+B / Cmd+J | Show / hide the sidebar / the right sidebar |

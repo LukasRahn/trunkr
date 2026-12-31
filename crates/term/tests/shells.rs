@@ -424,3 +424,19 @@ fn cleared_screens() {
         assert!(rows.len() <= 14, "{kind:?} {rows:?}");
     }
 }
+
+/// WHEN what starts the shell passes Ctrl+C over, as a kept terminal's holder does by the way it is
+/// started THEN Ctrl+C still ends what runs in the shell.
+#[test]
+fn ctrl_c_ends_a_program_whatever_started_the_shell() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    // SAFETY: a plain call on this process.
+    unsafe { SetConsoleCtrlHandler(None, 1) };
+    let dir = tempfile::tempdir().unwrap();
+    let pane = start(shell(ShellKind::Cmd), dir.path(), Pulse::default());
+    pane.type_line("ping -n 90 127.0.0.1");
+    pane.wait_for("127.0.0.1:");
+    pane.terminal.input(b"\x03");
+    pane.type_line("echo it^s over");
+    pane.wait_for("its over");
+}

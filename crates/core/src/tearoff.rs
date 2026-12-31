@@ -15,15 +15,27 @@ pub struct DragEnd {
     pub shift: bool,
     /// Something took the drop, e.g. a tab in the sidebar.
     pub taken: bool,
-    /// Where the drag was let go, in screen coordinates.
+    /// Where the drag was let go, in the window it began in.
     pub at: (f32, f32),
+    /// How large that window is.
+    pub window: (f32, f32),
 }
 
-/// Where the new window opens: where the user let go. `None` without Shift (a plain drag) and
-/// when something took the drop: that already moved the pane, tearing it off too would move it
-/// twice.
+/// A pane let go nearer to its window than this is not let go outside it.
+const JUST_OUTSIDE: f32 = 12.0;
+
+impl DragEnd {
+    fn is_outside(&self) -> bool {
+        let beyond = |at: f32, size: f32| at < -JUST_OUTSIDE || at > size + JUST_OUTSIDE;
+        beyond(self.at.0, self.window.0) || beyond(self.at.1, self.window.1)
+    }
+}
+
+/// Where the new window opens: where the user let go. `None` inside the window without Shift (a
+/// plain drag) and when something took the drop: that already moved the pane, tearing it off too
+/// would move it twice.
 pub fn should_tear_off(e: DragEnd) -> Option<(f32, f32)> {
-    (e.shift && !e.taken).then_some(e.at)
+    ((e.shift || e.is_outside()) && !e.taken).then_some(e.at)
 }
 
 /// The size a torn-off pane's window opens at, at least. Not the floor for resizing it afterwards:
@@ -158,7 +170,7 @@ mod tests {
     const AT: (f32, f32) = (1200.0, 340.0);
 
     fn drag(shift: bool, taken: bool, at: (f32, f32)) -> Option<(f32, f32)> {
-        should_tear_off(DragEnd { shift, taken, at })
+        should_tear_off(DragEnd { shift, taken, at, window: (1600.0, 900.0) })
     }
 
     #[test]
@@ -170,6 +182,18 @@ mod tests {
         assert_eq!(drag(true, true, AT), None);
         // The window opens where the user let go, on a screen left of the main one too.
         assert_eq!(drag(true, false, (-1920.0, 0.0)), Some((-1920.0, 0.0)));
+    }
+
+    /// WHEN a pane is let go outside its window THEN it needs no Shift for a window of its own; just
+    /// beyond the edge does not count.
+    #[test]
+    fn tears_off_outside_the_window() {
+        for at in [(1700.0, 300.0), (-40.0, 300.0), (800.0, -60.0), (800.0, 1000.0)] {
+            assert_eq!(drag(false, false, at), Some(at), "{at:?}");
+        }
+        assert_eq!(drag(false, true, (1700.0, 300.0)), None);
+        assert_eq!(drag(false, false, (1604.0, 300.0)), None);
+        assert_eq!(drag(false, false, (800.0, -4.0)), None);
     }
 
     fn named(label: &str, kind: OriginKind) -> Origin {

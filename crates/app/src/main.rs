@@ -48,6 +48,7 @@ mod ssh_ask;
 mod ssh_exec;
 mod sync;
 mod sync_dialogs;
+mod taskbar;
 mod theme;
 mod theme_files;
 mod theme_gallery;
@@ -399,6 +400,13 @@ fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
         if bindings.action("Ctrl+Shift+T").is_none() {
             keys.push(KeyBinding::new("ctrl-shift-t", workspace::ReopenTab, ws));
         }
+    }
+    for number in 1..=trunkr_core::keybindings::TAB_NUMBERS {
+        let chord = trunkr_core::keybindings::tab_number_chord(mac, number);
+        // One the user has for an action stays that action's.
+        let free = bindings.action(&chord).is_none();
+        let k = trunkr_core::keybindings::keystroke_of(&chord, cfg!(windows)).filter(|_| free);
+        keys.extend(k.map(|k| KeyBinding::new(&k, workspace::ShowTabNumber { number }, ws)));
     }
     for def in &trunkr_core::keybindings::ACTIONS {
         let Some(k) = stroke_of(&bindings, def.action) else { continue };

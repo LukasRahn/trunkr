@@ -64,13 +64,18 @@ pub struct WindowPlace {
 impl WindowPlace {
     /// What `ui.window` holds; `None` when anything of it is not as [`Self::to_value`] writes it.
     pub fn parse(value: &Value) -> Option<WindowPlace> {
+        Self::parse_least(value, WINDOW_MIN)
+    }
+
+    /// [`Self::parse`] for a window that is `(w, h)` big at least.
+    pub fn parse_least(value: &Value, (min_w, min_h): (f32, f32)) -> Option<WindowPlace> {
         let number = |value: &Value| value.as_f64().filter(|n| n.abs() <= FAR).map(|n| n as f32);
         let of = |key: &str| value.get(key).and_then(number);
         let rect = Rect { x: of("x")?, y: of("y")?, w: of("w")?, h: of("h")? };
         let view = value.get("view")?.as_array()?;
         let [w, h] = view.as_slice() else { return None };
         let view = (number(w)?, number(h)?);
-        let least = |(w, h): (f32, f32)| w >= WINDOW_MIN.0 && h >= WINDOW_MIN.1;
+        let least = |(w, h): (f32, f32)| w >= min_w && h >= min_h;
         let maximised = value.get("maximized")?.as_bool()?;
         // A maximised window has its screen's size, however small that is.
         let seen = if maximised { view.0 >= 1.0 && view.1 >= 1.0 } else { least(view) };
@@ -91,6 +96,13 @@ impl WindowPlace {
             "maximized": self.maximised, "screen": self.screen,
             "view": [whole(self.view.0), whole(self.view.1)],
         })
+    }
+
+    /// [`Self::on`] for a window that comes back only onto its own screen; `None`: that is gone.
+    pub fn on_its_own(&self, screens: &[Screen]) -> Option<(Rect, usize)> {
+        let (rect, screen) = self.on(screens)?;
+        let same = self.screen.is_none() || screens[screen].name == self.screen;
+        (same && self.rect.shared(&screens[screen].area) > 0.0).then_some((rect, screen))
     }
 
     /// Where the window opens on the `screens` there are, the main one first: on the one it was on,
@@ -144,6 +156,28 @@ mod tests {
     fn at(rect: Rect, screen: &str) -> WindowPlace {
         let view = (rect.w, rect.h);
         WindowPlace { rect, maximised: false, screen: Some(screen.into()), view }
+    }
+
+    #[test]
+    fn a_window_of_its_own_comes_back_only_onto_its_screen() {
+        let screen = |name: &str, x: f32| {
+            let area = Rect { x, y: 0.0, w: 1920.0, h: 1080.0 };
+            Screen { name: Some(name.into()), area }
+        };
+        let rect = Rect { x: 2000.0, y: 100.0, w: 500.0, h: 400.0 };
+        let (screen_of, view) = (Some("right".to_owned()), (500.0, 400.0));
+        let place = WindowPlace { rect, maximised: false, screen: screen_of, view };
+        // Smaller than the main window ever is.
+        assert_eq!(WindowPlace::parse(&place.to_value()), None);
+        assert_eq!(
+            WindowPlace::parse_least(&place.to_value(), (320.0, 200.0)),
+            Some(place.clone())
+        );
+        let both = [screen("left", 0.0), screen("right", 1920.0)];
+        assert_eq!(place.on_its_own(&both), Some((rect, 1)));
+        assert_eq!(place.on_its_own(&both[..1]), None);
+        // The same screen, now where the window is not.
+        assert_eq!(place.on_its_own(&[screen("right", -1920.0)]), None);
     }
 
     #[test]

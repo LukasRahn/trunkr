@@ -45,6 +45,10 @@ pub(super) struct Detached {
     pub(super) panes: HashMap<PaneId, DetachedPane>,
     /// The same panes in the order they left, for their sidebar rows and final redock.
     order: Vec<PaneId>,
+    /// Where the last run's windows stood, until they are back (`own_windows`).
+    pub(super) back: Vec<serde_json::Value>,
+    /// The saved session names such windows, if only that there are none any more.
+    pub(super) saved: bool,
 }
 
 /// A pane outside every tab tree. Its `TerminalView` remains in `Workspace::panes`.
@@ -53,12 +57,14 @@ pub(super) struct DetachedPane {
     pub(super) leaf: Node,
     pub(super) origin: Origin,
     pub(super) window: WindowHandle<PaneWindow>,
+    /// Where it stands, as the next start takes it.
+    pub(super) place: Option<serde_json::Value>,
 }
 
 /// Root view of a torn-off pane's window.
 pub(super) struct PaneWindow {
-    workspace: WeakEntity<Workspace>,
-    pane: PaneId,
+    pub(super) workspace: WeakEntity<Workspace>,
+    pub(super) pane: PaneId,
     /// The pane's view now: a restart (an SSH reconnect, an account switch) makes a new one.
     terminal: Entity<crate::pane::TerminalView>,
     /// What the overlay says while its ssh has ended.
@@ -115,8 +121,16 @@ impl PaneWindow {
         if let Some(workspace) = workspace.upgrade() {
             cx.observe_in(&workspace, window, Self::follow).detach();
         }
-        cx.defer_in(window, |this, _, cx| {
+        cx.observe_window_bounds(window, |this, window, cx| {
+            // A minimised one says nothing of where it stood.
+            if window.is_window_active() {
+                this.note_place(window, cx);
+            }
+        })
+        .detach();
+        cx.defer_in(window, |this, window, cx| {
             this.ready = true;
+            this.note_place(window, cx);
             cx.notify();
         });
         Self {
@@ -280,7 +294,12 @@ impl Workspace {
             name: self.pane_label(pane, cx),
             notes: self.header_notes(pane, t, cx),
             mark: self.render_mark(pane, &frame, t, cx),
-            under: self.asks_bar(pane, t).into_iter().chain(self.limit_bar(pane, t, cx)).collect(),
+            under: self
+                .asks_bar(pane, t)
+                .into_iter()
+                .chain(self.taken_bar(pane, t, cx))
+                .chain(self.limit_bar(pane, t, cx))
+                .collect(),
         })
     }
 
@@ -341,6 +360,20 @@ impl Workspace {
         }
     }
 
+    /// Esc while a pane or a tab is dragged: nothing happens to it.
+    pub(super) fn escape_drag(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+            self.drags.header = None;
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
     pub(super) fn take_header_drop(&mut self, pane: PaneId) {
         if let Some(drag) = self.drags.header.as_mut().filter(|drag| drag.pane == pane) {
             drag.taken = true;
@@ -354,11 +387,15 @@ impl Workspace {
             shift: drag.shift,
             taken: drag.taken,
             at: (drag.at.x.into(), drag.at.y.into()),
+            window: self.window_size,
         }) else {
             return;
         };
         cx.defer_in(window, move |workspace, window, cx| {
-            workspace.tear_off(drag.pane, point(px(at.0), px(at.1)), window, cx);
+            match workspace.leaves_window(drag.pane) {
+                Ok(()) => workspace.tear_off(drag.pane, point(px(at.0), px(at.1)), window, cx),
+                Err(why) => trunkr_ui::flash_refused(window, cx, why),
+            }
         });
     }
 
@@ -387,6 +424,26 @@ impl Workspace {
         if self.is_block(pane) {
             return self.tear_off_block(pane, window, cx);
         }
+        // Where it is now, also maximised: its other bounds are those it goes back to.
+        let parent = window.bounds().origin;
+        let screen = (f32::from(parent.x + at.x), f32::from(parent.y + at.y));
+        let measured =
+            self.drags.pane_bounds.get(&pane).map(|s| s.bounds.get().size).unwrap_or_default();
+        let bounds = pane_window_bounds(screen, (measured.width.into(), measured.height.into()));
+        let bounds =
+            Bounds::new(point(px(bounds.0), px(bounds.1)), size(px(bounds.2), px(bounds.3)));
+        let opens = crate::placed(bounds, window, cx);
+        self.open_own_window(pane, opens, window, cx);
+    }
+
+    /// Takes `pane` out of its tab into a window of its own, which opens as `opens` says.
+    pub(super) fn open_own_window(
+        &mut self,
+        pane: PaneId,
+        opens: WindowOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.tabs.tab_of(pane) else { return };
         let Some(tab) = self.tabs.tab(index).cloned() else { return };
         let root = tab
@@ -401,7 +458,9 @@ impl Workspace {
         };
         self.maximized.remove(&pane);
         self.end_rename_of(pane);
-        if let Some((_, selected)) = detached.rest.as_ref()
+        // One of a tab that is not in front leaves what the user is at.
+        if index == self.tabs.active_index()
+            && let Some((_, selected)) = detached.rest.as_ref()
             && let Some(selected) = layout::pane_of(selected)
         {
             self.active = selected;
@@ -412,19 +471,11 @@ impl Workspace {
             || Origin { label: tab.title.clone(), kind: trunkr_core::tearoff::OriginKind::Tab },
             |config| origin(config, &tab.title, tab.workspace_id.as_deref()),
         );
-        // Where it is now, also maximised: its other bounds are those it goes back to.
-        let parent = window.bounds().origin;
-        let screen = (f32::from(parent.x + at.x), f32::from(parent.y + at.y));
-        let measured =
-            self.drags.pane_bounds.get(&pane).map(|s| s.bounds.get().size).unwrap_or_default();
-        let bounds = pane_window_bounds(screen, (measured.width.into(), measured.height.into()));
-        let bounds =
-            Bounds::new(point(px(bounds.0), px(bounds.1)), size(px(bounds.2), px(bounds.3)));
         let options = WindowOptions {
             titlebar: Some(window_chrome::titlebar(window_title(&name, Some(&origin)))),
             window_min_size: Some(size(px(PANE_WINDOW_MIN.width), px(PANE_WINDOW_MIN.height))),
             app_id: crate::linux_app_id(),
-            ..crate::placed(bounds, window, cx)
+            ..opens
         };
         let workspace = cx.weak_entity();
         let Some(terminal) = self.panes.get(&pane).map(|pane| pane.view.clone()) else {
@@ -453,9 +504,10 @@ impl Workspace {
             return;
         };
         self.detached.order.push(pane);
+        self.detached.saved = true;
         self.detached.panes.insert(
             pane,
-            DetachedPane { tab: tab_key, leaf: detached.leaf, origin, window: handle },
+            DetachedPane { tab: tab_key, leaf: detached.leaf, origin, window: handle, place: None },
         );
         // The keys do not go with the pane: back in this window, its chords and typing work.
         if had_keys {
@@ -740,6 +792,8 @@ impl Workspace {
 
     /// Before the final session snapshot, every live pane must be back in a tab tree.
     pub(super) fn redock_all_for_save(&mut self, cx: &mut Context<Self>) {
+        // They come back at the next start.
+        self.detached.back = self.own_places();
         let mut tabs = self.tabs.clone();
         let attached = self.attach_detached(&mut tabs);
         self.tabs = tabs;
@@ -814,6 +868,22 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
         accounts: serde_json::Value,
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        setup_of(cx, accounts, json!({}))
+    }
+
+    /// [`setup`] where the last run left windows of their own at these places.
+    pub(in crate::workspace) fn setup_kept(
+        cx: &mut TestAppContext,
+        places: serde_json::Value,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        setup_of(cx, json!([]), json!({"ownWindows": places}))
+    }
+
+    fn setup_of(
+        cx: &mut TestAppContext,
+        accounts: serde_json::Value,
+        ui: serde_json::Value,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
         let mut file =
             trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let root = std::env::temp_dir().to_string_lossy().into_owned();
@@ -823,6 +893,7 @@ pub(super) mod tests {
                     "grid":{"rows":1,"cols":2}}]),
         );
         file.config.insert("claudeAccounts".into(), accounts);
+        file.config.insert("ui".into(), ui);
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
             trunkr_ui::init(cx);
@@ -1908,5 +1979,115 @@ pub(super) mod tests {
             assert!(ws.page.is_some(), "the page and what was typed in it are gone");
             assert_eq!(ws.panes_in_tab(0), [1, 2]);
         });
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::super::areas::tests as body;
+    use super::*;
+    use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    const LEFT: MouseButton = MouseButton::Left;
+
+    /// A press at `from` taken to `to`, and let go there with `end`.
+    fn drag(from: Point<Pixels>, to: Point<Pixels>, end: bool, cx: &mut VisualTestContext) {
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(from, LEFT, none);
+        for step in 1..=4 {
+            let part = step as f32 / 4.0;
+            let at = point(from.x + (to.x - from.x) * part, from.y + (to.y - from.y) * part);
+            cx.simulate_mouse_move(at, LEFT, none);
+            body::draw(cx);
+        }
+        if end {
+            cx.simulate_mouse_up(to, LEFT, none);
+        }
+        body::draw(cx);
+    }
+
+    fn tabs(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Vec<PaneId>> {
+        cx.update(|_, cx| view.read(cx).tabs.iter().map(layout::panes).collect())
+    }
+
+    fn header(pane: PaneId, view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Point<Pixels> {
+        let card = cx.update(|_, cx| view.read(cx).drags.pane_bounds[&pane].bounds.get());
+        point(card.center().x, card.top() + px(14.0))
+    }
+
+    /// WHEN a page is dragged by its header or its row THEN it goes where a terminal would, but never
+    /// into a window of its own; Esc on the way leaves all as it was.
+    #[gpui::test]
+    fn a_page_is_dragged_by_its_header_and_its_row(cx: &mut TestAppContext) {
+        let (view, cx) = body::window(cx);
+        cx.update(|_, cx| view.update(cx, |ws, cx| (ws.sidebar.visible = true, cx.notify()).1));
+        body::draw(cx);
+        assert_eq!(tabs(&view, cx), [vec![1], vec![2]]);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.move_pane_to_tab_of(2, 1, window, cx)));
+        body::draw(cx);
+        assert_eq!(tabs(&view, cx), [vec![1, 2]]);
+        let panes = body::at("area-panes", cx);
+        // By its header: to the left of the other one.
+        let (from, to) = (header(2, &view, cx), header(1, &view, cx));
+        drag(from, point(px(f32::from(panes.left()) + 20.0), panes.center().y), true, cx);
+        assert_eq!(tabs(&view, cx), [vec![2, 1]]);
+        // Esc on the way: nothing happens.
+        let from = header(1, &view, cx);
+        drag(from, to, false, cx);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(to, LEFT, Modifiers::none());
+        body::draw(cx);
+        assert_eq!(tabs(&view, cx), [vec![2, 1]]);
+        // Out of the window: a page stays.
+        let from = header(1, &view, cx);
+        drag(from, point(px(-80.0), px(300.0)), true, cx);
+        cx.run_until_parked();
+        assert_eq!(tabs(&view, cx), [vec![2, 1]]);
+        assert!(cx.update(|_, cx| view.read(cx).detached.panes.is_empty()));
+        // By its row onto the free part of the strip: a tab of its own, and from there back.
+        let free = body::at("strip-free", cx).center();
+        drag(body::at("pane-row-1", cx).center(), free, true, cx);
+        assert_eq!(tabs(&view, cx), [vec![2], vec![1]]);
+    }
+
+    /// WHEN a pane in another tab is let go on a pane, taken by its sign in that tab's row THEN it
+    /// joins on that side, without the others of its tab.
+    #[gpui::test]
+    fn a_pane_of_another_tab_joins_by_its_sign(cx: &mut TestAppContext) {
+        let (view, cx) = body::window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.sidebar.visible = true;
+                ws.move_pane_to_tab_of(2, 1, window, cx);
+                ws.open_browser_tab("", false, 1, window, cx);
+            })
+        });
+        body::draw(cx);
+        let before = tabs(&view, cx);
+        let (own, new) = (before[0].clone(), before[1][0]);
+        assert_eq!(own, [1, 2]);
+        let panes = body::at("area-panes", cx);
+        let left = point(panes.left() + px(20.0), panes.center().y);
+        drag(body::at("pane-chip-2", cx).center(), left, true, cx);
+        assert_eq!(tabs(&view, cx), [vec![1], vec![2, new]]);
+    }
+
+    /// WHEN a terminal is let go outside the window THEN it has a window of its own, without Shift;
+    /// let go inside where nothing takes it, it stays.
+    #[gpui::test]
+    fn a_pane_let_go_outside_the_window_tears_off(cx: &mut TestAppContext) {
+        let (view, cx) = tests::setup(cx);
+        body::draw(cx);
+        let out = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| view.read(cx).detached.order.clone())
+        };
+        let from = header(2, &view, cx);
+        drag(from, point(px(300.0), px(4.0)), true, cx);
+        assert_eq!(out(cx), Vec::<PaneId>::new(), "over the title bar");
+        let from = header(2, &view, cx);
+        drag(from, point(px(-90.0), px(200.0)), true, cx);
+        assert_eq!(out(cx), [2]);
+        assert_eq!(tabs(&view, cx), [vec![1]]);
     }
 }

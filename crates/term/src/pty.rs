@@ -25,6 +25,7 @@ use portable_pty::{
 };
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::palette::Theme;
+use trunkr_core::servers;
 use trunkr_core::shell::{Clear, CursorAt, find_in_path};
 use trunkr_core::terminal_look::{CursorLook, CursorShape};
 use trunkr_pulse::asking;
@@ -92,6 +93,8 @@ struct Shared {
     /// it is a directory: the reader never waits for the disk.
     cwd: Mutex<Option<PathBuf>>,
     cwd_changed: AtomicBool,
+    /// The output named a server of this computer since the last look.
+    names_server: AtomicBool,
     /// When it did, the same folder too: Windows' shells do at each prompt.
     prompt_at: Mutex<Option<SystemTime>>,
     /// The payloads of the Pulse lines (OSC 777) not yet taken, oldest first, still unparsed.
@@ -150,6 +153,7 @@ impl Shared {
             theme: Mutex::new(theme),
             clipboard: Mutex::new(None),
             cwd_changed: AtomicBool::new(before.cwd.is_some()),
+            names_server: AtomicBool::new(false),
             cwd: Mutex::new(before.cwd),
             prompt_at: Mutex::new(None),
             pulse: Mutex::new(Vec::new()),
@@ -165,6 +169,15 @@ impl Shared {
             notes: Mutex::default(),
             keeps: Mutex::default(),
             cursor: Mutex::default(),
+        }
+    }
+
+    /// Whether `chunk` names a server of this computer or a port that is taken. Of a flood only the
+    /// end is read: a server says little when it starts.
+    fn look_servers(&self, chunk: &[u8]) {
+        let end = &chunk[chunk.len().saturating_sub(4096)..];
+        if servers::names_server(end) || servers::names_taken(end) {
+            self.names_server.store(true, Ordering::Relaxed);
         }
     }
 
@@ -782,6 +795,15 @@ pub struct Terminal {
     flags: Mutex<Option<u8>>,
 }
 
+/// Ctrl+C ends what runs in a shell started from now on. A process that begins a group of its own, as
+/// a kept terminal's holder does, passes Ctrl+C over, and so would every program it starts.
+#[cfg(windows)]
+fn hears_interrupts() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    // SAFETY: a plain call that only takes this process' own mark away.
+    unsafe { SetConsoleCtrlHandler(None, 0) };
+}
+
 impl Terminal {
     /// Starts the shell. `wake` gets a signal after each chunk of output (a full channel means
     /// one is already pending, and that is the batching) and is closed once the shell exits.
@@ -795,6 +817,8 @@ impl Terminal {
         guards: Option<SshGuards>,
     ) -> Result<Self> {
         crate::conpty::ensure();
+        #[cfg(windows)]
+        hears_interrupts();
         let pair = native_pty_system().openpty(pty_size(size))?;
         let child = pair.slave.spawn_command(spec.command(theme))?;
         drop(pair.slave);
@@ -952,6 +976,7 @@ impl Terminal {
                             }
                             reporter.watch_answer(&chunk);
                         }
+                        reporter.look_servers(&buf[..n]);
                         let (cuts, notes) = (oscs.cuts(), &reporter.notes);
                         parser_bytes(&mut marks, notes, &buf[..n], cuts, &mut bytes);
                         keep_history(&reporter.keeps, &mut bytes);
@@ -1098,6 +1123,7 @@ impl Terminal {
         let mut term = self.term.lock();
         parser.advance(&mut *term, &parsed);
         self.shared.changed();
+        self.shared.look_servers(bytes);
         let status = Replay::read(&found);
         if status.line.is_some() || status.report.is_some() {
             self.shared.replay.lock().unwrap().note(status);
@@ -1591,9 +1617,21 @@ impl Terminal {
         *self.shared.prompt_at.lock().unwrap()
     }
 
+    /// Whether the shell's last command failed; `None` where it said nothing since the last call
+    /// (cmd, and a shell without its marks, never do).
+    pub fn take_failed(&self) -> Option<bool> {
+        self.shared.notes.lock().unwrap().take_ended()
+    }
+
     /// Whether the reported folder changed since the last call.
     pub fn take_cwd_change(&self) -> bool {
         self.shared.cwd_changed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether the output named a server of this computer since the last call, or said that a port
+    /// is taken: which one is in the text.
+    pub fn take_names_server(&self) -> bool {
+        self.shared.names_server.swap(false, Ordering::Relaxed)
     }
 
     /// Arms a one-shot answer: the first output `watch` says yes to gets `reply` typed into the

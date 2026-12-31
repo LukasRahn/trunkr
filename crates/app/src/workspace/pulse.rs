@@ -93,7 +93,7 @@ impl PanePulse {
 }
 
 /// `settings.pulse` as the app runs with it.
-fn settings(cx: &App) -> PulseSettings {
+pub(super) fn settings(cx: &App) -> PulseSettings {
     cx.try_global::<PulseSettings>().cloned().unwrap_or_default()
 }
 
@@ -479,6 +479,26 @@ impl Workspace {
         if asks || !(watched && active) {
             self.sound(kind, cx);
         }
+    }
+
+    /// A command that took long is over in pane `id`: one line, with the sound of what is done, where
+    /// the user looks elsewhere.
+    pub(super) fn command_ended(
+        &mut self,
+        id: PaneId,
+        ran: &trunkr_core::long_run::Ran,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (active, watched) = (window.is_window_active(), self.is_watched(id));
+        if active && watched || self.reports_to_agent(id, cx) {
+            return;
+        }
+        let channel = notify_channel(&settings(cx).0, active, watched);
+        let kind = if ran.failed { Kind::Failed } else { Kind::Done };
+        let notice = display::Notice { kind, line: ran.line() };
+        self.raise_as((ran.command.clone(), false), id, notice, channel, false, cx);
+        self.sound(Kind::Done, cx);
     }
 
     /// Tells the user `m` of the limit of pane `id`'s plan, with all that goes with a pane that came
@@ -1688,6 +1708,56 @@ pub(super) mod tests {
         assert!(take_sounds(cx).is_empty(), "the pane looked at");
         set_status(&view, 2, Status::Done, cx);
         assert_eq!(take_sounds(cx), [Sound::Done], "another pane");
+    }
+
+    /// WHEN agents need the user THEN the taskbar's button says how many, and flashes once as the
+    /// first of them does while another app is in front.
+    #[gpui::test]
+    fn the_taskbar_counts_who_needs_you_and_flashes_once(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 3);
+        pulse_on(true, cx);
+        let notes = serde_json::json!({"enabled": true, "notifications": true});
+        cx.update(|_, cx| cx.set_global(PulseSettings(notes)));
+        let button = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| (view.read(cx).taskbar.shown(), view.read(cx).taskbar.flashes))
+        };
+        ask_approval(&view, 1, cx);
+        assert_eq!(button(cx), (1, 1));
+        ask_approval(&view, 2, cx);
+        assert_eq!(button(cx), (2, 1), "the user was called already");
+        set_status(&view, 1, Status::Working, cx);
+        set_status(&view, 2, Status::Working, cx);
+        assert_eq!(button(cx), (0, 1));
+        activate_window(cx);
+        ask_approval(&view, 3, cx);
+        assert_eq!(button(cx), (1, 1), "the app is in front");
+    }
+
+    /// WHEN a command that took long is over where the user does not look THEN one message says which
+    /// and how long it took, and that it failed, with the done sound; in the pane they look at
+    /// nothing.
+    #[gpui::test]
+    fn a_long_command_that_ends_elsewhere_says_so_once(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 2);
+        let on = serde_json::json!({"enabled": true, "inAppNotifications": true});
+        cx.update(|_, cx| cx.set_global(PulseSettings(on)));
+        activate_window(cx);
+        let ends = |id: PaneId, failed, cx: &mut VisualTestContext| {
+            let command = "npm test".to_owned();
+            let ran =
+                trunkr_core::long_run::Ran { command, took: Duration::from_secs(125), failed };
+            cx.update(|_, cx| {
+                let pane = view.read(cx).panes[&id].view.clone();
+                pane.update(cx, |_, cx| cx.emit(crate::pane::PaneEvent::Ran(ran)));
+            });
+            cx.run_until_parked();
+        };
+        let said = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).messages());
+        ends(1, true, cx);
+        assert!(take_sounds(cx).is_empty() && said(cx).is_empty(), "the pane looked at");
+        ends(2, true, cx);
+        assert_eq!(take_sounds(cx), [Sound::Done]);
+        assert_eq!(said(cx), [("npm test".into(), "2 min \u{b7} failed".into())]);
     }
 
     /// #758: a torn-off pane the user looks at in its own window is looked at: its Done plays

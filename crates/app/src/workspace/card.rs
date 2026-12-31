@@ -12,6 +12,7 @@ use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{self, Dir, PaneId, Rect, TabKey};
 use trunkr_core::pane_drop::{DropZone, accepts_drop, drop_target_for, nearest_edge};
 use trunkr_core::picker::label_from_cwd;
+use trunkr_core::servers::Room;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::tree::{self, Edge};
 use trunkr_git::status::tag_text;
@@ -88,6 +89,7 @@ impl Workspace {
         let ended = ended
             .map(|ended| ssh_exit::render_ssh_ended(ended, id, keys, cx.weak_entity(), &t, cx));
         let limit = self.limit_bar(id, &t, cx);
+        let taken = self.taken_bar(id, &t, cx);
         let kind = self.pane_mark(id, cx);
         let header = self.render_header(id, look, kind, self.pane_label(id, cx), &t, cx);
         let card = div()
@@ -113,6 +115,7 @@ impl Workspace {
                     .child(view.cached(StyleRefinement::default().size_full()))
                     .children(ended),
             )
+            .children(taken)
             .children(limit)
             .map(|d| self.card_lines(d, look, &t))
             // A question keeps the default font, whatever the theme sets (#997).
@@ -134,7 +137,8 @@ impl Workspace {
                 let before = spot.bounds.replace(area);
                 if before != area {
                     spot.moved.set(Some(std::time::Instant::now()));
-                    if asking || has_room(before) != has_room(area) {
+                    let room = |area: Bounds<Pixels>| (has_room(area), server_room(area));
+                    if asking || room(before) != room(area) {
                         // A notify while drawing is dropped; ask for the next frame.
                         window.on_next_frame(move |_, cx| cx.notify(workspace));
                     }
@@ -157,7 +161,7 @@ impl Workspace {
     }
 
     /// A browser's or a block's pane card: the frame, a terminal's header with `glyph` and `title`
-    /// (no state, no drag), `body` under it. The card paints no ground of its own: where a page
+    /// (no state), `body` under it. The card paints no ground of its own: where a page
     /// shows, nothing may.
     pub(super) fn render_plain_card(
         &mut self,
@@ -327,13 +331,13 @@ impl Workspace {
     ) -> Stateful<Div> {
         let frame = crate::theme::frame(cx);
         let drag = PaneDrag { pane: id, label: title.clone() };
-        let workspace = cx.weak_entity();
         let mark = self.render_mark(id, &frame, t, cx);
         let beside = if mark.is_some() { mark_room(&frame) } else { 0.0 };
         let notes = self.header_notes(id, t, cx);
         let room = self.buttons_room(id, &frame);
         let named = self.render_name(id, kind, title, room + beside, t, cx);
-        let stays = self.keeps_buttons(id) && !self.renames(id);
+        // Over a server's address the buttons would hide what is to be clicked.
+        let stays = (self.keeps_buttons(id) || self.has_server(id)) && !self.renames(id);
         let (name, notes) = name_and_hint(named, notes);
         div()
             .id(("header", id))
@@ -347,15 +351,8 @@ impl Workspace {
             // A theme's fill (#997) under the header's parts.
             .children(header_fill(cx))
             // Drag the header onto another pane: swap, or dock at an edge; onto a tab row: move
-            // there. A terminal's only, and not while a name is being typed.
-            .when(self.panes.contains_key(&id) && self.renaming.is_none(), |d| {
-                d.on_drag(drag, move |drag, grab, window, cx| {
-                    let _ = workspace.update(cx, |this, cx| {
-                        this.start_header_drag(drag.pane, window, cx);
-                    });
-                    trunkr_ui::drag_chip(drag.clone(), grab, cx)
-                })
-            })
+            // there; out of the window: one of its own. Not while a name is being typed.
+            .when(self.renaming.is_none(), |d| d.on_drag(drag, Self::pane_in_hand(cx)))
             .text_size(px(frame.font))
             .text_color(hsla(if look.active { t.text } else { t.text_dim }))
             .on_mouse_down(MouseButton::Right, Self::menu_on_right_click(id, cx))
@@ -415,9 +412,16 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let hint = self.hint_of(id)?;
+        let hint = self.hint_of(id);
+        let spot =
+            self.drags.pane_bounds.get(&id).filter(|_| !self.detached.panes.contains_key(&id));
+        let room = spot.map_or(Room::Whole, |spot| server_room(spot.bounds.get()));
+        let servers = self.server_chips(id, room, t, cx);
+        if hint.is_none() && servers.is_none() {
+            return None;
+        }
         let side = header_side(&crate::theme::frame(cx));
-        let stop = (hint.1 == HintKind::Handoff).then(|| {
+        let stop = hint.as_ref().is_some_and(|hint| hint.1 == HintKind::Handoff).then(|| {
             let cross = icon(icons::CLOSE, 14.0).text_color(hsla(t.text_dim));
             let button = div()
                 .id(("pane-hint-stop", id))
@@ -437,7 +441,8 @@ impl Workspace {
             Tip::new(("pane-hint-stop-tip", id), "Stop: open no new chat", button).flex_none()
         });
         let notes = div().flex().items_center().min_w(px(0.0));
-        Some(notes.child(render_hint(id, hint, t)).children(stop))
+        let hint = hint.map(|hint| render_hint(id, hint, t));
+        Some(notes.children(servers).children(hint).children(stop))
     }
 
     /// The header's buttons, left of the state's mark: ⋯, which opens the menu a right-click on the
@@ -922,9 +927,41 @@ impl Workspace {
         self.drags.shift |= e.event.modifiers.shift;
         let takes = accepts_drop(self.drags.shift, Some(dragged), target, same_tab);
         let at = e.event.position;
-        let zone =
-            (over && takes).then(|| drop_target_for(rect_of(e.bounds), at.x.into(), at.y.into()));
+        let zone = match over && takes {
+            true => Some(drop_target_for(rect_of(e.bounds), at.x.into(), at.y.into())),
+            // One of another tab, by its row: it joins at a side, as a whole tab does.
+            false if over && !self.drags.shift && self.is_elsewhere(dragged) => {
+                nearest_edge(rect_of(e.bounds), at.x.into(), at.y.into()).map(DropZone::Edge)
+            }
+            false => None,
+        };
         self.hint_drop(target, zone, cx);
+    }
+
+    /// Whether `pane` is in a tab that is not the one on screen.
+    fn is_elsewhere(&self, pane: PaneId) -> bool {
+        self.tabs.tab_of(pane).is_some_and(|tab| tab != self.tabs.active_index())
+    }
+
+    /// How a pane goes with the mouse, by its header or its row. The pages of the browser panes make
+    /// room meanwhile.
+    pub(super) fn pane_in_hand(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(
+        &PaneDrag,
+        gpui::Point<Pixels>,
+        &mut Window,
+        &mut App,
+    ) -> gpui::Entity<trunkr_ui::AtPointer>
+    + 'static {
+        let workspace = cx.weak_entity();
+        move |drag, grab, window, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                this.start_header_drag(drag.pane, window, cx);
+                cx.notify();
+            });
+            trunkr_ui::drag_chip(drag.clone(), grab, cx)
+        }
     }
 
     /// What is dragged would do `zone` on pane `target`, or nothing.
@@ -1016,9 +1053,9 @@ impl Workspace {
         self.tab_went(cx);
     }
 
-    /// A header let go on pane `target`: swap the two, or move `dragged` to the edge the preview
-    /// showed. The dragged pane stays the active one. A refused drop is not taken, so a Shift-drag
-    /// still tears the pane off.
+    /// A pane let go on pane `target`: swap the two, or move `dragged` to the edge the preview
+    /// showed, out of another tab too. The dragged pane stays the active one. A refused drop is not
+    /// taken, so a Shift-drag still tears the pane off.
     pub(super) fn drop_on_pane(
         &mut self,
         dragged: PaneId,
@@ -1035,11 +1072,19 @@ impl Workspace {
         };
         self.take_header_drop(dragged);
         self.restore();
+        let comes = self.is_elsewhere(dragged);
         let moved = match zone {
             DropZone::Swap => self.tabs.swap(dragged, target),
-            DropZone::Edge(edge) => self.tabs.move_to_edge(dragged, target, edge),
+            DropZone::Edge(edge) => {
+                (!comes || self.tabs.move_pane(dragged, self.tabs.active_index(), target))
+                    && self.tabs.move_to_edge(dragged, target, edge)
+            }
         };
         if moved {
+            if comes {
+                self.maximized.remove(&dragged);
+                self.tab_went(cx);
+            }
             self.activate(dragged, window, cx);
         }
         cx.notify();
@@ -1177,6 +1222,11 @@ fn edge_preview(edge: Edge, t: &ChromeTheme) -> Div {
 /// Whether a pane drawn at `card` is wide enough for its header to have its buttons beside the name.
 fn has_room(card: Bounds<Pixels>) -> bool {
     card.size.width >= px(260.0)
+}
+
+/// What a pane drawn at `card` has room for of its servers' addresses.
+fn server_room(card: Bounds<Pixels>) -> Room {
+    Room::of(f32::from(card.size.width))
 }
 
 /// How wide and high a pane header's button is: the header's height less 8 px (#1189), 20 at least.

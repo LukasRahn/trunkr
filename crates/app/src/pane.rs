@@ -447,9 +447,13 @@ pub enum PaneEvent {
     /// Another program runs in its shell, or none any more ([`TerminalView::command`],
     /// [`TerminalView::ran_program`]).
     Command,
+    /// A command that took long is over.
+    Ran(trunkr_core::long_run::Ran),
     /// Output came a while ago and no agent has spoken yet: one may have started, and left its
     /// start report ([`TerminalView::wants_start_report`]).
     MayHaveStarted,
+    /// Its output named a server of this computer, or said that a port is taken.
+    NamesServer,
     /// Its shell reported a new local folder (OSC 7): terminal output, so untrusted.
     Cwd(std::path::PathBuf),
     /// A printed file path was clicked (#848): `rel` is a file under workspace `workspace`'s
@@ -577,24 +581,37 @@ struct CommandLook {
     seen: Option<String>,
     /// When it was, and the shell's prompt before it.
     last: Option<(Instant, Option<std::time::SystemTime>)>,
+    /// How long that ran.
+    watch: trunkr_core::long_run::Watch,
+    /// When it was asked to end from elsewhere: its end is no news.
+    interrupted: Cell<Option<Instant>>,
 }
+
+/// How long a program that was asked to end gets for it.
+const ENDS_IN: Duration = Duration::from_secs(10);
+
+/// A program a shell runs, and when it was started, where the system says so.
+type Runs = Option<(String, Option<std::time::SystemTime>)>;
 
 /// What the shell with process id `pid` runs in front, in the words that name its pane. Asks the
 /// system: off the UI thread.
 #[cfg(windows)]
-fn command_of(pid: u32, prompt: Option<std::time::SystemTime>, since: Instant) -> Option<String> {
+fn command_of(pid: u32, prompt: Option<std::time::SystemTime>, since: Instant) -> Runs {
     let front = |c: &trunkr_askpass::peer::Child| {
         prompt.is_none_or(|prompt| c.started + PROMPT_LAG > prompt)
     };
     let children = trunkr_askpass::peer::children(pid, since).into_iter().filter(front);
-    let mut names =
-        children.filter_map(|c| command_name::command_name(&command_name::split_line(&c.line)));
+    let mut names = children.filter_map(|c| {
+        let name = command_name::command_name(&command_name::split_line(&c.line))?;
+        Some((name, Some(c.started)))
+    });
     names.next()
 }
 
 #[cfg(not(windows))]
-fn command_of(pid: u32, _: Option<std::time::SystemTime>, _: Instant) -> Option<String> {
-    command_name::command_name(&trunkr_term::foreground::foreground_args(pid)?)
+fn command_of(pid: u32, _: Option<std::time::SystemTime>, _: Instant) -> Runs {
+    let name = command_name::command_name(&trunkr_term::foreground::foreground_args(pid)?)?;
+    Some((name, None))
 }
 
 /// The process id of a shell that a test takes for one that runs nothing. No process has it.
@@ -1176,6 +1193,9 @@ impl TerminalView {
                     }
                     view.look_cwd(cx);
                     view.look_command(cx);
+                    if view.terminal.take_names_server() {
+                        cx.emit(PaneEvent::NamesServer);
+                    }
                     // Output can move the text under a resting pointer.
                     if let Some(at) = view.pointer {
                         view.hover_link(at, cx);
@@ -1202,6 +1222,11 @@ impl TerminalView {
             let _ = view.update(cx, |_, cx| cx.emit(PaneEvent::Exited));
         })
         .detach();
+    }
+
+    /// Whether a program has all of the terminal to itself (the alternate screen).
+    pub fn has_whole_screen(&self) -> bool {
+        self.terminal.alt_screen()
     }
 
     /// Its card glides: how far each of its edges still has to go; `None`: it is where it belongs.
@@ -1321,6 +1346,7 @@ impl TerminalView {
     /// look for while an agent speaks: the pane goes by that one.
     fn look_command(&mut self, cx: &mut Context<Self>) {
         if !self.command_look.on || self.pulse.as_ref().is_some_and(speaks) {
+            self.command_look.watch.forget();
             return;
         }
         if self.command_look.running {
@@ -1358,6 +1384,8 @@ impl TerminalView {
                 let runs = cx.background_spawn(async move { command_of(pid, prompt, since) }).await;
                 let holds = std::mem::take(&mut at_once);
                 let again = view.update(cx, |view, cx| {
+                    view.look_long(runs.as_ref(), prompt, cx);
+                    let runs = runs.map(|(name, _)| name);
                     let settled = holds || runs.is_none() || runs == view.command_look.seen;
                     view.command_look.seen = runs.clone();
                     if settled && view.command.as_deref() != runs.as_deref() {
@@ -1374,6 +1402,35 @@ impl TerminalView {
             }
         })
         .detach();
+    }
+
+    /// Its card is where it belongs from this frame on.
+    pub fn arrive(&self) {
+        let mut p = self.placement.get();
+        p.way = p.way.map(|_| (0.0, 0.0));
+        self.placement.set(p);
+    }
+
+    /// What its shell runs as of a look, `prompt` having been its last: whether a command that took
+    /// long is over ([`PaneEvent::Ran`]). An agent says that itself.
+    fn look_long(
+        &mut self,
+        runs: Option<&(String, Option<std::time::SystemTime>)>,
+        prompt: Option<std::time::SystemTime>,
+        cx: &mut Context<Self>,
+    ) {
+        let now = std::time::SystemTime::now();
+        let runs = runs.map(|(name, started)| (name.as_str(), *started));
+        let over = self.command_look.watch.look(runs, prompt, now);
+        let failed = self.terminal.take_failed();
+        let Some((command, took)) = over.filter(|(name, _)| of_line(name).is_none()) else {
+            return;
+        };
+        if self.command_look.interrupted.take().is_some_and(|at| at.elapsed() < ENDS_IN) {
+            return;
+        }
+        let failed = failed.unwrap_or(false);
+        cx.emit(PaneEvent::Ran(trunkr_core::long_run::Ran { command, took, failed }));
     }
 
     /// Where this pane's printed paths lead, asked whenever one could be linked.
@@ -1394,6 +1451,12 @@ impl TerminalView {
     #[cfg(test)]
     pub(crate) fn pretend_empty(&mut self) {
         self.pretended_pid = Some(EMPTY_SHELL);
+    }
+
+    /// As if its program were the process `pid`.
+    #[cfg(test)]
+    pub(crate) fn pretend_pid(&mut self, pid: u32) {
+        self.pretended_pid = Some(pid);
     }
 
     /// As if its program were a shell with an OpenCode running in it.
@@ -1501,6 +1564,17 @@ impl TerminalView {
     pub fn type_text(&self, text: &str) {
         self.note_typed(text.as_bytes());
         self.terminal.input(text.as_bytes());
+    }
+
+    /// Presses Ctrl+C in it.
+    pub fn interrupt(&self) {
+        self.command_look.interrupted.set(Some(Instant::now()));
+        self.type_text("\u{3}");
+    }
+
+    /// Has the shell bring its last command back to the prompt, which runs nothing yet.
+    pub fn recall(&self) {
+        self.terminal.input(b"\x1b[A");
     }
 
     /// `bytes` typed into the pane, by the user or for them, as far as its prompt's draft goes
