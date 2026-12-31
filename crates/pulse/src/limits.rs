@@ -93,13 +93,18 @@ pub fn claude_hit(root: &Path, sid: &str, since: f64) -> Option<Hit> {
     let meter = meter.or_else(|| meter_of(named?).map(str::to_owned));
     // The row says it to the second since 2.1; before, only the words did, and to the minute.
     let ahead = |time: &f64| *time > at;
-    let until = quota["resetsAt"].as_f64().map(|secs| secs * 1000.0).filter(ahead);
+    let said_at = quota["resetsAt"].as_f64().map(|secs| secs * 1000.0);
     let read = || {
         let usage = last_usage(root)?;
         let limit = usage.limits.into_iter().find(|l| Some(&l.key) == meter.as_ref())?;
         date_parse(&limit.resets_at?, &chrono::Local).filter(ahead)
     };
-    let until = until.or_else(read).or_else(|| reset_from_text(&said, at, &chrono::Local));
+    let until = match said_at {
+        // Refused past its own reset, as where the clocks differ: it is over any moment, and nobody
+        // says when. The words name the same time, which would be the next day's.
+        Some(until) => Some(until).filter(ahead),
+        None => read().or_else(|| reset_from_text(&said, at, &chrono::Local)),
+    };
     let row_id = row["uuid"].as_str().filter(|id| is_session_id(id));
     Some(Hit {
         agent: Agent::Claude,

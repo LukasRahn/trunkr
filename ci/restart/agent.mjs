@@ -8,12 +8,12 @@
 //   work    its turn runs until it is stopped, or ends with the app
 //   ask     asks the user two things
 //   push    asks for the user's leave to run a command
-//   check   starts its tests in the background, and its turn is over
+//   check   starts its tests in the background, and its turn is over; with `work` that runs on
 //   serve   the same with a server, which never ends by itself
 //   else    answers, and its turn is over
 // Told of a restart it goes on: for a moment, or on and on while <home>/long is there. While
 // <home>/breaks is there every turn breaks off, for the reason that stands in it: offline, signed-out
-// or limit.
+// or limit, which `limit <seconds since 1970>` ends at that time.
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
@@ -73,22 +73,23 @@ async function asks(name, input) {
   answered(tool, 'The user answered')
 }
 
-/** Its turn breaks off with what the service, or nobody, said. */
-function breaks(why) {
+/** Its turn breaks off with what the service, or nobody, said; `resetsAt`: until when a limit holds. */
+function breaks(why, resetsAt) {
   const [error, words, status] = {
     offline: ['unknown', 'API Error: Unable to connect to API (ConnectionRefused)'],
     'signed-out': ['authentication_failed', 'Please run /login \u00b7 API Error: 401 Invalid authentication credentials', 401],
     limit: ['rate_limit', "You've hit your session limit \u00b7 resets 11pm", 429],
   }[why]
   const message = { id: id('msg'), type: 'message', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: words }], stop_reason: 'stop_sequence' }
-  const more = { error, isApiErrorMessage: true, ...(status && { apiErrorStatus: status }) }
+  const quota = resetsAt && { quotaLimits: { status: 'rejected', resetsAt } }
+  const more = { error, isApiErrorMessage: true, ...(status && { apiErrorStatus: status }), ...quota }
   row('assistant', message, undefined, more)
   if (!chat) {
     console.log(`\n${words}`)
     pulse('done', { failed: true, ...(why === 'limit' ? { limit: true } : { broke: why }) })
     return process.stdout.write('\n> ')
   }
-  if (why === 'limit') out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 7200 } })
+  if (why === 'limit') out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: resetsAt ?? Math.floor(Date.now() / 1000) + 7200 } })
   out({ type: 'assistant', message, parent_tool_use_id: null, ...more })
   out({ type: 'result', subtype: 'success', is_error: true, result: words })
 }
@@ -102,7 +103,12 @@ async function hears(text, uuid) {
   } else pulse('thinking')
   let broken = ''
   try { broken = fs.readFileSync(path.join(home, 'breaks'), 'utf8').trim() } catch { /* all is well */ }
-  if (broken) { await nap(800); return breaks(broken) }
+  const [why, resetsAt] = broken.split(' ')
+  if (why && !(Date.now() >= resetsAt * 1000)) {
+    // Long enough to write the next message meanwhile.
+    await nap(resetsAt ? 6000 : 800)
+    return breaks(why, resetsAt && Number(resetsAt))
+  }
   const restarted = text.startsWith('[Trunkr restarted]')
   const long = restarted ? fs.existsSync(path.join(home, 'long')) : /\bwork\b/.test(text)
   if (!restarted && /\bask\b/.test(text)) {
@@ -117,7 +123,8 @@ async function hears(text, uuid) {
     answered(tool, 'Running in the background')
     out({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: tool.id, content: 'Running in the background' }] } })
     out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b1' }] })
-  } else if (long) {
+  }
+  if (long) {
     says({ type: 'text', text: restarted ? 'I looked at what is done, and go on from there.' : 'I begin with the cart.' })
     const tool = calls('Bash', { command: 'npm test', description: 'Run the tests' })
     await stopped()
@@ -126,7 +133,8 @@ async function hears(text, uuid) {
     if (chat) out({ type: 'result', subtype: 'error_during_execution', terminal_reason: 'aborted_streaming', is_error: true })
     else { pulse('ready'); process.stdout.write('\n> ') }
     return
-  } else await nap(1200)
+  }
+  await nap(1200)
   says({ type: 'text', text: restarted ? 'I looked: two of three were done. Now the third is too.' : `Done: ${text.slice(0, 60)}` }, 'end_turn')
   over()
 }

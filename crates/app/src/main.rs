@@ -110,6 +110,7 @@ use trunkr_core::window_place::{self, Rect, Screen, WINDOW_MIN, WindowPlace};
 use trunkr_discord::{
     discord_paths, presence_enabled, resolve_client_id, service, show_tokens, show_workspace,
 };
+use trunkr_pulse::state::AgentState;
 use workspace::Workspace;
 use workspace::come_back::{Later, in_the_way};
 use workspace::start::{Starting, first_sizes};
@@ -886,6 +887,11 @@ fn main() {
             // What an install of a gallery theme left when the app ended mid-way (#942).
             if let Some(data) = config::data_dir(cx) {
                 theme_gallery::sweep_staging(&data);
+                // What was read out for agents that go on elsewhere, once they have read it.
+                let briefs = data.join(trunkr_pulse::handoff::HANDOFFS_DIR);
+                let now = std::time::SystemTime::now();
+                let clear = async move { trunkr_pulse::handoff::clear_ends(&briefs, now) };
+                cx.background_executor().spawn(clear).detach();
             }
         }
         bind_all_keys(cx);
@@ -1179,9 +1185,13 @@ fn start_shells(
         let goes_on = resumed.is_some() && resumes.is_some_and(|resumes| resumes.goes_on(id));
         let label = launcher.ssh_label(&launch, profiles);
         let pending = pane::Shell::pending(&launched, label.clone(), theme);
-        shells.push((id, launch.clone(), pending.named(&launch).resumed(resumed)));
         let kind = launcher.shell_kind(&launch, &workspace);
         let chat = workspace::chat::chat_start(&launch, kind, &launched).and_then(Result::ok);
+        // A chat reads its conversation and says again how it stood: no news. One that worked
+        // ended with the app.
+        let rested = left.remove(&id).filter(|l| chat.is_some() && l.state != AgentState::Working);
+        let shell = pending.named(&launch).resumed(resumed).left(rested);
+        shells.push((id, launch.clone(), shell));
         if let (Some(chat), Ok(_)) = (chat, &launched) {
             chats.extend(launched.ok().map(|launch| (id, launch, chat)));
             continue;
@@ -1470,6 +1480,38 @@ mod tests {
         assert_eq!(shell(1).refusal.as_deref(), Some(super::holders::MAY_RUN));
         assert!(shell(1).lines().is_empty() && shell(1).pid().is_none());
         assert_eq!(shell(2).refusal, None);
+    }
+
+    /// WHEN the app starts again THEN a chat that was done is as it was when the app closed, with
+    /// what the user put on it; one that worked then did not run on, nor did a terminal's agent.
+    #[test]
+    fn a_chat_at_rest_is_as_it_was_at_the_next_start() {
+        use super::{AgentState, PaneLaunch, Tabs};
+        let here = std::env::temp_dir();
+        let pane = |chat| PaneLaunch {
+            chat,
+            cwd: Some(here.clone()),
+            start_command: Some("claude".into()),
+            ..PaneLaunch::default()
+        };
+        let tabs = Tabs::new(&[(1, pane(true)), (2, pane(true)), (3, pane(false))]);
+        let done = json!({"is": "done", "since": 5, "seen": true, "put": {"later": null}});
+        let works = json!({"is": "working", "since": 5, "seen": false});
+        let trees = [("pane-1", &done), ("pane-2", &works), ("pane-3", &done)]
+            .map(|(id, left)| json!({"tree": {"type": "leaf", "id": id, "agentState": left}}));
+        let mut config =
+            trunkr_config::store::ConfigFile::detached(super::Platform::current()).config;
+        config.insert("lastLayout".into(), json!({"tabs": trees}));
+        let launcher = super::launch::Launcher::new(&config, None, None);
+        let theme =
+            trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());
+        let first = super::start_shells(tabs, (&launcher, &[], None, &config, &|_| false), theme);
+        assert_eq!(first.chats.len(), 2, "two chats start");
+        let left: Vec<_> = first.shells.iter().map(|(_, _, shell)| shell.left).collect();
+        let first = left[0].expect("nobody knows how it stood");
+        assert_eq!((first.state, first.seen), (AgentState::Done, true));
+        assert_eq!(first.put, Some(trunkr_pulse::later::Put::Later(None)));
+        assert_eq!(left[1..], [None, None]);
     }
 
     /// #424: a restored pane whose shell this machine lacks keeps its leaf (name, colour,

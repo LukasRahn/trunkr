@@ -322,9 +322,11 @@ pub fn fate(
     // Where it broke off, or came to its limit, that is the end it speaks of: the agent has yet to
     // get done.
     let broke = entry.at == At::Limit || entry.waits.is_some_and(Why::broke_off);
-    let over = (record.said == Said::Over).then_some(record.at);
+    let over = matches!(record.said, Said::Over | Said::Stopped).then_some(record.at);
     let over = over.filter(|at| !broke || *at > ended.at);
     let done = match entry.at {
+        // The user's last word was to stop it, whatever ran on beside it.
+        At::Runs if record.said == Said::Stopped => true,
         At::Runs if entry.kept => over.is_some_and(|at| at > ended.at.max(entry.since)),
         // What it waited for ended with the app, and so did it.
         At::Runs => false,
@@ -447,6 +449,11 @@ mod tests {
         assert_eq!(decide(&chat, 110 * MIN), Fate::GoesOn);
         assert_eq!(decide(&kept, 105 * MIN), Fate::GoesOn);
         assert_eq!(decide(&kept, 111 * MIN), Fate::Idle);
+        // The user had stopped its turn, and what it had started beside that ran on.
+        let stopped = Record { said: Said::Stopped, at: 99 * MIN };
+        for entry in [&chat, &kept] {
+            assert_eq!(fate(entry, crash(), stopped, GoOn::Itself, false), Fate::Idle);
+        }
     }
 
     /// WHEN a terminal ran on after the app was closed and then the computer went down THEN an agent
