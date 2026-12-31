@@ -11,7 +11,8 @@
 //! own words in the prompt are never sent along: then a message says that it did not go on.
 //!
 //! Some go on by themselves: OpenCode tries again, a chat sends what waits in it, and Claude Code
-//! can say on its screen that it will. Nothing is offered there.
+//! can say on its screen that it will. Nothing is offered there. That a chat does is kept as a
+//! promise too: what waits in it is the user's to send after a restart, and this lets it go.
 
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use trunkr_core::layout::PaneId;
 use trunkr_pulse::Agent;
 use trunkr_pulse::account_card::time_label;
 use trunkr_pulse::agent_session::{Say, Thread};
+use trunkr_pulse::come_back::GoOn;
 use trunkr_pulse::failover::{Pending, Promise};
 use trunkr_pulse::limits::Hit;
 use trunkr_pulse::usage::days::agent_time;
@@ -45,7 +47,7 @@ pub(in crate::workspace) const ALWAYS: &str = "continueAtReset";
 const SECOND: u64 = 1_000;
 const MINUTE: u64 = 60 * SECOND;
 /// It is told a little after the reset: clocks differ, and one that goes on by itself does first.
-const MARGIN: u64 = 15 * SECOND;
+const MARGIN: u64 = trunkr_chat::talk::MARGIN;
 /// From here on a promise is late, and counts [`LATE_COUNT`] more before it is kept.
 const LATE: u64 = 2 * MINUTE;
 const LATE_COUNT: u64 = 10 * SECOND;
@@ -68,6 +70,8 @@ pub(in crate::workspace) struct GoesOn {
     at: u64,
     /// When it is told.
     due: u64,
+    /// It hears what waits in its chat, and nothing else.
+    queue: bool,
     step: Step,
 }
 
@@ -145,11 +149,23 @@ impl Workspace {
                 && view().is_some_and(|view| view.claude_goes_on_itself())
     }
 
+    /// Whether something waits to be sent in the chat of pane `pane`.
+    fn waits_in_chat(&self, pane: PaneId, cx: &App) -> bool {
+        self.chat_in(pane, cx).is_some_and(|chat| chat.read(cx).has_queue())
+    }
+
+    /// What pane `pane`'s agent goes on by. That what waits in its chat goes out is nothing once the
+    /// user took it back, unless every agent goes on.
+    fn promise_of(&self, pane: PaneId, cx: &App) -> Option<&GoesOn> {
+        let goes = self.panes.get(&pane)?.limit.goes_on.as_ref()?;
+        (!goes.queue || self.waits_in_chat(pane, cx) || Self::always(cx)).then_some(goes)
+    }
+
     /// Whether pane `pane`'s agent, which waits at its limit, waits for nobody: the user said that it
     /// goes on, or it does by itself.
     pub(in crate::workspace) fn needs_nobody(&self, pane: PaneId, cx: &App) -> bool {
         let Some(p) = self.panes.get(&pane) else { return false };
-        p.limit.goes_on.is_some()
+        self.promise_of(pane, cx).is_some()
             || p.limit.met().flatten().is_some() && self.goes_on_itself(pane, cx)
     }
 
@@ -166,7 +182,12 @@ impl Workspace {
         pane: PaneId,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((at, now)) = self.room_at(pane, cx).zip(Some(now_ms(cx))) else { return false };
+        self.room_at(pane, cx).is_some_and(|at| self.promise(pane, at, false, cx))
+    }
+
+    /// The agent of pane `pane` goes on `at`; `queue`: what waits in its chat goes out then.
+    fn promise(&mut self, pane: PaneId, at: u64, queue: bool, cx: &mut Context<Self>) -> bool {
+        let now = now_ms(cx);
         let agent = self.accounts_agent(pane, cx).and_then(Agent::from_name);
         let from = agent.and_then(|agent| self.plan_of(pane, agent));
         let Some(p) = self.panes.get_mut(&pane) else { return false };
@@ -175,8 +196,8 @@ impl Workspace {
         let event = p.limit.event.clone().unwrap_or_default();
         let waits = Pending { thread, from, event, provider: None };
         let due = if at > now { at + MARGIN } else { now };
-        agents::promise(Promise { waits: waits.clone(), at }, cx);
-        p.limit.goes_on = Some(GoesOn { waits, at, due, step: Step::Waits });
+        agents::promise(Promise { waits: waits.clone(), at, queue }, cx);
+        p.limit.goes_on = Some(GoesOn { waits, at, due, queue, step: Step::Waits });
         self.watch_limit(pane, cx);
         cx.notify();
         true
@@ -210,14 +231,22 @@ impl Workspace {
         self.watch_limit(pane, cx);
         let ahead = self.room_at(pane, cx).is_some_and(|at| at > now_ms(cx));
         let itself = ahead && self.goes_on_itself(pane, cx) && self.chat_in(pane, cx).is_some();
-        ahead && !itself && Self::always(cx) && self.promise_to_go_on(pane, cx)
+        if itself {
+            // It says so itself, on its own account.
+            let own = self.panes.get(&pane).and_then(|p| p.limit.met()).flatten();
+            if let Some(own) = own {
+                self.promise(pane, own, true, cx);
+            }
+            return false;
+        }
+        ahead && Self::always(cx) && self.promise_to_go_on(pane, cx)
     }
 
     /// "Continues at 18:00", of a pane whose agent goes on without the user.
     pub(in crate::workspace) fn promise_line(&self, pane: PaneId, cx: &App) -> Option<String> {
         let limit = &self.panes.get(&pane)?.limit;
         let own = || limit.met().flatten().filter(|_| self.goes_on_itself(pane, cx));
-        let at = limit.goes_on.as_ref().map(|goes| goes.at).or_else(own)?;
+        let at = self.promise_of(pane, cx).map(|goes| goes.at).or_else(own)?;
         let now = now_ms(cx);
         Some(match at > now {
             true => format!("Continues at {}", time(at, now)),
@@ -230,7 +259,10 @@ impl Workspace {
     pub(super) fn resume_promises(&mut self, only: Option<PaneId>, cx: &mut Context<Self>) {
         let on = crate::pulse::enabled(cx);
         let now = now_ms(cx);
-        for Promise { waits, at } in agents::promises(cx).to_vec() {
+        // What waits in a chat goes out after a restart only where agents go on by themselves.
+        let restarts = only.is_none() && GoOn::of(crate::config::settings(cx)) != GoOn::Itself;
+        let rests = restarts && !Self::always(cx);
+        for Promise { waits, at, queue } in agents::promises(cx).to_vec() {
             let its =
                 |p: &super::super::super::Pane| p.agent.remembered.as_ref() == Some(&waits.thread);
             let pane = self.panes.iter().find(|(_, p)| its(p)).map(|(id, _)| *id);
@@ -238,6 +270,7 @@ impl Workspace {
                 continue;
             }
             let agent = waits.thread.agent;
+            let on = on && !(queue && rests);
             let pane =
                 pane.filter(|&id| on && self.plan_of(id, agent).as_ref() == Some(&waits.from));
             let Some((pane, p)) = pane.and_then(|id| Some((id, self.panes.get_mut(&id)?))) else {
@@ -247,7 +280,7 @@ impl Workspace {
             let mark = agents::full(&waits.from, cx).filter(|mark| !mark.guess);
             p.limit.wait_at(Some(Some(mark.map_or(at, |mark| mark.until))));
             let due = if at + MARGIN < now { now + LATE_COUNT } else { at + MARGIN };
-            p.limit.goes_on = Some(GoesOn { waits, at, due, step: Step::Waits });
+            p.limit.goes_on = Some(GoesOn { waits, at, due, queue, step: Step::Waits });
             self.watch_limit(pane, cx);
         }
         cx.notify();
@@ -330,9 +363,20 @@ impl Workspace {
     ) -> Option<Duration> {
         let now = now_ms(cx);
         let p = self.panes.get(&pane)?;
-        let GoesOn { waits, step, .. } = p.limit.goes_on.clone()?;
+        let GoesOn { waits, step, queue, .. } = p.limit.goes_on.clone()?;
         let Step::Tries(since) = step else { return None };
         let long = now.saturating_sub(since) >= TRIES;
+        if queue {
+            if self.unsent.reads() && !long {
+                return Some(TRY);
+            }
+            let holds = self.promise_of(pane, cx).is_some();
+            let Some(chat) = self.chat_in(pane, cx).filter(|_| holds) else {
+                self.unpromise(pane, cx);
+                return None;
+            };
+            return self.tell_chat(pane, &chat, long, window, cx);
+        }
         let own = p.limit.met().flatten();
         // They stay where they are in a chat; elsewhere they would be sent along or go with the
         // program.
@@ -406,9 +450,15 @@ impl Workspace {
             return None;
         }
         if self.chat_takes(pane, cx) == Some(true) {
-            chat.update(cx, |chat, cx| chat.tell(WORDS, cx));
+            let queue = self.waits_in_chat(pane, cx);
             let now = now_ms(cx);
-            self.panes.get_mut(&pane)?.limit.goes_on.as_mut()?.step = Step::Told(now);
+            let goes = self.panes.get_mut(&pane)?.limit.goes_on.as_mut()?;
+            goes.step = Step::Told(now);
+            let queue = queue && goes.queue;
+            chat.update(cx, |chat, cx| match queue {
+                true => chat.goes_out(cx),
+                false => _ = chat.tell(WORDS, cx),
+            });
             return Some(TRY);
         }
         if long {
@@ -468,26 +518,33 @@ impl Workspace {
         let p = self.panes.get(&pane).filter(|_| !self.failover.contains_key(&pane))?;
         let own = p.limit.met()?;
         let now = now_ms(cx);
-        if let Some(goes) = &p.limit.goes_on {
+        let itself = self.goes_on_itself(pane, cx);
+        if let Some(goes) = self.promise_of(pane, cx).filter(|goes| !(goes.queue && itself)) {
             let left = goes.due.saturating_sub(now);
+            let queue = goes.queue && self.waits_in_chat(pane, cx);
+            let what = if queue { "What waits goes out" } else { "Continues" };
             return Some(match goes.step {
                 Step::Waits if goes.at > now && left > MINUTE => {
                     let text = format!(
-                        "Continues at {} \u{b7} {}",
+                        "{what} at {} \u{b7} {}",
                         time(goes.at, now),
                         time_left(goes.at - now)
                     );
                     Line::Promised { text }
                 }
                 Step::Waits if left > 0 => {
-                    Line::Promised { text: format!("Continues {}", time_left(left)) }
+                    Line::Promised { text: format!("{what} {}", time_left(left)) }
                 }
                 _ => Line::Now,
             });
         }
-        let itself = self.goes_on_itself(pane, cx);
         let at = self.room_at(pane, cx);
         if at.is_some_and(|at| at <= now) || own.is_some_and(|own| own <= now) {
+            // What waits in a chat goes out a moment later.
+            let soon = own.is_some_and(|own| (own..own + MARGIN).contains(&now));
+            if itself && soon && self.chat_in(pane, cx).is_some() {
+                return Some(Line::Now);
+            }
             // One that waits since a restart has a line of its own for that, which looks first at what
             // is done.
             let rests = self.waits_since_restart(pane).is_some();
