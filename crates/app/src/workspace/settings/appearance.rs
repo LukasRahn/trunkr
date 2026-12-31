@@ -30,8 +30,8 @@ const FRAMES: [(&str, FrameSize); 3] =
 
 /// The shipped pairs, day before night, the built-in dark themes, the light ones, then the user's own
 /// files: a day and a night of theirs beside each other first, then the rest by name. One that is no
-/// longer offered (`theme_ours::is_retired`) is there while the settings name it, and for the rest
-/// of the run in which it was left: a click beside it takes nothing away for good. It shows what the
+/// longer offered (`theme_ours::is_retired`) is there while the settings name it, as the day's or the
+/// night's too, and for the rest of the run in which it was left: a click beside it takes nothing away for good. It shows what the
 /// window shows: the theme file in front, else its built-in theme (Graphite after the way back,
 /// though the config's theme is another), else the config's.
 pub(in crate::workspace) fn theme_rows(cx: &App) -> ThemeRows {
@@ -43,9 +43,16 @@ pub(in crate::workspace) fn theme_rows(cx: &App) -> ThemeRows {
         Some((theme.name.clone().into(), ThemePick::File(id.to_owned())))
     };
     let builtin = |id: ThemeId| (id.label().into(), ThemePick::Builtin(id));
+    let follow = theme_system::follow(cx);
     let was_shown = |id: &str| {
-        let named = config.is_some_and(|theme| theme.id() == id);
-        named || crate::theme_files::in_use(cx).as_deref() == Some(id) || crate::theme::seen(id, cx)
+        let is = |pick: &ThemePick| match pick {
+            ThemePick::Builtin(theme) => theme.id() == id,
+            ThemePick::File(file) => file == id,
+        };
+        config.is_some_and(|theme| theme.id() == id)
+            || follow.as_ref().is_some_and(|f| is(f.shown()) || is(f.next()))
+            || crate::theme_files::in_use(cx).as_deref() == Some(id)
+            || crate::theme::seen(id, cx)
     };
     let mut rows: Vec<(SharedString, ThemePick)> = Vec::new();
     rows.extend(theme_ours::DUOS.iter().flat_map(|duo| [duo.day.0, duo.night.0]).filter_map(file));

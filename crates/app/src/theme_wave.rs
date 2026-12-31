@@ -791,7 +791,7 @@ mod tests {
             .filter(|q| {
                 q.bounds.size.width.0 > 100.0 && here(q.bounds) && here(q.content_mask.bounds)
             })
-            .filter_map(|q| q.background.as_solid().map(|c| (q.order, c.h)))
+            .filter_map(|q| q.background.as_solid().filter(|c| c.a > 0.0).map(|c| (q.order, c.h)))
             .collect();
         hues.sort_by_key(|(order, _)| *order);
         hues.into_iter().map(|(_, hue)| hue).collect()
@@ -812,7 +812,7 @@ mod tests {
         assert!((150.0..480.0).contains(&r), "on its way: {r}");
         assert_eq!(at(&out, (400.0, 300.0)).last(), Some(&0.6), "inside");
         assert_eq!(at(&out, (2.0, 2.0)).last(), Some(&0.1), "outside");
-        assert_eq!(out.underlines.len(), 4 + 3, "the new look's reach, the old one's what is left");
+        assert_eq!(out.underlines.len(), 3 + 1, "three new ones inside, one old one outside");
         let top = out.underlines.iter().map(|u| u.order).max().unwrap();
         assert!(out.shadows.iter().all(|s| s.order > top), "the light is above");
         out.clear();
@@ -862,7 +862,9 @@ mod tests {
         for up in [false, true] {
             let mut water = water(vec![Wave { course: Course::Level { up }, ..wave(&old, 0.0) }]);
             let mut out = Scene::default();
-            assert!(water.show(&new, &mut out, 0.0) && water.show(&new, &mut out, 50.0));
+            assert!(water.show(&new, &mut out, 0.0));
+            out.clear();
+            assert!(water.show(&new, &mut out, 50.0));
             let left = |y: f32| {
                 let here = |q: &&Quad| {
                     let b = q.content_mask.bounds;

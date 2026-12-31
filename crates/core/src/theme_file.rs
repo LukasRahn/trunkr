@@ -641,7 +641,8 @@ fn guide_with(gallery: bool) -> String {
         - `style`: the font, the corners, the lines, fills, the light and the pattern of the ground, \
         and an image behind the panes (below).\n\
         - `pair`: the id of the theme that is its other side, light to a dark one. Each names the \
-        other, and Settings shows the two as one.\n\n\
+        other. Settings shows the two as one, and a window that follows the system changes between \
+        them.\n\n\
         A colour is `\"#rrggbb\"`; in `chrome` also `\"#rrggbbaa\"`, with transparency. Case does \
         not matter. A file over 256 KB is not read.\n\n\
         Text stays readable: `text`, `textDim`, `textFaint`, `warning` and `danger` on `bg`, \

@@ -663,6 +663,18 @@ fn the_switch_makes_the_theme_follow_the_system(cx: &mut gpui::TestAppContext) {
     assert!(cx.debug_bounds(next(2)).is_some(), "and brings its own day");
     press_at("set-theme-system", cx);
     assert_eq!(marked_tile(cx), Some(3), "what shows stays");
+    // One that is no longer offered stays in the list as the night's, though the day's shows.
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        let ocean = ThemePick::Builtin(ThemeId::Ocean);
+        cx.update(|_, cx| super::appearance::theme_rows(cx).0.iter().any(|(_, p)| *p == ocean))
+    };
+    assert!(!listed(cx));
+    cx.update(|_, cx| {
+        let ocean = ThemePick::Builtin(ThemeId::Ocean);
+        crate::theme_system::begin(ocean, false, true, cx);
+    });
+    assert!(listed(cx));
+    cx.update(|_, cx| crate::theme_system::stop(cx));
     assert!((0..30).all(|i| cx.debug_bounds(next(i)).is_none()));
     cx.update(|_, cx| {
         assert_eq!(setting_value(cx, trunkr_core::theme_system::KEY), None);

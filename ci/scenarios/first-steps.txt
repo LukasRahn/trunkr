@@ -12,6 +12,8 @@ picture look
 
 # A theme shows as soon as it is clicked, by its name the side that is like the window; Enter goes on.
 click "Fathom"
+pause 150ms
+picture look-wave
 pause 1s
 picture look-fathom
 click "Halflight"

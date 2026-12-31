@@ -86,7 +86,7 @@ impl Front {
                 let mut at = soft[1];
                 while at < soft[3] {
                     // The steps lie at the same places in every area.
-                    let next = (((at - from) / step).floor() + 1.0) * step + from;
+                    let next = (((at - from) / step + 0.01).floor() + 1.0) * step + from;
                     let next = next.max(at + 0.5).min(soft[3]);
                     let left_of_it = self.left(0.0, (at + next) / 2.0);
                     if left_of_it > 0.0 {

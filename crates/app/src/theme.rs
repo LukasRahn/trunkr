@@ -63,9 +63,9 @@ pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
     let before = cx.try_global::<ActiveTheme>().and_then(|t| t.image.clone());
     if let Some(before) = before.filter(|b| image.as_ref().is_none_or(|i| i.id() != b.id())) {
         after(waves, cx, move |cx| {
-            // The same image may be back by then.
+            // After a wave the same image may be back.
             let shown = cx.try_global::<ActiveTheme>().and_then(|t| t.image.as_ref());
-            if shown.is_none_or(|shown| shown.id() != before.id()) {
+            if !waves || shown.is_none_or(|shown| shown.id() != before.id()) {
                 free_images(vec![before], cx);
             }
         });
