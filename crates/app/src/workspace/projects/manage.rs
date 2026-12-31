@@ -580,6 +580,7 @@ impl Workspace {
         self.remove_entries(entries, window, cx);
         self.go_on_at(next_place, window, cx);
         let undo = Message::news(visible_name(&back.project.name), "Removed")
+            .sign(crate::icons::TRASH)
             .action("Undo", move |ws, window, cx| ws.project_back(&back, window, cx));
         self.say(undo, cx);
     }

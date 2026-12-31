@@ -180,6 +180,7 @@ impl Workspace {
         };
         let undo = Message::news(title, first_of(&names))
             .why(names_of(&names))
+            .sign(crate::icons::TABS)
             .action("Undo", move |ws, window, cx| ws.reopen_tabs(&was, window, cx));
         self.offer_undo(undo, cx);
     }

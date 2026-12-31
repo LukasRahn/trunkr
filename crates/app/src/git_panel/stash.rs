@@ -161,7 +161,8 @@ impl GitPanel {
                 );
             }
             let panel = cx.weak_entity();
-            let message = Message::news("Deleted what was put aside", label);
+            let message =
+                Message::news("Deleted what was put aside", label).sign(crate::icons::TRASH);
             let message = message.action("Undo", move |_, window, cx| {
                 let _ = panel.update(cx, |this, cx| undo(this, window, cx));
             });

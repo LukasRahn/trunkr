@@ -311,7 +311,7 @@ impl Workspace {
                     }
                 });
             };
-            ws.say(said.action("Undo", undo), cx);
+            ws.say(said.sign(crate::icons::GIT_MERGED).action("Undo", undo), cx);
         });
     }
 

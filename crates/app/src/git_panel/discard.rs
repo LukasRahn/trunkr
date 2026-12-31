@@ -229,10 +229,12 @@ impl GitPanel {
                 (false, left) => {
                     let panel = cx.weak_entity();
                     let line = left.unwrap_or_else(|| "Kept for 7 days".into());
-                    let message =
-                        Message::news(title, line).action("Undo", move |_, window, cx| {
+                    let message = Message::news(title, line).sign(crate::icons::DISCARD).action(
+                        "Undo",
+                        move |_, window, cx| {
                             let _ = panel.update(cx, |this, cx| undo(this, window, cx));
-                        });
+                        },
+                    );
                     say(window, cx, message)
                 }
             }
