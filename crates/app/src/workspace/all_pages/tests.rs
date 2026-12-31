@@ -329,6 +329,26 @@ fn the_menu_of_a_page_keeps_it_or_not(cx: &mut TestAppContext) {
     assert_eq!(names(&view, cx), (all, Some(1)), "those of its project, and itself marked");
 }
 
+/// WHEN a page's menu in a window of its pane's own leads to the list THEN that opens in the main
+/// window and has its keys.
+#[gpui::test]
+fn the_list_opens_in_the_main_window(cx: &mut TestAppContext) {
+    let (view, cx, _two, data) = window(cx);
+    let sales = page("Sales", cx).unwrap();
+    let file = data.path().join(crate::page_store::FOLDER).join(&sales.newest().file);
+    super::super::tearoff::tests::tear_off(&view, 1, cx);
+    let own = cx.update(|_, cx| view.read(cx).window_of(1));
+    own.update(cx, |_, window, cx| {
+        view.update(cx, |ws, cx| ws.open_page_way(1, &file, PageWay::All, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(names(&view, cx).1, Some(1));
+    let list = card(&view, cx).unwrap();
+    assert!(cx.update(|window, cx| list.read(cx).has_focus(window, cx)));
+}
+
 /// WHEN a page's name is typed into Ctrl+K THEN it is there, and Enter opens it; nothing is there
 /// before anything is typed.
 #[gpui::test]

@@ -343,7 +343,7 @@ impl Workspace {
             }
             ChatAsks::Earlier => {
                 let open = super::EarlierConversations { project: None, pane: Some(id) };
-                self.open_earlier(&open, window, cx)
+                self.in_main(window, cx, move |ws, window, cx| ws.open_earlier(&open, window, cx))
             }
             ChatAsks::Restart => self.restart_chat(id, window, cx),
             ChatAsks::Rest => self.stays_put(id, window, cx),

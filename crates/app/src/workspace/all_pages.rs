@@ -259,10 +259,12 @@ impl Workspace {
                         place.and_then(|at| self.project_of_place(at)).map(str::to_owned)
                     }
                 };
-                self.open_pages(&AllPages { project }, window, cx);
-                if let Some(((card, _), page)) = self.open.pages.as_ref().zip(page) {
-                    card.update(cx, |card, _| card.begin_at(page.id));
-                }
+                self.in_main(window, cx, move |ws, window, cx| {
+                    ws.open_pages(&AllPages { project }, window, cx);
+                    if let Some(((card, _), page)) = ws.open.pages.as_ref().zip(page) {
+                        card.update(cx, |card, _| card.begin_at(page.id));
+                    }
+                });
             }
             PageWay::Beside | PageWay::Browser | PageWay::Folder => {}
         }
