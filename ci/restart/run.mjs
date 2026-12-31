@@ -327,9 +327,9 @@ const cases = {
   /** It rests beside a server that it started: it waits for nothing, and stays at rest. */
   async server(world) {
     world.start(`${field}${types('serve the shop')}pause 200s\n`)
-    await until('the turn', () => world.said('chat').length && world.at()['pane-1'] === 'works')
-    await until('its end', () => !world.note().agents.length)
-    await nap(1000)
+    await until('its turn', () => world.said('chat').length)
+    await nap(3000)
+    is(world.at(), {}, 'at work')
     await world.cut()
     world.start('wait "Message Claude Code" 60s\npause 12s\npicture rests\n')
     await world.done()
