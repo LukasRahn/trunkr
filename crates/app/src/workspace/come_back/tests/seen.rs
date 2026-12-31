@@ -282,6 +282,8 @@ fn home_lists_who_came_back(cx: &mut TestAppContext) {
     let on_home = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).on_home());
     assert!(on_home(cx), "the row's click went along");
     works(&world, &view, 1, cx);
+    says_it(&view, 1, world.info(Status::Waiting, Key::Input, 1), cx);
+    assert!(home(&view, cx).contains(&(1, Since::Waits("Needs you".into()), false)));
     says_it(&view, 1, world.info(Status::Done, Key::Done, 1), cx);
     assert!(home(&view, cx).contains(&(1, Since::Done, false)));
     click("home-back-3".into(), cx);
