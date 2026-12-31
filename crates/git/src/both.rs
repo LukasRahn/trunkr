@@ -45,6 +45,12 @@ impl Git {
                 let before = parent.as_ref().map(|parent| kept(format!("{parent}:{old}")));
                 (before.transpose()?.flatten(), kept(format!("{id}:{path}"))?)
             }
+            Side::Since(base) => {
+                if !is_object_id(base) {
+                    return Err("This is not a commit".into());
+                }
+                (kept(format!("{base}:{old}"))?, lies(at, path)?)
+            }
         })
     }
 

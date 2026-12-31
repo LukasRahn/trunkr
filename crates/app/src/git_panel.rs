@@ -9,6 +9,7 @@
 
 mod branch;
 mod branch_list;
+mod branch_look;
 mod changes;
 mod diff;
 mod discard;
@@ -27,8 +28,11 @@ mod pictures;
 mod pull_request;
 mod read;
 mod remote;
+mod revert;
+mod rows;
 mod stash;
 mod to_push;
+mod whole;
 mod write;
 
 use std::cell::Cell;
@@ -43,6 +47,7 @@ use gpui::{
     WeakEntity, Window, actions, div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::diff_more::More;
 use trunkr_core::folder_move::Moves;
 use trunkr_core::home::same_path;
 use trunkr_core::server_place::ServerPlace;
@@ -70,6 +75,7 @@ use crate::servers::Servers;
 use crate::workspace::side_panel::{DocEvent, DrawnAt, GitWhere, SideContext, SideTabView};
 use crate::workspace::{Message, Workspace, git_on, say};
 use branch_list::BranchList;
+use branch_look::AllOf;
 use changes::{Group, Later, Row};
 use diff::{DiffDoc, DiffOut, Place, Subject};
 pub(crate) use diff::{Line as DrawnLine, drawn as drawn_lines, with_words};
@@ -155,6 +161,8 @@ struct Open {
     standing: Standing,
     /// What a push would take along.
     unpushed: Unpushed,
+    /// All that the branch changed. `None`: it is not read yet, or there is nothing to compare with.
+    all: Option<AllOf>,
     fetched: Option<SystemTime>,
     /// Why the last read failed: the rows are from the one before.
     stale: Option<String>,
@@ -290,6 +298,8 @@ pub enum Wanted {
     PullRequest,
     /// What is not committed, and the conflicts.
     Changes,
+    /// All that the branch changed.
+    AllOfBranch,
 }
 
 /// A checkout with a job, and what was pressed meanwhile.
@@ -369,6 +379,8 @@ pub struct GitPanel {
     wants_keys: bool,
     /// `true`: the look it waited for is there.
     wanted: Option<(Wanted, bool)>,
+    /// All of the branch opens as soon as it was read.
+    wants_all: bool,
     /// The branch list, while it is open.
     branches: Option<(Entity<BranchList>, Option<FocusHandle>, Subscription)>,
     /// The branch's name, which has the list: Tab goes on from there.
@@ -526,6 +538,7 @@ impl GitPanel {
             message_of: None,
             wants_keys: false,
             wanted: None,
+            wants_all: false,
             branches: None,
             name_focus: cx.focus_handle().tab_stop(true),
             committed: false,
@@ -563,6 +576,7 @@ impl GitPanel {
         self.came = true;
         self.wants_keys = false;
         self.wanted = None;
+        self.wants_all = false;
         self.branches = None;
         self.committed = false;
         self.list = UniformListScrollHandle::new();
@@ -686,6 +700,7 @@ impl GitPanel {
             }
             Wanted::PullRequest => self.show_pull(window, cx),
             Wanted::Changes => self.show_part(Part::Changes, cx),
+            Wanted::AllOfBranch => self.want_all_of(cx),
         }
     }
 
@@ -719,7 +734,9 @@ impl GitPanel {
         match out {
             HistoryOut::Changes => self.show_part(Part::Changes, cx),
             HistoryOut::File(commit, at) => self.open_commit_file(commit.clone(), *at, cx),
+            HistoryOut::Whole(at, commit) => self.show_commit(at.clone(), commit, cx),
             HistoryOut::Branch(at, id) => self.ask_branch_at(at.clone(), *id, window, cx),
+            HistoryOut::Revert(at, commit) => self.revert(at, commit.clone(), window, cx),
             HistoryOut::Leave => {
                 let workspace = self.workspace.clone();
                 window.defer(cx, move |window, cx| {
@@ -854,9 +871,10 @@ impl GitPanel {
             let Ok(took) = took else { return };
             // The lines come after the rows: for a long list they take as long again.
             if let Some((at, changes)) = took {
-                let count = cx
-                    .background_executor()
-                    .spawn(async move { git.counts(&at, &changes, &watch).ok() });
+                let count = cx.background_executor().spawn({
+                    let (git, watch) = (git.clone(), watch.clone());
+                    async move { git.counts(&at, &changes, &watch).ok() }
+                });
                 let counts = count.await;
                 let _ = this.update(cx, |this, cx| {
                     if this.epoch == epoch
@@ -866,6 +884,22 @@ impl GitPanel {
                     {
                         open.counts = counts;
                         cx.notify();
+                    }
+                });
+                // And after them what the branch has as a whole, which takes longer again.
+                let ask = this.update(cx, |this, cx| {
+                    (this.epoch == epoch).then(|| this.ask_all_of(cx)).flatten()
+                });
+                let all = match ask.ok().flatten() {
+                    Some(ask) => {
+                        let read = async move { ask.read(&git, &watch) };
+                        cx.background_executor().spawn(read).await
+                    }
+                    None => Ok(None),
+                };
+                let _ = this.update(cx, |this, cx| {
+                    if this.epoch == epoch {
+                        this.take_all_of(all, cx);
                     }
                 });
             }
@@ -922,13 +956,15 @@ impl GitPanel {
         }
         let ticked = Arc::new(ticks.of(&found.changes, merging));
         let ask = (found.at.clone(), found.changes.clone());
-        let (counts, before) = match &mut self.state {
+        let (counts, before, all) = match &mut self.state {
             State::Open(open) => {
                 let last = (std::mem::take(&mut open.standing), std::mem::take(&mut open.unpushed));
-                (std::mem::take(&mut open.counts), last)
+                (std::mem::take(&mut open.counts), last, open.all.take())
             }
             State::Reading | State::Off(_) => Default::default(),
         };
+        // Of the same branch, until it is read again.
+        let all = all.filter(|all| Some(&all.branch) == found.changes.status.branch.as_ref());
         // git did not say this time: what it said last of the same branch.
         let same = before.0.branch == found.changes.status.branch;
         let before = if same { before } else { Default::default() };
@@ -943,6 +979,7 @@ impl GitPanel {
             operation,
             standing,
             unpushed,
+            all,
             fetched: found.fetched,
             stale: None,
         }));
@@ -1038,7 +1075,7 @@ impl GitPanel {
 
     /// Closes the document, a diff or a log.
     fn close_diff(&mut self, cx: &mut Context<Self>) {
-        let diff = self.doc.read(cx).subject().is_some();
+        let diff = self.doc.read(cx).is_open();
         if diff {
             self.doc.update(cx, |doc, cx| doc.close(cx));
             self.mark_file(cx);
@@ -1057,6 +1094,9 @@ impl GitPanel {
             DiffOut::Step { forward } => return self.step_diff(forward, window, cx),
             DiffOut::Hunk(hunk) => return self.press_hunk(hunk, window, cx),
             DiffOut::NotKept(why) => return flash_refused(window, cx, why),
+            DiffOut::NoMore(ref why) => return flash_refused(window, cx, why.clone()),
+            DiffOut::OpenEntry(ref entry) => return self.open_file(entry, window, cx),
+            DiffOut::BringBack => return self.bring_back_shown(window, cx),
             DiffOut::OpenFile | DiffOut::Tick | DiffOut::Side(_) => {}
         }
         let doc = self.doc.read(cx);
@@ -1106,7 +1146,7 @@ impl GitPanel {
             git.stage_hunks(at, &subject.side(), &subject.entry.path, &sheet.diff, hunks)?;
             // Should this fail, the read after it says so.
             let left = Subject { group, ..subject };
-            Ok::<_, String>(left.read(git, None, &Watch::default()).ok())
+            Ok::<_, String>(left.read(git, None, &mut More::default(), &Watch::default()).ok())
         };
         self.run(at, Job::quiet(), window, cx, work, move |this, done, _, window, cx| match done {
             Ok(Some(sheet)) => this.doc.update(cx, |doc, cx| doc.replace(epoch, group, sheet, cx)),
@@ -1557,7 +1597,7 @@ impl GitPanel {
     /// What the diff shows, row by row; `None` while none is open.
     pub(crate) fn diff_says(&self, cx: &App) -> Option<Vec<String>> {
         let doc = self.doc.read(cx);
-        doc.subject().map(|_| doc.says())
+        doc.is_open().then(|| doc.says())
     }
 
     /// While its find bar is open: the marked match, and how many there are.

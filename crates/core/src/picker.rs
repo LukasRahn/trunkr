@@ -870,7 +870,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 83] = [
+pub static ACTIONS: [ActionDef; 84] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("go-on", "Waiting agents go on", "restart continue resume all", Needs::Resting, None),
@@ -946,6 +946,13 @@ pub static ACTIONS: [ActionDef; 83] = [
     act("git-fetch", "Fetch", "git remote", Needs::Nothing, None),
     act("git-history", "History", "git log commits graph", Needs::Nothing, None),
     act("git-pull-request", "Pull request", "github checks merge review", Needs::Nothing, None),
+    act(
+        "git-all-of-branch",
+        "All of this branch",
+        "git diff review changes against main",
+        Needs::Nothing,
+        None,
+    ),
     act("git-switch", "Switch branch\u{2026}", "git checkout new branch", Needs::Nothing, None),
     act("memory", "Memory panel", "claude notes side panel", Needs::Nothing, None),
     act("project-note", "Project note", "about describe agents memory", Needs::Project, None),
@@ -1933,6 +1940,7 @@ mod tests {
             "git-fetch",
             "git-history",
             "git-pull-request",
+            "git-all-of-branch",
             "git-switch",
             "memory",
             "files",

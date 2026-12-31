@@ -281,7 +281,7 @@ pub(crate) fn parse_counts(raw: &str) -> HashMap<String, Lines> {
 
 /// The lines of the new files, which git does not count: all of them added. A file that is not
 /// looked into (a link, a very large one) has none, and nothing has beyond [`NEW_BYTES`].
-fn new_lines(root: &str, changes: &Changes, watch: &Watch) -> HashMap<String, Lines> {
+pub(crate) fn new_lines(root: &str, changes: &Changes, watch: &Watch) -> HashMap<String, Lines> {
     let mut counts = HashMap::new();
     let root = Path::new(root);
     let mut real_root = None;

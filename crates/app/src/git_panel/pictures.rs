@@ -13,7 +13,8 @@ use trunkr_git::run::Watch;
 use trunkr_git::service::{Disk, Git};
 use trunkr_ui::{cut_text, hsla};
 
-use super::diff::{DiffDoc, Subject};
+use super::diff::{Both, DiffDoc, LINE};
+use super::rows::PICTURE;
 use crate::doc_head::EDGE;
 use crate::picture::{self, Picture, Room, Step, Zoom, is_picture};
 
@@ -43,20 +44,20 @@ impl Shown {
     }
 }
 
-/// The versions of `subject`'s file where its diff only says `note`. `None`: it is no picture, or
+/// The versions of the file of `both` where its diff only says `note`. `None`: it is no picture, or
 /// neither can be shown. `last` is taken again when nothing changed. Off the UI thread.
 pub(super) fn read(
-    subject: &Subject,
+    both: &Both,
     note: Option<&str>,
     git: &Git,
     last: Option<&Pictures>,
     watch: &Watch,
 ) -> Option<Found> {
-    let path = &subject.entry.path;
-    if note != Some(BINARY) || !is_picture(path) || subject.at.disk != Disk::Here {
+    let path = both.path;
+    if note != Some(BINARY) || !is_picture(path) || both.at.disk != Disk::Here {
         return None;
     }
-    let versions = git.versions(&subject.at, &subject.side(), path, subject.from(), watch);
+    let versions = git.versions(both.at, both.side, path, both.from, watch);
     let (before, after) = versions.ok()?;
     let mut seal = DefaultHasher::new();
     (&before, &after).hash(&mut seal);
@@ -98,6 +99,48 @@ impl Pictures {
     fn side(&self) -> f32 {
         let sizes = self.each().filter_map(Shown::picture).map(Picture::size);
         sizes.map(|(w, h)| w.max(h)).max().unwrap_or(1) as f32
+    }
+}
+
+impl Pictures {
+    /// Row `part` of the rows they get among many files: each draws all of them and shows its own.
+    pub(super) fn render_part(&self, part: u8, t: &ChromeTheme) -> Div {
+        let high = f32::from(PICTURE) * LINE;
+        let both = self.before.is_some() && self.after.is_some();
+        let side = |shown: &Shown, word: &'static str| {
+            let words = match shown.picture() {
+                Some(picture) => format!("{word} \u{b7} {}", picture.words()),
+                None => format!("{word} \u{b7} No preview"),
+            };
+            let words = div()
+                .h(px(LINE))
+                .px(px(EDGE))
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_faint))
+                .truncate()
+                .child(words);
+            let room = div().relative().flex_1().min_h(px(0.0)).mx(px(EDGE)).mb(px(EDGE));
+            let drawn =
+                shown.picture().map(|picture| picture::drawn(picture, &Zoom::default(), t, |_| {}));
+            let own = div().flex_1().min_w(px(0.0)).h_full().flex().flex_col();
+            own.child(words).child(room.children(drawn))
+        };
+        let before = self.before.as_ref();
+        let before = before.map(|shown| side(shown, if both { "Before" } else { "Deleted" }));
+        let after = self.after.as_ref();
+        let after = after.map(|shown| side(shown, if both { "After" } else { "New" }));
+        let all = div()
+            .absolute()
+            .left_0()
+            .top(px(-f32::from(part) * LINE))
+            .w_full()
+            .h(px(high))
+            .pt(px(tokens::SPACE_SM))
+            .flex()
+            .font_family(trunkr_ui::ui_font())
+            .children(before)
+            .children(after);
+        div().relative().w_full().h(px(LINE)).overflow_hidden().child(all)
     }
 }
 

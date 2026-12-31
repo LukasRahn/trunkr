@@ -89,9 +89,13 @@ fn source(row: &DiffLine, part: &Range<usize>, len: usize) -> String {
 }
 
 /// The text `marked` holds: a line break between the rows, nothing of the rows between the changes.
-fn copied<'a>(marked: &Marked, rows: impl Iterator<Item = (&'a DiffLine, usize)>) -> String {
+fn copied<'a>(
+    marked: &Marked,
+    rows: impl Iterator<Item = Option<(&'a DiffLine, usize)>>,
+) -> String {
     let mut lines = Vec::new();
-    for (at, (row, len)) in rows.enumerate() {
+    for (at, row) in rows.enumerate() {
+        let Some((row, len)) = row else { continue };
         let Some((part, _)) = marked.part(at, len) else { continue };
         if matches!(row.kind, DiffKind::Add | DiffKind::Del | DiffKind::Ctx) {
             lines.push(source(row, &part, len));
@@ -121,8 +125,8 @@ fn word_at(text: &str, at: usize) -> Range<usize> {
 impl DiffDoc {
     /// The place in the text under `point`: the nearest one, also beyond the rows.
     fn spot_at(&self, point: Point<Pixels>, window: &Window) -> Option<Spot> {
-        let sheet = self.sheet.as_ref()?;
-        let last = sheet.lines.len().checked_sub(1)?;
+        let last = self.rows.count().checked_sub(1)?;
+        let text = |row| self.rows.line(row).map(|(_, line)| line.text.clone()).unwrap_or_default();
         let list = self.list.0.borrow().base_handle.clone();
         let y = f32::from(point.y - list.bounds().top() - list.offset().y) / LINE;
         if y < 0.0 {
@@ -130,10 +134,10 @@ impl DiffDoc {
         }
         let row = y as usize;
         if row > last {
-            return Some(Spot { row: last, at: sheet.lines[last].text.len() });
+            return Some(Spot { row: last, at: text(last).len() });
         }
-        let text = sheet.lines[row].text.clone();
-        let gutter = self.columns(sheet, window).gutter;
+        let text = text(row);
+        let gutter = self.columns(window).gutter;
         let x = point.x - self.rows_at.get().left() - gutter + self.x;
         let run = TextRun {
             len: text.len(),
@@ -155,8 +159,8 @@ impl DiffDoc {
         cx: &mut Context<Self>,
     ) {
         let Some(spot) = self.spot_at(e.position, window) else { return };
-        let Some(sheet) = &self.sheet else { return };
-        let text = &sheet.lines[spot.row].text;
+        let Some((_, line)) = self.rows.line(spot.row) else { return };
+        let text = &line.text;
         let (from, to) = match (e.click_count, self.marked) {
             (1, Some(marked)) if e.modifiers.shift => (marked.anchor, spot),
             (1, _) => (spot, spot),
@@ -211,17 +215,17 @@ impl DiffDoc {
     }
 
     pub(super) fn mark_all(&mut self, cx: &mut Context<Self>) {
-        let Some(sheet) = &self.sheet else { return };
-        let Some(last) = sheet.lines.last() else { return };
-        let head = Spot { row: sheet.lines.len() - 1, at: last.text.len() };
+        let Some(row) = self.rows.count().checked_sub(1) else { return };
+        let len = self.rows.line(row).map_or(0, |(_, line)| line.text.len());
+        let head = Spot { row, at: len };
         self.marked = Some(Marked { anchor: Spot::default(), head, held: false });
         cx.notify();
     }
 
     pub(super) fn marked_text(&self) -> Option<String> {
-        let (marked, sheet) = (self.marked?, self.sheet.as_ref()?);
+        let marked = self.marked?;
         marked.ends()?;
-        let rows = sheet.diff.rows.iter().zip(sheet.lines.iter().map(|line| line.text.len()));
+        let rows = self.rows.all().map(|row| row.map(|(row, line)| (row, line.text.len())));
         Some(copied(&marked, rows)).filter(|text| !text.is_empty())
     }
 
@@ -240,10 +244,9 @@ impl DiffDoc {
     ) {
         let marked = self.marked_text();
         let line = || {
-            let row = self.spot_at(at, window)?.row;
-            let sheet = self.sheet.as_ref()?;
-            let len = sheet.lines[row].text.len();
-            Some(source(&sheet.diff.rows[row], &(0..len), len))
+            let (row, line) = self.rows.line(self.spot_at(at, window)?.row)?;
+            let len = line.text.len();
+            Some(source(row, &(0..len), len))
         };
         let label = if marked.is_some() { "Copy" } else { "Copy line" };
         let Some(text) = marked.or_else(line) else { return };
@@ -289,7 +292,7 @@ mod tests {
                 _ => row.text[1..].trim_end_matches('\r').chars().map(drawn).sum(),
             })
             .collect();
-        copied(&Marked { anchor, head, held: false }, rows.iter().zip(lens))
+        copied(&Marked { anchor, head, held: false }, rows.iter().zip(lens).map(Some))
     }
 
     const DIFF: &str = "@@ -1,3 +1,3 @@\n \tlet a = 1;\r\n-old\n+new\u{202e}\n@@ -9 +9 @@\n end\n";

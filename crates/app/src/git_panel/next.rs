@@ -425,7 +425,18 @@ impl GitPanel {
             return;
         };
         if why == NO_IDENTITY && here {
-            return self.ask_identity(at, press, window, cx);
+            // As the button that was pressed: it pushes too.
+            let plan = &press.plan;
+            let says = match (&plan.commit, &plan.pull, &plan.push) {
+                (Some(_), None, Some(_)) => "Commit and push",
+                (Some(_), Some(_), Some(_)) => "Commit and sync",
+                (None, Some(_), Some(_)) => "Sync",
+                _ => what,
+            };
+            let go_on = move |this: &mut Self, at, window: &mut Window, cx: &mut Context<Self>| {
+                this.run_plan(at, press, window, cx)
+            };
+            return self.ask_identity(at, what, says, go_on, window, cx);
         }
         if why == CANCELLED {
             // The user ended it: what was done until then is all there is to say.

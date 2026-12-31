@@ -95,7 +95,9 @@ fn pairs(old: &[Vec<Word>], new: &[Vec<Word>]) -> Vec<(usize, usize)> {
     if old.len() * new.len() > MOST_PAIRS {
         let beside = old.len() == new.len();
         let all = (0..old.len()).filter(|_| beside).map(|at| (at, at));
-        return all.filter(|&(a, b)| alike(&counted(&old[a]), &counted(&new[b])) >= ALIKE).collect();
+        return all
+            .filter(|&(a, b)| alike(&counted(&old[a]), &counted(&new[b])) >= ALIKE)
+            .collect();
     }
     let (mine, its): (Vec<_>, Vec<_>) =
         (old.iter().map(|l| counted(l)).collect(), new.iter().map(|l| counted(l)).collect());
@@ -258,6 +260,10 @@ mod tests {
         texts.iter().zip(words).map(one).collect()
     }
 
+    fn nothing(lines: usize) -> Vec<Vec<String>> {
+        vec![Vec::new(); lines]
+    }
+
     fn parts(diff: &str) -> Vec<Vec<String>> {
         told(diff).into_iter().map(|(_, parts)| parts).collect()
     }
@@ -270,10 +276,7 @@ mod tests {
             [vec![], vec!["sum".to_owned()], vec!["count".into()], vec![]]
         );
         // What was put in alone is told alone.
-        assert_eq!(
-            parts("-send(name);\n+send(name, true);"),
-            [vec![], vec![", true".to_owned()]]
-        );
+        assert_eq!(parts("-send(name);\n+send(name, true);"), [vec![], vec![", true".to_owned()]]);
         // Words beside each other read as one part.
         assert_eq!(
             parts("-// the old way to say it here\n+// one new way to say it here"),
@@ -289,10 +292,10 @@ mod tests {
     /// WHEN little of a line is left, THEN no word of it is told: all of it is new.
     #[test]
     fn a_line_that_became_another_one_has_nothing_told() {
-        assert_eq!(parts("-let a = open(path);\n+// Nobody asks for it any more"), [vec![]; 2] as [Vec<String>; 2]);
-        assert_eq!(parts("-\n+let a = 1;"), [vec![]; 2] as [Vec<String>; 2]);
+        assert_eq!(parts("-let a = open(path);\n+// Nobody asks for it any more"), nothing(2));
+        assert_eq!(parts("-\n+let a = 1;"), nothing(2));
         // The end of the line alone.
-        assert_eq!(parts("-same\n+same"), [vec![]; 2] as [Vec<String>; 2]);
+        assert_eq!(parts("-same\n+same"), nothing(2));
     }
 
     /// WHEN lines came between, THEN each line is laid beside the one it became.
@@ -321,7 +324,7 @@ mod tests {
             [vec!["one".to_owned()], vec![], vec!["two".into()]]
         );
         // Lines that stand apart are none that changed into each other.
-        assert_eq!(parts("-let a = 1;\n between\n+let a = 2;"), [vec![]; 3] as [Vec<String>; 3]);
+        assert_eq!(parts("-let a = 1;\n between\n+let a = 2;"), nothing(3));
     }
 
     #[test]
@@ -339,7 +342,10 @@ mod tests {
             (0..3_000).map(|n| format!("{sign}let a{n} = {word};\n")).collect::<String>()
         };
         let all = parts(&(many('-', "old") + &many('+', "new")));
-        assert_eq!((all.len(), &all[0], &all[5_999]), (6_000, &vec!["old".to_owned()], &vec!["new".into()]));
+        assert_eq!(
+            (all.len(), &all[0], &all[5_999]),
+            (6_000, &vec!["old".to_owned()], &vec!["new".into()])
+        );
         let all = parts(&(many('-', "old") + &many('+', "new") + "+one more"));
         assert!(all.iter().all(Vec::is_empty));
         let long = |word: &str| format!("{word} ").repeat(2_000);

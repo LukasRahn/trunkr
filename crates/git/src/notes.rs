@@ -12,6 +12,7 @@ use trunkr_core::diff_lines::{DiffKind, DiffLine};
 use trunkr_core::home::same_path;
 use trunkr_core::sftp::visible_name;
 
+use crate::looked::Looked;
 use crate::service::THERE;
 
 /// The most notes that are kept, of all folders.
@@ -230,7 +231,12 @@ fn short(id: &str) -> &str {
 
 /// The notes of all folders, in the order they were made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Notes(Vec<Note>);
+pub struct Notes {
+    all: Vec<Note>,
+    /// Which files were looked at. They stand in the same file, and go along with a checkout's folder
+    /// as its notes do.
+    pub looked: Looked,
+}
 
 impl Notes {
     /// The list of a file; `None` for one that is none. A note that does not read is left out.
@@ -241,80 +247,83 @@ impl Notes {
         }
         let mut seen = HashSet::new();
         let notes = file["notes"].as_array()?.iter().filter_map(parse_note);
-        Some(Notes(notes.filter(|note| seen.insert(note.id)).take(MAX_NOTES).collect()))
+        let all = notes.filter(|note| seen.insert(note.id)).take(MAX_NOTES).collect();
+        Some(Notes { all, looked: Looked::parse(&file["looked"]) })
     }
 
     pub fn to_json(&self) -> String {
-        let notes: Vec<Value> = self.0.iter().map(note_json).collect();
-        format!("{:#}\n", json!({ "version": 1, "notes": notes }))
+        let notes: Vec<Value> = self.all.iter().map(note_json).collect();
+        let looked = self.looked.json();
+        format!("{:#}\n", json!({ "version": 1, "notes": notes, "looked": looked }))
     }
 
     /// Those of the checkout `root` ([`RepoAt::key`]).
     pub fn of<'a>(&'a self, root: &'a str) -> impl Iterator<Item = &'a Note> {
-        self.0.iter().filter(move |note| note.is_of(root))
+        self.all.iter().filter(move |note| note.is_of(root))
     }
 
     pub fn get(&self, id: u64) -> Option<&Note> {
-        self.0.iter().find(|note| note.id == id)
+        self.all.iter().find(|note| note.id == id)
     }
 
     /// Adds `note` under an id of its own. A full list drops its oldest sent note for it.
     pub fn add(&mut self, note: Note, now: u64) -> Result<u64, &'static str> {
-        if self.0.len() >= MAX_NOTES {
-            let sent = self.0.iter().position(|note| note.sent_at.is_some()).ok_or(FULL)?;
-            self.0.remove(sent);
+        if self.all.len() >= MAX_NOTES {
+            let sent = self.all.iter().position(|note| note.sent_at.is_some()).ok_or(FULL)?;
+            self.all.remove(sent);
         }
-        let next = self.0.iter().map(|note| note.id.saturating_add(1)).max().unwrap_or(0);
+        let next = self.all.iter().map(|note| note.id.saturating_add(1)).max().unwrap_or(0);
         let id = now.max(next);
-        self.0.push(Note { id, ..note });
+        self.all.push(Note { id, ..note });
         Ok(id)
     }
 
     /// Changes what a note says. It counts as not sent then: the agent has read other words.
     pub fn rewrite(&mut self, id: u64, text: String) {
-        if let Some(note) = self.0.iter_mut().find(|note| note.id == id && note.text != text) {
+        if let Some(note) = self.all.iter_mut().find(|note| note.id == id && note.text != text) {
             (note.text, note.sent_at) = (text, None);
         }
     }
 
     /// The lines of note `id` begin at `first` now. Whether that is new.
     pub fn moved(&mut self, id: u64, first: u32) -> bool {
-        let moved = self.0.iter_mut().find(|note| note.id == id && note.lines.first != first);
+        let moved = self.all.iter_mut().find(|note| note.id == id && note.lines.first != first);
         moved.map(|note| note.lines.move_to(first)).is_some()
     }
 
     pub fn sent(&mut self, ids: &[u64], now: u64) {
-        let sent = self.0.iter_mut().filter(|note| ids.contains(&note.id));
+        let sent = self.all.iter_mut().filter(|note| ids.contains(&note.id));
         sent.for_each(|note| note.sent_at = Some(now));
     }
 
     pub fn remove(&mut self, id: u64) {
-        self.0.retain(|note| note.id != id);
+        self.all.retain(|note| note.id != id);
     }
 
     /// Takes the notes of the checkout `root` out of the list.
     pub fn take(&mut self, root: &str) -> Vec<Note> {
-        self.0.extract_if(.., |note| note.is_of(root)).collect()
+        self.all.extract_if(.., |note| note.is_of(root)).collect()
     }
 
     /// Puts back what [`Self::take`] gave, as far as there is room.
     pub fn give(&mut self, notes: Vec<Note>) {
         for note in notes {
-            if self.0.len() < MAX_NOTES && self.get(note.id).is_none() {
-                self.0.push(note);
+            if self.all.len() < MAX_NOTES && self.get(note.id).is_none() {
+                self.all.push(note);
             }
         }
-        self.0.sort_by_key(|note| note.id);
+        self.all.sort_by_key(|note| note.id);
     }
 
     /// The checkout of each.
     pub(crate) fn roots(&mut self) -> impl Iterator<Item = &mut String> {
-        self.0.iter_mut().map(|note| &mut note.root)
+        self.all.iter_mut().map(|note| &mut note.root).chain(self.looked.roots())
     }
 
     /// Drops what was sent long ago.
     pub fn expire(&mut self, now: u64) {
-        self.0.retain(|note| note.sent_at.is_none_or(|sent| now.saturating_sub(sent) < KEPT));
+        self.all.retain(|note| note.sent_at.is_none_or(|sent| now.saturating_sub(sent) < KEPT));
+        self.looked.expire(now);
     }
 }
 
@@ -498,7 +507,7 @@ mod tests {
         }
         // One bad note does not cost the others.
         let bad = notes.to_json().replacen("\"last\": 122", "\"last\": 7", 1);
-        assert_eq!(Notes::parse(&bad).unwrap().0.len(), 1);
+        assert_eq!(Notes::parse(&bad).unwrap().all.len(), 1);
 
         // Other words are not sent yet; the same ones are.
         notes.rewrite(second, "One".into());
@@ -527,6 +536,6 @@ mod tests {
         assert_eq!(notes.add(one.clone(), 1), Err(FULL));
         notes.sent(&[ids[7]], 2);
         assert!(notes.add(one, 1).is_ok());
-        assert_eq!((notes.0.len(), notes.get(ids[7])), (MAX_NOTES, None));
+        assert_eq!((notes.all.len(), notes.get(ids[7])), (MAX_NOTES, None));
     }
 }

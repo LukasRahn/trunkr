@@ -467,8 +467,8 @@ fn the_checks_are_read_with_the_keyboard_alone(cx: &mut TestAppContext) {
     change(&view, cx, |ws, window, cx| ws.git_pull_request(&GitPullRequest, window, cx));
     assert_eq!(seen(&view, cx)[0], "#3 Open");
     asked(&hub);
-    // "Open on GitHub" comes before them.
-    for (keys, job) in [("tab tab enter", "--job=1"), ("tab enter", "--job=2")] {
+    // "Open on GitHub" and "All of this branch" come before them.
+    for (keys, job) in [("tab tab tab enter", "--job=1"), ("tab enter", "--job=2")] {
         cx.simulate_keystrokes(keys);
         assert!(log(&view, cx).is_some(), "{keys}");
         let calls = std::mem::take(&mut hub.lock().unwrap().calls);

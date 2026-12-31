@@ -432,7 +432,7 @@ impl Git {
     }
 
     /// The answer of a call that only reads refs.
-    fn ask(&self, at: &RepoAt, args: &[&str]) -> Result<String, String> {
+    pub(crate) fn ask(&self, at: &RepoAt, args: &[&str]) -> Result<String, String> {
         let out = self.run(&Call::new(args, &at.root, &LOCAL)).map_err(not_run)?;
         if out.code != 0 {
             return Err(failure(&out.stderr, &format!("git {} failed", args[0])));
@@ -545,7 +545,7 @@ impl Git {
 
     /// Whether `branch` is still the one checked out: a fetch or a question may take a while, and an
     /// agent may switch meanwhile.
-    fn still_on(&self, at: &RepoAt, branch: &str) -> Result<(), String> {
+    pub(crate) fn still_on(&self, at: &RepoAt, branch: &str) -> Result<(), String> {
         let head = self.ask(at, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
         if head.trim().strip_prefix("refs/heads/") == Some(branch) {
             return Ok(());

@@ -84,8 +84,8 @@ pub(crate) mod tour;
 pub(crate) mod unsaved;
 
 pub(crate) use git::{
-    GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, SwitchBranch, WriteCommit,
-    branch_check, service_on as git_on,
+    GitAllOfBranch, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, SwitchBranch,
+    WriteCommit, branch_check, service_on as git_on,
 };
 pub(crate) use memory::bindings as memory_bindings;
 pub(crate) use projects::bindings as project_bindings;
@@ -3691,6 +3691,7 @@ impl Workspace {
             .on_action(cx.listener(Self::git_fetch))
             .on_action(cx.listener(Self::git_history))
             .on_action(cx.listener(Self::git_pull_request))
+            .on_action(cx.listener(Self::git_all_of_branch))
             .on_action(cx.listener(Self::switch_branch))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::open_picker))

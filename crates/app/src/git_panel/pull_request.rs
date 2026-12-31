@@ -426,6 +426,12 @@ impl PullRequests {
         self.now()?.found.as_ref().filter(|found| !there || **found != Found::Unpublished)
     }
 
+    /// The branch an open pull request goes into, as it is known here.
+    pub(super) fn goes_to(&self) -> Option<String> {
+        let shown = self.now()?.shown().filter(|shown| shown.pull.stage == Stage::Open)?;
+        Some(shown.from.as_ref()?.full.clone())
+    }
+
     /// What the one button of the changes goes by.
     pub(super) fn known(&self) -> steps::Pull {
         match self.now().and_then(|kept| kept.found.as_ref()) {
@@ -1062,7 +1068,7 @@ impl GitPanel {
         let Some(disk) = self.checkout().map(|at| at.disk.clone()) else { return };
         let named = self.log.update(cx, |log, cx| log.open(disk, pull, check, cx));
         let Some((title, tip)) = named else { return };
-        if self.doc.read(cx).subject().is_some() {
+        if self.doc.read(cx).is_open() {
             self.doc.update(cx, |doc, cx| doc.close(cx));
             self.mark_file(cx);
         }

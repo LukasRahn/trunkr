@@ -296,8 +296,17 @@ impl PullRequests {
             .flex()
             .flex_col()
             .child(head)
+            .children(self.render_all_of(t, cx).filter(|_| open))
             .child(self.render_checks(pull, kept, t, cx))
             .children(steps)
+    }
+
+    /// The way to all that the branch changed.
+    fn render_all_of(&self, t: &ChromeTheme, cx: &App) -> Option<Div> {
+        let panel = self.panel.upgrade()?;
+        let row = panel.read(cx).render_all_of("pull-all-of-branch", self.panel.clone(), t, cx)?;
+        // Its sign stands under the title, its ground beside it.
+        Some(div().px(px(tokens::SPACE_XS)).child(row))
     }
 
     /// "Update from main", where that is what it waits for.
@@ -628,7 +637,12 @@ impl Render for PullRequests {
             (None, Some(kept), Some(here)) => {
                 let content = match &kept.found {
                     Some(Found::Pull(shown)) => Some(self.render_pull(here, kept, shown, &t, cx)),
-                    Some(Found::None(blank)) => self.render_form(here, kept, blank, &t, cx),
+                    Some(Found::None(blank)) => {
+                        let form = self.render_form(here, kept, blank, &t, cx);
+                        let all =
+                            self.render_all_of(&t, cx).map(|all| all.pb(px(tokens::SPACE_SM)));
+                        form.map(|form| div().flex().flex_col().children(all).child(form))
+                    }
                     _ => None,
                 };
                 match content {

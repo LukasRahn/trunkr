@@ -10,6 +10,7 @@ use trunkr_core::find_text;
 
 use super::diff::{DiffDoc, Sheet};
 use super::marked::Marked;
+use super::rows::Rows;
 use crate::finder::{Finder, Finds};
 
 /// The matches in a diff, in its order.
@@ -27,9 +28,16 @@ impl Looked {
     }
 }
 
-/// Where `query` stands in `sheet`. The row over a change is no text of the file.
-fn hits(sheet: &Sheet, query: &str) -> Vec<(usize, Range<usize>)> {
-    let rows = sheet.diff.rows.iter().zip(&sheet.lines).enumerate();
+/// Whether a line of the file says `query`.
+pub(super) fn has(sheet: &Sheet, query: &str) -> bool {
+    let rows = sheet.diff.rows.iter().zip(&sheet.lines);
+    let mut own = rows.filter(|(row, _)| !matches!(row.kind, DiffKind::Hunk | DiffKind::Meta));
+    own.any(|(_, line)| !find_text::matches(&line.text, query).is_empty())
+}
+
+/// Where `query` stands in `rows`. The row over a change is no text of the file.
+fn hits(rows: &Rows, query: &str) -> Vec<(usize, Range<usize>)> {
+    let rows = rows.all().enumerate().filter_map(|(at, row)| Some((at, row?)));
     let rows = rows.filter(|(_, (row, _))| !matches!(row.kind, DiffKind::Hunk | DiffKind::Meta));
     rows.flat_map(|(at, (_, line))| {
         find_text::matches(&line.text, query).into_iter().map(move |part| (at, part))
@@ -49,12 +57,14 @@ impl Finds for DiffDoc {
     }
 
     fn can_find(&self) -> bool {
-        self.sheet.as_ref().is_some_and(|sheet| sheet.diff.note.is_none())
+        let noted = self.sheet.as_ref().is_some_and(|sheet| sheet.diff.note.is_some());
+        self.rows.count() > 0 && !noted
     }
 
     fn look_for(&mut self, query: &str, cx: &mut Context<Self>) -> usize {
-        let sheet = self.sheet.as_ref().filter(|_| !query.is_empty());
-        self.looked.hits = sheet.map(|sheet| hits(sheet, query)).unwrap_or_default();
+        self.open_found(query, cx);
+        let any = !query.is_empty();
+        self.looked.hits = if any { hits(&self.rows, query) } else { Vec::new() };
         cx.notify();
         self.looked.hits.len()
     }
@@ -101,8 +111,7 @@ impl DiffDoc {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(sheet) = &self.sheet else { return };
-        let text = sheet.lines[row].text.clone();
+        let Some(text) = self.rows.line(row).map(|(_, line)| line.text.clone()) else { return };
         let run = TextRun {
             len: text.len(),
             font: font(trunkr_ui::term_font()),
@@ -113,7 +122,7 @@ impl DiffDoc {
         };
         let line = window.text_system().shape_line(text, px(tokens::UI_FONT_SM), &[run], None);
         let (from, to) = (line.x_for_index(part.start), line.x_for_index(part.end));
-        let room = self.rows_at.get().size.width - self.columns(sheet, window).gutter;
+        let room = self.rows_at.get().size.width - self.columns(window).gutter;
         if let Some(x) = across(self.x, room, from, to) {
             self.move_text(x - self.x, window, cx);
         }
@@ -125,10 +134,9 @@ impl DiffDoc {
     /// While the bar is open: the marked match, and how many there are.
     pub(super) fn finds(&self) -> Option<(Option<String>, usize)> {
         self.finder.as_ref()?;
-        let rows = &self.sheet.as_ref()?.lines;
         let text = self.marked.and_then(|marked| {
             let row = marked.start().row;
-            let text = &rows[row].text;
+            let text = &self.rows.line(row)?.1.text;
             marked.part(row, text.len()).map(|(part, _)| text[part].to_owned())
         });
         Some((text, self.looked.hits.len()))
@@ -151,6 +159,8 @@ fn across(x: Pixels, room: Pixels, from: Pixels, to: Pixels) -> Option<Pixels> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use trunkr_core::diff_lines::diff_lines;
     use trunkr_core::syntax::Lang;
@@ -162,7 +172,7 @@ mod tests {
             "@@ -1,2 +1,2 @@ fn basket()\n let basket = 1;\n-basket(basket)\n+Basket\n\\ No newline at end of file\n",
         );
         let sheet = Sheet::new(FileDiff { rows, ..FileDiff::default() }, Lang::Plain);
-        let hits = hits(&sheet, "basket");
+        let hits = hits(&Rows::of_one(Arc::new(sheet)), "basket");
         assert_eq!(hits, [(1, 4..10), (2, 0..6), (2, 7..13), (3, 0..6)]);
         let looked = Looked { hits };
         assert_eq!(looked.of_row(2).collect::<Vec<_>>(), [0..6, 7..13]);

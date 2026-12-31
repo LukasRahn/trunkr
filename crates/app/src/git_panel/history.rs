@@ -105,8 +105,12 @@ pub(super) enum HistoryOut {
     Changes,
     /// The diff of a file of a commit, by its place among them.
     File(Arc<Picked>, usize),
+    /// Everything a commit changed.
+    Whole(RepoAt, Commit),
     /// A new branch at a commit.
     Branch(RepoAt, Oid),
+    /// A commit that takes this one back.
+    Revert(RepoAt, Commit),
     /// The keyboard goes back to the panes.
     Leave,
 }
@@ -928,17 +932,23 @@ impl History {
                 }
             }
         };
-        let branch = MenuItem::item("New branch here\u{2026}", {
-            let repo = repo.clone();
-            move |_, cx| {
-                let _ = this.update(cx, |_, cx| cx.emit(HistoryOut::Branch(repo.clone(), id)));
-            }
-        });
+        // What the panel does with it.
+        let step = |words: &'static str, out: fn(RepoAt, Commit) -> HistoryOut| {
+            let (this, repo, commit) = (this.clone(), repo.clone(), commit.clone());
+            MenuItem::item(words, move |_, cx| {
+                let _ = this.update(cx, |_, cx| cx.emit(out(repo.clone(), commit.clone())));
+            })
+        };
+        let branch =
+            step("New branch here\u{2026}", |repo, commit| HistoryOut::Branch(repo, commit.id));
         let mut items = vec![
+            step("Show all changes", HistoryOut::Whole).icon(icons::GIT_DIFF),
+            MenuItem::Separator,
             MenuItem::item("Copy hash", hash).right(id.short()).icon(icons::COPY),
             MenuItem::item("Copy message", message).icon(icons::COPY),
             MenuItem::Separator,
             branch.icon(icons::BRANCH),
+            step("Revert", HistoryOut::Revert).icon(icons::DISCARD).tip(super::revert::REVERT_SAYS),
         ];
         if !read.remotes.is_empty() {
             let remotes = read.remotes.clone();
@@ -1292,7 +1302,7 @@ pub(super) fn scope_name(scope: Scope) -> &'static str {
 }
 
 /// `text` in the clipboard, said at the press.
-fn copy(text: String, window: &mut Window, cx: &mut gpui::App) {
+pub(super) fn copy(text: String, window: &mut Window, cx: &mut gpui::App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
     flash(window, cx, "Copied");
 }

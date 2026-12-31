@@ -44,7 +44,16 @@ use crate::servers::Servers;
 // The tab Git with the keyboard in the commit's message (the picker's Commit), or at one of its steps.
 actions!(
     workspace,
-    [WriteCommit, GitPull, GitPush, GitFetch, GitHistory, GitPullRequest, SwitchBranch]
+    [
+        WriteCommit,
+        GitPull,
+        GitPush,
+        GitFetch,
+        GitHistory,
+        GitPullRequest,
+        GitAllOfBranch,
+        SwitchBranch,
+    ]
 );
 
 /// How often every pane's repository is asked again, while the app is in front and while it is not.
@@ -538,6 +547,15 @@ impl Workspace {
         self.want_git(Wanted::PullRequest, window, cx);
     }
 
+    pub(super) fn git_all_of_branch(
+        &mut self,
+        _: &GitAllOfBranch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.want_git(Wanted::AllOfBranch, window, cx);
+    }
+
     /// What is not committed in the checkout the user is in, and its conflicts.
     pub(super) fn git_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.want_git(Wanted::Changes, window, cx);
@@ -982,6 +1000,7 @@ mod tests {
     mod finding;
     mod pulls;
     mod renames;
+    mod whole;
     mod worktrees;
 
     type Calls = Arc<Mutex<Vec<String>>>;
@@ -1851,13 +1870,13 @@ mod tests {
         Box::leak(format!("{kind}-{}", git(folder, &["rev-parse", rev])).into_boxed_str())
     }
 
-    /// "Go to the commit before" in the menu of the commit `rev`: copy its hash, copy its message, a
-    /// line, a branch at it, a line, and then this.
+    /// "Go to the commit before" in the menu of the commit `rev`: all it changed, a line, copy its hash,
+    /// copy its message, a line, a branch at it, revert it, a line, and then this.
     fn go_before(rev: &str, folder: &str, cx: &mut VisualTestContext) {
         let row = cx.debug_bounds(of_commit("git-commit", folder, rev)).unwrap().center();
         cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
         draw(cx);
-        click("menu-row-5", cx);
+        click("menu-row-8", cx);
     }
 
     /// The open menu hangs off the row named `row`, wherever the pointer is.
@@ -1948,7 +1967,7 @@ mod tests {
         assert_ne!(first(cx).as_deref(), Some("first"));
         cx.simulate_keystrokes("shift-f10");
         menu_at(of_commit("git-commit", shop, "login"), cx);
-        click("menu-row-5", cx);
+        click("menu-row-8", cx);
         assert_eq!(first(cx).as_deref(), Some("first"));
         cx.simulate_keystrokes("up up up");
         cx.executor().advance_clock(Duration::from_millis(200));
@@ -2243,13 +2262,13 @@ mod tests {
         let row = cx.debug_bounds(of_commit("git-commit", shop, "HEAD^")).unwrap().center();
         cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
         draw(cx);
-        // Copy hash, Copy message, a line, New branch here.
-        click("menu-row-1", cx);
+        // Show all changes, a line, Copy hash, Copy message, a line, New branch here.
+        click("menu-row-3", cx);
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("first"));
         cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
         draw(cx);
-        click("menu-row-3", cx);
+        click("menu-row-5", cx);
         assert_eq!(question(cx), Some(format!("New branch at {}", &first[..7])));
         cx.simulate_input("old");
         cx.simulate_keystrokes("enter");
@@ -2961,10 +2980,15 @@ mod tests {
         click("git-offer", cx);
         assert_eq!(said(&view, cx).as_deref(), Some("Brought back"));
         assert_eq!(says(&view, cx), changed);
+        // A click shows what is in it, and a button there brings it back.
         stash(cx);
         stashes(cx);
         click("submenu-row-0", cx);
-        assert_eq!(says(&view, cx), changed);
+        let aside = ["# a.txt", "@Line 1", "-a", "+mine", "# new.txt", "+new"].map(str::to_owned);
+        assert_eq!(diff(&view, cx), Some(aside.to_vec()));
+        assert_eq!(says(&view, cx), Vec::<String>::new(), "it is still put aside");
+        click("button:whole-bring-back", cx);
+        assert_eq!((says(&view, cx), diff(&view, cx)), (changed.map(str::to_owned).into(), None));
         assert_eq!(git(shop, &["stash", "list"]), "");
         stash(cx);
         stashes(cx);
@@ -2984,11 +3008,11 @@ mod tests {
         };
         stashes(cx);
         click("submenu-row-0", cx);
+        click("button:whole-bring-back", cx);
         let back = "Bring the changes back?";
         asked(back, "", cx);
         assert_eq!((says(&view, cx), git(shop, &["stash", "list"])), (Vec::new(), listed.into()));
-        stashes(cx);
-        click("submenu-row-0", cx);
+        click("button:whole-bring-back", cx);
         asked(back, "button:dialog-choice-1", cx);
         assert_eq!(says(&view, cx), changed);
         click("git-more", cx);

@@ -24,6 +24,10 @@ macro_rules! line_icon {
 
 pub const CHEVRON_UP: &[u8] = line_icon!(r#"<path d="m6 15 6-6 6 6"/>"#);
 pub use trunkr_ui::icons::{CHECK, CHEVRON, CLOSE, RIGHT};
+/// Two arrows away from each other: more of what is between.
+pub const UNFOLD: &[u8] = line_icon!(r#"<path d="m7 9 5-5 5 5"/>"#, r#"<path d="m7 15 5 5 5-5"/>"#);
+/// Two arrows towards each other: less of it.
+pub const FOLD: &[u8] = line_icon!(r#"<path d="m7 4 5 5 5-5"/>"#, r#"<path d="m7 20 5-5 5 5"/>"#);
 pub const PLUS: &[u8] = line_icon!(r#"<path d="M12 5v14"/>"#, r#"<path d="M5 12h14"/>"#);
 pub const MINUS: &[u8] = line_icon!(r#"<path d="M5 12h14"/>"#);
 /// An arrow turning back: discard a change.
