@@ -154,6 +154,42 @@ fn a_new_start_of_the_pane_changes_nothing(cx: &mut TestAppContext) {
     assert!(text.ends_with("in 1 h"), "{text}");
 }
 
+/// WHEN the tab of an agent that goes on after its limit is closed and brought back THEN it goes on
+/// as before; one whose promise the user took back waits on, also where every agent goes on.
+#[gpui::test]
+fn a_tab_that_comes_back_goes_on_as_promised(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    screen(&view, CLAUDE, cx);
+    cx.update(|_, cx| set_setting(cx, ALWAYS, json!(true)));
+    meet(&view, &two.log(&view, None, cx), "row-1", reset(2).0, cx);
+    assert!(matches!(says(&view, 1, cx), Some(Line::Promised { .. })));
+    let back = |cx: &mut Cx| {
+        change(&view, cx, |ws, window, cx| ws.close_tab_at(0, window, cx));
+        assert_eq!(promised(cx), 0, "nobody is there to go on");
+        let reopen = super::super::super::super::ReopenTab;
+        change(&view, cx, |ws, window, cx| ws.reopen_tab(&reopen, window, cx));
+        cx.run_until_parked();
+        change(&view, cx, |ws, _, cx| {
+            let pane = trunkr_core::layout::panes(ws.tabs.active())[0];
+            // Here its conversation is not found in the user's home, and a start ends with this.
+            ws.panes.get_mut(&pane).unwrap().agent.remembered = Thread::new(Agent::Claude, SID);
+            ws.waits_again(pane, cx);
+            pane
+        })
+    };
+    let pane = back(cx);
+    let line = says(&view, pane, cx);
+    let Some(Line::Promised { text }) = line else { panic!("{line:?}") };
+    assert!(text.starts_with("Continues at ") && text.ends_with("in 2 h"), "{text}");
+    assert_eq!(promised(cx), 1);
+
+    change(&view, cx, |ws, _, cx| ws.unpromise(pane, cx));
+    let pane = back(cx);
+    let line = says(&view, pane, cx);
+    assert!(!matches!(line, Some(Line::Promised { .. })), "{line:?}");
+    assert_eq!(promised(cx), 0);
+}
+
 /// WHEN the promise is taken back, or the agent works or ends before its time THEN nothing is sent,
 /// and once the limit is over the line offers it anew.
 #[gpui::test]
@@ -311,6 +347,12 @@ fn what_waits_in_a_chat_goes_out_after_a_restart_too(cx: &mut TestAppContext) {
     let line = says(&view, 1, second);
     assert!(matches!(line, Some(Line::Waits { offer: Some(_), .. })), "{line:?}");
     assert_eq!(promised(second), 1);
+    // But where every agent goes on it hears the word then.
+    second.update(|_, cx| set_setting(cx, ALWAYS, json!(true)));
+    let line = says(&view, 1, second);
+    let Some(Line::Promised { text }) = line else { panic!("{line:?}") };
+    assert!(text.starts_with("Continues at "), "{text}");
+    second.update(|_, cx| set_setting(cx, ALWAYS, json!(false)));
     resumes("never", second);
     assert_eq!(promised(second), 0);
 }
