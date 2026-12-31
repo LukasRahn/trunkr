@@ -236,12 +236,16 @@ fn at_its_limit_there_is_one_line(cx: &mut TestAppContext) {
 /// waits, at the next start too.
 #[gpui::test]
 fn a_limit_found_later_is_why_it_waits(cx: &mut TestAppContext) {
-    let (view, cx, world) = window(1, cx);
-    comes_back(&view, vec![world.back(1, Fate::Waits(Why::Failed))], &world, cx);
+    let (view, cx, world) = window(2, cx);
+    let who = [1, 2].map(|id| world.back(id, Fate::Waits(Why::Failed)));
+    comes_back(&view, who.into(), &world, cx);
+    let told = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).messages.stack.visible().len());
+    assert_eq!(told(cx), 1);
     change(&view, cx, |ws, _, cx| ws.broke_at_limit(1, cx));
     assert_eq!(at_pane(&view, 1, cx), Some(Line::Waits(Why::Limit)));
+    assert_eq!(told(cx), 0, "the other one is in view, and says so itself");
     after(GAP * 2, cx);
-    assert_eq!(world.noted(), [("pane-1".into(), At::Limit, Some(Why::Limit))]);
+    assert_eq!(world.noted()[0], ("pane-1".into(), At::Limit, Some(Why::Limit)));
 }
 
 /// WHEN there was a restart THEN Home lists who waits, who goes on and who has got done, with "Go
