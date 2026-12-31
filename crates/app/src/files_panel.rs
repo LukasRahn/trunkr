@@ -460,8 +460,8 @@ pub struct FilesPanel {
     putting_back: bool,
     /// What is on its way to the bin, and from which folder.
     going: Vec<(Root, String)>,
-    /// The last thing that went there.
-    undo: Option<bin::Undo>,
+    /// What went there, the last one last.
+    undo: Vec<bin::Undo>,
     /// What git says of the rows.
     colours: colours::Colours,
     /// What the last action here failed at, under the header until the next one.
@@ -561,7 +561,7 @@ impl FilesPanel {
             declined: None,
             putting_back: false,
             going: Vec::new(),
-            undo: None,
+            undo: Vec::new(),
             colours: colours::Colours::default(),
             problem: Problem::default(),
             scroll: ScrollHandle::new(),

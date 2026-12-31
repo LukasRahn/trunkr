@@ -49,7 +49,7 @@ impl fmt::Display for NotBack {
 }
 
 /// Something in the bin.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Gone {
     /// Where it lies in the bin.
     now: PathBuf,

@@ -7,6 +7,9 @@ use trunkr_core::workspace_files::entry_path;
 use super::*;
 use crate::recycle::{self, Gone, NAME, NotBack, Why};
 
+/// So many deletions Ctrl+Z takes back, one after the other.
+const UNDOS: usize = 50;
+
 /// What went to the bin from the folder shown then, for Undo.
 #[derive(Clone)]
 pub(super) struct Undo {
@@ -111,24 +114,36 @@ impl FilesPanel {
             self.close_under(&undo.path, cx);
             self.refresh(cx);
         }
-        self.undo = Some(undo.clone());
+        self.may_come_back(undo.clone());
         let this = cx.weak_entity();
         let title = format!("Deleted {}", file_name(&undo.path));
-        let message =
-            Message::news(title, format!("In the {NAME}")).action("Undo", move |_, window, cx| {
+        let message = Message::news(title, format!("In the {NAME}")).sign(icons::TRASH).action(
+            "Undo",
+            move |_, window, cx| {
                 let _ = this.update(cx, |this, cx| this.bring_back(undo.clone(), window, cx));
-            });
+            },
+        );
         crate::workspace::say(window, cx, message);
     }
 
-    /// Ctrl+Z in the tree: the last thing deleted comes back.
+    fn may_come_back(&mut self, undo: Undo) {
+        if self.undo.len() == UNDOS {
+            self.undo.remove(0);
+        }
+        self.undo.push(undo);
+    }
+
+    /// Ctrl+Z in the tree: the last thing deleted from it comes back, with the next press the one
+    /// before.
     pub(super) fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(undo) = self.undo.clone() {
+        let here = |undo: &&Undo| Some(&undo.root) == self.root.as_ref();
+        if let Some(undo) = self.undo.iter().rev().find(here).cloned() {
             self.bring_back(undo, window, cx);
         }
     }
 
     fn bring_back(&mut self, undo: Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.undo.retain(|one| one.gone != undo.gone);
         let (ops, gone, root) = (self.ops.clone(), undo.gone.clone(), undo.root.clone());
         let task = cx.background_executor().spawn(async move {
             let _one = ops.lock().unwrap_or_else(PoisonError::into_inner);
@@ -146,8 +161,8 @@ impl FilesPanel {
                 let name = file_name(&undo.path);
                 // One that waits for its name can still come back with the next press.
                 let kept = matches!(done, Err(NotBack::Taken | NotBack::Failed(_)));
-                if !kept && this.undo.as_ref().is_some_and(|last| last.path == undo.path) {
-                    this.undo = None;
+                if kept {
+                    this.may_come_back(undo.clone());
                 }
                 let here = this.root.as_ref() == Some(&undo.root);
                 match done {
@@ -174,8 +189,8 @@ impl FilesPanel {
                 }
                 // Nobody sees it come back in the tree.
                 if !kept {
-                    let back = Message::news(format!("{name} is back"), "Where it was").brief();
-                    crate::workspace::say(window, cx, back);
+                    let back = Message::news(format!("{name} is back"), "Where it was");
+                    crate::workspace::say(window, cx, back.sign(icons::BRING_BACK).brief());
                 }
             });
         })
@@ -263,6 +278,33 @@ mod tests {
         assert_eq!(stands(&host, cx), (some("Alpha"), some("a.txt"), 0));
     }
 
+    /// WHEN two files were deleted, THEN Ctrl+Z brings back the last one, and once more the first.
+    #[gpui::test]
+    fn one_after_the_other_comes_back(cx: &mut gpui::TestAppContext) {
+        let _bin = a_bin();
+        let (host, cx, dirs) = hosted(cx);
+        fs::write(dirs[0].path().join("b.txt"), "two").unwrap();
+        let there = |name: &str| dirs[0].path().join(name).exists();
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        for name in ["a.txt", "b.txt"] {
+            cx.update(|window, cx| {
+                panel.update(cx, |p, cx| p.delete_entry(name.into(), false, window, cx))
+            });
+            settle(cx);
+            assert!(!there(name));
+        }
+        let undo = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| panel.update(cx, |p, cx| p.undo_last(window, cx)));
+            settle(cx);
+        };
+        undo(cx);
+        assert!(there("b.txt") && !there("a.txt"));
+        undo(cx);
+        assert!(there("a.txt"));
+        undo(cx);
+        assert!(panel.read_with(cx, |p, _| p.undo.is_empty()));
+    }
+
     /// WHEN the project's folder has another name by now, THEN Undo makes no second one.
     #[gpui::test]
     fn undo_makes_no_folder_of_the_old_name(cx: &mut gpui::TestAppContext) {
@@ -339,7 +381,7 @@ mod tests {
             })
         });
         settle(cx);
-        assert!(panel.read_with(cx, |p, _| p.going.is_empty() && p.undo.is_none()));
+        assert!(panel.read_with(cx, |p, _| p.going.is_empty() && p.undo.is_empty()));
         assert_eq!(stands(&host, cx).2, 1);
     }
 }
