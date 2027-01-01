@@ -145,6 +145,29 @@ fn a_long_description_is_cut_before_its_control(cx: &mut gpui::TestAppContext) {
     assert_eq!(tip.as_deref(), Some(whole), "not whole on hover");
 }
 
+/// WHEN the window is narrow THEN a row's name is cut before its control, and its ⓘ is in reach.
+#[gpui::test]
+fn a_long_name_is_cut_before_its_control(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    cx.simulate_resize(gpui::size(px(640.0), px(3000.0)));
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    let mut seen = 0;
+    for cat in cx.update(|_, cx| SettingsPanel::cats(cx)) {
+        cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(cat, cx)));
+        draw_now(cx);
+        for r in index::ROWS.iter().filter(|r| r.page == cat.label() && r.tip.is_some()) {
+            let info = cx.debug_bounds(format!("{}-info", r.id).leak());
+            let ctrl = cx.debug_bounds(format!("ctrl-{}", r.label).leak());
+            let (Some(info), Some(ctrl)) = (info, ctrl) else { continue };
+            assert!(info.right() <= ctrl.left(), "{}: {info:?} under {ctrl:?}", r.label);
+            seen += 1;
+        }
+    }
+    assert!(seen > 2, "the test checks nothing");
+}
+
 /// In a small window the row of a page that was opened from elsewhere was below what the list
 /// showed: no row looked picked.
 #[gpui::test]
