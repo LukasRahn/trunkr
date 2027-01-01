@@ -416,6 +416,9 @@ impl AccountCard {
             }
             Some(Ok(LoginOk::SignedIn)) => {
                 self.busy = None;
+                if mode == Mode::Register && Self::text(&self.username, cx).trim().is_empty() {
+                    crate::account_dialogs::leave_unnamed(cx);
+                }
                 self.leave(window, cx);
             }
             // A newer submit owns the card.
@@ -1290,8 +1293,8 @@ mod tests {
         assert_eq!(register.get("inviteCode"), None);
     }
 
-    /// WHEN the username is left empty at the sign-up THEN the account is made without one, nothing
-    /// asks for it right behind the card, and the field says what a name is for.
+    /// WHEN the username is left empty at the sign-up THEN the account is made without one, no dialog
+    /// asks for it, now or at the next start, and the field says what a name is for.
     #[gpui::test]
     fn an_account_can_be_made_without_a_name(cx: &mut TestAppContext) {
         let (fake, _dir, cx) = setup(cx, |path, _| match path {
@@ -1300,6 +1303,10 @@ mod tests {
         });
         cx.update(|window, cx| open(Mode::Register, window, cx));
         cx.run_until_parked();
+        cx.update(|_, cx| {
+            use trunkr_config::{repair::Platform, store::ConfigFile};
+            cx.set_global(crate::config::AppConfig(ConfigFile::detached(Platform::current())));
+        });
         let public = cx.debug_bounds("auth-username-public");
         assert!(public.is_some(), "nothing says that it is public");
         type_into(cx, |c| &c.email, "ann@b.de");
@@ -1309,12 +1316,17 @@ mod tests {
         let calls = fake.calls();
         let register = calls.iter().find(|c| c.path == "/v1/register").unwrap().json();
         assert_eq!(register.get("username"), None);
-        cx.update(crate::account_dialogs::ensure_username);
-        let up = |window: &mut Window, cx: &mut App| {
-            let host = trunkr_ui::OverlayHost::for_window(window, cx);
-            host.map_or(0, |host| host.read(cx).dialog_count())
+        let asked = |cx: &mut VisualTestContext| {
+            cx.update(crate::account_dialogs::ensure_username);
+            cx.update(|window, cx| {
+                let host = trunkr_ui::OverlayHost::for_window(window, cx);
+                host.map_or(0, |host| host.read(cx).dialog_count())
+            })
         };
-        assert_eq!(cx.update(up), 0, "it is asked for at once");
+        assert_eq!(asked(cx), 0, "it is asked for at once");
+        // As a start has it: nothing of this run is left but the config.
+        cx.update(crate::account_dialogs::drop_username_prompt);
+        assert_eq!(asked(cx), 0, "every start asks");
     }
 
     fn click_forgot(cx: &mut VisualTestContext) {

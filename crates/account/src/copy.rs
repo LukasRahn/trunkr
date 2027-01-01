@@ -333,8 +333,7 @@ pub fn field_of(code: &Code) -> Option<Typed> {
     }
 }
 
-/// Under the sign-up's username, which may stay empty: the account has none then, and is asked for
-/// one later ([`username_body`]).
+/// Under the sign-up's username, which may stay empty: the account has none until Settings gives it one.
 pub const USERNAME_PUBLIC: &str = "Public on the leaderboard, with your active time";
 
 /// The local checks before a sign-in or register goes out. They only sharpen the message; the

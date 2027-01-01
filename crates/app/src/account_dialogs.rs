@@ -170,6 +170,29 @@ pub(crate) fn put_off_username(cx: &mut App) {
     cx.set_global(UsernameLater);
 }
 
+/// `ui.unnamedAccounts`: the accounts made on this device with that field left empty, by their id. No
+/// start asks them for a name: Settings has it.
+const UNNAMED: &str = "unnamedAccounts";
+
+fn unnamed(cx: &App) -> Vec<Value> {
+    let ui = cx.try_global::<crate::config::AppConfig>().and_then(|c| c.0.config.get("ui"));
+    ui.and_then(|ui| ui.get(UNNAMED)?.as_array().cloned()).unwrap_or_default()
+}
+
+/// The account signed in was made without a name on purpose.
+pub(crate) fn leave_unnamed(cx: &mut App) {
+    let (Some(id), mut ids) = (account::state(cx).id, unnamed(cx)) else { return };
+    ids.push(id.into());
+    crate::config::update(cx, |config| {
+        let mut next = config.clone();
+        let ui = next.entry("ui").or_insert_with(|| json!({}));
+        if let Some(ui) = ui.as_object_mut() {
+            ui.insert(UNNAMED.into(), json!(ids));
+        }
+        next
+    });
+}
+
 /// Asks for the leaderboard name. `change`: Settings' Change…; else the start prompt of an account
 /// without one, which a sign-out takes away and Later puts off.
 pub fn username(change: bool, initial: &str, window: &mut Window, cx: &mut App) {
@@ -296,11 +319,14 @@ impl Render for UsernameForm {
     }
 }
 
-/// The start prompt, due for an account signed in without a username (`ensureUsernamePrompt`).
+/// The start prompt, due for an account signed in without a username (`ensureUsernamePrompt`), but
+/// for one that was made without one on purpose.
 /// `None` (unknown: offline, an older server) never prompts.
 pub fn ensure_username(window: &mut Window, cx: &mut App) {
     let state = account::state(cx);
-    let due = state.status != AuthStatus::LoggedOut && state.username == Some(None);
+    let due = state.status != AuthStatus::LoggedOut
+        && state.username == Some(None)
+        && !state.id.is_some_and(|id| unnamed(cx).contains(&id.into()));
     if due && !cx.has_global::<UsernameLater>() {
         username(false, "", window, cx);
     }
