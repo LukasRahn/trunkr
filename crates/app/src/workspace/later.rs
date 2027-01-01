@@ -8,11 +8,11 @@ use trunkr_chat::when::ahead;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::{PaneId, leaf_id};
-use trunkr_pulse::Status;
 use trunkr_pulse::bell::Kind;
 use trunkr_pulse::display::{self, Notice};
 use trunkr_pulse::later::{Later, Put};
 use trunkr_pulse::state::AgentState;
+use trunkr_pulse::{Key, PulseInfo, Status};
 use trunkr_ui::{MenuFamily, MenuItem, hsla, mono_ms};
 
 use super::Workspace;
@@ -187,6 +187,15 @@ impl Workspace {
         let mut panes: Vec<(u64, PaneId)> = self.panes.keys().filter_map(of).collect();
         panes.sort_unstable();
         panes.into_iter().map(|(at, id)| (id, back((at != u64::MAX).then_some(at)))).collect()
+    }
+
+    /// Whether `info`, the last word in pane `id`, leaves nobody there to come back to: the shell
+    /// ended, or a session did and no agent is left ([`Self::agent_over`] does the rest).
+    pub(super) fn says_it_left(&self, id: PaneId, info: Option<&PulseInfo>, cx: &App) -> bool {
+        info.is_some_and(|info| {
+            let over = info.key == Some(Key::Idle) && self.agent_of(id, cx).is_none();
+            info.status == Status::Exited || over
+        })
     }
 
     /// Whose time has come is back as it was, and the user hears of it.

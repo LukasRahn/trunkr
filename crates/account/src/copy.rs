@@ -137,10 +137,22 @@ fn premium_tip(p: &Premium, date: impl Fn(i64) -> String) -> String {
     }
 }
 
-/// The line of the one-time message "Premium" (#695): for an alpha account whose address is not
-/// confirmed, what keeps it.
-pub fn premium_welcome(p: &Premium) -> &'static str {
-    if p.confirm_to_keep { "Confirm your address to keep it" } else { "Active on this account" }
+/// The one-time message that an account has Premium (#695): its title, its line, and the page of
+/// Settings it leads to. Where nothing syncs yet (`sync_off`) it says that, and what comes next:
+/// what the sign-up promised does not begin by itself. Else, for an alpha account whose address is
+/// not confirmed, what keeps it.
+pub fn premium_welcome(
+    p: &Premium,
+    unconfirmed: bool,
+    sync_off: bool,
+) -> (&'static str, &'static str, &'static str) {
+    let confirm = unconfirmed || p.confirm_to_keep;
+    match sync_off {
+        true if confirm => ("Sync is off", "Confirm your address, then set it up", "Sync"),
+        true => ("Sync is off", "Set it up in Settings", "Sync"),
+        false if p.confirm_to_keep => ("Premium", "Confirm your address to keep it", "Account"),
+        false => ("Premium", "Active on this account", "Account"),
+    }
 }
 
 /// The account that message is due for, by its id (#695): one with Premium that is not among
@@ -321,6 +333,9 @@ pub fn field_of(code: &Code) -> Option<Typed> {
     }
 }
 
+/// Under the sign-up's username, which may stay empty: the account has none until Settings gives it one.
+pub const USERNAME_PUBLIC: &str = "Public on the leaderboard, with your active time";
+
 /// The local checks before a sign-in or register goes out. They only sharpen the message; the
 /// server checks everything again.
 pub fn precheck(
@@ -330,6 +345,7 @@ pub fn precheck(
     username: &str,
 ) -> Result<(), (Typed, String)> {
     if mode == Mode::Register
+        && !username.trim().is_empty()
         && let Some(problem) = username_problem(username)
     {
         return Err((Typed::Username, problem));
@@ -385,7 +401,7 @@ pub fn totp_value(typed: &str, backup: bool) -> Result<String, &'static str> {
 /// The username dialog's text: why, and what a name may hold.
 pub fn username_body() -> String {
     format!(
-        "Your public name on the Trunkr leaderboard, which no page shows yet. \
+        "Your public name on the Trunkr leaderboard, with your active time. No page shows it yet. \
          {USERNAME_MIN}–{USERNAME_MAX} characters: letters, digits, - and _. You can hide yourself \
          from the leaderboard any time in Settings."
     )
@@ -918,9 +934,17 @@ mod tests {
     #[test]
     fn the_premium_message_says_what_keeps_it_where_something_must() {
         let alpha = premium(true, Some("alpha"), None);
-        assert_eq!(premium_welcome(&alpha), "Active on this account");
+        let says = |p: &Premium, unconfirmed, sync_off| {
+            let (title, line, page) = premium_welcome(p, unconfirmed, sync_off);
+            format!("{title}: {line} ({page})")
+        };
+        assert_eq!(says(&alpha, false, false), "Premium: Active on this account (Account)");
+        assert_eq!(says(&alpha, false, true), "Sync is off: Set it up in Settings (Sync)");
+        let next = "Sync is off: Confirm your address, then set it up (Sync)";
+        assert_eq!(says(&alpha, true, true), next);
         let keep = Premium { confirm_to_keep: true, ..alpha };
-        assert_eq!(premium_welcome(&keep), "Confirm your address to keep it");
+        assert_eq!(says(&keep, true, false), "Premium: Confirm your address to keep it (Account)");
+        assert_eq!(says(&keep, false, true), next);
     }
 
     /// #695: the message is due once per account on a device, and only with Premium.
@@ -1038,6 +1062,7 @@ mod tests {
         // As the fields stand, from the top.
         assert_eq!(check(Mode::Register, "nope", "short", "x").unwrap().0, Typed::Username);
         assert_eq!(check(Mode::Register, "a@b.de", ok_pw, "anna_1"), None);
+        assert_eq!(check(Mode::Register, "a@b.de", ok_pw, " "), None, "a name can wait");
     }
 
     #[test]

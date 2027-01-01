@@ -373,6 +373,7 @@ impl Workspace {
             info.agent == trunkr_pulse::Agent::Codex && info.status != trunkr_pulse::Status::Exited;
         let info = Some(info);
         let looked_at = self.looked_at(id, cx);
+        let gone = !self.quit.under_way && self.says_it_left(id, info, cx);
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let drawn = |p: &PanePulse| (p.wait, p.since, p.seen, p.put);
         let before = drawn(&pane.pulse);
@@ -411,7 +412,7 @@ impl Workspace {
         let waited =
             before.0.filter(|was| pane.pulse.wait.is_none_or(|now| now.since != was.since));
         let still_so = same || still.is_some();
-        pane.pulse.put = pane.pulse.put.filter(|put| put.lasts(was, state, still_so));
+        pane.pulse.put = pane.pulse.put.filter(|put| !gone && put.lasts(was, state, still_so));
         // Kept from before the app's start: its notice now, or the one it had then, is the word for
         // it, no reminder right behind that one.
         if held >= DEFAULT_STUCK_AFTER_MS || still.is_some() {

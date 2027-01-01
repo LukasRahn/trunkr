@@ -42,8 +42,11 @@ enum Runs {
 
 /// `by_line`: the pane's start command started an agent.
 fn runs(info: Option<&PulseInfo>, by_line: bool) -> Runs {
-    let Some(info) = info else { return if by_line { Runs::IfBusy } else { Runs::No } };
+    let silent = if by_line { Runs::IfBusy } else { Runs::No };
+    let Some(info) = info else { return silent };
     match info.agent {
+        // It took back what it had said.
+        Agent::Program if info.key == Some(Key::Idle) => silent,
         // Codex is read off its title, which says nothing of its end; a program's last word stays.
         Agent::Program => Runs::IfBusy,
         // The shell ended, or the agent said that its session did.
@@ -115,8 +118,9 @@ impl Workspace {
     }
 
     /// The agent of pane `pane` is gone, whatever it said last, and its shell is back: its mark goes,
-    /// its limit, and the switch to another account that nobody picked. What it finished stays to be
-    /// seen. The conversation it was in waits for the pane's next start, unless it took its leave.
+    /// its limit, what the user put on it, and the switch to another account that nobody picked. What
+    /// it finished stays to be seen. The conversation it was in waits for the pane's next start, unless
+    /// it took its leave.
     pub(super) fn agent_over(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         self.switch_over(pane, cx);
         let Some(p) = self.panes.get_mut(&pane) else { return };
@@ -124,6 +128,7 @@ impl Workspace {
         p.agent.gone(p.view.read(cx).took_leave());
         (p.agent.had, p.agent.seen) = (None, false);
         p.limit.over();
+        p.pulse.put = None;
         p.view.update(cx, |view, cx| view.agent_ended(cx));
         self.set_conversation(pane, None, None, cx);
         self.agent_left(pane, cx);
@@ -167,6 +172,7 @@ impl Workspace {
         let Some(p) = self.panes.get(&pane) else { return false };
         let view = p.view.read(cx);
         match runs(view.pulse(), p.by_line.is_some()) {
+            _ if view.has_left() => false,
             Runs::Yes => true,
             Runs::No => false,
             // An SSH pane's program is ssh itself, which runs as long as the pane does.
@@ -306,6 +312,9 @@ mod tests {
         assert_eq!(runs(Some(&failed), false), Runs::IfBusy, "an error report, no exit");
         let exited = PulseInfo { status: Status::Exited, ..PulseInfo::default() };
         assert_eq!(runs(Some(&exited), true), Runs::No, "the shell ended");
+        let cleared = trunkr_pulse::program::cleared();
+        let silent = [false, true].map(|by_line| runs(Some(&cleared), by_line));
+        assert_eq!(silent, [Runs::No, Runs::IfBusy], "it took back what it had said");
     }
 
     /// The pane's report names its agent, else its start command does.
@@ -366,6 +375,67 @@ mod tests {
         assert_eq!(ended(Some(works), true, cx), (None, None));
         let done = info(Agent::Codex, Status::Done, Key::Done);
         assert_eq!(ended(Some(done), true, cx), (None, Some(AgentState::Done)));
+    }
+
+    /// WHEN an agent that had finished is quit, or a program that said it is done ends, THEN its pane
+    /// is a terminal again that has only the mark left: it goes by what runs there next, and that is
+    /// no agent.
+    #[gpui::test]
+    fn a_shell_whose_agent_was_quit_is_a_plain_one_again(cx: &mut TestAppContext) {
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = asks::setup_with(cx, here.path(), 2, None);
+        let line = if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "sleep 60" };
+        let name = line.split(' ').next().unwrap();
+        cx.update(|window, cx| {
+            cx.set_global(crate::pulse::PulseSettings(serde_json::json!({"enabled": true})));
+            view.update(cx, |ws, cx| {
+                for pane in [1, 2] {
+                    ws.start_pane(pane, PaneLaunch::default(), window, cx);
+                }
+            })
+        });
+        let of = |pane: PaneId, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).panes[&pane].view.clone())
+        };
+        let until = |what: &str, cx: &mut VisualTestContext, ok: &dyn Fn(&App) -> bool| {
+            let done = (0..500).any(|_| {
+                cx.executor().advance_clock(std::time::Duration::from_millis(250));
+                cx.run_until_parked();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                cx.update(|_, cx| ok(cx))
+            });
+            assert!(done, "{what}");
+        };
+        let (one, two) = (of(1, cx), of(2, cx));
+        cx.update(|_, cx| {
+            let done = info(Agent::Claude, Status::Done, Key::Done);
+            one.update(cx, |pane, cx| pane.runs_for_test(Some("claude"), cx));
+            one.update(cx, |pane, cx| pane.set_status(done, cx));
+            view.update(cx, |ws, cx| ws.agent_over(1, cx));
+            two.update(cx, |pane, cx| pane.hear("state=done", "", cx));
+            two.read(cx).type_text("echo there\r");
+        });
+        until("its end was not seen", cx, &|cx| two.read(cx).has_left());
+        let plain = cx.update(|_, cx| view.read(cx).pane_label(1, cx));
+        assert!(!plain.contains("Claude"), "{plain}");
+        let marks = cx.update(|_, cx| [1, 2].map(|pane| view.read(cx).pane_state(pane, cx)));
+        assert_eq!(marks, [None, Some(AgentState::Done)], "the first was looked at");
+        cx.update(|_, cx| [&one, &two].map(|pane| pane.read(cx).type_text(&format!("{line}\r"))));
+        for pane in [1, 2] {
+            until("its command does not name it", cx, &|cx| {
+                view.read(cx).pane_label(pane, cx).starts_with(name)
+            });
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                let mark = marks[usize::try_from(pane).unwrap() - 1];
+                assert_eq!(ws.pane_state(pane, cx), mark, "its mark stays");
+                assert_eq!(ws.panes[&pane].view.read(cx).runs_program(Instant::now()), Some(true));
+                assert!(!ws.runs_agent(pane, cx), "{line} is no agent");
+            });
+        }
+        for pane in [1, 2] {
+            cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
+        }
     }
 
     /// WHEN an agent is ended before it can say so THEN its pane shows it no more once its shell
