@@ -300,6 +300,10 @@ fn what_a_terminal_asks_leads_to_it(cx: &mut TestAppContext) {
     ask_approval(&view, 2, cx);
     draw(cx);
     assert!(there("home-now-asks-2", cx));
+    // What lies at its card's round corners is round, too.
+    let card = cx.debug_bounds("home-now-screen-2").unwrap();
+    let round = cx.update(|window, _| crate::ground::lower_corners(card, window));
+    assert!(round.len() > 1 && round.iter().all(|r| *r > 0.0), "{round:?}");
     click("home-now-there-2", cx);
     cx.update(|_, cx| {
         let ws = view.read(cx);
@@ -375,6 +379,24 @@ fn what_home_lists_is_no_message(cx: &mut TestAppContext) {
     assert_eq!(messages(&view, cx), 0);
     draw(cx);
     assert!(there("home-now-2", cx) && there("home-now-3", cx));
+}
+
+/// WHEN there is little room THEN a short name leaves its rest to what the agent does.
+#[gpui::test]
+fn a_short_name_leaves_its_room_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (view, _, cx) = home(2, cx);
+    set_status(&view, 1, Status::Working, cx);
+    let line = |wide: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(size(px(wide), px(700.0)));
+        draw(cx);
+        let row = cx.debug_bounds("home-now-1").unwrap();
+        let line = cx.debug_bounds("home-now-line-1").unwrap();
+        ((line.left() - row.left()).as_f32(), row.size.width.as_f32())
+    };
+    let (wide, room) = line(1400.0, cx);
+    assert!(room > day::NARROW && wide > day::name_width(room), "{wide} of {room}");
+    let (narrow, room) = line(800.0, cx);
+    assert!(room < day::NARROW && narrow < day::name_width(room), "{narrow} of {room}");
 }
 
 /// Many agents: the first rows, and the rest on a click.
