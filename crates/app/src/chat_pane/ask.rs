@@ -388,41 +388,45 @@ impl ChatView {
         let lasting: Vec<String> = lasting.collect();
         let paper = self.card_paper(t, cx);
         // All that a yes allows, in one box: it counts as read once all of it was in view.
-        let all =
-            div()
-                .relative()
-                .w_full()
-                .child(self.probe())
-                .when(!what.is_empty(), |d| {
-                    d.child(div().font_family(mono_font()).child(plain_lines(what)))
-                })
-                .children(self.ask.beyond.iter().flatten().map(|line| {
+        let all = div()
+            .relative()
+            .w_full()
+            .child(self.probe())
+            .when(!what.is_empty(), |d| {
+                d.child(div().font_family(mono_font()).child(plain_lines(what)))
+            })
+            .children(
+                self.ask.beyond.iter().flatten().map(|line| {
                     div().mt(px(6.0)).text_color(hsla(t.warning)).child(plain_lines(line))
-                }))
-                .when_some(reason, |d, why| {
-                    d.child(div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(why)))
-                })
-                .children(lasting.into_iter().map(|line| {
-                    div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(&line))
-                }))
-                .children(changes.iter().enumerate().map(|(i, change)| {
-                    div()
-                        .mt(px(tokens::SPACE_SM))
-                        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-                        .border_1()
-                        .border_color(hsla(t.border))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(tokens::SPACE_SM))
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .text_size(px(tokens::UI_FONT_XS))
-                                .child(trunkr_ui::cut_text(("ask-file", i), self.short_way(change)))
-                                .child(entry::counts(change.added, change.removed, t)),
-                        )
-                        .child(paper.diff(change, usize::MAX, cx))
-                }));
+                }),
+            )
+            .when_some(reason, |d, why| {
+                d.child(div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(why)))
+            })
+            .children(lasting.into_iter().map(|line| {
+                div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(&line))
+            }))
+            .children(changes.iter().enumerate().map(|(i, change)| {
+                div()
+                    .mt(px(tokens::SPACE_SM))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+                    .border_1()
+                    .border_color(hsla(t.border))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(tokens::SPACE_SM))
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .text_size(px(tokens::UI_FONT_XS))
+                            .child(trunkr_ui::cut_text(
+                                ("ask-file", i),
+                                entry::way(change, |path| self.short(path)),
+                            ))
+                            .child(entry::counts(change.added, change.removed, t)),
+                    )
+                    .when(!change.lines.is_empty(), |d| d.child(paper.diff(change, usize::MAX, cx)))
+            }));
         let yes = match changes.iter().any(|c| c.cut) {
             true => Err(TOO_LONG),
             false => self.read(),
@@ -461,14 +465,6 @@ impl ChatView {
             })
             .child(self.render_choices(number, choices, yes, t, cx))
             .into_any_element()
-    }
-
-    /// The name of a changed file, and of the place it goes to.
-    fn short_way(&self, change: &FileChange) -> String {
-        match &change.moved_to {
-            Some(to) => format!("{} \u{2192} {}", self.short(&change.path), self.short(to)),
-            None => self.short(&change.path),
-        }
     }
 
     /// Whether a yes may be pressed by now, or why not.
@@ -514,8 +510,10 @@ impl ChatView {
                     .bg(hsla(bg))
                     .text_color(hsla(fg))
                     .cursor_pointer()
-                    .hover(|s| s.opacity(0.88))
-                    .when(not.is_some(), |d| d.opacity(0.45))
+                    .map(|d| match not {
+                        Some(_) => d.opacity(0.45),
+                        None => d.hover(|s| s.opacity(0.88)),
+                    })
                     .child(trunkr_ui::cut_text(("ask-label", i), choice.label.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Err(why) = yes.and_then(|_| this.read())
