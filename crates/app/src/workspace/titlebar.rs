@@ -63,7 +63,8 @@ const ARROW_H: f32 = 9.0;
 /// What the restart does, under the card's title.
 const NOTICE_BODY: &str = "Trunkr ends every agent and terminal, installs it and reopens.";
 /// The same while terminals run in their holders (#765): an update leaves them running.
-const NOTICE_BODY_KEPT: &str = "Trunkr will install it and reopen. Agents and terminals run on.";
+const NOTICE_BODY_KEPT: &str =
+    "Trunkr will install it and reopen. Terminals and agents at work run on.";
 
 /// The card under the update pill (#685): it opens with the pill or the message that says so, and
 /// goes with the pill, its × or its button.

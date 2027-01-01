@@ -1482,10 +1482,14 @@ impl Engine for Claude {
     }
 
     fn stop_task(&mut self, id: &str) {
-        let Some(task) = self.chat.task_mut(id).filter(|t| t.status == TaskStatus::Running) else {
-            return;
-        };
-        task.status = TaskStatus::Stopping;
+        // A step of a workflow is known only once its page was open, which a next app's engine does
+        // not hear of ([`crate::record`]).
+        if let Some(task) = self.chat.task_mut(id) {
+            if task.status != TaskStatus::Running {
+                return;
+            }
+            task.status = TaskStatus::Stopping;
+        }
         self.chat.revision += 1;
         self.request(Call::Stop(id.to_owned()), json!({"subtype": "stop_task", "task_id": id}));
     }

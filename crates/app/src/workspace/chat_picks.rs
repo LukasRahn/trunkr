@@ -81,6 +81,20 @@ impl Workspace {
         }
     }
 
+    /// The chat in pane `pane`, whose agent ran on, knows what was picked in it.
+    pub(super) fn runs_as_picked(
+        &mut self,
+        pane: PaneId,
+        chat: &Entity<ChatView>,
+        cx: &mut Context<Self>,
+    ) {
+        let (talk, agent) = (self.talk_of(pane, cx), chat.read(cx).agent().id);
+        let picks = self.chat_picks(cx).of(&leaf_id(pane), agent, talk.as_deref()).cloned();
+        if let Some(picks) = picks {
+            chat.update(cx, |chat, _| chat.runs_with(picks));
+        }
+    }
+
     /// What is picked in `chat` from now on is kept.
     pub(super) fn heeds_picks(&mut self, chat: &Entity<ChatView>, cx: &mut Context<Self>) {
         cx.subscribe(chat, |ws, chat, event: &ChatEvent, cx| {
@@ -165,6 +179,8 @@ mod tests {
     use trunkr_secrets::SafeStorage;
 
     use super::*;
+    use crate::holders::chat::Found;
+    use crate::holders::chat::tests::{agent, holders_in};
     use crate::workspace::chat_unsent::tests::{chat, shop, started};
     use crate::workspace::projects::tests::change;
 
@@ -191,6 +207,28 @@ mod tests {
             ws.ask_full_access(1, window, cx);
             assert_eq!(ws.picks.full, None, "for this one start alone");
             assert_eq!(*ws.chats[&1].read(cx).picks(), plans(), "it is what counts after it");
+        });
+    }
+
+    /// WHEN a chat whose agent ran on comes back THEN what was picked in it is still known, so that
+    /// another pick keeps the rest; its agent's process is the one its pane names.
+    #[gpui::test]
+    fn picks_stay_with_an_agent_that_ran_on(cx: &mut TestAppContext) {
+        let (_root, data, folder) = shop();
+        let key = Arc::new(SafeStorage::with_random_key());
+        let (view, _, cx) = started(data.path(), &folder, &key, cx);
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let holders = holders_in(dir.path());
+        agent(&holders, "pane-1", 1, None).0.let_go();
+        let found = holders.find(&["pane-1".into()]).remove("pane-1");
+        let Some(Found::Chat(kept)) = found else { panic!("it does not run") };
+        let pid = kept.program.pid();
+        change(&view, cx, |ws, _, cx| ws.picked_before(1, plans(), cx));
+        change(&view, cx, |ws, window, cx| ws.rejoin_chats(vec![(1, *kept)], window, cx));
+        change(&view, cx, |ws, _, cx| {
+            assert_eq!(*ws.chats[&1].read(cx).picks(), plans());
+            assert_eq!(ws.panes[&1].view.read(cx).program_pid(cx), Some(pid));
         });
     }
 

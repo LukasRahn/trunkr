@@ -126,6 +126,7 @@ class World {
   async quits() {
     await until('the last step', () => /^ok .*picture works/m.test(read(path.join(this.last, 'script.txt'))))
     if (windows) this.send(0x10, { seen: true })
+    else execFileSync('wmctrl', ['-c', ':ACTIVE:'])
     await Promise.race([this.app.gone, nap(20_000)])
     holds(this.app.exitCode !== null || this.app.signalCode, 'it did not close')
   }
@@ -176,7 +177,7 @@ const mails = 'click "Mails"\npause 1s\n'
 const home = 'keys ctrl-shift-h\npause 1s\n'
 
 /** The user is done with the window, and [`World.quits`] closes it. */
-const cross = `pause 1s\npicture works\n${windows ? '' : 'click 1256,18\n'}pause 200s\n`
+const cross = `pause 1s\npicture works\npause 200s\n`
 
 /** Both agents work, and the app has written that down. */
 async function atWork(world, agent = 'claude') {

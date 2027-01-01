@@ -883,6 +883,13 @@ fn child_of(entry: &Entry) -> u32 {
 }
 
 fn runs(pid: u32) -> bool {
+    // In a container nobody may take in what ended and has no parent left: it stays as a dead entry.
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        && stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z'))
+    {
+        return false;
+    }
     trunkr_askpass::peer::root(pid).is_some()
 }
 
@@ -968,6 +975,41 @@ fn the_agent_ends_with_its_holder_and_so_does_what_it_started() {
     launch::end_chat(holder.child.id());
     let _ = holder.child.wait();
     assert!(ends(one.pid) && ends(child), "the holder was ended");
+}
+
+/// A command the agent runs through Git's shell leaves every job, and what it opens for the user
+/// stays in the agent's: the first ends with the chat, the second does not.
+#[cfg(windows)]
+#[test]
+fn a_chats_end_reaches_a_shells_command_and_leaves_what_was_opened_for_the_user() {
+    let bash = Path::new(r"C:\Program Files\Git\bin\bash.exe");
+    if !bash.is_file() {
+        return;
+    }
+    let script = "const { spawn, execFileSync } = require('child_process');\n\
+        const stays = 'setInterval(() => {}, 1000)';\n\
+        const node = process.execPath.replaceAll('\\\\', '/');\n\
+        const inner = `console.log(process.pid); ${stays}`;\n\
+        const run = spawn(process.argv[1], ['-c', `'${node}' -e '${inner}'; true`]);\n\
+        const open = `(Start-Process -WindowStyle Hidden -PassThru '${node}' '-e \"${stays}\"').Id`;\n\
+        const opened = Number(execFileSync('powershell.exe', ['-NoProfile', '-Command', open]));\n\
+        run.stdout.once('data', (d) => console.log(JSON.stringify({ ran: Number(d), opened })));";
+    let holder = Holder::start_as(
+        node(),
+        &["-e", script, &bash.to_string_lossy()],
+        None,
+        Some("{\"v\":1}".into()),
+    );
+    let one = holder.chat();
+    let line: serde_json::Value = serde_json::from_str(&text(&first(&one))).unwrap();
+    let pid = |of: &str| line[of].as_u64().unwrap() as u32;
+    let (ran, opened) = (pid("ran"), pid("opened"));
+    assert!(runs(ran) && runs(opened));
+    launch::end_chat(holder.child.id());
+    let ended = (ends(one.pid), ends(ran));
+    let stays = runs(opened);
+    launch::end_holder(opened);
+    assert_eq!((ended, stays), ((true, true), true));
 }
 
 #[test]

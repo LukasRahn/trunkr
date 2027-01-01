@@ -107,8 +107,7 @@ fn run() -> io::Result<()> {
     let theme = ThemeId::from_id(&theme).unwrap_or_default();
     let (wake, woken) = async_channel::bounded(1);
     // Before the agent runs: one whose holder went without a word would run on unseen.
-    #[cfg(unix)]
-    let asked = chat.is_some().then(end_when_asked).transpose()?;
+    let asked = chat.is_some().then(Asked::listen).transpose()?;
     let program = match chat {
         Some(began) => {
             let launch = trunkr_process::Launch { program, args };
@@ -139,11 +138,10 @@ fn run() -> io::Result<()> {
         done: Mutex::new(false),
         ended: Condvar::new(),
     });
-    #[cfg(unix)]
-    if let Some(mut asked) = asked {
+    if let Some(asked) = asked {
         let holder = holder.clone();
         let _ = thread::Builder::new().name("holder-asked".into()).spawn(move || {
-            if asked.read_exact(&mut [0]).is_ok() {
+            if asked.wait() {
                 holder.finish();
             }
         });
@@ -206,27 +204,59 @@ fn run() -> io::Result<()> {
     Ok(())
 }
 
-/// A chat's holder that is to end (`launch::end_chat`) ends its agent first. What comes out of this
-/// has a byte once it is asked to. The agent does not take it over: a new program starts with none of
-/// these.
+/// A chat's holder that is to end (`launch::end_chat`) ends its agent first: this hears that it is
+/// asked to.
 #[cfg(unix)]
-fn end_when_asked() -> io::Result<io::PipeReader> {
-    use std::os::fd::IntoRawFd;
-    use std::sync::atomic::AtomicI32;
-    static TELL: AtomicI32 = AtomicI32::new(-1);
-    extern "C" fn asked(_: libc::c_int) {
-        // SAFETY: a plain write of one byte, which a signal's handler may do, to a pipe that stays
-        // open for the holder's life.
-        unsafe { libc::write(TELL.load(Ordering::SeqCst), [1u8].as_ptr().cast(), 1) };
+struct Asked(io::PipeReader);
+
+#[cfg(unix)]
+impl Asked {
+    /// The agent does not take the handler over: a new program starts with none of these.
+    fn listen() -> io::Result<Asked> {
+        use std::os::fd::IntoRawFd;
+        use std::sync::atomic::AtomicI32;
+        static TELL: AtomicI32 = AtomicI32::new(-1);
+        extern "C" fn asked(_: libc::c_int) {
+            // SAFETY: a plain write of one byte, which a signal's handler may do, to a pipe that
+            // stays open for the holder's life.
+            unsafe { libc::write(TELL.load(Ordering::SeqCst), [1u8].as_ptr().cast(), 1) };
+        }
+        let (heard, tell) = io::pipe()?;
+        TELL.store(tell.into_raw_fd(), Ordering::SeqCst);
+        let handler = asked as extern "C" fn(libc::c_int);
+        // SAFETY: `asked` only writes that byte.
+        if unsafe { libc::signal(libc::SIGTERM, handler as libc::sighandler_t) } == libc::SIG_ERR {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Asked(heard))
     }
-    let (heard, tell) = io::pipe()?;
-    TELL.store(tell.into_raw_fd(), Ordering::SeqCst);
-    let handler = asked as extern "C" fn(libc::c_int);
-    // SAFETY: `asked` only writes that byte.
-    if unsafe { libc::signal(libc::SIGTERM, handler as libc::sighandler_t) } == libc::SIG_ERR {
-        return Err(io::Error::last_os_error());
+
+    fn wait(mut self) -> bool {
+        self.0.read_exact(&mut [0]).is_ok()
     }
-    Ok(heard)
+}
+
+/// The same with an event of the holder's name, which only programs of this user's session can set.
+#[cfg(windows)]
+struct Asked(isize);
+
+#[cfg(windows)]
+impl Asked {
+    fn listen() -> io::Result<Asked> {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let name = trunkr_holder::launch::end_event(std::process::id());
+        // SAFETY: a plain call; `name` ends with a 0. The handle stays open for the holder's life
+        // and is not inheritable (no attributes).
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+        if event.is_null() { Err(io::Error::last_os_error()) } else { Ok(Asked(event as isize)) }
+    }
+
+    fn wait(self) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+        // SAFETY: a plain wait for the handle made above.
+        unsafe { WaitForSingleObject(self.0 as _, INFINITE) == WAIT_OBJECT_0 }
+    }
 }
 
 /// Windows (#831): program `pid` joins a job that ends it once the holder ends, however it ends. A

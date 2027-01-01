@@ -56,8 +56,9 @@ pub const SAYS: u8 = 15;
 /// Chat, app → holder: a piece of what the app did ([`Done`]). It counts once it is whole.
 pub const DO: u8 = 16;
 /// The bytes of all pieces of one thing at most: the longest line an agent may say, or a message
-/// with its pictures, and room for what is around it.
-pub const MAX_WHOLE: usize = 64 << 20;
+/// with ten pictures of 3.5 MB, each in the note and in the line as base64, and room for what is
+/// around it.
+pub const MAX_WHOLE: usize = 128 << 20;
 
 #[derive(Serialize, Deserialize)]
 pub struct AppHello {

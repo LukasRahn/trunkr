@@ -36,6 +36,11 @@ impl ChatView {
         self.choice = Some(Choice { mode: picks.mode.filter(|_| !full), ..picks });
     }
 
+    /// The agent ran on without the app, with `picks`.
+    pub(crate) fn runs_with(&mut self, picks: Choice) {
+        self.picks.all = picks;
+    }
+
     /// The user picked something.
     pub(super) fn keep_pick(&mut self, pick: impl Fn(&mut Choice), cx: &mut Context<Self>) {
         let was = self.picks.all.clone();

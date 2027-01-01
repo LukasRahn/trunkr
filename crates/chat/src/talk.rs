@@ -13,7 +13,8 @@ use crate::unsent::Unsent;
 const NAMES: u64 = 5000;
 /// The agent's own word of when it read a message is as old as this at most, in milliseconds.
 const NEAR: u64 = 2000;
-/// Where a message the agent has read is looked for: among this many of the last entries.
+/// Where a message the agent has read is looked for: among this many of the last entries, or among
+/// all of them for an agent that ran on, which may have done a lot since.
 const LATE: usize = 400;
 /// What waits for the plan's limit goes out this long after the reset, in milliseconds: clocks
 /// differ, and one refused again takes a message with it.
@@ -58,12 +59,12 @@ struct Out {
 
 impl Out {
     /// Whether `chat` has it as one that was read.
-    fn read_in(&self, chat: &Chat) -> bool {
+    fn read_in(&self, chat: &Chat, among: usize) -> bool {
         let text = cut(self.message.whole().trim());
         let after = |at: u64| at + NEAR >= self.at;
-        chat.thread.entries().iter().rev().take(LATE).any(|e| {
+        chat.thread.entries().iter().rev().take(among).enumerate().any(|(i, e)| {
             matches!(&e.kind, Kind::User { text: said, sent: Sent::Read, .. } if *said == text)
-                && e.at.is_none_or(after)
+                && e.at.map_or(i < LATE, after)
         })
     }
 }
@@ -158,7 +159,7 @@ impl Talk {
         let mut lost = Vec::new();
         for (at, message) in left.out {
             let out = Out { message, at, kept: false };
-            if out.read_in(chat) {
+            if out.read_in(chat, usize::MAX) {
                 continue;
             }
             if shown(chat, &out.message, at.saturating_sub(NEAR)) {
@@ -198,7 +199,7 @@ impl Talk {
         }
         let mut lost = std::mem::take(&mut self.before);
         // A word on a restart is never the user's to send: whoever has the agent go on says it anew.
-        lost.retain(|out| !words::is_told(&out.message.text) && !out.read_in(self.chat()));
+        lost.retain(|out| !words::is_told(&out.message.text) && !out.read_in(self.chat(), LATE));
         // Where the user wrote first it is theirs, and so is what waits.
         let ready = self.chat().phase == Phase::Ready;
         // Signed out nobody would hear it: the next start does.
@@ -253,6 +254,13 @@ impl Talk {
     /// How many go out by themselves. They stand in front.
     pub fn flowing(&self) -> usize {
         self.queue.iter().take_while(|q| !q.kept).count()
+    }
+
+    /// How many of them go out without the user's word, as things stand: none where a stop or a
+    /// failure holds them, all where that was the plan's limit.
+    pub fn goes_out(&self) -> usize {
+        let held = self.held.is_some() && self.chat().limit.is_none();
+        if held { 0 } else { self.flowing() }
     }
 
     /// `message` waits behind the others, but not behind one from before.
@@ -340,7 +348,7 @@ impl Talk {
         self.engine.set_now(now);
         self.engine.receive(line);
         self.settle();
-        self.out.retain(|out| !out.read_in(self.engine.chat()));
+        self.out.retain(|out| !out.read_in(self.engine.chat(), LATE));
         self.note_wait(now);
         self.look();
     }
@@ -644,7 +652,7 @@ impl Talk {
 /// Whether `chat` has `message` as one of the user's since `at`, read or not.
 fn shown(chat: &Chat, message: &Message, at: u64) -> bool {
     let text = cut(message.whole().trim());
-    chat.thread.entries().iter().rev().take(LATE).any(|e| {
+    chat.thread.entries().iter().rev().any(|e| {
         matches!(&e.kind, Kind::User { text: said, .. } if *said == text)
             && e.at.is_some_and(|said| said >= at)
     })
@@ -1131,6 +1139,44 @@ mod tests {
             assert!(talk.engine.take_out().is_empty(), "{end}");
             assert_eq!(talk.held(), Some(held));
         }
+    }
+
+    /// WHEN a stop or a failure holds the queue as the app is closed THEN none of it counts as going
+    /// out by itself; behind a limit it does, and so does what waits for the turn that runs.
+    #[test]
+    fn what_a_stop_held_is_no_flow() {
+        for end in ["stopped", "failed", "done"] {
+            let mut talk = Talk::new(up());
+            talk.submit(says("go"), false, 1);
+            talk.submit(says("next"), false, 2);
+            assert_eq!(talk.goes_out(), 1, "behind its turn");
+            talk.receive(end, 3);
+            assert_eq!((talk.goes_out(), talk.queue().len()), (0, usize::from(end != "done")));
+        }
+        let mut talk = Talk::new(up());
+        talk.submit(says("go"), false, 1);
+        talk.submit(says("next"), false, 2);
+        talk.engine.chat_mut().limit = Some(crate::model::Limit { until: None });
+        talk.receive("failed", 3);
+        assert_eq!(talk.goes_out(), 1);
+    }
+
+    /// WHEN an agent did a lot after it had read a message THEN that still is none that waits.
+    #[test]
+    fn what_was_read_long_ago_does_not_wait() {
+        let mut agent = alone(None);
+        agent.chat.thread.push(
+            Some(30),
+            "",
+            Kind::User { text: "read".into(), images: Vec::new(), sent: Sent::Read },
+        );
+        for _ in 0..LATE + 100 {
+            let text = "a step".into();
+            agent.chat.thread.push(Some(40), "", Kind::Text { text, open: false });
+        }
+        let mut talk = Talk::ran_on(agent, 50);
+        talk.go_on_with(left(&["read"], 1, &[(30, "read")]), 20, 60);
+        assert!(waits(&talk).is_empty() && talk.held().is_none(), "{:?}", waits(&talk));
     }
 
     /// WHEN the app went so suddenly that what it kept is older than what it sent THEN nothing goes

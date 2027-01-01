@@ -95,7 +95,7 @@ pub const ROWS: &[Row] = &[
         "set-keep-terminals",
         "Keep agents and terminals running",
         Some("When Trunkr quits."),
-        Some("They run on, and the next start shows them again."),
+        Some("Terminals and agents at work run on, and the next start shows them again."),
     ),
     row(
         "Terminal",

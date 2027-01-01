@@ -18,6 +18,8 @@ pub(crate) struct Chat {
     /// `None` once the holder ended it.
     running: Mutex<Option<Running>>,
     talk: Mutex<Talk>,
+    #[cfg(windows)]
+    job: Job,
 }
 
 #[derive(Default)]
@@ -52,7 +54,7 @@ impl Chat {
     ) -> io::Result<Chat> {
         // Before the program: what that starts is in the job as well, from its first moment.
         #[cfg(windows)]
-        all_end_with_holder()?;
+        let job = Job::around_holder()?;
         // The holder leads a process group of its own, which passes Ctrl+C over, and so would every
         // program it starts.
         // SAFETY: a plain call that only takes this process' own mark away.
@@ -61,7 +63,13 @@ impl Chat {
             windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 0)
         };
         let running = trunkr_process::spawn(launch, cwd, env)?;
-        Ok(Chat { began, running: Mutex::new(Some(running)), talk: Mutex::default() })
+        Ok(Chat {
+            began,
+            running: Mutex::new(Some(running)),
+            talk: Mutex::default(),
+            #[cfg(windows)]
+            job,
+        })
     }
 
     pub(crate) fn pid(&self) -> u32 {
@@ -131,9 +139,11 @@ impl Chat {
     /// Ends the agent with all it started, and waits until it did.
     pub(crate) fn end(&self) {
         let Some(running) = lock(&self.running).take() else { return };
-        let gone = running.gone();
-        drop(running);
-        gone.wait(CLOSE_WAIT);
+        let _ended = running.end(CLOSE_WAIT);
+        #[cfg(windows)]
+        if _ended {
+            self.job.lets_go();
+        }
     }
 }
 
@@ -142,34 +152,53 @@ impl Chat {
 /// starts the agent. What asks for a job of its own gets out, as it does everywhere. Without it there
 /// is no agent here: one that outlives its holder would hold its conversation unseen.
 #[cfg(windows)]
-fn all_end_with_holder() -> io::Result<()> {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject,
-    };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    // SAFETY: plain calls on a handle made here, which stays open for the holder's life on purpose
-    // and is not inheritable (no attributes): only the holder's end closes it. `limit` is valid for
-    // its size.
-    unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if job.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let mut limit: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        limit.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-        let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-        let info = (&raw const limit).cast();
-        if SetInformationJobObject(job, JobObjectExtendedLimitInformation, info, size) == 0
-            || AssignProcessToJobObject(job, GetCurrentProcess()) == 0
-        {
-            let why = io::Error::last_os_error();
-            CloseHandle(job);
-            return Err(why);
+struct Job(isize);
+
+#[cfg(windows)]
+impl Job {
+    fn around_holder() -> io::Result<Job> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: plain calls on a handle made here, which stays open for the holder's life on
+        // purpose and is not inheritable (no attributes): only the holder's end closes it.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = Job(job as isize);
+            if !job.limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+                || AssignProcessToJobObject(job.0 as _, GetCurrentProcess()) == 0
+            {
+                let why = io::Error::last_os_error();
+                CloseHandle(job.0 as _);
+                return Err(why);
+            }
+            Ok(job)
         }
     }
-    Ok(())
+
+    /// The agent was ended with all it started: what is left is what it opened for the user, a
+    /// browser or a document, and that stays open.
+    fn lets_go(&self) {
+        self.limits(0);
+    }
+
+    fn limits(&self, flags: u32) -> bool {
+        use windows_sys::Win32::System::JobObjects::{
+            JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        // SAFETY: a plain call on this job's handle; `limit` is valid for its size.
+        unsafe {
+            let mut limit: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limit.BasicLimitInformation.LimitFlags = flags | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            let info = (&raw const limit).cast();
+            SetInformationJobObject(self.0 as _, JobObjectExtendedLimitInformation, info, size) != 0
+        }
+    }
 }

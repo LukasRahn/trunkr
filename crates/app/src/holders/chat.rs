@@ -36,10 +36,8 @@ pub(crate) struct HeldChat {
     pub(crate) says: async_channel::Receiver<Said>,
     full: Arc<AtomicBool>,
     holders: Arc<Holders>,
-    leaf: String,
-    address: String,
+    entry: Entry,
     pid: u32,
-    process: Option<(u32, u64)>,
 }
 
 impl HeldChat {
@@ -50,7 +48,7 @@ impl HeldChat {
 
     /// When the agent itself has ended, whoever ends it.
     pub(crate) fn gone(&self) -> Gone {
-        gone(self.process)
+        gone(self.entry.process)
     }
 
     pub(crate) fn does(&self, done: Done) {
@@ -75,9 +73,15 @@ impl HeldChat {
 
 impl Drop for HeldChat {
     fn drop(&mut self) {
-        // One that came up only as the app quits ends too: nobody let it go.
-        if self.act.take().is_some() && !thread::panicking() {
-            let _ = self.holders.end_one(&self.leaf, &self.address);
+        // One that came up only as the app quits ends too: nobody let it go. A start that fails before
+        // its window is there closes no pane.
+        let closes = self.holders.up.load(Ordering::SeqCst) && !thread::panicking();
+        if self.act.take().is_some() && closes {
+            // By its own entry: the file may be locked, or name another holder for the pane by now.
+            if self.entry.runs() {
+                self.entry.end();
+            }
+            self.holders.forget(&self.entry.address);
         }
     }
 }
@@ -132,21 +136,19 @@ impl Holders {
         let fits = |spec: Spec| Some(Spec { chat: Some(begins), ..spec });
         self.start(about, true, fits, |entry, token| {
             let chat = client::attach_chat(&entry.address, entry.holder, token)?;
-            Ok(self.held(leaf, entry, chat))
+            Ok(self.held(entry, chat))
         })
     }
 
-    fn held(self: &Arc<Self>, leaf: &str, entry: &Entry, chat: client::Chat) -> HeldChat {
+    fn held(self: &Arc<Self>, entry: &Entry, chat: client::Chat) -> HeldChat {
         HeldChat {
             act: Some(chat.act),
             first: chat.before,
             says: chat.says,
             full: chat.full,
             holders: self.clone(),
-            leaf: leaf.to_owned(),
-            address: entry.address.clone(),
+            entry: entry.clone(),
             pid: chat.pid,
-            process: entry.process,
         }
     }
 
@@ -171,10 +173,10 @@ impl Holders {
     fn find_chat(self: &Arc<Self>, leaf: &str) -> Option<Found> {
         let entry = self.read().ok()?.remove(leaf).filter(|entry| entry.chat)?;
         if !entry.runs() {
-            self.forget(leaf, &entry.address);
+            self.forget(&entry.address);
             return None;
         }
-        match self.join(leaf, &entry) {
+        match self.join(&entry) {
             Ok(kept) => Some(Found::Chat(Box::new(kept))),
             Err(why) => {
                 log::error!("the agent of {leaf} ran on, and a new one takes its place: {why}");
@@ -185,7 +187,7 @@ impl Holders {
         }
     }
 
-    fn join(self: &Arc<Self>, leaf: &str, entry: &Entry) -> io::Result<KeptChat> {
+    fn join(self: &Arc<Self>, entry: &Entry) -> io::Result<KeptChat> {
         let unread = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_owned());
         let token = self.token_of(entry)?;
         let chat = client::attach_chat(&entry.address, entry.holder, &token)?;
@@ -209,7 +211,7 @@ impl Holders {
         if let Phase::Ended(why) = &engine.chat().phase {
             return Err(unread(&format!("it ended by itself: {why}")));
         }
-        let mut program = self.held(leaf, entry, chat);
+        let mut program = self.held(entry, chat);
         program.first.clear();
         Ok(KeptChat {
             agent,
@@ -272,9 +274,11 @@ pub(crate) mod tests {
         found.expect("node is on the PATH")
     }
 
-    /// The holders of the data folder `dir`.
+    /// The holders of the data folder `dir`, of an app that is up.
     pub(crate) fn holders_in(dir: &Path) -> Arc<Holders> {
-        Holders::with(dir, built_holder(), SafeStorage::with_random_key()).unwrap()
+        let holders = Holders::with(dir, built_holder(), SafeStorage::with_random_key()).unwrap();
+        holders.end_with_panes();
+        holders
     }
 
     /// [`AGENT`] for leaf `leaf`, which takes `beat` ms for each word; `begins` for what the app says
@@ -292,8 +296,7 @@ pub(crate) mod tests {
             Begin { protocol, mode, model, resume: None, folder, pages: false, past: None };
         let (engine, _) = begin.first(None);
         let script = AGENT.replace("BEAT", &beat.to_string());
-        let launch =
-            trunkr_process::Launch { program: node(), args: vec!["-e".into(), script] };
+        let launch = trunkr_process::Launch { program: node(), args: vec!["-e".into(), script] };
         let begins = begins.map_or_else(|| begin.text("claude"), Into::into);
         let (launch, cwd) = (&launch, &*cwd);
         let chat = ChatSpec { leaf, account: None, begins, launch, cwd, env: &[] };
@@ -301,11 +304,7 @@ pub(crate) mod tests {
     }
 
     /// The agent hears what there is to write, and `engine` what it says, until `done`.
-    fn talks(
-        held: &HeldChat,
-        engine: &mut dyn Engine,
-        done: impl Fn(&Chat) -> bool,
-    ) {
+    fn talks(held: &HeldChat, engine: &mut dyn Engine, done: impl Fn(&Chat) -> bool) {
         let until = Instant::now() + Duration::from_secs(30);
         let mut first = held.first.iter().cloned().collect::<Vec<_>>().into_iter();
         while !done(engine.chat()) {
@@ -366,9 +365,7 @@ pub(crate) mod tests {
         assert_eq!(said(engine.chat()), ["one", "two", "three of 5"], "said without the app");
         assert_eq!(engine.chat().phase, Phase::Ready);
         engine.send(Message::says("go on"));
-        talks(&program, &mut *engine, |chat| {
-            said(chat).len() == 6 && chat.phase == Phase::Ready
-        });
+        talks(&program, &mut *engine, |chat| said(chat).len() == 6 && chat.phase == Phase::Ready);
         assert_eq!(said(engine.chat()).last().unwrap(), "three of 5");
         let gone = program.gone();
         drop(program);
@@ -417,6 +414,31 @@ pub(crate) mod tests {
         // Its holder may have gone as well by now.
         assert!(found.get("pane-2").is_none_or(|found| matches!(found, Found::Ended)));
         assert!(holders.read().unwrap().is_empty());
+    }
+
+    /// WHEN the file that names the agents cannot be read THEN a chat that closes still ends its own;
+    /// WHEN a start fails before its window is there THEN the agents it found work on.
+    #[test]
+    fn a_chat_that_closes_ends_its_own_agent_and_a_start_that_fails_ends_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let holders = holders_in(dir.path());
+        let (one, mut engine) = agent(&holders, "pane-1", 1, None);
+        talks(&one, &mut *engine, |chat| chat.phase == Phase::Ready);
+        one.let_go();
+        // As the next app, whose window does not open.
+        holders.up.store(false, Ordering::SeqCst);
+        let found = holders.find(&["pane-1".into()]).remove("pane-1");
+        let Some(Found::Chat(kept)) = found else { panic!("it ended") };
+        let gone = kept.program.gone();
+        drop(kept);
+        assert!(!gone.wait(Duration::from_secs(1)), "it works on");
+
+        holders.end_with_panes();
+        let found = holders.find(&["pane-1".into()]).remove("pane-1");
+        let Some(Found::Chat(kept)) = found else { panic!("it ended") };
+        std::fs::write(dir.path().join(super::super::REGISTRY), "{").unwrap();
+        drop(kept);
+        assert!(gone.wait(Duration::from_secs(10)), "its chat closed");
     }
 
     /// WHEN no tab shows a chat any more THEN its agent ends with the start, and none comes back as

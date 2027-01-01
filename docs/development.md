@@ -59,14 +59,14 @@ play scenarios      # the window: tabs, projects, worktrees, Git, search, the ov
 play agent-run      # Claude Code, Codex and OpenCode in panes: status, tools, a hand-off, a limit
 play account-run    # an account from sign-up to deletion, and two devices that sync
 play library-run    # a skill and a plugin installed, and Claude Code has them
-play restart        # killed hard while agents work, and started again: who goes on, who waits
+play restart        # closed or killed while agents work, and started again: who worked on, who goes on, who waits
 ```
 
 Play them in a container or a virtual machine, not in your own session. No run uses a real login:
 each start of the app has a fresh home and talks to fake servers on 127.0.0.1 (ports 8787 to 8794).
 Only npm is asked, for the agents, and GitHub, for the Library's files. They need `xvfb`, `xauth`,
 `imagemagick`, Mesa's Vulkan driver, `git`, `curl`, `python3`, `dbus`, `gnome-keyring` and
-Node.js 22 with npm.
+Node.js 22 with npm; `restart` also `openbox` and `wmctrl`, to close the window.
 
 A run ends with exit code 1 when a check failed. Its lines, pictures and logs are in a folder of its
 name where it was started, and the top of its `run.sh` says what is played. A scenario is a text

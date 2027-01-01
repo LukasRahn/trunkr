@@ -302,15 +302,16 @@ pub fn twice(ended: Ended, hard: &[u64]) -> bool {
     ended.how.hard() && after.is_some_and(|start| ended.at.saturating_sub(*start) <= CLOSE)
 }
 
-/// Whether the agent of `entry`, whose terminal ran on once the app was closed, may have got done
-/// there: only OpenCode reads its own record.
-fn ran_unseen(entry: &Entry, ended: Ended, own: Ended) -> bool {
-    let closed = matches!(ended.how, How::Quit | How::Update) && own != ended;
+/// Whether the agent of `entry`, which ran on once the app was closed, may have got done there: only
+/// OpenCode reads its own record.
+fn ran_unseen(entry: &Entry, ended: Ended, own: Ended, till_now: bool) -> bool {
+    let closed = matches!(ended.how, How::Quit | How::Update) && (till_now || own != ended);
     closed && !matches!(entry.thread.agent, Agent::Claude | Agent::Codex)
 }
 
 /// What becomes of `entry` at the start after the run that `ended`; `own`: what ended itself
-/// ([`Ended::of_kept`]). `record`: what the agent's own record says of its last turn.
+/// ([`Ended::of_kept`]), and `till_now`: it ran on until this start ended it. `record`: what the
+/// agent's own record says of its last turn.
 pub fn fate(
     entry: &Entry,
     ended: Ended,
@@ -318,6 +319,7 @@ pub fn fate(
     record: Record,
     go_on: GoOn,
     twice: bool,
+    till_now: bool,
 ) -> Fate {
     // Where it broke off, or came to its limit, that is the end it speaks of: the agent has yet to
     // get done.
@@ -349,7 +351,7 @@ pub fn fate(
         (_, Some(why)) => Fate::Waits(why),
         (GoOn::Ask, _) => Fate::Waits(Why::Setting),
         _ if twice => Fate::Waits(Why::Twice),
-        _ if entry.kept && ran_unseen(entry, ended, own) => Fate::Waits(Why::Unseen),
+        _ if entry.kept && ran_unseen(entry, ended, own, till_now) => Fate::Waits(Why::Unseen),
         _ if entry.at == At::Works && over.is_some() => Fate::Unread,
         _ => Fate::GoesOn,
     }
@@ -382,7 +384,7 @@ mod tests {
     }
 
     fn fate(entry: &Entry, ended: Ended, record: Record, go_on: GoOn, twice: bool) -> Fate {
-        super::fate(entry, ended, ended, record, go_on, twice)
+        super::fate(entry, ended, ended, record, go_on, twice, false)
     }
 
     fn nothing() -> Record {
@@ -469,7 +471,7 @@ mod tests {
         let quit = Ended { how: How::Quit, at: 110 * MIN };
         let own = quit.of_kept(500 * MIN, 0);
         let decide = |entry: &Entry, ended, own| {
-            super::fate(entry, ended, own, nothing(), GoOn::Itself, false)
+            super::fate(entry, ended, own, nothing(), GoOn::Itself, false, false)
         };
         let open = of(Agent::OpenCode);
         assert_eq!(decide(&open, quit, own), Fate::Waits(Why::Unseen));

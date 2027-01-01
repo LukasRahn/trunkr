@@ -78,8 +78,12 @@ pub(in crate::workspace) fn font_row(t: &ChromeTheme, cx: &App) -> AnyElement {
 /// pane whose program already ended is not among them (#837).
 fn ask_end_terminals(workspace: &WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
     let Some(holders) = crate::holders::of(cx) else { return };
-    let ended = workspace.read_with(cx, |ws, _| ws.ended_leaves()).unwrap_or_default();
-    let running = holders.running_except(&ended);
+    let known = workspace.read_with(cx, |ws, cx| (ws.ended_leaves(), ws.agents_in_terminals(cx)));
+    let (ended, agents) = known.unwrap_or_default();
+    let mut running = holders.running_except(&ended);
+    // A terminal an agent runs in counts as that, as the quit counts it.
+    let agents = agents.min(running.terminals);
+    (running.agents, running.terminals) = (running.agents + agents, running.terminals - agents);
     let body = match running.said() {
         None => "Nothing is kept running.".to_owned(),
         Some(one) if running.count() == 1 => format!("{one} ends, with what runs in it."),

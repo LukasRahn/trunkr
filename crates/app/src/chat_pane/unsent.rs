@@ -30,7 +30,7 @@ impl ChatView {
         Unsent {
             draft: self.in_field(cx),
             queue: self.talk.queue().iter().map(|queued| queued.message.clone()).collect(),
-            flows: self.talk.flowing(),
+            flows: self.talk.goes_out(),
             out: self.talk.unread().map(|(at, message)| (at, message.clone())).collect(),
         }
     }

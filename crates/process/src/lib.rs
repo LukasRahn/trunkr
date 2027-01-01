@@ -98,6 +98,25 @@ impl Running {
             end_tree(self.pid, self.exited.clone());
         }
     }
+
+    /// Ends the program and what it started, and waits for that, `most` at most. Whether the program
+    /// has ended.
+    pub fn end(self, most: Duration) -> bool {
+        let (since, gone) = (Instant::now(), self.gone());
+        #[cfg(windows)]
+        if !self.exited.load(Ordering::SeqCst)
+            && let Ok(mut kills) = taskkill(self.pid)
+        {
+            // The program goes before what it started does: whoever ends right after this would take
+            // the kill along.
+            while matches!(kills.try_wait(), Ok(None)) && since.elapsed() < most {
+                thread::sleep(Duration::from_millis(20));
+            }
+            return gone.wait(most.saturating_sub(since.elapsed()));
+        }
+        drop(self);
+        gone.wait(most.saturating_sub(since.elapsed()))
+    }
 }
 
 impl Drop for Running {
@@ -269,20 +288,26 @@ fn end_tree(pid: u32, exited: Arc<AtomicBool>) {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         let _ = exited;
-        // By its place, never by a name a search could find elsewhere first.
-        let root = std::env::var("SystemRoot").ok().filter(|r| !r.trim().is_empty());
-        let taskkill =
-            trunkr_core::shell::system32(root.as_deref().unwrap_or(r"C:\Windows"), "taskkill.exe");
-        let _ = Command::new(taskkill)
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
-            .spawn();
+        let _ = taskkill(pid);
     }
+}
+
+/// Ends process `pid` and what it started, whatever job or group that is in. It takes a moment.
+#[cfg(windows)]
+pub fn taskkill(pid: u32) -> io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    // By its place, never by a name a search could find elsewhere first.
+    let root = std::env::var("SystemRoot").ok().filter(|r| !r.trim().is_empty());
+    let taskkill =
+        trunkr_core::shell::system32(root.as_deref().unwrap_or(r"C:\Windows"), "taskkill.exe");
+    Command::new(taskkill)
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .spawn()
 }
 
 #[cfg(test)]

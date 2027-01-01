@@ -73,14 +73,14 @@ impl CameBack {
         let file = dir.join(FILE);
         let (mut hard, mut who) = (Vec::new(), HashMap::new());
         if let Some(mut last) = last {
-            for entry in &mut last.agents {
-                entry.kept &= !pane_of(&entry.pane).is_some_and(|pane| cut.contains(&pane));
-            }
+            // Whatever the note says of them: they ran on until now.
+            let till_now = |entry: &Entry| pane_of(&entry.pane).is_some_and(|p| cut.contains(&p));
+            last.agents.iter_mut().for_each(|entry| entry.kept |= till_now(entry));
             let look = |entry: &Entry| homes.look(&entry.thread, entry.since);
             let looks: Vec<(Record, u64)> = last.agents.iter().map(look).collect();
             // A terminal's agent can have lived longer than the app, but not than the computer.
-            let cut = last.end.is_none() && boot > last.written;
-            let own = last.agents.iter().zip(&looks).filter(|(entry, _)| cut || !entry.kept);
+            let power = last.end.is_none() && boot > last.written;
+            let own = last.agents.iter().zip(&looks).filter(|(entry, _)| power || !entry.kept);
             let alive = own.map(|(_, (_, seen))| *seen).max().unwrap_or_default().min(now);
             let ended = Ended::of(last.end, last.written, boot, alive);
             hard = last.hard;
@@ -88,11 +88,16 @@ impl CameBack {
             if ended.how.hard() {
                 hard.push(now);
             }
-            for (entry, (record, seen)) in last.agents.into_iter().zip(looks) {
+            for (mut entry, (record, seen)) in last.agents.into_iter().zip(looks) {
                 let Some(pane) = pane_of(&entry.pane) else { continue };
-                let own = if entry.kept { ended.of_kept(boot, seen.min(now)) } else { ended };
-                let fate = go_on.map(|go_on| fate(&entry, ended, own, record, go_on, twice));
+                let till_now = till_now(&entry);
+                let alone = entry.kept && !till_now;
+                let own = if alone { ended.of_kept(boot, seen.min(now)) } else { ended };
+                let fate =
+                    go_on.map(|go_on| fate(&entry, ended, own, record, go_on, twice, till_now));
                 let fate = fate.unwrap_or(Fate::Idle);
+                // Nothing of it runs any more.
+                entry.kept &= !till_now;
                 let asks = fate == Fate::Asked;
                 let asked = asks.then(|| homes.asked(&entry.thread)).flatten();
                 who.insert(pane, Back { entry, fate, ended: own, asked });
@@ -169,7 +174,8 @@ fn of_session(config: &Config, homes: &Homes, now: u64) -> Option<Note> {
         let launch = PaneLaunch::of_leaf(leaf);
         let id = leaf.get("id")?.as_str()?;
         let (agent, talk) = session.sessions.get(&pane_of(id)?)?;
-        let thread = Thread::recorded(agent, talk).filter(|_| launch.chat && launch.ssh.is_none())?;
+        let thread =
+            Thread::recorded(agent, talk).filter(|_| launch.chat && launch.ssh.is_none())?;
         let LeftState { state, since, .. } = *left.get(&pane_of(id)?)?;
         let at = match state {
             AgentState::Working => At::Works,
@@ -188,7 +194,8 @@ fn of_session(config: &Config, homes: &Homes, now: u64) -> Option<Note> {
     });
     let agents: Vec<Entry> = works.collect();
     let end = end.min(now);
-    let note = Note { began: end, written: end, end: Some((Way::Update, end)), hard: vec![], agents };
+    let note =
+        Note { began: end, written: end, end: Some((Way::Update, end)), hard: vec![], agents };
     (!note.agents.is_empty()).then_some(note)
 }
 
@@ -320,6 +327,34 @@ mod tests {
         assert!(came.note.hard.is_empty());
     }
 
+    /// WHEN an agent ran on without the app until this start ended it THEN what its own record says
+    /// since counts, though the note has nothing that it was to run on; one whose record nobody reads
+    /// waits. None of them counts as one that runs.
+    #[test]
+    fn one_that_ran_on_until_the_start_is_judged_by_what_it_did() {
+        let dir = folder();
+        let project = dir.path().join("claude/projects/shop");
+        fs::create_dir_all(&project).unwrap();
+        let at = chrono::DateTime::from_timestamp_millis((NOW - 3 * MIN) as i64).unwrap();
+        let row = json!({"type": "assistant", "timestamp": at.to_rfc3339(),
+            "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "Done"}]}});
+        fs::write(project.join(format!("{}.jsonl", sid(1))), format!("{row}\n")).unwrap();
+        let open = Thread::new(Agent::OpenCode, "ses_4f1e5a3b2d4f4a6e").unwrap();
+        let agents = [
+            entry(1, At::Runs),
+            entry(2, At::Works),
+            Entry { kept: true, thread: open, ..entry(3, At::Works) },
+        ];
+        left(dir.path(), Some((Way::Quit, NOW - 5 * MIN)), NOW - 5 * MIN, Vec::new(), &agents);
+        let homes = Homes { claude: vec![dir.path().join("claude")], codex: Vec::new() };
+        let (last, boot) = (read(&dir.path().join(FILE)), NOW - 1_000 * MIN);
+        let (go_on, cut) = (Some(GoOn::Itself), HashSet::from([1, 2, 3]));
+        let came = CameBack::at(dir.path(), last, &homes, go_on, boot, NOW, &cut);
+        let unseen = Fate::Waits(Why::Unseen);
+        assert_eq!(fates(&came), [(1, Fate::Idle), (2, Fate::GoesOn), (3, unseen)]);
+        assert!(came.who.values().all(|back| !back.entry.kept && back.ended.how == How::Quit));
+    }
+
     /// WHEN an agent's own transcript says that its turn was over THEN it is idle, though the note
     /// has it at work.
     #[test]
@@ -377,7 +412,8 @@ mod tests {
                 "message": {"id": "m", "stop_reason": reason, "content": [what]}})
         };
         let text = || json!({"type": "text", "text": "Done"});
-        let call = json!({"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "ls"}});
+        let call =
+            json!({"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "ls"}});
         let rows = [
             (1, says(MIN, "tool_use", call.clone())),
             (2, says(MIN, "end_turn", text())),

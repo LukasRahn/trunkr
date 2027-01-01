@@ -253,9 +253,9 @@ pub struct Holders {
     storage: SafeStorage,
     /// One change of the registry at a time.
     registry: Mutex<()>,
-    /// The holders this run ended whose entries are still in the file, by leaf and address: they
-    /// go with its next change, one of their own soon ([`Holders::forget`]).
-    ended: Mutex<Vec<(String, String)>>,
+    /// The holders this run ended whose entries are still in the file, by address: they go with its
+    /// next change, one of their own soon ([`Holders::forget`]).
+    ended: Mutex<Vec<String>>,
     copied: OnceLock<Option<PathBuf>>,
     /// The askpass helper went into the copy too.
     helper_copied: AtomicBool,
@@ -264,6 +264,8 @@ pub struct Holders {
     /// No pane's end ends its holder: until the workspace is up ([`Holders::end_with_panes`]),
     /// and once the app quits ([`Holders::keep`]).
     keeping: AtomicBool,
+    /// The workspace was up in this run. Never off again: at the quit an agent nobody let go ends.
+    up: AtomicBool,
 }
 
 /// A terminal's end on a holder, sized as the holder's program is.
@@ -364,6 +366,7 @@ impl Holders {
             helper_copied: AtomicBool::new(false),
             copy_ran: Mutex::new(false),
             keeping: AtomicBool::new(true),
+            up: AtomicBool::new(false),
         }))
     }
 
@@ -371,6 +374,7 @@ impl Holders {
     /// start that fails drops its panes and must leave their programs running.
     pub fn end_with_panes(&self) {
         self.keeping.store(false, Ordering::SeqCst);
+        self.up.store(true, Ordering::SeqCst);
     }
 
     /// The app is quitting: every holder runs on.
@@ -651,7 +655,7 @@ impl Holders {
             make_room(all, leaf);
             all.insert(leaf.to_owned(), entry.clone());
         })?;
-        connect(&entry, token).inspect_err(|_| self.forget(leaf, &entry.address))
+        connect(&entry, token).inspect_err(|_| self.forget(&entry.address))
     }
 
     /// Leaf `leaf`'s holder, attached to, while it runs: its pane after a restart. One that runs
@@ -669,7 +673,7 @@ impl Holders {
             return None;
         }
         if !entry.runs() {
-            self.forget(leaf, &entry.address);
+            self.forget(&entry.address);
             return None;
         }
         let hold = match self.token_of(&entry).and_then(|t| self.connect(leaf, &entry, &t)) {
@@ -796,18 +800,18 @@ impl Holders {
                 trunkr_holder::transport::remove(&entry.address);
             }
         }
-        self.forget(leaf, address);
+        self.forget(address);
         Ok(())
     }
 
-    /// Leaf `leaf`'s entry goes, if it is still the holder at `address` (a pane started again
-    /// has a new one by the time the old terminal ends). For this run at once, in the file with
+    /// The entry of the holder at `address` goes, whatever it is named for by now (a pane started
+    /// again has a new one by the time the old terminal ends). For this run at once, in the file with
     /// all that go about now in one write off the caller's thread, the UI's when panes close. An
     /// app that ends before leaves the entry of a holder that runs no more, which the next start
     /// passes over.
-    fn forget(self: &Arc<Self>, leaf: &str, address: &str) {
+    fn forget(self: &Arc<Self>, address: &str) {
         let mut ended = lock(&self.ended);
-        ended.push((leaf.to_owned(), address.to_owned()));
+        ended.push(address.to_owned());
         if ended.len() > 1 {
             return;
         }
@@ -836,13 +840,9 @@ fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `all` without the entries `ended` names, by leaf and address.
-fn take_out(all: &mut BTreeMap<String, Entry>, ended: &[(String, String)]) {
-    for (leaf, address) in ended {
-        if all.get(leaf).is_some_and(|entry| entry.address == *address) {
-            all.remove(leaf);
-        }
-    }
+/// `all` without the entries `ended` names, by address.
+fn take_out(all: &mut BTreeMap<String, Entry>, ended: &[String]) {
+    all.retain(|_, entry| !ended.contains(&entry.address));
 }
 
 /// The end of a terminal on a holder that runs but did not answer, or whose token does not open:
@@ -1105,7 +1105,8 @@ fn end_holder(entry: &Entry, bins: &Path) {
     let Ok(bins) = std::fs::canonicalize(bins) else { return };
     // SAFETY: plain calls on a handle opened and closed here; `name` is valid for `len`.
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, entry.holder);
+        let handle =
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, entry.holder);
         if handle.is_null() {
             return;
         }
@@ -1115,6 +1116,9 @@ fn end_holder(entry: &Entry, bins: &Path) {
             QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, name.as_mut_ptr(), &mut len);
         let image = PathBuf::from(std::ffi::OsString::from_wide(&name[..len as usize]));
         if named != 0 && is_holder_in(&image, &bins) {
+            if entry.chat {
+                launch::end_chat_now(entry.holder);
+            }
             TerminateProcess(handle, 1);
         }
         CloseHandle(handle);
@@ -1793,10 +1797,10 @@ pub(crate) mod tests {
                 all.insert("pane-1".into(), entry("new", start));
             })
             .unwrap();
-        holders.forget("pane-1", "old");
+        holders.forget("old");
         let all = holders.read().unwrap();
         assert!(all.contains_key("pane-1"), "the old terminal's end leaves the new one");
-        holders.forget("pane-1", "new");
+        holders.forget("new");
         assert!(holders.read().unwrap().is_empty(), "gone at once for this run");
         let file = || std::fs::read_to_string(dir.path().join(REGISTRY)).unwrap();
         assert!(file().contains("pane-1"), "written once for all that end about now");

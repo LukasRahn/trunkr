@@ -675,7 +675,7 @@ impl ChatView {
             && (chat.phase == Phase::Working
                 || !chat.asks.is_empty() && !self.talk.asks_at_start()
                 || chat.tasks.iter().any(|task| task.status.runs())
-                || self.talk.goes_on())
+                || self.talk.goes_on() && self.talk.goes_out() > 0)
     }
 
     /// Whether it runs on when the app ends. One that rests does not: the next start brings it back

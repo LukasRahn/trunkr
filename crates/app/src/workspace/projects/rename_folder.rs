@@ -501,8 +501,9 @@ impl Workspace {
 
     fn look_for(&self, wish: Wish, cx: &App) -> Look {
         let here = self.projects.built.iter().filter(|project| project.server().is_none());
-        let programs = self.panes.values().filter_map(|pane| pane.view.read(cx).pid());
-        // Its own process has the chats' agents and its git below it.
+        // A chat's agent that ran on without the app is below its holder, not below the app.
+        let programs = self.panes.values().filter_map(|pane| pane.view.read(cx).program_pid(cx));
+        // Its own process has its git below it.
         let programs = programs.chain([std::process::id()]).filter_map(peer::root);
         let apart = [config::data_dir(cx), std::env::current_exe().ok()];
         Look {

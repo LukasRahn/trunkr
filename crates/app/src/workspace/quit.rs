@@ -57,8 +57,9 @@ impl Workspace {
     ) {
         self.quit.keep_asked = true;
         let remember = cx.new(|_| Remember(false));
+        let title = if kept.count() == 1 { "Keep it running?" } else { "Keep them running?" };
         let mut opts = DialogOptions::new(
-            "Keep them running?",
+            title,
             vec![
                 Choice::new("Cancel", ChoiceKind::Normal, Answer::Cancel),
                 Choice::new("End", ChoiceKind::Danger, Answer::End),

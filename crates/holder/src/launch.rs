@@ -18,6 +18,10 @@ use crate::Spec;
 /// How long a holder has to say it runs.
 const START_WAIT: Duration = Duration::from_secs(10);
 
+/// How long a chat's holder that is asked to end may take, on Windows: its agent has 5 s to end.
+#[cfg(windows)]
+const ENDS: Duration = Duration::from_secs(8);
+
 /// How long a probed copy has to answer: a pane's start waits for it on the UI thread, and a copy
 /// too slow for it only sends that pane to the app's helper (the next one asks again).
 const PROBE_WAIT: Duration = Duration::from_secs(2);
@@ -82,16 +86,95 @@ pub fn end_holder(pid: u32) {
     }
 }
 
-/// Ends the holder of a chat, and with it the agent and all that it started. On Windows they are in
-/// one job with the holder. Elsewhere nothing but their group holds them together, as no terminal
-/// closes with the holder: it is asked, and ends them first.
+/// Ends the holder of a chat, and with it the agent and all that it started: it is asked, and ends
+/// them first. Nothing else knows them all: no terminal closes with the holder, and on Windows the
+/// job they share has lost what a shell there started, and holds what the agent opened for the user.
+/// On Windows a holder that does not listen is ended from here, as long as this process runs.
 pub fn end_chat(holder: u32) {
     #[cfg(windows)]
-    end_holder(holder);
+    if let Some(ends) = Ends::ask(holder) {
+        let _ = thread::Builder::new().name("holder-ends".into()).spawn(move || {
+            if !ends.by_itself() {
+                if let Ok(mut kills) = trunkr_process::taskkill(holder) {
+                    let _ = kills.wait();
+                }
+                ends.kill();
+            }
+        });
+    }
     #[cfg(unix)]
     if let Ok(holder) = libc::pid_t::try_from(holder) {
         // SAFETY: a plain signal to one process.
         unsafe { libc::kill(holder, libc::SIGTERM) };
+    }
+}
+
+/// The same, and waits until the holder has ended. One that does not listen is ended alone: whoever
+/// calls this may have more rights than the user.
+#[cfg(windows)]
+pub fn end_chat_now(holder: u32) {
+    if let Some(ends) = Ends::ask(holder).filter(|ends| !ends.by_itself()) {
+        ends.kill();
+    }
+}
+
+/// The name of the event by which the chat's holder `pid` is asked to end, as Windows takes it.
+#[cfg(windows)]
+pub fn end_event(pid: u32) -> Vec<u16> {
+    format!("Local\\trunkr-holder-{pid}-ends\0").encode_utf16().collect()
+}
+
+/// A chat's holder on its way out: open, so its id stays its own.
+#[cfg(windows)]
+struct Ends {
+    process: isize,
+    asked: bool,
+}
+
+#[cfg(windows)]
+impl Ends {
+    fn ask(holder: u32) -> Option<Ends> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+            SetEvent,
+        };
+        // SAFETY: plain calls; the name ends with a 0, the event's handle is closed here and the
+        // process's by `Ends`.
+        unsafe {
+            let process = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, holder);
+            if process.is_null() {
+                return None;
+            }
+            let event = OpenEventW(EVENT_MODIFY_STATE, 0, end_event(holder).as_ptr());
+            let asked = !event.is_null() && SetEvent(event) != 0;
+            if !event.is_null() {
+                CloseHandle(event);
+            }
+            Some(Ends { process: process as isize, asked })
+        }
+    }
+
+    /// Whether it ended as it was asked to, within [`ENDS`].
+    fn by_itself(&self) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let most = ENDS.as_millis() as u32;
+        // SAFETY: a plain wait for a handle open until `self` goes.
+        self.asked && unsafe { WaitForSingleObject(self.process as _, most) == WAIT_OBJECT_0 }
+    }
+
+    fn kill(&self) {
+        // SAFETY: as above; one that has ended already stays as it is.
+        unsafe { windows_sys::Win32::System::Threading::TerminateProcess(self.process as _, 1) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Ends {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this one's own.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.process as _) };
     }
 }
 

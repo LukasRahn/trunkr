@@ -192,6 +192,12 @@ impl Codex {
         self.calls.insert(id, call);
     }
 
+    /// The id of a message that goes out with what the user does now: a next app's engine, which does
+    /// it again, has to know it by the same one ([`crate::record`]).
+    fn id_of_now(&self) -> String {
+        format!("a{}-{}", self.now, self.next)
+    }
+
     fn respond(&mut self, id: &Value, result: Value) {
         self.out.push(json!({"id": id, "result": result}).to_string());
     }
@@ -1340,10 +1346,10 @@ impl Engine for Codex {
         if let Some(mode) = goes_on {
             self.set_mode(&mode);
             let text = "Implement the plan.".to_owned();
-            self.send(Message::says(text));
+            self.send_as(Message::says(text), self.id_of_now());
         }
         if let Some(text) = words_after {
-            self.send(Message::says(text));
+            self.send_as(Message::says(text), self.id_of_now());
         }
     }
 

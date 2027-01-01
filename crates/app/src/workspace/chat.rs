@@ -213,7 +213,10 @@ impl Workspace {
                 pane.has_run_on();
             });
             let running = Program::Held(program);
-            view.update(cx, |view, cx| view.ran_on(Box::new(engine), running, talk.clone(), at, cx));
+            view.update(cx, |view, cx| {
+                view.ran_on(Box::new(engine), running, talk.clone(), at, cx)
+            });
+            self.runs_as_picked(id, &view, cx);
             self.give_back(id, talk.as_deref(), cx);
             if keys {
                 window.focus(&view.focus_handle(cx), cx);
@@ -604,10 +607,10 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::config::AppConfig;
-    use crate::pane::Shell;
     use crate::holders::Holders;
     use crate::holders::chat::Found;
     use crate::holders::chat::tests::{agent, holders_in};
+    use crate::pane::Shell;
     use gpui::{TestAppContext, VisualTestContext};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -813,8 +816,13 @@ mod tests {
     fn rejoined(
         beat: u32,
         cx: &mut TestAppContext,
-    ) -> (Entity<Workspace>, Entity<ChatView>, Arc<Holders>, tempfile::TempDir, &mut VisualTestContext)
-    {
+    ) -> (
+        Entity<Workspace>,
+        Entity<ChatView>,
+        Arc<Holders>,
+        tempfile::TempDir,
+        &mut VisualTestContext,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let holders = holders_in(dir.path());
         agent(&holders, "pane-1", beat, None).0.let_go();

@@ -2779,8 +2779,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether `pane`'s shell runs: a pane that ended waits under its overlay without one, and one
-    /// that never started has none from the start, before its end arrives (#726).
+    /// The kept terminals an agent runs in: "End all…" counts them as the quit does.
+    pub(crate) fn agents_in_terminals(&self, cx: &gpui::App) -> usize {
+        let kept = self.panes.keys().filter(|&&pane| {
+            self.is_live(pane) && self.on_holder(pane, cx) && !self.chats.contains_key(&pane)
+        });
+        kept.filter(|&&pane| self.runs_agent(pane, cx)).count()
+    }
+
     /// The leaves of the panes whose program ended (#837): their holders run on while the pane
     /// shows its last screen, but nothing of theirs ends with them.
     pub(crate) fn ended_leaves(&self) -> Vec<String> {
@@ -2788,6 +2794,8 @@ impl Workspace {
         ended.map(|id| trunkr_core::layout::leaf_id(*id)).collect()
     }
 
+    /// Whether `pane`'s shell runs: a pane that ended waits under its overlay without one, and one
+    /// that never started has none from the start, before its end arrives (#726).
     fn is_live(&self, pane: PaneId) -> bool {
         let ended = self.ssh_panes.get(&pane).is_some_and(|s| s.ended.is_some());
         self.panes.get(&pane).is_some_and(|p| p.refusal.is_none()) && !ended

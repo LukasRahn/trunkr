@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use serde_json::{Value, json};
 use trunkr_chat::command::Protocol;
 use trunkr_chat::engine::{Done, Edit, Engine, Image, Message};
-use trunkr_chat::model::{Answer, AskKind, Chat, Phase};
+use trunkr_chat::model::{Answer, AskKind, Chat, Kind, Phase, Sent, TaskStatus};
 use trunkr_chat::record::{Begin, Recorder, Was, replay};
 use trunkr_holder::journal::{Entry, Journal};
 
@@ -265,6 +265,66 @@ fn what_was_not_written_yet_goes_out_once() {
     play.journal.did(done.note);
     let mut two = next(&play.begin, &mut play.journal).unwrap();
     assert_eq!(two.take_done(), None, "{n} is answered twice");
+}
+
+/// WHEN the user said no to Codex with words of their own and the app goes THEN the next one still
+/// knows these words as they come back read, and shows them once.
+#[test]
+fn words_behind_a_no_are_known_again() {
+    let mut play = Play::new(Protocol::Codex, 0);
+    for line in lines("codex/approvals") {
+        let says = play.says(&line);
+        play.now += 100;
+        let n = play.journal.line(play.now, &says);
+        play.engine.set_now(play.now);
+        play.engine.hears(n);
+        play.engine.receive(&says);
+        play.changed();
+        if !play.engine.chat().asks.is_empty() {
+            break;
+        }
+    }
+    let ask = play.engine.chat().asks[0].clone();
+    let AskKind::Permission { choices, .. } = &ask.kind else { panic!("{:?}", ask.kind) };
+    let no = choices.iter().find(|choice| !choice.allows).unwrap();
+    let answer = Answer::Choice { id: no.id.clone(), words: "not this one".into() };
+    play.engine.answer(ask.number, answer);
+    let done = play.engine.take_done().unwrap();
+    let sent = done.lines.iter().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let sent = sent.filter_map(|m| m["params"]["clientUserMessageId"].as_str().map(str::to_owned));
+    let [id] = &sent.collect::<Vec<_>>()[..] else { panic!("the words did not go out") };
+    play.journal.did(done.note);
+
+    let mut one = next(&play.begin, &mut play.journal).unwrap();
+    let thread = one.chat().session.clone().unwrap();
+    let item = json!({"type": "userMessage", "id": "u9", "clientId": id,
+        "content": [{"type": "text", "text": "not this one"}]});
+    let params = json!({"threadId": thread, "turnId": "t9", "item": item});
+    one.receive(&json!({"method": "item/started", "params": params}).to_string());
+    let said = one.chat().thread.entries().iter().filter_map(|entry| match &entry.kind {
+        Kind::User { text, sent, .. } if text == "not this one" => Some(*sent),
+        _ => None,
+    });
+    assert_eq!(said.collect::<Vec<_>>(), [Sent::Read]);
+}
+
+/// WHEN a step of a workflow was stopped, which only an app that had its page open knows, THEN the
+/// next one goes on with the agent all the same.
+#[test]
+fn a_stopped_step_of_a_workflow_loses_no_agent() {
+    let mut play = Play::new(Protocol::Claude, 0);
+    for (i, line) in lines("claude/tasks").iter().enumerate() {
+        play.hears(i, line);
+    }
+    let mut step = play.engine.chat().tasks[0].clone();
+    (step.id, step.status) = ("step-1".into(), TaskStatus::Running);
+    play.engine.chat_mut().tasks.push(step);
+    play.engine.stop_task("step-1");
+    play.engine.stop_task("step-1");
+    let done = play.engine.take_done().unwrap();
+    assert_eq!(done.lines.len(), 1, "{:?}", done.lines);
+    play.journal.did(done.note);
+    assert!(next(&play.begin, &mut play.journal).is_some());
 }
 
 /// WHEN the agent ended while no app was there THEN the next one shows that and why.

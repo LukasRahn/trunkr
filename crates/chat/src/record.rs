@@ -19,7 +19,7 @@ use crate::codex::Codex;
 use crate::command::Protocol;
 use crate::engine::{Did, Done, Edit, Engine, Image, Message};
 use crate::history::{Mark, Past};
-use crate::model::{Answer, Chat};
+use crate::model::{Answer, Chat, TaskStatus};
 use crate::page;
 
 /// What is written down here; another one is read by no app that does not know it.
@@ -285,7 +285,9 @@ impl Engine for Recorder {
         self.does(Did::Mode(id.to_owned()));
     }
     fn stop_task(&mut self, id: &str) {
-        self.does(Did::StopTask(id.to_owned()));
+        if self.chat().task(id).is_some_and(|task| task.status == TaskStatus::Running) {
+            self.does(Did::StopTask(id.to_owned()));
+        }
     }
     fn read_task(&mut self, id: &str) {
         self.engine.read_task(id);

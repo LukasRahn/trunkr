@@ -255,7 +255,8 @@ impl Workspace {
             // One that waits since an earlier end does so still, at rest in its terminal.
             let waits = back.entry.waits.filter(|why| why.stands() || why.broke_off());
             let step = match back.fate {
-                _ if ran_on && waits.is_none() => Step::RanOn,
+                // One that was not at work yet is still to hear how it goes on.
+                _ if ran_on && waits.is_none() && back.entry.kept => Step::RanOn,
                 Fate::Idle => continue,
                 Fate::GoesOn | Fate::Unread => match waits.filter(|_| ran_on) {
                     Some(why) => Step::Waits(why),
