@@ -37,7 +37,7 @@ use trunkr_core::path_links::{is_network_path, path_issues};
 use trunkr_core::projects::Setup;
 use trunkr_core::seen_text::SeenText;
 use trunkr_core::sftp::visible_name;
-use trunkr_core::shell::{PaneLaunch, ShellKind, start_command_lines};
+use trunkr_core::shell::{PaneLaunch, start_command_lines};
 use trunkr_core::ssh::{connection_of, field_error, profile_destination};
 use trunkr_core::ssh_form::{PasswordChange, save_profile};
 use trunkr_core::workspace_about::{self, Changed, Verdict};
@@ -1708,12 +1708,8 @@ impl Workspace {
         }
         // Codex on a server (SSH) or in WSL reads another config than this computer's; without
         // the helper beside the app there is nothing to name.
-        let workspace = self.workspace_launch(id, cx);
-        let remote = self.panes.get(&id).is_some_and(|p| {
-            let wsl = self.launcher.shell_kind(&p.launch, &workspace) == ShellKind::Wsl;
-            p.launch.ssh.is_some() || wsl
-        });
-        if remote || trunkr_askpass::service::app_helper().is_none() {
+        let on_server = self.panes.get(&id).is_some_and(|p| p.launch.ssh.is_some());
+        if on_server || self.in_wsl(id, cx) || trunkr_askpass::service::app_helper().is_none() {
             return;
         }
         self.codex_offered = true;

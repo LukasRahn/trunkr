@@ -43,6 +43,12 @@ impl ShellKind {
         ShellKind::ALL.into_iter().find(|kind| kind.as_str() == value)
     }
 
+    /// The shell `program` is, by its file's name; `None` for none of these.
+    pub fn of_program(program: &Path) -> Option<ShellKind> {
+        let name = program.file_stem()?.to_string_lossy().to_lowercase();
+        ShellKind::parse(&name).filter(|kind| *kind != ShellKind::System)
+    }
+
     /// The name in the config.
     pub fn as_str(self) -> &'static str {
         match self {

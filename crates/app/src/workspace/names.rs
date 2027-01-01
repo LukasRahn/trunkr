@@ -573,6 +573,25 @@ mod tests {
         pane.update(cx, |pane, cx| pane.runs_for_test(None, cx));
     }
 
+    /// WHEN another shell is picked for new terminals and the app is started anew THEN a terminal that
+    /// ran on is called by the shell it runs, and counts as that one.
+    #[gpui::test]
+    fn a_terminal_that_ran_on_is_called_by_the_shell_it_runs(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx);
+        let (program, name) = match cfg!(windows) {
+            true => ("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", "PowerShell"),
+            false => ("/usr/bin/fish", "fish"),
+        };
+        let launch = PaneLaunch { shell: Some(SHELL.0.into()), ..PaneLaunch::default() };
+        change(&view, cx, |ws, window, cx| {
+            ws.new_pane(2, Shell::kept_for_test(program), launch.clone(), window, cx);
+            ws.new_pane(3, Shell::kept_for_test("C:/Windows/wsl.exe"), launch, window, cx);
+            assert!(ws.in_wsl(3, cx) && !ws.in_wsl(2, cx));
+        });
+        let second = &labels(&view, cx)[1];
+        assert_eq!(second, name);
+    }
+
     /// A terminal that comes back with its tab is called by the shell of its project, which the
     /// start knows only once the panes are there.
     #[gpui::test]

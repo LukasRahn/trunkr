@@ -494,10 +494,8 @@ impl Workspace {
         if !chat {
             let def = self.agent_of(pane, cx)?;
             command::protocol(def)?;
-            let shell = self.launcher.shell_kind(&p.launch, &self.workspace_launch(pane, cx));
             let talk = p.agent.remembered.is_some() || p.agent.waits.is_some();
-            if shell == ShellKind::Wsl || !talk && self.agent_by_line(pane, &p.launch, cx).is_none()
-            {
+            if self.in_wsl(pane, cx) || !talk && self.agent_by_line(pane, &p.launch, cx).is_none() {
                 return None;
             }
         }
