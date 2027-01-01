@@ -610,7 +610,7 @@ fn a_new_file_like_one_the_merge_takes_away_is_no_part_of_it() {
     plain(&here.dir, &["checkout", "-q", "x"]);
     here.write("a.txt", "x again\n");
     here.commit("on x");
-    here.write("new.yml", &format!("{lines}mine\n"));
+    here.write("new.yml", format!("{lines}mine\n"));
     here.git.merge(&here.at, "x", "refs/heads/y").unwrap();
     let shown = open(here).unwrap();
     here.write("a.txt", "both\n");
