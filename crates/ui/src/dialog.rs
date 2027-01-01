@@ -497,7 +497,11 @@ impl Render for DialogView {
                 let ring = px(1.0 + tokens::RING_GAP + tokens::RING_WIDTH);
                 let area = ScrollArea::new(("dialog-content", self.id as usize), &self.scroll);
                 let area = area.chrome(t).fit().child(div().p(ring).child(content));
-                div().flex().flex_col().min_h(px(0.0)).m(-ring).child(area)
+                // Cut at its end it has no margin of its own there: a gap to the buttons.
+                let cut = self.scroll.max_offset().y > px(0.5);
+                let gap = if cut { px(tokens::SPACE_MD) } else { -ring };
+                let part = div().debug_selector(|| "dialog-content".into());
+                part.flex().flex_col().min_h(px(0.0)).m(-ring).mb(gap).child(area)
             }))
             .children(self.footer.clone().map(|footer| div().flex_none().child(footer)))
             // Without content nothing moves when the line comes: the buttons are the card's end.
