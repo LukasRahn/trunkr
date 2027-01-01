@@ -99,6 +99,11 @@ pub const CHANGELOG: &[Release] = &[
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
+                title: "Your agents work on while Trunkr is closed or updates",
+                body: Some("The next start shows what they did in a chat, and what they ask."),
+            },
+            ReleaseNote {
+                kind: NoteKind::Feature,
                 title: "Home says who needs you",
                 body: Some(
                     "Answer a chat right there. Below it is your day: who worked when, and what waited for you.",
