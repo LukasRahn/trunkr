@@ -259,7 +259,7 @@ impl BrowserPane {
     pub(super) fn popup_goes(&self, _to: &str) {
         #[cfg(page)]
         if let Some(Popup { page: Some(page), .. }) = &self.popup {
-            page.navigate(_to, Zone::Web);
+            page.navigate(_to, self.zone);
         }
     }
 

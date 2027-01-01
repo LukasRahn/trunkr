@@ -94,6 +94,10 @@ struct Entry {
     /// Why it started without its account (`Launch::account_error`): it runs on without it.
     #[serde(default)]
     account_error: Option<String>,
+    /// The command it started without, not confirmed here (`Launch::held`), until its card is
+    /// answered ([`Holders::note_held`]).
+    #[serde(default)]
+    held: Option<String>,
     /// What the pane shows of it after a restart: the program its pty runs, the folder it
     /// started in, and when (ms since the epoch).
     program: PathBuf,
@@ -275,6 +279,8 @@ pub struct Kept {
     pub account: Option<String>,
     /// Why it started without its account.
     pub account_error: Option<String>,
+    /// The command it started without, whose card nobody answered.
+    pub held: Option<String>,
     pub program: PathBuf,
     pub cwd: PathBuf,
     pub started: u64,
@@ -574,6 +580,7 @@ impl Holders {
             boot: this_boot().map(Into::into),
             account: account.and_then(Result::ok).map(Into::into),
             account_error: account.and_then(Result::err).map(Into::into),
+            held: None,
             program: spec.program.clone(),
             cwd: spec.cwd.clone(),
             started: epoch_now_ms(),
@@ -626,8 +633,18 @@ impl Holders {
             }
         };
         let tools = self.tools_of(&entry);
-        let Entry { account, account_error, program, cwd, started, .. } = entry;
-        Some(Kept { hold, account, account_error, program, cwd, started, tools })
+        let Entry { account, account_error, held, program, cwd, started, .. } = entry;
+        Some(Kept { hold, account, account_error, held, program, cwd, started, tools })
+    }
+
+    /// Leaf `leaf`'s program started without `command`, and its card asks (`None`: it is answered):
+    /// so it asks again after a restart, or the pane would never have run it and not say so.
+    pub fn note_held(&self, leaf: &str, command: Option<&str>) {
+        let _ = self.change(|all| {
+            if let Some(entry) = all.get_mut(leaf) {
+                entry.held = command.map(Into::into);
+            }
+        });
     }
 
     /// The token of `entry`, if it was sealed for that very holder.
@@ -1329,6 +1346,8 @@ pub(crate) mod tests {
         RunsOn, SEAL_TAG, TOOLS_TAG, bin_name, copy_binary, end_for_uninstall, identity,
         sealed_text, socket_folders, this_boot, tools_folder, tools_identity, yes_kept,
     };
+    use crate::launch::{Keep, Launch};
+    use crate::pane::Shell;
 
     /// A line the shell answers with 37035, which neither the line nor a prompt shows.
     pub(crate) const ASK: &str =
@@ -1939,6 +1958,7 @@ pub(crate) mod tests {
             boot: this_boot().map(Into::into),
             account: None,
             account_error: None,
+            held: None,
             program: PathBuf::new(),
             cwd: PathBuf::new(),
             started: 0,
@@ -2373,6 +2393,46 @@ pub(crate) mod tests {
 
     /// #765: the quit's End ends every holder the registry names, those no pane names too, and
     /// empties it; their programs end with them.
+    /// WHEN a terminal started without its command, whose card nobody answered, and the app is
+    /// started anew THEN that is known of it still, and no more once the card was answered.
+    #[test]
+    fn a_command_that_waits_for_a_yes_is_kept_with_its_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let holders =
+            Holders::with(dir.path(), built_holder(), SafeStorage::with_random_key()).unwrap();
+        let keep = Keep { holders: holders.clone(), leaf: "pane-1".into(), account: None };
+        let launch = Launch {
+            spec: SpawnSpec {
+                program: shell(),
+                args: Vec::new(),
+                cwd: dir.path().into(),
+                env: Vec::new(),
+            },
+            lines: Vec::new(),
+            account_error: None,
+            ready: None,
+            guards: None,
+            ssh_label: None,
+            held: Some("npm run dev".into()),
+            keep: Some(keep),
+            start: crate::pane_start::PaneStart::now(),
+            after: None,
+            far: None,
+        };
+        let theme = ThemeId::default();
+        let started = Shell::start(launch, trunkr_core::theme_file::Palette::builtin(theme));
+        let _reap = Reap(holders.read().unwrap().remove("pane-1").expect("in the registry"));
+        // The app quits, and is started anew.
+        drop(started.unwrap());
+        let again = || {
+            let kept = holders.attach("pane-1").expect("it runs");
+            Shell::kept(kept, None, *theme.terminal()).unwrap().held
+        };
+        assert_eq!(again().as_deref(), Some("npm run dev"));
+        holders.note_held("pane-1", None);
+        assert_eq!(again(), None);
+    }
+
     #[test]
     fn end_all_ends_every_holder_the_registry_names() {
         let dir = tempfile::tempdir().unwrap();

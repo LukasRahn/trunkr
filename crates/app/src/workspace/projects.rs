@@ -74,7 +74,7 @@ pub(super) use clean_up::CLEAN_UP;
 pub(crate) use clean_up::CleanUpWorktrees;
 pub(crate) use commands::{ShowProject, ShowWorktree};
 pub(crate) use drafts::JustStart;
-pub(super) use drafts::what_starts;
+pub(super) use drafts::{NO_FOLDER, what_starts};
 pub(super) use follow::UPDATE_ALL;
 pub(crate) use follow::UpdateWorktrees;
 pub(crate) use make::MakeProject;

@@ -66,10 +66,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<PaneId> {
         let tab = self.tab_index_of_pane(id)?;
+        // A page that asked for the way to its server.
+        if let Some(view) = self.browser_view_of(id) {
+            view.update(cx, |view, cx| view.come_to(url, window, cx));
+            return Some(id);
+        }
         let here = is_here(url);
+        // Two programs, one of them a server's, may have had one address here after each other.
+        let server = page::behind(url, cx);
+        let same = |pane: PaneId| match (&server, self.page_server(pane, cx)) {
+            (Some(server), Some(other)) => server.is(&other),
+            (server, other) => server.is_none() && other.is_none(),
+        };
         let beside: Vec<_> =
             self.panes_in_tab(tab).into_iter().filter(|p| self.is_browser(*p)).collect();
-        let is_there = |pane: &PaneId| same_address(&self.page_address(*pane, cx), url);
+        let is_there =
+            |pane: &PaneId| same_address(&self.page_address(*pane, cx), url) && same(*pane);
         // In its own tab first, which shows it already.
         let there = beside.iter().copied().find(&is_there);
         let there = there.or_else(|| self.pages_near(tab).into_iter().find(is_there));
@@ -86,12 +98,17 @@ impl Workspace {
             return Some(there);
         }
         if here {
-            let ours = |p: &&PaneId| origin_of(&self.page_address(**p, cx)) == origin_of(url);
+            // A server's program may come through another port here than before.
+            let origin = |p: PaneId| origin_of(&self.page_address(p, cx)) == origin_of(url);
+            let ours = |p: &&PaneId| same(**p) && (server.is_some() || origin(**p));
             // Else the page of a server that ended: this may be the same one on another port.
             let ended = |p: &&PaneId| {
                 let failed =
                     self.browser_view_of(**p).is_some_and(|view| view.read(cx).has_failed());
-                failed && is_here(&self.page_address(**p, cx))
+                let there = self.page_server(**p, cx).map(|other| other.ssh);
+                failed
+                    && is_here(&self.page_address(**p, cx))
+                    && there == server.as_ref().map(|server| server.ssh.clone())
             };
             let known = beside.iter().find(ours).or_else(|| beside.iter().find(ended)).copied();
             if let Some(view) = known.and_then(|known| self.browser_view_of(known)) {
@@ -178,6 +195,10 @@ impl Workspace {
 
     /// Says in pane `id` that the way to the server is being made, or no more of it.
     pub(crate) fn page_on_its_way(&mut self, id: PaneId, on: bool, cx: &mut Context<Self>) {
+        // A page that waits for it says so itself.
+        if let Some(view) = self.browser_view_of(id) {
+            return view.update(cx, |_, cx| cx.notify());
+        }
         match on {
             true => self.hint_while(id, "Opening the page\u{2026}", cx),
             false => self.drop_hint(id, cx),
@@ -257,6 +278,33 @@ mod tests {
             follow(&view, (1, "http://localhost:3002/"), cx).0 != other,
             "a page on its way stays"
         );
+    }
+
+    /// WHEN a page of a server and one of this computer had the same address after each other THEN a
+    /// link to the one is not followed in the pane of the other; the server's page is found again at
+    /// another port here.
+    #[gpui::test]
+    fn a_servers_page_is_no_page_of_this_computer(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let on = |here: u16| page_forward::OnServer {
+            ssh: SshRef::ConfigHost { host: "lindenhof".into() },
+            to: ("localhost".into(), 5173),
+            here,
+        };
+        let of = |id: PaneId, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).page_server(id, cx))
+        };
+        cx.update(|_, cx| page::up_for_test(&on(5173), cx));
+        let (servers, tabs) = follow(&view, (1, "http://localhost:5173/"), cx);
+        assert_eq!((of(servers, cx), tabs), (Some(on(5173)), 2));
+        assert_eq!(follow(&view, (1, "http://localhost:5173/a"), cx).0, servers, "the same page");
+        cx.update(|_, cx| page::none_for_test(cx));
+        let (own, _) = follow(&view, (1, "http://localhost:5173/"), cx);
+        assert!(own != servers, "the server's pane shows a page of this computer");
+        assert_eq!((of(own, cx), of(servers, cx)), (None, Some(on(5173))));
+        cx.update(|_, cx| page::up_for_test(&on(40123), cx));
+        assert_eq!(follow(&view, (1, "http://localhost:40123/"), cx).0, servers, "a second pane");
+        assert_eq!(of(servers, cx), Some(on(40123)));
     }
 
     #[gpui::test]

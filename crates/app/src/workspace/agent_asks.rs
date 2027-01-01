@@ -37,7 +37,7 @@ use trunkr_core::path_links::{is_network_path, path_issues};
 use trunkr_core::projects::Setup;
 use trunkr_core::seen_text::SeenText;
 use trunkr_core::sftp::visible_name;
-use trunkr_core::shell::{PaneLaunch, ShellKind, start_command_lines};
+use trunkr_core::shell::{PaneLaunch, start_command_lines};
 use trunkr_core::ssh::{connection_of, field_error, profile_destination};
 use trunkr_core::ssh_form::{PasswordChange, save_profile};
 use trunkr_core::workspace_about::{self, Changed, Verdict};
@@ -1708,12 +1708,8 @@ impl Workspace {
         }
         // Codex on a server (SSH) or in WSL reads another config than this computer's; without
         // the helper beside the app there is nothing to name.
-        let workspace = self.workspace_launch(id, cx);
-        let remote = self.panes.get(&id).is_some_and(|p| {
-            let wsl = self.launcher.shell_kind(&p.launch, &workspace) == ShellKind::Wsl;
-            p.launch.ssh.is_some() || wsl
-        });
-        if remote || trunkr_askpass::service::app_helper().is_none() {
+        let on_server = self.panes.get(&id).is_some_and(|p| p.launch.ssh.is_some());
+        if on_server || self.in_wsl(id, cx) || trunkr_askpass::service::app_helper().is_none() {
             return;
         }
         self.codex_offered = true;
@@ -1837,6 +1833,18 @@ impl Workspace {
             self.panes.iter().filter(|(_, p)| holds(p)).map(|(&id, _)| id).collect();
         held.sort_unstable();
         held
+    }
+
+    /// `panes` go on without the command they started without: after a restart too, if they run on.
+    fn hold_no_more(&self, panes: Vec<PaneId>, cx: &Context<Self>) {
+        let on = |id: &PaneId| self.on_holder(*id, cx);
+        let leaves: Vec<String> =
+            panes.iter().filter(|id| on(id)).map(|id| trunkr_core::layout::leaf_id(*id)).collect();
+        let Some(holders) = self.launcher.holders().filter(|_| !leaves.is_empty()).cloned() else {
+            return;
+        };
+        let note = async move { leaves.iter().for_each(|leaf| holders.note_held(leaf, None)) };
+        cx.background_spawn(note).detach();
     }
 
     /// Pane `id` again as it was, which now types its confirmed command. An SSH pane on a session
@@ -2467,6 +2475,7 @@ impl Workspace {
                         pane.held = None;
                     }
                 }
+                self.hold_no_more(panes, cx);
             }
             return;
         }

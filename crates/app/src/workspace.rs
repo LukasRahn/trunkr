@@ -1454,8 +1454,7 @@ impl Workspace {
         // Where nothing can say so, yes (WSL's programs run where no list of processes shows
         // them): a question too many ends nothing.
         let Some(p) = self.panes.get(&pane) else { return false };
-        let kind = self.launcher.shell_kind(&p.launch, &self.workspace_launch(pane, cx));
-        let tells = p.launch.ssh.is_none() && kind != ShellKind::Wsl;
+        let tells = p.launch.ssh.is_none() && !self.in_wsl(pane, cx);
         // A pane whose shell is still starting has none that could run something.
         !tells || p.view.read(cx).runs_program(since) == Some(true)
     }
@@ -1785,8 +1784,13 @@ impl Workspace {
         if attached {
             agent.runs = programs::Runs::kept(shell_left.and_then(|left| left.version));
         }
-        // One that ran on is in its conversation, with its account or without.
-        if refusal.is_some() || held.is_some() || (account_error.is_some() && !attached) {
+        // One that ran on is in its conversation, with its account or without; so is one that
+        // started without its command, if the user started an agent there by hand.
+        let by_hand = attached && shell_left.is_some();
+        if refusal.is_some()
+            || (held.is_some() && !by_hand)
+            || (account_error.is_some() && !attached)
+        {
             agent.not_started();
         }
         let started = std::time::Instant::now();
@@ -1836,11 +1840,19 @@ impl Workspace {
         id
     }
 
-    /// What pane `id` is called at rest, by the shell its own picks and its project give it.
+    /// The shell pane `id` runs in: what its program is, whatever shell is picked for new ones since;
+    /// else the one its own picks and its project give it.
+    fn shell_in(&self, id: PaneId, cx: &gpui::App) -> Option<ShellKind> {
+        let pane = self.panes.get(&id)?;
+        let runs = pane.view.read(cx).shell_kind();
+        let project = || self.workspace_launch(id, cx);
+        Some(runs.unwrap_or_else(|| self.launcher.shell_kind(&pane.launch, &project())))
+    }
+
+    /// What pane `id` is called at rest, by its shell.
     fn name_shell(&mut self, id: PaneId, cx: &mut Context<Self>) {
-        let project = self.workspace_launch(id, cx);
+        let Some(kind) = self.shell_in(id, cx) else { return };
         let Some(pane) = self.panes.get_mut(&id) else { return };
-        let kind = self.launcher.shell_kind(&pane.launch, &project);
         pane.shell = match &pane.ssh_label {
             // Its project says which server that is.
             Some(_) if pane.launch.ssh_folder.is_some() => "Terminal".into(),
@@ -2311,7 +2323,6 @@ impl Workspace {
             let Some(pane) = self.panes.get(&id) else { continue };
             // The agent's own word: neither its limit nor a question of its tools is work.
             let info = pane.view.read(cx).pulse().filter(|_| self.agent_of(id, cx).is_some());
-            let kind = self.launcher.shell_kind(&pane.launch, &self.workspace_launch(id, cx));
             // What waits in a chat goes with it whatever its agent does, or if that is gone.
             let chat = pane.view.read(cx).chat().is_some();
             ends.unsent += usize::from(chat && pane.view.read(cx).has_unsent());
@@ -2319,7 +2330,7 @@ impl Workspace {
                 Some(AgentState::Working) => ends.working += 1,
                 Some(AgentState::NeedsYou) => ends.waiting += 1,
                 _ if pane.launch.ssh.is_some() => ends.servers += 1,
-                _ if kind == ShellKind::Wsl => ends.unknown += 1,
+                _ if self.in_wsl(id, cx) => ends.unknown += 1,
                 // A chat at rest whose agent left something running beside it.
                 _ if self.chat_leaves(id, cx) > 0 => ends.commands += self.chat_leaves(id, cx),
                 _ if info.is_some() => {

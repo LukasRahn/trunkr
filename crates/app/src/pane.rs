@@ -30,7 +30,7 @@ use trunkr_core::osc::osc7_path_plausible;
 use trunkr_core::palette::{Rgb, Theme};
 use trunkr_core::paste::{has_paste_controls, needs_multiline_paste_warning};
 use trunkr_core::path_links::too_long_to_start_in;
-use trunkr_core::shell::PaneLaunch;
+use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_core::ssh_guard::logged_in;
 use trunkr_core::terminal_look::CursorLook;
 use trunkr_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
@@ -202,6 +202,9 @@ impl Shell {
             })
             .ok()
         });
+        if let (Some(keep), Some(_), Some(command)) = (&launch.keep, &hold, &launch.held) {
+            keep.holders.note_held(&keep.leaf, Some(command));
+        }
         let (terminal, on_holder) = match hold {
             Some(hold) => {
                 let (terminal, on_holder) = hold.terminal(palette.terminal, wake, launch.guards)?;
@@ -235,7 +238,7 @@ impl Shell {
     /// the holder paints it. No line is typed and nothing is armed: it ran already.
     pub fn kept(kept: Kept, ssh_label: Option<String>, theme: Theme) -> anyhow::Result<Shell> {
         let (wake, woken) = async_channel::bounded(1);
-        let Kept { hold, account_error, program, cwd, started, .. } = kept;
+        let Kept { hold, account_error, held, program, cwd, started, .. } = kept;
         let (terminal, on_holder) = hold.terminal(theme, wake, None)?;
         Ok(Shell {
             terminal,
@@ -248,7 +251,7 @@ impl Shell {
             refusal: None,
             started,
             resumed: None,
-            held: None,
+            held,
             on_holder: Some(on_holder),
             attached: true,
             left: None,
@@ -421,6 +424,12 @@ impl Shell {
             left: None,
             goes_back: false,
         }
+    }
+
+    /// As [`Shell::idle`], on `program`, which ran on while the app was closed, for the window tests.
+    #[cfg(test)]
+    pub(crate) fn kept_for_test(program: &str) -> Shell {
+        Shell { program: Some(program.into()), attached: true, ..Shell::idle() }
     }
 }
 
@@ -1488,6 +1497,11 @@ impl TerminalView {
     /// Whether its program runs in a holder of its own (#765).
     pub fn on_holder(&self) -> bool {
         self.on_holder
+    }
+
+    /// The shell its program is, if it is one of those there are to pick.
+    pub fn shell_kind(&self) -> Option<ShellKind> {
+        ShellKind::of_program(self.program.as_deref()?)
     }
 
     /// Whether its program ran on while the app was closed, and no agent was seen to end here since:

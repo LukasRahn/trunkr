@@ -1268,4 +1268,47 @@ mod tests {
             assert_eq!(real.run("document.title").as_deref(), Some("undefined undefined"));
         }
     }
+
+    /// WHEN a page is a server's THEN nothing it has asks another program of this computer, a worker
+    /// of it neither; the same page of this computer may.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn a_servers_page_asks_no_other_program_here() {
+        use std::sync::{Arc, Mutex};
+        let real = Real::on(
+            "<!doctype html><script>const to = sessionStorage.getItem('to'); if (to) {\
+             const at = `http://127.0.0.1:${to}/`; const js = `fetch('${at}worker')`;\
+             fetch(at + 'fetch').catch(() => {}); new Image().src = at + 'image';\
+             new Worker(URL.createObjectURL(new Blob([js])));\
+             const frame = document.createElement('iframe'); frame.src = at + 'frame';\
+             document.documentElement.append(frame);\
+             new WebSocket(`ws://127.0.0.1:${to}/socket`); }</script>",
+        );
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let heard = asked.clone();
+        std::thread::spawn(move || {
+            for mut client in other.incoming().flatten() {
+                let mut first = [0; 200];
+                let got = client.read(&mut first).unwrap_or_default();
+                let said = String::from_utf8_lossy(&first[..got]).into_owned();
+                let path = said.split(' ').nth(1).unwrap_or_default().to_owned();
+                heard.lock().unwrap().push(path);
+            }
+        });
+        real.run(&format!("sessionStorage.setItem('to', {port}); ''"));
+        let own = real.url.trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap();
+        let asks = |zone: Zone| {
+            real.page.navigate(&real.url, zone);
+            real.until(|e| matches!(e, PageEvent::Loaded(Ok(()))));
+            Real::rest(3000);
+            let mut asked: Vec<String> = asked.lock().unwrap().drain(..).collect();
+            asked.sort();
+            asked
+        };
+        assert_eq!(asks(Zone::Web), ["/fetch", "/frame", "/image", "/socket", "/worker"]);
+        // A known limit: no hook of the runtime's tells of a socket.
+        assert_eq!(asks(Zone::server([own])), ["/socket"]);
+    }
 }

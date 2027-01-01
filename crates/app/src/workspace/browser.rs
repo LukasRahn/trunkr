@@ -23,12 +23,14 @@ use trunkr_core::flags::Flags;
 use trunkr_core::folder_move::Moves;
 use trunkr_core::layout::{self, Dir, PaneId};
 use trunkr_core::page_downloads::State;
+use trunkr_core::page_forward::OnServer;
 use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
 
 use super::{Boot, Message, Workspace};
 use crate::browser_pane::{self, BrowserEvent, BrowserPane, Holes};
 use crate::icons;
+use crate::port_forward::page;
 
 // The picker's "Browser pane" and the pane menu's "Browser beside": one beside the active pane.
 actions!(workspace, [SplitBrowser]);
@@ -120,6 +122,15 @@ impl Workspace {
         }
         let saved = self.leaf(pane).and_then(|leaf| LeafState::parse(leaf.get("browser")?));
         saved.map(|page| page.url).unwrap_or_default()
+    }
+
+    /// The program on a server that browser pane `pane` shows a page of.
+    pub(super) fn page_server(&self, pane: PaneId, cx: &App) -> Option<OnServer> {
+        let server = match self.browsers.panes.get(&pane) {
+            Some(page) => page.view.read(cx).server().cloned(),
+            None => LeafState::parse(self.leaf(pane)?.get("browser")?)?.server,
+        };
+        server.filter(|on| on.has(&self.page_address(pane, cx)))
     }
 
     /// Pane `pane` is as after a start: its page was not on screen yet.
@@ -379,6 +390,7 @@ impl Workspace {
                     }
                 }
                 BrowserEvent::Clear(store) => this.clear_browsing(store, id, window, cx),
+                BrowserEvent::Connect { on, url } => page::connect(id, url, on.clone(), cx),
                 BrowserEvent::Words { page, words } => {
                     if this.words_from_page(id, page.as_deref(), words, window, cx) {
                         view.update(cx, |pane, cx| pane.words_are_there(words, cx));

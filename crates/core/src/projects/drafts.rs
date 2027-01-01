@@ -251,6 +251,31 @@ pub fn make_draft(parent: &Path, day: &str, used: &[String]) -> io::Result<PathB
     }
 }
 
+/// Whether `folder` was a draft's, by its name: one that went with nothing in it is remembered no
+/// more, but a conversation that was in it still names it. None that leads off this device.
+pub fn was_draft(folder: &str) -> bool {
+    let name = super::folder_name(folder);
+    let Some(day) = name.strip_prefix("draft-") else { return false };
+    let parts: Vec<&str> = day.split('-').collect();
+    let digits = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let long: Vec<usize> = parts.iter().take(3).map(|part| part.len()).collect();
+    long == [4, 2, 2]
+        && parts.len() <= 4
+        && parts.iter().all(digits)
+        && Path::new(folder).is_absolute()
+        && !is_network_path(folder)
+}
+
+/// Makes the folder of a draft that went again, where the one it was in is still there; whether this
+/// call made it.
+pub fn make_again(folder: &Path) -> io::Result<bool> {
+    match std::fs::create_dir(folder) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists && folder.is_dir() => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// What came of taking a draft's folder away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
@@ -393,6 +418,25 @@ mod tests {
     fn config(folder: &Path) -> Config {
         let entry = json!({ "id": "p", "rootCwd": at(folder) });
         json!({ "workspaces": [entry] }).as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_draft_that_went_is_known_by_its_name_and_made_again() {
+        let root = tempfile::tempdir().unwrap();
+        let made = make_draft(root.path(), "2026-12-30", &[]).unwrap();
+        let second = make_draft(root.path(), "2026-12-30", &[]).unwrap();
+        assert!(was_draft(&at(&made)) && was_draft(&at(&second)), "{}", second.display());
+        assert_eq!(clear_draft(&made), Left::Gone);
+        assert!(make_again(&made).unwrap() && made.is_dir());
+        assert!(!make_again(&made).unwrap(), "it was there");
+        // Not with all that it was in.
+        assert!(make_again(&root.path().join("gone/draft-2026-12-30")).is_err());
+        let others = ["shop", "draft-", "draft-shop", "draft-2026-12", "draft-2026-12-30-x"];
+        for name in others.into_iter().chain(["draft-2026-12-30-2-1", "my-draft-2026-12-30"]) {
+            assert!(!was_draft(&at(&root.path().join(name))), "{name}");
+        }
+        assert!(!was_draft("draft-2026-12-30"), "no whole path");
+        assert!(!was_draft(r"\\server\share\draft-2026-12-30"), "off this device");
     }
 
     #[test]

@@ -101,8 +101,7 @@ impl Workspace {
 
     /// Whether `pane`'s shell is WSL's: what is set for an agent on this machine does not reach it.
     pub(super) fn in_wsl(&self, pane: PaneId, cx: &App) -> bool {
-        let Some(p) = self.panes.get(&pane) else { return false };
-        self.launcher.shell_kind(&p.launch, &self.workspace_launch(pane, cx)) == ShellKind::Wsl
+        self.shell_in(pane, cx) == Some(ShellKind::Wsl)
     }
 
     /// What is wrong with pane `pane`'s account, if something is: it could not be applied, or the

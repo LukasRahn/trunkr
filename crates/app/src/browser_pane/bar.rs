@@ -38,6 +38,8 @@ pub(super) const PAD: f32 = 6.0;
 const ADDRESS_LEAST: f32 = 90.0;
 /// Under this the address has no room for what stands beside it, but for a warning.
 const ADDRESS_ROOMY: f32 = 170.0;
+/// The most a server's name takes of it.
+const TAG_MAX: f32 = 120.0;
 /// Under this the rows under the address take the bar's whole width.
 const ROWS_BESIDE: f32 = 480.0;
 /// The bar's height: the address field with 4 px over and under it.
@@ -275,7 +277,7 @@ impl BrowserPane {
     fn popup_row(&self, inner: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let close = cx.listener(|this, _: &Pressed, window, cx| this.close_popup(window, cx));
         let room = inner - BUTTON - GAP;
-        let tag = self.tag(self.front_url()).filter(|tag| room >= ADDRESS_ROOMY || tag.warns());
+        let tag = self.tag(self.front_url(), cx).filter(|tag| room >= ADDRESS_ROOMY || tag.warns);
         div()
             .size_full()
             .flex()
@@ -332,8 +334,8 @@ impl BrowserPane {
         let line = if in_use { t.field_focus() } else { t.field_line() };
         let roomy = room.is_some_and(|w| w >= ADDRESS_ROOMY);
         let shown = !in_use && !self.bar_url().is_empty();
-        let tag =
-            shown.then(|| self.tag(self.bar_url())).flatten().filter(|tag| roomy || tag.warns());
+        let tag = shown.then(|| self.tag(self.bar_url(), cx)).flatten();
+        let tag = tag.filter(|tag| roomy || tag.warns);
         let text = match shown {
             true => self.address_text(self.bar_url(), t).into_any_element(),
             false => div().flex_1().min_w(px(0.0)).child(self.field.clone()).into_any_element(),
@@ -403,14 +405,23 @@ impl BrowserPane {
     }
 
     /// What stands before the address `url` of the page in front.
-    fn tag(&self, url: &str) -> Option<Tag> {
+    pub(super) fn tag(&self, url: &str, cx: &App) -> Option<Sign> {
         #[cfg(page)]
         let unchecked =
             self.page.as_ref().is_some_and(|page| super::trust::is_unchecked(page.store(), url));
         #[cfg(not(page))]
         let unchecked = false;
         // Past an error, the page of the address is not there to judge.
-        Tag::of(url, unchecked && self.front_shown().error.is_none())
+        let tag = Tag::of(url, unchecked && self.front_shown().error.is_none())?;
+        let server = self.server_of(url).filter(|_| tag == Tag::Local);
+        let named = server.map(|on| crate::port_forward::page::name(&on.ssh, cx));
+        Some(match named {
+            Some(name) => {
+                let tip = format!("A page of {name}").into();
+                Sign { word: name.into(), tip, warns: false }
+            }
+            None => Sign { word: tag.label().into(), tip: tag.tip().into(), warns: tag.warns() },
+        })
     }
 
     /// At the address's end: that the page is silent, and its zoom while it is not whole.
@@ -768,15 +779,23 @@ fn percent(zoom: f64) -> SharedString {
     format!("{}%", (zoom * 100.0).round() as i64).into()
 }
 
-fn tag_text(tag: Tag, t: &ChromeTheme) -> Tip {
-    let colour = if tag.warns() { t.warning } else { t.text_faint };
+/// What stands before an address: a word, what it means, and whether it warns.
+pub(super) struct Sign {
+    pub(super) word: SharedString,
+    tip: SharedString,
+    warns: bool,
+}
+
+fn tag_text(tag: Sign, t: &ChromeTheme) -> Tip {
+    let colour = if tag.warns { t.warning } else { t.text_faint };
     let text = div()
         .debug_selector(|| "bp-tag".into())
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(colour))
-        .whitespace_nowrap()
-        .child(tag.label());
-    Tip::new("bp-tag-tip", tag.tip(), text).flex_none()
+        .max_w(px(TAG_MAX))
+        .truncate()
+        .child(tag.word);
+    Tip::new("bp-tag-tip", tag.tip, text).flex_none()
 }
 
 /// The line along the bar's foot while a page loads: a part of it runs, or it is whole and still

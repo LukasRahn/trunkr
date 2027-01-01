@@ -251,6 +251,32 @@ fn one_whose_folder_is_gone_goes_on_in_the_project(cx: &mut TestAppContext) {
     assert!(two.starts.lock().unwrap().is_empty(), "it started somewhere");
 }
 
+/// WHEN a draft was closed with nothing in its folder, which went, and the app was started anew THEN
+/// its conversation is not said to be without a folder, and a pick makes that again and goes on in it:
+/// it is a draft as before.
+#[gpui::test]
+fn one_of_a_draft_that_went_goes_on_in_its_folder(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let draft = two.tmp.path().join("draft-2026-12-30-2");
+    let folder = draft.to_string_lossy().into_owned();
+    cx.update(|_, cx| claude(view.read(cx), None, &folder, CART, "Just an idea", 50));
+    open(&view, &EarlierConversations { project: Some("nobody".into()), pane: None }, cx);
+    let list = list(&view, cx).unwrap();
+    cx.update(|_, cx| assert!(!list.read(cx).says_gone("Just an idea"), "its folder is gone"));
+    cx.update(|_, cx| assert!(list.read(cx).says_gone("Elsewhere")));
+    assert!(!draft.exists(), "it was made before anybody asked");
+    pick(&view, "Just an idea", cx);
+    let start = started(&two, cx);
+    assert_eq!(start.cwd, draft);
+    assert!(draft.is_dir(), "its folder was not made");
+    let line = start.lines.last().unwrap();
+    assert!(line.contains(&format!("--resume {CART}")), "{line}");
+    cx.update(|_, cx| {
+        let drafts = &view.read(cx).projects.kept.drafts;
+        assert!(drafts.of(&folder, cfg!(windows)).is_some(), "it is no draft any more");
+    });
+}
+
 /// WHEN one is from longer ago than a start of the app takes up by itself THEN a pick goes on with it
 /// all the same.
 #[gpui::test]

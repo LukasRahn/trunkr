@@ -749,6 +749,12 @@ impl EarlierList {
         self.shown.iter().map(line).collect()
     }
 
+    /// Whether the one called `title` is said to be without its folder.
+    pub(super) fn says_gone(&self, title: &str) -> bool {
+        let row = self.rows.iter().find(|row| row.talk.title == title);
+        row.expect("it is not listed").at.gone
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.reading.is_some() || self.looking.is_some()
     }

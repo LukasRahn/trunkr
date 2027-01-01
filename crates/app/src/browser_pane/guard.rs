@@ -541,19 +541,20 @@ impl Guard {
         if self.keeps_from(to) {
             return false;
         }
+        let zone = self.zone.get();
         if let Some(owner) = owner {
-            return request_allowed(owner, to);
+            return request_allowed(zone, owner, to);
         }
         let page = self.page.borrow();
-        request_allowed(&self.under_way.borrow(), to)
-            && (page.is_empty() || request_allowed(&page, to))
+        request_allowed(zone, &self.under_way.borrow(), to)
+            && (page.is_empty() || request_allowed(zone, &page, to))
     }
 
     /// The same for a worker of `owner`, which belongs to no page of this pane for sure: as a public
     /// one when it says nothing of itself.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn worker(&self, owner: Option<&str>, to: &str) -> bool {
-        !self.keeps_from(to) && request_allowed(owner.unwrap_or_default(), to)
+        !self.keeps_from(to) && request_allowed(self.zone.get(), owner.unwrap_or_default(), to)
     }
 
     /// Whether the document at `to` may be asked for: the one the top frame goes to, or a frame's.
@@ -599,7 +600,7 @@ impl Guard {
     pub fn download(&self, from: &str) -> bool {
         let goes_there = near_origin(from) == near_origin(&self.under_way.borrow());
         let shut = self.retired.get() || self.shut.get();
-        let may = !shut && (goes_there || request_allowed(&self.page.borrow(), from));
+        let may = !shut && (goes_there || self.may_send(&self.page.borrow(), from));
         may && self.loads.borrow().upgrade().is_some_and(|loads| loads.has_room(from))
     }
 
@@ -609,6 +610,11 @@ impl Guard {
     #[cfg_attr(windows, allow(dead_code))]
     pub fn one_more_file(&self, top: bool, clicked: bool) -> bool {
         clicked || (top && self.by_user.get()) || !self.gave_file.replace(true)
+    }
+
+    /// Whether what the page at `from` downloads may come from `to`.
+    pub fn may_send(&self, from: &str, to: &str) -> bool {
+        request_allowed(self.zone.get(), from, to)
     }
 
     /// The download [`Guard::download`] let begin goes into the file at `path`. Whether a pane
