@@ -10,12 +10,12 @@ KEYS="$(mktemp -d)"
 trap 'rm -rf "$KEYS"' EXIT
 XDG_DATA_HOME="$KEYS" XDG_RUNTIME_DIR="$KEYS" dbus-run-session -- bash -c '
   mkdir -p "$KEYS/keyrings"
-  printf throwaway | gnome-keyring-daemon --unlock --components=secrets --control-directory="$KEYS/keyring" > /dev/null
+  printf throwaway | gnome-keyring-daemon --foreground --unlock --components=secrets --control-directory="$KEYS/keyring" > /dev/null 2>&1 &
+  keys=$!
   openbox > /dev/null 2>&1 &
   wm=$!
   sleep 1
   code=0
   node "$RUN" "$@" || code=$?
-  kill $wm
-  kill "$(pgrep -u "$(id -u)" -n gnome-keyring-d)" 2> /dev/null || true
+  kill $wm $keys
   exit $code' run "$@"

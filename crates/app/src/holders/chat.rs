@@ -306,7 +306,7 @@ pub(crate) mod tests {
     /// The agent hears what there is to write, and `engine` what it says, until `done`.
     fn talks(held: &HeldChat, engine: &mut dyn Engine, done: impl Fn(&Chat) -> bool) {
         let until = Instant::now() + Duration::from_secs(30);
-        let mut first = held.first.iter().cloned().collect::<Vec<_>>().into_iter();
+        let mut first = held.first.clone().into_iter();
         while !done(engine.chat()) {
             assert!(Instant::now() < until, "{:?}", said(engine.chat()));
             if let Some(what) = engine.take_done() {

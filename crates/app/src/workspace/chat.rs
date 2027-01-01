@@ -142,7 +142,7 @@ impl Go {
                 .ok()
         });
         let running = match held {
-            Some(held) => Ok(Program::Held(held)),
+            Some(held) => Ok(Program::Held(Box::new(held))),
             None => trunkr_process::spawn(&launch, &cwd, &env).map(Program::Own),
         };
         match running {
@@ -212,7 +212,7 @@ impl Workspace {
                 pane.show_chat(view.clone(), cx);
                 pane.has_run_on();
             });
-            let running = Program::Held(program);
+            let running = Program::Held(Box::new(program));
             view.update(cx, |view, cx| {
                 view.ran_on(Box::new(engine), running, talk.clone(), at, cx)
             });

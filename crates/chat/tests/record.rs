@@ -131,17 +131,17 @@ impl Play {
         self.engine.set_now(self.now + 7);
         let first = self.engine.chat().asks.first().map(|ask| (ask.number, ask.kind.clone()));
         match first {
-            Some((number, AskKind::Questions(all))) if i % 2 == 0 => {
+            Some((number, AskKind::Questions(all))) if i.is_multiple_of(2) => {
                 let given = all.iter().map(|q| vec![q.options[0].0.clone()]).collect();
                 self.engine.answer(number, Answer::Questions(given));
             }
             Some((number, AskKind::Permission { choices, .. } | AskKind::Plan { choices, .. }))
-                if i % 3 == 0 =>
+                if i.is_multiple_of(3) =>
             {
                 let (id, words) = (choices[0].id.clone(), "yes".into());
                 self.engine.answer(number, Answer::Choice { id, words });
             }
-            Some((number, _)) if i % 7 == 0 => self.engine.answer(number, Answer::Dismiss),
+            Some((number, _)) if i.is_multiple_of(7) => self.engine.answer(number, Answer::Dismiss),
             _ => {}
         }
         match i % 31 {
@@ -167,7 +167,7 @@ impl Play {
         }
         if let Some(task) = self.engine.chat().tasks.last().map(|task| task.id.clone()) {
             self.engine.read_task(&task);
-            if i % 29 == 0 {
+            if i.is_multiple_of(29) {
                 self.engine.stop_task(&task);
             }
         }

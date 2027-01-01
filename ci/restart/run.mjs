@@ -121,12 +121,17 @@ class World {
     execFileSync('powershell', ['-NoProfile', '-Command', post], { stdio: 'ignore' })
   }
 
+  /** A click on the window's cross. */
+  close() {
+    if (windows) this.send(0x10, { seen: true })
+    else execFileSync('wmctrl', ['-c', ':ACTIVE:'])
+  }
+
   /** The user closes the window, which asks nothing where `question` is not given: then they say yes
    *  to that. The scenario has to end with [`World::cross`]. */
   async quits() {
     await until('the last step', () => /^ok .*picture works/m.test(read(path.join(this.last, 'script.txt'))))
-    if (windows) this.send(0x10, { seen: true })
-    else execFileSync('wmctrl', ['-c', ':ACTIVE:'])
+    this.close()
     await Promise.race([this.app.gone, nap(20_000)])
     holds(this.app.exitCode !== null || this.app.signalCode, 'it did not close')
   }
@@ -497,9 +502,9 @@ const cases = {
    *  start and hears that it was a quit. */
   async quit(world) {
     world.set({ keepTerminals: 'never' })
-    world.start(`${field}${types('work on the cart')}pause 2s\npicture works\n${windows ? '' : 'click 1256,18\n'}wait "Quit Trunkr?" 30s\nwait "goes on with the next start" 1s\npause 500ms\npicture asks\nkeys tab, enter\npause 20s\n`)
+    world.start(`${field}${types('work on the cart')}pause 2s\npicture works\nwait "Quit Trunkr?" 30s\nwait "goes on with the next start" 1s\npause 500ms\npicture asks\nkeys tab, enter\npause 20s\n`)
     await until('the turn', () => /^ok .*picture works/m.test(read(path.join(world.last, 'script.txt'))))
-    if (windows) world.send(0x10, { seen: true })
+    world.close()
     await world.app.gone
     is(world.note().end?.way, 'quit', 'the end')
     await until('the agent to end', () => !lives(world.pid('chat')), 10_000)

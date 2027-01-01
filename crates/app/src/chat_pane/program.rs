@@ -13,7 +13,7 @@ use crate::holders::chat::HeldChat;
 
 pub(crate) enum Program {
     Own(Running),
-    Held(HeldChat),
+    Held(Box<HeldChat>),
 }
 
 impl From<Running> for Program {
