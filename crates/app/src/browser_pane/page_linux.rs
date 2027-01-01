@@ -32,8 +32,8 @@
 //! [`PageEvent`].
 
 use std::cell::{Cell, RefCell};
-use std::ffi::{CString, c_ulong, c_void};
-use std::path::Path;
+use std::ffi::{CStr, CString, c_ulong, c_void};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr::null_mut;
 use std::rc::{Rc, Weak};
@@ -48,7 +48,7 @@ use gtk::glib::{self, Propagation, gobject_ffi};
 use gtk::prelude::*;
 use trunkr_core::browser_pane::{
     CertificateWhy, LoadError, NewWindow, Store, Zone, allowed_url, may_trust, new_window,
-    request_allowed, webkit_rules,
+    webkit_rules,
 };
 use trunkr_core::held::HeldKeys;
 use trunkr_core::page_asks::{
@@ -230,41 +230,12 @@ fn kept_context(folder: &Path, name: String) -> Result<WebContext, String> {
 }
 
 /// Puts the rule list on a page's `rules`, compiled at the first one of a run; only then is the
-/// page ready. The safe binding leaves the list's store out, so it is called as in C.
+/// page ready.
 fn rule_then_ready(
     folder: &Path,
     rules: UserContentManager,
     guard: Rc<Guard>,
 ) -> Result<(), String> {
-    /// The list is compiled, or not: `data` is the box [`rule_then_ready`] made for this call.
-    unsafe extern "C" fn compiled(
-        store: *mut gobject_ffi::GObject,
-        result: *mut gio::ffi::GAsyncResult,
-        data: *mut c_void,
-    ) {
-        // SAFETY: GIO calls this once with the pointer it was given, and `store` and `result` live
-        // for the call. The list is ours from here on; `COMPILED` keeps it.
-        unsafe {
-            let (rules, guard) = *Box::from_raw(data.cast::<(UserContentManager, Rc<Guard>)>());
-            let mut error = null_mut();
-            let list = webkit::webkit_user_content_filter_store_save_finish(
-                store.cast(),
-                result,
-                &mut error,
-            );
-            if list.is_null() {
-                if !error.is_null() {
-                    let error: glib::Error = from_glib_full(error);
-                    log::error!("browser pane: the rule list: {error}");
-                }
-                return guard.send(PageEvent::Failed(NO_RULES.into()));
-            }
-            webkit::webkit_user_content_manager_add_filter(rules.to_glib_none().0, list);
-            COMPILED.set(list);
-            guard.send(PageEvent::Ready);
-        }
-    }
-
     let list = COMPILED.get();
     if !list.is_null() {
         // SAFETY: the list lives as long as the app; the manager takes a reference of its own.
@@ -272,18 +243,64 @@ fn rule_then_ready(
         guard.send(PageEvent::Ready);
         return Ok(());
     }
+    compile(folder, c"trunkr-near", webkit_rules(true, Zone::Web), move |list| {
+        if list.is_null() {
+            return guard.send(PageEvent::Failed(NO_RULES.into()));
+        }
+        // SAFETY: as above; the list is ours from here on, and `COMPILED` keeps it.
+        unsafe { webkit::webkit_user_content_manager_add_filter(rules.to_glib_none().0, list) };
+        COMPILED.set(list);
+        guard.send(PageEvent::Ready);
+    })
+}
+
+/// What gets a compiled list, which is its own then: null where WebKit takes none.
+type Compiled = Box<dyn FnOnce(*mut webkit::WebKitUserContentFilter)>;
+
+/// Compiles `text` under `name`, in the pages' `folder`, for `then`. The safe binding leaves the
+/// lists' store out, so it is called as in C.
+fn compile(
+    folder: &Path,
+    name: &CStr,
+    text: String,
+    then: impl FnOnce(*mut webkit::WebKitUserContentFilter) + 'static,
+) -> Result<(), String> {
+    /// The list is compiled, or not: `data` is the box [`compile`] made for this call.
+    unsafe extern "C" fn compiled(
+        store: *mut gobject_ffi::GObject,
+        result: *mut gio::ffi::GAsyncResult,
+        data: *mut c_void,
+    ) {
+        // SAFETY: GIO calls this once with the pointer it was given, and `store` and `result` live
+        // for the call.
+        unsafe {
+            let then = *Box::from_raw(data.cast::<Compiled>());
+            let mut error = null_mut();
+            let list = webkit::webkit_user_content_filter_store_save_finish(
+                store.cast(),
+                result,
+                &mut error,
+            );
+            if list.is_null() && !error.is_null() {
+                let error: glib::Error = from_glib_full(error);
+                log::error!("browser pane: the rule list: {error}");
+            }
+            then(list);
+        }
+    }
+
     let folder = folder.join("rules");
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let at = CString::new(folder.to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
-    let text = glib::Bytes::from_owned(webkit_rules(true));
-    let data = Box::into_raw(Box::new((rules, guard)));
+    let text = glib::Bytes::from_owned(text);
+    let data = Box::into_raw(Box::new(Box::new(then) as Compiled));
     // SAFETY: every pointer lives through the call; WebKit takes references of its own to the store
     // and the text, and gives `data` to `compiled`.
     unsafe {
         let store = webkit::webkit_user_content_filter_store_new(at.as_ptr());
         webkit::webkit_user_content_filter_store_save(
             store,
-            c"trunkr-near".as_ptr(),
+            name.as_ptr(),
             text.to_glib_none().0,
             null_mut(),
             Some(compiled),
@@ -375,6 +392,8 @@ struct Kit {
     rules: UserContentManager,
     settings: webkit2gtk::Settings,
     policies: WebsitePolicies,
+    /// The pages' own folder.
+    folder: PathBuf,
 }
 
 /// What the handlers of one page keep from one signal to the next.
@@ -409,6 +428,9 @@ pub struct Page {
     keys: Rc<RefCell<HeldKeys>>,
     /// Where it was put last, in the window's pixels, and its zoom; `None` while hidden.
     placed: Cell<Option<Placement>>,
+    /// The zone whose own rules it has, and how many loads were asked for.
+    ruled: Rc<Cell<Zone>>,
+    asks: Rc<Cell<usize>>,
     /// The pane has a pop-up as long as this is there.
     _open: Option<Rc<()>>,
 }
@@ -468,10 +490,12 @@ impl Page {
             .website_policies(&policies)
             .build();
         let guard = Guard::new(known, loads, events);
-        let kit = Kit { parent, x11, store, chords, rules: rules.clone(), settings, policies };
+        let (content, folder) = (rules.clone(), folder.to_owned());
+        let kit = Kit { parent, x11, store, chords, rules: content, settings, policies, folder };
+        let folder = kit.folder.clone();
         let page = Page::make(kit, view, guard.clone(), None)?;
         // Nothing is loaded before: a rule must not be missing.
-        rule_then_ready(folder, rules, guard)?;
+        rule_then_ready(&folder, rules, guard)?;
         Ok(page)
     }
 
@@ -577,7 +601,20 @@ impl Page {
             pages.push((view.downgrade(), Rc::downgrade(&guard), Rc::downgrade(&notes)));
         });
         let placed = Cell::new(None);
-        Ok(Page { kit, window, view, guard, notes, focused, keys, placed, _open: open })
+        let (ruled, asks) = Default::default();
+        Ok(Page {
+            kit,
+            window,
+            view,
+            guard,
+            notes,
+            focused,
+            keys,
+            placed,
+            ruled,
+            asks,
+            _open: open,
+        })
     }
 
     /// The store it was made in: a page of another one needs another `Page`.
@@ -599,7 +636,39 @@ impl Page {
     /// ([`trunkr_core::browser_pane`]); the guard judges every navigation again.
     pub fn navigate(&self, url: &str, zone: Zone) {
         self.guard.ask(url, zone);
-        self.view.load_uri(url);
+        self.asks.set(self.asks.get() + 1);
+        if zone.servers_ports().next().is_none() || self.ruled.get() == zone {
+            return self.view.load_uri(url);
+        }
+        // A server's page has rules by its ports: nothing of it loads before they are there.
+        let (asks, mine, url) = (self.asks.clone(), self.asks.get(), url.to_owned());
+        let (view, guard, ruled) = (self.view.clone(), self.guard.clone(), self.ruled.clone());
+        let rules = self.kit.rules.clone();
+        let text = webkit_rules(true, zone);
+        let done = compile(&self.kit.folder, c"trunkr-server", text, move |list| {
+            let general = COMPILED.get();
+            if list.is_null() || general.is_null() {
+                return guard.send(PageEvent::Failed(NO_RULES.into()));
+            }
+            let all = rules.to_glib_none().0;
+            // SAFETY: both lists live: one as long as the app, the other for this call. The manager
+            // takes a reference of its own.
+            unsafe {
+                // Those for other ports would keep the page from its own.
+                webkit::webkit_user_content_manager_remove_all_filters(all);
+                webkit::webkit_user_content_manager_add_filter(all, general);
+                webkit::webkit_user_content_manager_add_filter(all, list);
+                webkit::webkit_user_content_filter_unref(list);
+            }
+            ruled.set(zone);
+            // It may have been sent somewhere else meanwhile.
+            if asks.get() == mine {
+                view.load_uri(&url);
+            }
+        });
+        if let Err(e) = done {
+            self.guard.send(PageEvent::Failed(e));
+        }
     }
 
     /// The same for a page an agent wrote. No page has WebRTC here, so it needs nothing more.
@@ -1107,7 +1176,7 @@ fn receive(context: &WebContext, download: &Download) {
     download.connect_decide_destination(move |download, suggested| {
         // Nobody asked while its server sent it on: a public page's file comes from no server here.
         let came_from = address(download.response().and_then(|r| r.uri()));
-        let may = came_from.is_empty() || came_from == from || request_allowed(&from, &came_from);
+        let may = came_from.is_empty() || came_from == from || guard.may_send(&from, &came_from);
         let path = may.then(|| shared::file_for(suggested)).flatten();
         let uri = path.as_ref().and_then(|path| glib::filename_to_uri(path, None).ok());
         let begins = path.zip(uri).filter(|(path, _)| {

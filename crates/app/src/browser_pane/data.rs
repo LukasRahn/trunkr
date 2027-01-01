@@ -61,6 +61,10 @@ pub(super) fn delete_store(folder: &std::path::Path) {
 impl BrowserPane {
     /// The store a page of `url` in this pane is in.
     pub(super) fn store_for(&self, url: &str) -> Store {
+        if let Some(on) = self.server_of(url) {
+            // Where the system keeps one store for all, nothing of it is kept.
+            return if keeps_apart() { Store::server(&on.ssh) } else { Store::Private(self.slot) };
+        }
         let own = self.project.as_ref().filter(|project| project.own);
         Store::of(url, self.slot, own.map(|project| project.folder.as_str()))
     }
@@ -130,7 +134,8 @@ impl BrowserPane {
     /// The rows of More for the store the page is in.
     pub(super) fn data_items(&self, act: bar::MakeRow) -> Vec<MenuItem> {
         let mut items = Vec::new();
-        if let Some(Project { folder, own }) = self.project.clone().filter(|_| keeps_apart()) {
+        let project = self.project.clone().filter(|_| keeps_apart() && self.server().is_none());
+        if let Some(Project { folder, own }) = project {
             let switch = MenuItem::item("Own data for this project", move |_, cx| {
                 let kept = crate::config::setting_value(cx, OWN_DATA_KEY);
                 let kept = with_own_data(kept, &folder, !own, cfg!(windows));
@@ -153,7 +158,11 @@ impl BrowserPane {
     /// Asks before everything goes that the pages in this one's store left there.
     fn ask_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(store) = self.store().cloned() else { return };
-        let where_to = if matches!(store, Store::Project(_)) { "in this project" } else { "here" };
+        let where_to = match store {
+            Store::Project(_) => "in this project",
+            Store::Server(_) => "on this server",
+            _ => "here",
+        };
         let passwords = if cfg!(windows) { " Saved passwords stay." } else { "" };
         let body =
             format!("Signs you out of every site {where_to}. The history goes too.{passwords}");

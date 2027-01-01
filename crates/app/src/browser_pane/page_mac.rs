@@ -65,9 +65,7 @@ use objc2_web_kit::{
     WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
     WKWindowFeatures,
 };
-use trunkr_core::browser_pane::{
-    CertificateWhy, LoadError, Store, Zone, may_trust, request_allowed, webkit_rules,
-};
+use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, may_trust, webkit_rules};
 use trunkr_core::page_asks::{
     Answer, Ask, AskId, DialogKind, Permission, clean_line, clean_text, origin_of,
 };
@@ -89,8 +87,9 @@ const CLAUDE_STORE_ID: &str = "claude-store-id";
 /// WebKit's number for the middle button.
 const MIDDLE: isize = 4;
 
-/// The name the rule list is compiled under.
+/// The name the rule list is compiled under, and that of a server's pages.
 const RULES: &str = "trunkr-near";
+const SERVER_RULES: &str = "trunkr-server";
 
 thread_local! {
     /// The rule list, compiled at the first page of a run.
@@ -104,6 +103,8 @@ pub struct Kit {
     host: Retained<NSView>,
     store: Store,
     chords: Chords,
+    /// The pages' own folder.
+    folder: PathBuf,
 }
 
 /// One pane's page, or its pop-up. Dropping it closes the page.
@@ -123,6 +124,9 @@ pub struct Page {
     played: Rc<Cell<bool>>,
     /// Its pages have no WebRTC ([`Page::navigate_own`]).
     no_peers: Cell<bool>,
+    /// The zone whose own rules it has, and how many loads were asked for.
+    ruled: Rc<Cell<Zone>>,
+    asks: Rc<Cell<usize>>,
     /// The pane has a pop-up as long as this is there.
     _open: Option<Rc<()>>,
 }
@@ -248,7 +252,8 @@ impl Page {
             }
         }
         let guard = Guard::new(known, loads, events);
-        let page = Page::make(Kit { host, store, chords }, &config, guard.clone(), None)?;
+        let kit = Kit { host, store, chords, folder: folder.to_owned() };
+        let page = Page::make(kit, &config, guard.clone(), None)?;
         // Nothing is loaded before: a rule must not be missing.
         rule_then_ready(folder, unsafe { config.userContentController() }, guard, mtm)?;
         Ok(page)
@@ -318,6 +323,8 @@ impl Page {
             muted: Cell::new(false),
             played: Rc::default(),
             no_peers: Cell::default(),
+            ruled: Rc::default(),
+            asks: Rc::default(),
             _open: open,
         })
     }
@@ -348,7 +355,36 @@ impl Page {
         // Of its bytes, as WebKit makes one: before macOS 14 a text with a `|` or `{` gives none.
         let bytes = NSData::with_bytes(url.as_bytes());
         let address = NSURL::URLWithDataRepresentation_relativeToURL(&bytes, None);
-        unsafe { self.view.loadRequest(&NSURLRequest::requestWithURL(&address)) };
+        let request = NSURLRequest::requestWithURL(&address);
+        self.asks.set(self.asks.get() + 1);
+        if zone.servers_ports().next().is_none() || self.ruled.get() == zone {
+            unsafe { self.view.loadRequest(&request) };
+            return;
+        }
+        // A server's page has rules by its ports: nothing of it loads before they are there.
+        let (asks, mine) = (self.asks.clone(), self.asks.get());
+        let (view, guard, ruled) = (self.view.clone(), self.guard().clone(), self.ruled.clone());
+        let rules = webkit_rules(false, zone);
+        let done = compile(&self.kit.folder, SERVER_RULES, &rules, view.mtm(), move |list| {
+            let (Some(list), Some(general)) = (list, COMPILED.with_borrow(Clone::clone)) else {
+                return guard.send(PageEvent::Failed(NO_RULES.into()));
+            };
+            unsafe {
+                // Those for other ports would keep the page from its own.
+                let rules = view.configuration().userContentController();
+                rules.removeAllContentRuleLists();
+                rules.addContentRuleList(&general);
+                rules.addContentRuleList(&list);
+            }
+            ruled.set(zone);
+            // It may have been sent somewhere else meanwhile.
+            if asks.get() == mine {
+                unsafe { view.loadRequest(&request) };
+            }
+        });
+        if let Err(e) = done {
+            self.guard().send(PageEvent::Failed(e));
+        }
     }
 
     /// The same for a page an agent wrote. It gets no WebRTC, which none of its rules holds, and no page
@@ -695,6 +731,23 @@ fn rule_then_ready(
         guard.send(PageEvent::Ready);
         return Ok(());
     }
+    compile(folder, RULES, &webkit_rules(false, Zone::Web), mtm, move |list| {
+        let Some(list) = list else { return guard.send(PageEvent::Failed(NO_RULES.into())) };
+        unsafe { rules.addContentRuleList(&list) };
+        COMPILED.with(|c| *c.borrow_mut() = Some(list));
+        guard.send(PageEvent::Ready);
+    })
+}
+
+/// Compiles `rules` under `name`, in the pages' `folder`. `then` gets the list: none where WebKit
+/// takes none.
+fn compile(
+    folder: &Path,
+    name: &str,
+    rules: &str,
+    mtm: MainThreadMarker,
+    then: impl Fn(Option<Retained<WKContentRuleList>>) + 'static,
+) -> Result<(), String> {
     let folder = folder.join("rules");
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let at = NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy()));
@@ -702,20 +755,18 @@ fn rule_then_ready(
         .ok_or("WebKit has no place for the rule list")?;
     let done = RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
         // SAFETY: WebKit hands over a live list or null.
-        let Some(list) = (unsafe { Retained::retain(list) }) else {
+        let list = unsafe { Retained::retain(list) };
+        if list.is_none() {
             // SAFETY: likewise for its error.
             let why = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
             log::error!("browser pane: the rule list: {}", why.unwrap_or_default());
-            return guard.send(PageEvent::Failed(NO_RULES.into()));
-        };
-        unsafe { rules.addContentRuleList(&list) };
-        COMPILED.with(|c| *c.borrow_mut() = Some(list));
-        guard.send(PageEvent::Ready);
+        }
+        then(list);
     });
     unsafe {
         store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-            Some(&NSString::from_str(RULES)),
-            Some(&NSString::from_str(&webkit_rules(false))),
+            Some(&NSString::from_str(name)),
+            Some(&NSString::from_str(rules)),
             Some(&done),
         );
     }
@@ -1626,7 +1677,7 @@ define_class!(
             let came_from = text_of(response.URL());
             let may = came_from.is_empty()
                 || came_from == ivars.from
-                || request_allowed(&ivars.from, &came_from);
+                || ivars.guard.may_send(&ivars.from, &came_from);
             let path = may.then(|| shared::file_for(&suggested.to_string())).flatten();
             let path = path.filter(|path| {
                 ivars.path.replace(Some(path.clone()));
@@ -1648,7 +1699,7 @@ define_class!(
             request: &NSURLRequest,
             decide: &DynBlock<dyn Fn(WKDownloadRedirectPolicy)>,
         ) {
-            let may = request_allowed(&self.ivars().from, &address(request));
+            let may = self.ivars().guard.may_send(&self.ivars().from, &address(request));
             decide.call((if may {
                 WKDownloadRedirectPolicy::Allow
             } else {

@@ -51,6 +51,7 @@ mod page_menu;
 mod pick;
 mod popup;
 mod says;
+mod server;
 #[cfg_attr(not(page), path = "browser_pane/no_shot.rs")]
 pub(crate) mod shot;
 mod start;
@@ -84,6 +85,7 @@ use trunkr_core::glide::Edges;
 use trunkr_core::layout::{PaneId, Rect};
 use trunkr_core::page_downloads::Downloads;
 use trunkr_core::page_files::{FileServer, html_file};
+use trunkr_core::page_forward::OnServer;
 use trunkr_core::web_history::{Row, RowKind};
 use trunkr_ui::text_input_actions::{Delete, Down, Up};
 use trunkr_ui::{
@@ -93,6 +95,7 @@ use trunkr_ui::{
 };
 
 use crate::icons::{self, PaneMark, icon};
+use crate::port_forward;
 
 pub use bar::bind_keys;
 pub use data::{Project, forget};
@@ -102,7 +105,7 @@ pub(crate) use says::Words;
 
 use asks::Asking;
 use popup::Popup;
-use start::{Failed, Rows, Why};
+use start::{Failed, Remedy, Rows, Why};
 use strips::Found;
 
 #[cfg(page)]
@@ -206,6 +209,8 @@ pub enum BrowserEvent {
     Pick { to: PaneId, text: String, picture: Option<Vec<u8>> },
     /// The user wants everything gone that the pages in this store left there.
     Clear(Store),
+    /// The user wants the way to this program of a server again, for the page at `url`.
+    Connect { on: OnServer, url: String },
     /// The user clicked on the page of an agent's with this id, and `words` go to its conversation.
     /// [`BrowserPane::words_are_there`] hears that they did.
     Words { page: String, words: Words },
@@ -331,6 +336,8 @@ pub struct BrowserPane {
     slot: usize,
     /// What serves the folder of the HTML file it shows (#691); `None` on any other page.
     files: Option<FileServer>,
+    /// The zone of the page before that: the web's, or a server's.
+    zone: Zone,
     /// How often an agent's `open_url` reloaded it.
     #[cfg(test)]
     pub(crate) reloads: usize,
@@ -400,6 +407,7 @@ impl BrowserPane {
             url: String::new(),
             device: None,
             rotated: false,
+            server: None,
         });
         let field = cx.new(|cx| {
             let mut field = TextInput::new(false, &state.url, cx);
@@ -524,6 +532,7 @@ impl BrowserPane {
             card_scroll: ScrollHandle::new(),
             slot,
             files: None,
+            zone: Zone::Web,
             #[cfg(test)]
             reloads: 0,
             #[cfg(page)]
@@ -576,6 +585,9 @@ impl BrowserPane {
     pub fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.sleeps() {
             return;
+        }
+        if let Some(url) = self.asked.as_ref().map(|asked| asked.url.clone()) {
+            self.keep_server(&url, cx);
         }
         self.made = match () {
             // Where no page can be, `open` says why (#487).
@@ -654,6 +666,10 @@ impl BrowserPane {
     /// what it reports.
     #[cfg(page)]
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Made {
+        if self.asked.as_ref().is_some_and(|asked| self.is_away(&asked.url, cx)) {
+            self.not_there(Why::Away, window, cx);
+            return Made::Gone;
+        }
         let store = self.store_for(self.asked.as_ref().map_or("", |asked| &asked.url));
         #[cfg(test)]
         if cx.has_global::<look::TestEngine>() {
@@ -876,6 +892,8 @@ impl BrowserPane {
         }
         let (asked, typed) = self.asked.take().map(|a| (a.url, a.typed)).unzip();
         let url = self.under_way.take().or(asked).unwrap_or_else(|| self.page_url().to_owned());
+        let refused = why == Why::Load(LoadError::Refused);
+        let why = if refused && self.is_away(&url, cx) { Why::Away } else { why };
         self.shown.loading = false;
         self.shown.title.clear();
         self.shown.error = Some(Failed { why, url, typed: typed.flatten() });
@@ -957,6 +975,10 @@ impl BrowserPane {
     fn remember(&mut self, cx: &mut Context<Self>) {
         let url = self.shown.url.clone();
         if url.is_empty() || self.files.is_some() || self.asked.is_some() {
+            return;
+        }
+        // Nor is one whose address goes with its pane.
+        if self.server_of(&url).is_some_and(|on| !port_forward::page::is_saved(on, cx)) {
             return;
         }
         history::record(&url, &self.own_title(&url), cx);
@@ -1214,6 +1236,9 @@ impl BrowserPane {
         if self.shown.error.as_ref().filter(waits).is_some() {
             self.reload(window, cx);
         }
+        if !self.hidden {
+            self.come_back(window, cx);
+        }
     }
 
     /// Loads the address asked for in the page: an HTML file through the server for its folder
@@ -1224,10 +1249,14 @@ impl BrowserPane {
         if self.dress_first(window, cx) {
             return;
         }
+        if self.is_away(&url, cx) {
+            return self.not_there(Why::Away, window, cx);
+        }
+        self.zone = self.web_zone(&url, cx);
         let served = match file_input(&url) {
             None => {
                 self.files = None;
-                Ok((url, Zone::Web))
+                Ok((url, self.zone))
             }
             Some(path) => path.and_then(|path| self.serve(&path)),
         };
@@ -1244,14 +1273,19 @@ impl BrowserPane {
                 });
             }
             Err(refusal) => {
-                if let Some(asked) = &mut self.asked {
-                    asked.begun = true;
-                }
                 let gone = refusal == Refusal::NoFile;
                 let why = if gone { Why::Load(LoadError::FileGone) } else { Why::File(refusal) };
-                self.failed(why, window, cx);
+                self.not_there(why, window, cx);
             }
         }
+    }
+
+    /// The address asked for is not even tried.
+    fn not_there(&mut self, why: Why, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(asked) = &mut self.asked {
+            asked.begun = true;
+        }
+        self.failed(why, window, cx);
     }
 
     /// The address the page loads for HTML file `path`, and its zone: on the server for its
@@ -1375,7 +1409,7 @@ impl BrowserPane {
     /// Reload past what is kept of the page; nothing is of an address that failed.
     #[cfg_attr(not(page), allow(clippy::needless_return))]
     fn hard_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.front_shown().error.is_some() {
+        if self.front_shown().error.is_some() || self.is_away(self.page_url(), cx) {
             return self.reload_front(window, cx);
         }
         #[cfg(page)]
@@ -1500,7 +1534,8 @@ impl BrowserPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fresh = self.store().is_some_and(|held| self.needs_new_page(held, &url));
+        let moved = self.find_server(&url, cx);
+        let fresh = moved || self.store().is_some_and(|held| self.needs_new_page(held, &url));
         self.seen.users_own();
         self.close_popup(window, cx);
         self.ask(url, typed, fresh, window, cx);
@@ -1522,6 +1557,7 @@ impl BrowserPane {
         if self.popup.is_none() {
             self.no_to_all(cx);
         }
+        let fresh = self.keep_server(&url, cx) || fresh;
         self.asked = Some(Asked { url, typed, begun: false });
         if fresh || matches!(self.made, Made::Gone) {
             self.drop_page(window, cx);
@@ -1569,6 +1605,7 @@ impl BrowserPane {
         #[cfg_attr(not(page), allow(clippy::single_match))]
         match again.filter(|(url, _)| !url.is_empty()) {
             Some((url, typed)) => self.ask(url, typed, false, window, cx),
+            None if self.is_away(self.page_url(), cx) => self.failed(Why::Away, window, cx),
             None => {
                 #[cfg(page)]
                 self.with_page(|p| p.reload());
