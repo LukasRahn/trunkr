@@ -5,6 +5,7 @@
 //!
 //! A conversation whose folder is gone goes on in its project's own. Claude Code looks for one by the
 //! folder it is asked in, so its files are laid there first ([`Move::into_folder`]); the old ones stay.
+//! A draft's folder went with nothing in it: that is made again.
 
 pub(super) mod list;
 
@@ -20,7 +21,7 @@ use trunkr_core::home::{age, same_path};
 use trunkr_core::layout::{PaneId, leaf_id};
 use trunkr_core::path_links::is_under;
 use trunkr_core::picker::{Entry, Target};
-use trunkr_core::projects::{Place, Project, checkout_name};
+use trunkr_core::projects::{Place, Project, checkout_name, clear_draft, make_again, was_draft};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::Agent;
@@ -35,6 +36,7 @@ pub(crate) use list::read_all;
 
 use super::Workspace;
 use super::failover::Continue;
+use super::projects::NO_FOLDER;
 use super::sidebar::menus::item;
 use crate::icons;
 
@@ -205,6 +207,8 @@ impl Workspace {
                 folder: Some(if there { folder.to_owned() } else { project.folder.clone() }),
             },
             None => {
+                // A draft's folder went with nothing in it: it is made again.
+                let there = there || was_draft(folder);
                 let folder = there.then(|| folder.to_owned());
                 Where { project: None, checkout: None, gone: !there, folder }
             }
@@ -289,15 +293,34 @@ impl Workspace {
         let account = talk.log.account.clone();
         let Some(side) = self.launcher.side(thread.agent, account.as_deref()) else { return };
         let (go, thread) = (Move::into_folder(thread, side, folder.as_ref()), thread.clone());
-        let ready = cx.background_spawn(async move { go.copy() });
+        let draft = (at.project.is_none() && was_draft(&folder)).then(|| PathBuf::from(&folder));
+        // Whether its folder was made again for it.
+        let ready = cx.background_spawn(async move {
+            let made = match &draft {
+                Some(folder) => make_again(folder).map_err(|e| {
+                    log::warn!("the draft {} did not come back: {e}", folder.display());
+                    NO_FOLDER.to_owned()
+                })?,
+                None => false,
+            };
+            go.copy().map(|()| made).map_err(|why| {
+                if let Some(folder) = draft.filter(|_| made) {
+                    clear_draft(&folder);
+                }
+                why.to_string()
+            })
+        });
         let main = self.main_window;
         cx.spawn(async move |this, cx| {
             let ready = ready.await;
             let _ = main.update(cx, |_, window, cx| {
                 this.update(cx, |ws, cx| match ready {
                     // Another click was faster.
-                    Ok(()) if ws.pane_in_talk(&thread).is_some() => {}
-                    Ok(()) => {
+                    Ok(_) if ws.pane_in_talk(&thread).is_some() => {}
+                    Ok(made) => {
+                        if made {
+                            ws.draft_made_again(&folder);
+                        }
                         let folder = PathBuf::from(folder);
                         let pane = pane.filter(|&pane| ws.is_empty_chat(pane, def, &folder, cx));
                         ws.closes_no_more(&thread);
@@ -308,7 +331,7 @@ impl Workspace {
                         let launch = ws.launcher.agent_launch(def, account.as_deref(), &folder);
                         ws.open_tab_on(launch, place, on, page, window, cx);
                     }
-                    Err(why) => flash_refused(window, cx, why.to_string()),
+                    Err(why) => flash_refused(window, cx, why),
                 })
             });
         })
