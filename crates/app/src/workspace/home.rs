@@ -875,7 +875,10 @@ impl Home {
     /// Starts an agent in the project the user works in; the right button has every agent there is.
     /// Where none is there, the way to the first.
     fn new_agent_row(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if none_here(cx) {
+        let at = self.place_of_new(cx);
+        // A server has agents of its own.
+        let on_server = at.as_ref().is_some_and(|(place, _)| place.server().is_some());
+        if none_here(cx) && !on_server {
             let row = action_row("get-agent", icons::AGENT, GET_AGENT, "No agents found", false, t);
             let row = hovering("get-agent", row, action_look(t, cx)).on_press(
                 tokens::RADIUS_MD,
@@ -883,7 +886,7 @@ impl Home {
             );
             return Some(div().id("get-agent-row").child(row));
         }
-        let (place, name) = self.place_of_new(cx)?;
+        let (place, name) = at?;
         let row =
             action_row("new-agent", icons::AGENT, "New agent", format!("In {name}"), false, t);
         let (ws, at) = (self.workspace.clone(), place.clone());
@@ -1820,6 +1823,21 @@ mod tests {
         assert!(cx.debug_bounds("home-new-agent").is_none(), "a row that only flashes");
         looked(vec![(claude, "claude")], Some(0), cx);
         assert!(cx.debug_bounds("home-get-agent").is_none());
+
+        // A project on a server starts the agent there.
+        cx.update(|_, cx| {
+            config::update(cx, |c| {
+                let mut next = c.clone();
+                next.insert("sshProfiles".into(), json!([{"id": "p1", "name": "Lindenhof", "host": "lindenhof"}]));
+                let there = json!({"profile": "p1", "folder": "/srv/api"});
+                let api = json!({"id": "api", "name": "API", "rootCwd": "", "server": there, "lastOpenedAt": 2});
+                next.insert("workspaces".into(), json!([entry("shop", "/shop", 1), api]));
+                next
+            })
+        });
+        looked(Vec::new(), Some(0), cx);
+        assert!(cx.debug_bounds("home-get-agent").is_none());
+        assert!(cx.debug_bounds("home-new-agent").is_some());
     }
 
     /// The page under the boot screen shows as that fades: a click on it is one on the page.
