@@ -264,6 +264,13 @@ pub(crate) fn name(server: &SshRef, cx: &App) -> String {
 /// Something leads to `on` from now on, in place of all there was.
 #[cfg(test)]
 pub(crate) fn up_for_test(on: &OnServer, cx: &mut App) {
+    none_for_test(cx);
+    also_up_for_test(on, cx);
+}
+
+/// Something leads to `on` too from now on.
+#[cfg(test)]
+pub(crate) fn also_up_for_test(on: &OnServer, cx: &mut App) {
     let way = Way {
         server: on.ssh.clone(),
         to: on.to.clone(),
@@ -275,7 +282,7 @@ pub(crate) fn up_for_test(on: &OnServer, cx: &mut App) {
         waiting: Vec::new(),
         pages: Vec::new(),
     };
-    cx.default_global::<Ways>().0 = vec![way];
+    cx.default_global::<Ways>().0.push(way);
 }
 
 /// Nothing leads to a server any more.

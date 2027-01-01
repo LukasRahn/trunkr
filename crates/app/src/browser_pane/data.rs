@@ -61,7 +61,7 @@ pub(super) fn delete_store(folder: &std::path::Path) {
 impl BrowserPane {
     /// The store a page of `url` in this pane is in.
     pub(super) fn store_for(&self, url: &str) -> Store {
-        if let Some(on) = self.server_of(url) {
+        if let Some(on) = self.kept_with(url) {
             // Where the system keeps one store for all, nothing of it is kept.
             return if keeps_apart() { Store::server(&on.ssh) } else { Store::Private(self.slot) };
         }

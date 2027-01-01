@@ -1410,7 +1410,8 @@ impl BrowserPane {
     /// Reload past what is kept of the page; nothing is of an address that failed.
     #[cfg_attr(not(page), allow(clippy::needless_return))]
     fn hard_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.front_shown().error.is_some() || self.is_away(self.page_url(), cx) {
+        let other_ways = self.is_away(self.page_url(), cx) || self.has_old_zone(cx);
+        if self.front_shown().error.is_some() || other_ways {
             return self.reload_front(window, cx);
         }
         #[cfg(page)]
@@ -1607,6 +1608,9 @@ impl BrowserPane {
         match again.filter(|(url, _)| !url.is_empty()) {
             Some((url, typed)) => self.ask(url, typed, false, window, cx),
             None if self.is_away(self.page_url(), cx) => self.failed(Why::Away, window, cx),
+            None if self.has_old_zone(cx) => {
+                self.ask(self.page_url().to_owned(), None, false, window, cx)
+            }
             None => {
                 #[cfg(page)]
                 self.with_page(|p| p.reload());

@@ -4,6 +4,7 @@
 //! Without a way to the server nothing loads, as another program may have that port by then: the
 //! pane says where the page is and offers to connect.
 
+use trunkr_core::browser_pane::near_origin;
 use trunkr_core::page_forward::OnServer;
 
 use super::*;
@@ -20,6 +21,13 @@ impl BrowserPane {
         self.server().filter(|on| on.has(url))
     }
 
+    /// The server that a page at `url` is kept with: its own, or a site elsewhere that one of its pages
+    /// led to, which may send the page back. Only the user leaves a server ([`Self::go`]).
+    pub(super) fn kept_with(&self, url: &str) -> Option<&OnServer> {
+        let elsewhere = url.starts_with("http") && near_origin(url).is_none();
+        self.server().filter(|on| elsewhere || on.has(url))
+    }
+
     /// The user wants `url`: whether that is another program than before, of a server or of none.
     pub(super) fn find_server(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         let server = ways::behind(url, cx).or_else(|| self.server_of(url).cloned());
@@ -27,20 +35,27 @@ impl BrowserPane {
             return false;
         }
         self.state.server = server;
+        // Where the pane was before says nothing about where the pages of this one may go.
+        self.known = Default::default();
         cx.emit(BrowserEvent::Save(self.state.to_json()));
         true
     }
 
     /// The same for an address that the pane has: whose it was, its page still is.
     pub(super) fn keep_server(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
-        self.server_of(url).is_none() && self.find_server(url, cx)
+        self.kept_with(url).is_none() && self.find_server(url, cx)
     }
 
     /// The zone of a page at `url` that is no file's.
     pub(super) fn web_zone(&self, url: &str, cx: &App) -> Zone {
-        let Some(on) = self.server_of(url) else { return Zone::Web };
+        let Some(on) = self.kept_with(url) else { return Zone::Web };
         let others = ways::ports_to(&on.ssh, cx).into_iter().filter(|port| *port != on.here);
         Zone::server(std::iter::once(on.here).chain(others))
+    }
+
+    /// Whether the page was loaded for other ways to its server than there are now.
+    pub(super) fn has_old_zone(&self, cx: &App) -> bool {
+        self.files.is_none() && self.zone != self.web_zone(self.page_url(), cx)
     }
 
     /// Whether `url` is a page of a server that there is no way to now.
@@ -83,7 +98,7 @@ impl BrowserPane {
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
-    use trunkr_core::browser_pane::request_allowed;
+    use trunkr_core::browser_pane::{Move, request_allowed, top_move};
     use trunkr_core::ssh::SshRef;
 
     use super::*;
@@ -140,6 +155,56 @@ mod tests {
         with(&pane, cx, |pane, _, cx| {
             assert_eq!((pane.server(), pane.store()), (None, Some(&Store::Shared)));
             assert_eq!((named(pane, own, cx), pane.web_zone(own, cx)), ("Local".into(), Zone::Web));
+        });
+    }
+
+    /// WHEN a page of a server led to a site elsewhere, and that is loaded again after an error or a
+    /// sleep, THEN the pane is still the server's, with its store and its zone. Who goes to that site
+    /// by its address has left the server: the way back asks first.
+    #[gpui::test]
+    fn a_site_that_a_servers_page_led_to_stays_with_the_server(cx: &mut TestAppContext) {
+        const SITE: &str = "https://sign-in.example/";
+        cx.update(|cx| ways::up_for_test(&on_server(5173), cx));
+        let (pane, cx) = pane(json!({"url": PAGE}), cx);
+        let server = Store::server(&on_server(5173).ssh);
+        with(&pane, cx, |pane, window, cx| {
+            pane.known.borrow_mut().extend(near_origin(PAGE));
+            pane.ask(SITE.into(), None, false, window, cx);
+            pane.wake(window, cx);
+            assert_eq!(pane.server(), Some(&on_server(5173)), "after Try again");
+            assert_eq!(pane.zone, pane.web_zone(PAGE, cx));
+            assert!(!request_allowed(pane.zone, SITE, PAGE));
+            pane.sleep(window, cx);
+            pane.wake(window, cx);
+            assert_eq!((pane.server(), pane.store()), (Some(&on_server(5173)), Some(&server)));
+        });
+        with(&pane, cx, |pane, window, cx| {
+            pane.go(SITE.into(), None, window, cx);
+            pane.wake(window, cx);
+        });
+        with(&pane, cx, |pane, _, cx| {
+            assert_eq!((pane.server(), pane.store()), (None, Some(&Store::Shared)));
+            let zone = pane.web_zone(SITE, cx);
+            assert_eq!(zone, Zone::Web);
+            assert_eq!(top_move(zone, Some(SITE), PAGE, &pane.known.borrow()), Move::Ask);
+        });
+    }
+
+    /// WHEN another port of its server is there after the page was loaded THEN Reload lets the page
+    /// ask that one too.
+    #[gpui::test]
+    fn a_reload_knows_every_way_to_the_server_there_is_now(cx: &mut TestAppContext) {
+        cx.update(|cx| ways::up_for_test(&on_server(5173), cx));
+        let (pane, cx) = pane(json!({"url": PAGE}), cx);
+        let api = "http://localhost:3000/";
+        with(&pane, cx, |pane, window, cx| {
+            pane.zone = pane.web_zone(PAGE, cx);
+            assert!(!pane.has_old_zone(cx) && !request_allowed(pane.zone, PAGE, api));
+            let other = OnServer { to: ("localhost".into(), 3000), ..on_server(3000) };
+            ways::also_up_for_test(&other, cx);
+            pane.asked = None;
+            pane.reload(window, cx);
+            assert!(!pane.has_old_zone(cx) && request_allowed(pane.zone, PAGE, api));
         });
     }
 
