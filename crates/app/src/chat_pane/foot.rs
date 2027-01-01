@@ -163,7 +163,7 @@ impl ChatView {
             .when(part >= 80, |d| {
                 d.child(div().text_color(hsla(colour)).child(format!("{part} %")))
             })
-            .child(ring(part as f32 / 100.0, colour, t.border_active.with_alpha(0.65)))
+            .child(ring(part as f32 / 100.0, colour, t.track_soft()))
             .child(gpui::canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().inset_0())
             .on_click(cx.listener(|this, _, window, cx| {
                 if matches!(this.card, Some(Card::Context)) {
@@ -206,7 +206,7 @@ impl ChatView {
         let (used, size) = chat.context.unwrap_or((0, 1));
         let (part, colour) = fill(used, size, t);
         let left = size.saturating_sub(used);
-        let track = t.border_active;
+        let track = t.track();
         // A line with what is used on it, and where given the clock as an upright.
         let bar = |part: f32, colour: Rgba, clock: Option<f32>| {
             div()

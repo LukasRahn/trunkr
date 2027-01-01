@@ -1267,7 +1267,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: &MenuState, nested: bool) ->
                             .top(px(8.0))
                             .bottom(px(8.0))
                             .w(px(1.0))
-                            .bg(hsla(t.border_active)),
+                            .bg(hsla(t.track())),
                     )
                     .child(label)
             });

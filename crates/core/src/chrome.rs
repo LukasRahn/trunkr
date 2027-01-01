@@ -470,6 +470,17 @@ impl ChromeTheme {
         self.bg_elev.with_alpha(if self.is_light() { 0.55 } else { 0.45 })
     }
 
+    /// What a bar fills, a line that only divides, what is off: always a grey of the theme, never
+    /// its accent, and quieter than all that is drawn on it.
+    pub fn track(&self) -> Rgba {
+        self.text.with_alpha(0.3)
+    }
+
+    /// [`ChromeTheme::track`] where it is wider than a line: what a ring fills.
+    pub fn track_soft(&self) -> Rgba {
+        self.text.with_alpha(0.2)
+    }
+
     /// The line round it; that round the one the user is in is a little clearer.
     pub fn box_line(&self, here: bool) -> Rgba {
         self.text.with_alpha(if here { 0.16 } else { 0.06 })
@@ -811,6 +822,24 @@ mod tests {
         assert_eq!(own.switch_colors(true), (own.accent, own.accent_contrast, own.accent));
         let lost = ChromeTheme { accent_contrast: Rgba::hex(0x9be8c8), ..own };
         assert_eq!(lost.switch_colors(true), G.switch_colors(true));
+    }
+
+    /// What a bar or a ring has not used yet is seen, and never taken for what it has: in no theme is
+    /// it an accent, and what fills it stands off from it.
+    #[test]
+    fn a_track_is_quieter_than_what_fills_it_in_every_theme() {
+        for (name, t) in all() {
+            for on in [t.bg, t.bg_elev, t.ground] {
+                for (what, track) in [("track", t.track()), ("soft track", t.track_soft())] {
+                    let seen = ratio(track, on);
+                    assert!(seen >= 1.4, "{name}: the {what} at {seen:.2}");
+                    for (fill, colour) in [("text", t.text), ("dim", t.text_dim)] {
+                        let over = ratio(colour, track.over(on));
+                        assert!(over >= 2.0, "{name}: {fill} on the {what} at {over:.2}");
+                    }
+                }
+            }
+        }
     }
 
     /// A light theme's shadows are softer, and no theme is without them.

@@ -94,7 +94,7 @@ impl ChatView {
                 .w(px(wide))
                 .h(px(THICK + 1.0))
                 .rounded(trunkr_ui::rpx(1.0))
-                .bg(hsla(t.border_active))
+                .bg(hsla(t.track()))
                 .child(
                     div().h_full().w(relative(part)).rounded(trunkr_ui::rpx(1.0)).bg(hsla(colour)),
                 )
@@ -217,7 +217,7 @@ impl ChatView {
                         .top_0()
                         .w(px(1.0))
                         .h(relative(stem))
-                        .bg(hsla(t.border_active)),
+                        .bg(hsla(t.track())),
                 )
         };
         let last_phase = lines.len().saturating_sub(1);
@@ -232,11 +232,12 @@ impl ChatView {
                     .child(
                         div()
                             .absolute()
-                            .left(px(STEM))
+                            // From the stem's edge on: one over the other they would be darker.
+                            .left(px(STEM + 1.0))
                             .top(px(ROW / 2.0 - THICK / 2.0))
-                            .w(px(BRANCH))
+                            .w(px(BRANCH - 1.0))
                             .h(px(THICK))
-                            .bg(hsla(if begun { colour } else { t.border_active })),
+                            .bg(hsla(if begun { colour } else { t.track() })),
                     )
                     .child(
                         cut_text(gpui::SharedString::from(format!("phase-{key}-{n}")), label)

@@ -744,7 +744,7 @@ impl Picker {
             let thumb = (high * fit as f32 / rows as f32).max(22.0);
             let down = (high - thumb) * part(scroll / (rows - fit) as f32);
             let at = (plan.wide - plan.pad - 3.0, y + down, 3.0, thumb);
-            sheet.shape(shape(at).round(1.5).flat(p.strong.a(0.8)).z(5));
+            sheet.shape(shape(at).round(1.5).flat(p.track.a(0.8)).z(5));
         }
     }
 

@@ -375,6 +375,8 @@ pub(crate) struct Paints {
     pub elev: Ink,
     pub active: Ink,
     pub strong: Ink,
+    /// What is not used yet, and the thumb of a list: never the accent.
+    pub track: Ink,
     pub text: Ink,
     pub dim: Ink,
     pub faint: Ink,
@@ -412,6 +414,7 @@ impl Paints {
             elev,
             active,
             strong: t.border_active.into(),
+            track: t.track().over(ground.rgba()).into(),
             text,
             dim: read(t.text_dim),
             faint: read(t.text_faint),

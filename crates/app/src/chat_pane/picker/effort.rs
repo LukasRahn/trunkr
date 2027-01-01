@@ -252,7 +252,7 @@ impl Picker {
             let high = column.high.now.max(2.0);
             let lit = part((knob - x + 1.0) / 3.0) * known;
             let along = (x - left) / field;
-            let behind = mix(p.ground, p.strong, 0.62);
+            let behind = mix(p.ground, p.track, 0.62);
             let colour = mix(behind, mix(p.dim, p.text, 0.25 + 0.75 * along), lit);
             let colour = mix(colour, p.accent, lit * (-(knob - x).max(0.0) / 30.0).exp() * 0.95);
             if column.split.now < 0.03 {
