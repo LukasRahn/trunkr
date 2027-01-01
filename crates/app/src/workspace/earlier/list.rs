@@ -27,7 +27,8 @@ use trunkr_pulse::earlier::{
 };
 use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{
-    ScrollArea, TextFieldEvent, TextInput, UniformScroll, chrome, cut_text, hsla, segmented,
+    Button, Pressed, ScrollArea, Size, TextFieldEvent, TextInput, UniformScroll, chrome, cut_text,
+    hsla, segmented,
 };
 
 use super::{Of, Where, Workspace};
@@ -607,12 +608,35 @@ impl EarlierList {
         Some(all.into_any_element())
     }
 
-    /// What stands where the list does while it has nothing.
-    fn render_nothing(&self, typed: bool, t: &ChromeTheme, cx: &App) -> Option<AnyElement> {
+    /// What stands where the list does while it has nothing. Of one project it says so: what is looked
+    /// for may be in another one, or in none.
+    fn render_nothing(
+        &self,
+        typed: bool,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.shown.is_empty() {
             return None;
         }
         let busy = self.reading.is_some() || self.looking.is_some();
+        if let Some(of) = self.of.as_ref().filter(|_| self.here && !busy) {
+            let says = match typed {
+                true => format!("Nothing found in {}", of.name),
+                false => format!("No conversations in {} yet", of.name),
+            };
+            let wider = Button::new("earlier-look-in-all", "Look in all projects")
+                .size(Size::Compact)
+                .on_press(cx.listener(|list, _: &Pressed, window, cx| {
+                    list.set_here(false, cx);
+                    window.focus(&list.input.focus_handle(cx), cx);
+                }));
+            let line = cut_text("earlier-nothing", says)
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_faint));
+            let nothing = div().flex().flex_col().items_start().gap(px(tokens::SPACE_SM));
+            return Some(nothing.p(px(10.0)).child(line).child(wider).into_any_element());
+        }
         let says = match () {
             _ if self.reading.is_some() => "Reading\u{2026}",
             _ if busy => "Looking in what was said\u{2026}",

@@ -202,6 +202,21 @@ fn the_search_reads_what_was_said(cx: &mut TestAppContext) {
     assert!(list(&view, cx).is_some());
 }
 
+/// WHEN a project's conversations do not say what is looked for THEN the list says that it looked in
+/// that project alone, and a click looks for the same words in all of them.
+#[gpui::test]
+fn a_search_of_one_project_leads_to_all_of_them(cx: &mut TestAppContext) {
+    let (view, cx, _two) = window(cx);
+    open(&view, &EarlierConversations { project: Some("shop".into()), pane: None }, cx);
+    types(&view, "Write the guide", cx);
+    assert!(titles(&view, cx).is_empty());
+    let wider = cx.debug_bounds("button:earlier-look-in-all").expect("no way to the others");
+    cx.simulate_click(wider.center(), gpui::Modifiers::none());
+    all_read(&view, cx);
+    assert_eq!(titles(&view, cx), ["Write the guide"]);
+    assert!(cx.debug_bounds("button:earlier-look-in-all").is_none());
+}
+
 /// WHEN one is picked THEN its agent goes on with it under the account it was in, in a new tab in
 /// its folder; picked again, its pane is gone to and nothing starts twice.
 #[gpui::test]
