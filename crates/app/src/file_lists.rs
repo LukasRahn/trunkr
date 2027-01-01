@@ -26,9 +26,12 @@ use crate::servers::{self, Link};
 
 /// How many folders' names are kept.
 const KEPT: usize = 6;
-/// How old a list may be to be used as it is: git is quick to ask again, a walk is not.
+/// How old a list may be to be used as it is: git is quick to ask again, and so is a walk of a folder
+/// here, but for a large one. One over a server's files is not.
 const FRESH: Duration = Duration::from_secs(3);
 const FRESH_WALK: Duration = Duration::from_secs(60);
+/// A walk here comes again only after so many times what it took.
+const WALK_RESTS: u32 = 20;
 /// Where a walk ends, here and over a server's files.
 const MOST: usize = 50_000;
 const TIME: Duration = Duration::from_secs(15);
@@ -95,6 +98,8 @@ struct Listed {
     names: Arc<Names>,
     at: Instant,
     fresh: Duration,
+    /// By a walk, so a text is looked for in these files and in no others.
+    walked: bool,
 }
 
 /// A file the user opened.
@@ -108,7 +113,7 @@ struct Opened {
 pub(crate) struct Lists {
     /// The one read last at the end.
     of: Vec<Listed>,
-    reading: Vec<(Folder, Task<()>)>,
+    reading: Vec<(Folder, Watch, Task<()>)>,
     /// The one opened last first.
     opened: Vec<Opened>,
 }
@@ -143,8 +148,26 @@ impl Lists {
         self.of.iter().find(|listed| listed.folder == *folder).map(|listed| listed.names.clone())
     }
 
+    /// [`Self::names`], where they are from a walk of a folder here: what a text is looked for in.
+    pub fn walked(&self, folder: &Folder) -> Option<&Arc<Names>> {
+        let listed = self.of.iter().find(|listed| listed.folder == *folder)?;
+        (listed.walked && folder.disk == Disk::Here).then_some(&listed.names)
+    }
+
     pub fn is_reading(&self, folder: &Folder) -> bool {
-        self.reading.iter().any(|(at, _)| at == folder)
+        self.reading.iter().any(|(at, ..)| at == folder)
+    }
+
+    /// The files of `folder` are others by the user's own doing: its names are read anew when they
+    /// are asked for next, and what is being read is from before.
+    pub fn forget(&mut self, folder: &Folder, cx: &mut Context<Self>) {
+        for listed in self.of.iter_mut().filter(|listed| listed.folder == *folder) {
+            listed.fresh = Duration::ZERO;
+        }
+        if let Some(at) = self.reading.iter().position(|(at, ..)| at == folder) {
+            self.reading.remove(at).1.cancel();
+            self.look(folder, cx);
+        }
     }
 
     /// Reads the names in `folder`, unless any are known: to have them once they are asked for.
@@ -164,9 +187,13 @@ impl Lists {
         }
         let git = crate::workspace::git_on(&folder.disk, cx);
         let of = folder.clone();
+        let last = known.map(|known| known.names.clone());
+        let watch = Watch::default();
+        let on = watch.clone();
         let read = cx.spawn(async move |this, cx| {
-            let path = of.path.clone();
-            let names = cx.background_spawn(async move { by_git(&git, &path) }).await;
+            let (path, by) = (of.path.clone(), on.clone());
+            let names = cx.background_spawn(async move { by_git(&git, &path, &by) }).await;
+            let walked = names.is_none();
             let (names, fresh) = match names {
                 Some(names) => (Some(names), FRESH),
                 None => {
@@ -179,27 +206,40 @@ impl Lists {
                     };
                     let path = of.path.clone();
                     let names = cx.background_spawn(async move {
+                        let began = Instant::now();
                         Some(match fs.ok()? {
-                            Some(fs) => by_walk_there(&*fs, &path),
-                            None => by_walk(Path::new(&path), &|| false),
+                            Some(fs) => (by_walk_there(&*fs, &path, &on), FRESH_WALK),
+                            None => {
+                                let names = by_walk(Path::new(&path), &|| on.cancelled());
+                                let rest = began.elapsed() * WALK_RESTS;
+                                (names, rest.clamp(FRESH, FRESH_WALK))
+                            }
                         })
                     });
-                    (names.await, FRESH_WALK)
+                    names.await.map_or((None, FRESH), |(names, fresh)| (Some(names), fresh))
                 }
             };
+            // The same names stay the same list: nothing is looked for again in them.
+            let names = cx.background_spawn(async move {
+                names.map(|names| match last {
+                    Some(last) if *last == names => last,
+                    _ => Arc::new(names),
+                })
+            });
+            let names = names.await;
             let _ = this.update(cx, |this, cx| {
-                this.reading.retain(|(at, _)| *at != of);
+                this.reading.retain(|(at, ..)| *at != of);
                 if let Some(names) = names {
                     let at = cx.background_executor().now();
                     this.of.retain(|listed| listed.folder != of);
-                    this.of.push(Listed { folder: of, names: Arc::new(names), at, fresh });
+                    this.of.push(Listed { folder: of, names, at, fresh, walked });
                     let more = this.of.len().saturating_sub(KEPT);
                     this.of.drain(..more);
                 }
                 cx.notify();
             });
         });
-        self.reading.push((folder.clone(), read));
+        self.reading.push((folder.clone(), watch, read));
         cx.notify();
     }
 
@@ -266,9 +306,9 @@ pub(crate) fn among(
 }
 
 /// `None`: git may not be asked there, or has no answer.
-fn by_git(git: &Git, folder: &str) -> Option<Names> {
+fn by_git(git: &Git, folder: &str, watch: &Watch) -> Option<Names> {
     let at = git.repo_at(folder).ok()?;
-    let files = git.files(&at, folder, &Watch::default()).ok()?;
+    let files = git.files(&at, folder, watch).ok()?;
     Some(Names::new(files.paths, files.cut))
 }
 
@@ -278,7 +318,7 @@ fn by_walk(folder: &Path, stop: &(dyn Fn() -> bool + Sync)) -> Names {
 }
 
 /// The walk over a server's files. A link is none of its folder's, wherever it leads.
-fn by_walk_there(fs: &dyn Fs, folder: &str) -> Names {
+fn by_walk_there(fs: &dyn Fs, folder: &str, watch: &Watch) -> Names {
     let read = |at: &str| {
         let dir = if at.is_empty() { folder.to_owned() } else { posix_join(folder, at) };
         let list = fs.list(&dir, MOST_IN_ONE).ok()?;
@@ -291,7 +331,7 @@ fn by_walk_there(fs: &dyn Fs, folder: &str) -> Names {
         };
         Some(entries.map(found).collect())
     };
-    let stop = || fs.closed();
+    let stop = || fs.closed() || watch.cancelled();
     let until = Until { most: MOST_THERE, time: TIME_THERE, stop: &stop };
     let Walked { paths, cut } = file_walk::walk_with(read, &until);
     Names::new(paths, cut)

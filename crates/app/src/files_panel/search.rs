@@ -5,6 +5,7 @@
 //! thread ([`file_lists`]); a new letter ends what still runs for the ones before it.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -14,7 +15,7 @@ use gpui::{
     prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::file_find::{Hits, Query};
+use trunkr_core::file_find::{Hits, Names, Query};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::text_find::{Found, Needle};
 use trunkr_git::run::Watch;
@@ -106,6 +107,8 @@ pub(crate) struct Search {
     found: Found,
     last: Option<(Needle, Found)>,
     looking: Option<(Watch, Task<()>)>,
+    /// The names of a walk the lines were looked for in.
+    looked_in: Option<Arc<Names>>,
     failed: Option<SharedString>,
     /// The files whose lines are folded away, and those of which all lines show.
     folded: HashSet<String>,
@@ -161,6 +164,7 @@ impl Search {
             found: Found::default(),
             last: None,
             looking: None,
+            looked_in: None,
             failed: None,
             folded: HashSet::new(),
             whole: HashSet::new(),
@@ -234,15 +238,27 @@ impl Search {
 
     /// Nobody waits for it any more.
     pub(super) fn stop(&mut self) {
-        self.finding = None;
+        (self.finding, self.looked_in) = (None, None);
         if let Some((watch, _)) = self.looking.take() {
             watch.cancel();
         }
     }
 
-    /// Looks once more: the files are others by now.
+    /// Looks once more: a file has other words by now.
     pub(super) fn again(&mut self, cx: &mut Context<Self>) {
         self.look(false, cx);
+    }
+
+    /// The user made, renamed or deleted files, or wants them read anew. `open`: the search shows.
+    pub(super) fn files_changed(&mut self, open: bool, cx: &mut Context<Self>) {
+        if let Some(folder) = &self.folder
+            && let Some(lists) = file_lists::try_lists(cx)
+        {
+            lists.update(cx, |lists, cx| lists.forget(folder, cx));
+        }
+        if open {
+            self.look(false, cx);
+        }
     }
 
     /// Looks for what is typed: among the names at once, and in the files, after a pause where more
@@ -260,18 +276,27 @@ impl Search {
         };
         self.lay_out();
         cx.notify();
-        let Some(needle) = needle else {
-            self.last = None;
-            return;
-        };
+        match needle {
+            Some(needle) => self.look_into(folder, needle, typed, cx),
+            None => self.last = None,
+        }
+    }
+
+    /// Looks for `needle` in the files, off the UI's thread.
+    fn look_into(&mut self, folder: Folder, needle: Needle, typed: bool, cx: &mut Context<Self>) {
         let git = crate::workspace::git_on(&folder.disk, cx);
-        let names = lists(cx).read(cx).names(&folder);
         let watch = Watch::default();
         let on = watch.clone();
         let task = cx.spawn(async move |this, cx| {
             if typed {
                 cx.background_executor().timer(PAUSE).await;
             }
+            let names = this.update(cx, |this, cx| {
+                let lists = lists(cx).read(cx);
+                this.looked_in = lists.walked(&folder).cloned();
+                lists.names(&folder)
+            });
+            let Ok(names) = names else { return };
             let of = needle.clone();
             let found = cx.background_spawn(async move {
                 file_lists::search(&git, &folder, names.as_deref(), &of, &on)
@@ -308,6 +333,7 @@ impl Search {
             self.lists = Some(cx.observe(&lists, |this, _, cx| {
                 if let Some(folder) = this.folder.clone() {
                     this.find_names(&folder, cx);
+                    this.follow_names(folder, cx);
                     this.lay_out();
                     cx.notify();
                 }
@@ -315,6 +341,21 @@ impl Search {
         }
         let typed = typed.clone();
         self.find_names_of(folder, &typed, cx);
+    }
+
+    /// Where no git looks into the files, a list with others than the last is looked into anew.
+    fn follow_names(&mut self, folder: Folder, cx: &mut Context<Self>) {
+        let Some(was) = &self.looked_in else { return };
+        let now = lists(cx).read(cx).walked(&folder).cloned();
+        if now.is_none_or(|now| Arc::ptr_eq(was, &now)) {
+            return;
+        }
+        if let Some((watch, _)) = self.looking.take() {
+            watch.cancel();
+        }
+        if let Some(needle) = Needle::new(&self.text, self.case) {
+            self.look_into(folder, needle, false, cx);
+        }
     }
 
     /// The names came, or are others.

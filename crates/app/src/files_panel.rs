@@ -976,9 +976,8 @@ impl FilesPanel {
     /// The files are others by the user's own doing.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.refresh(cx);
-        if self.searching {
-            self.search.update(cx, |search, cx| search.again(cx));
-        }
+        let open = self.searching;
+        self.search.update(cx, |search, cx| search.files_changed(open, cx));
     }
 
     /// Reads the root and every open folder again, keeping what is open (`refreshTreePreserving`);
