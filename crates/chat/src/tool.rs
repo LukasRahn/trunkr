@@ -5,7 +5,8 @@ use serde_json::Value;
 use trunkr_core::diff_lines::{DiffKind, DiffLine, added_lines, diff_lines};
 
 use crate::model::{
-    FileChange, MAX_DIFF, MAX_TEXT, Todo, TodoState, Tool, ToolKind, cut, line, prefix,
+    Fate, FileChange, MAX_DIFF, MAX_LINE, MAX_TEXT, Todo, TodoState, Tool, ToolKind, cut, line,
+    prefix,
 };
 
 pub fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -111,12 +112,18 @@ pub fn command_line(command: &str) -> String {
     line(first)
 }
 
+/// What an edit's input calls its file, the text that goes and the one that comes.
+pub const PATHS: [&str; 5] = ["file_path", "notebook_path", "filePath", "filepath", "path"];
+pub const OLD: [&str; 2] = ["old_string", "oldString"];
+pub const NEW: [&str; 3] = ["new_string", "newString", "new_source"];
+
 /// The change an edit's own input describes, before it ran: the lines without their numbers,
 /// since nobody has said where they are.
 pub fn input_changes(input: &Value) -> Option<FileChange> {
-    let path = text(input, "file_path").or_else(|| text(input, "notebook_path"))?;
+    let path = PATHS.iter().find_map(|key| text(input, key))?;
     if let Some(content) = input.get("content").and_then(Value::as_str) {
-        return Some(change(path, added_lines(content)));
+        let change = change(path, added_lines(content));
+        return Some(FileChange { fate: Fate::Written, ..change });
     }
     let edits: Vec<&Value> = match input.get("edits").and_then(Value::as_array) {
         Some(edits) => edits.iter().collect(),
@@ -124,9 +131,8 @@ pub fn input_changes(input: &Value) -> Option<FileChange> {
     };
     let mut lines = Vec::new();
     for edit in edits {
-        let old = edit.get("old_string").and_then(Value::as_str).unwrap_or_default();
-        let new = edit.get("new_string").or_else(|| edit.get("new_source"));
-        let new = new.and_then(Value::as_str).unwrap_or_default();
+        let of = |keys: &[&str]| keys.iter().find_map(|key| edit.get(key)?.as_str());
+        let (old, new) = (of(&OLD).unwrap_or_default(), of(&NEW).unwrap_or_default());
         lines.extend(
             between(old, new).into_iter().filter(|l| l.kind != DiffKind::Hunk).map(|l| DiffLine {
                 old_line: None,
@@ -168,7 +174,37 @@ pub fn change(path: &str, mut lines: Vec<DiffLine>) -> FileChange {
             l.text = format!("{}…", prefix(&l.text, 4096));
         }
     }
-    FileChange { path: line(path), lines, added, removed, cut: was_cut }
+    let (moved_to, fate, beside) = (None, Fate::Stays, Vec::new());
+    let cut = was_cut || !fits(path);
+    FileChange { path: line(path), moved_to, fate, beside, lines, added, removed, cut }
+}
+
+/// Whether [`line`] keeps all of the name `path`.
+fn fits(path: &str) -> bool {
+    let path = path.trim();
+    path.len() <= MAX_LINE && !path.contains('\n')
+}
+
+/// `change`, with which the file goes to `to`.
+pub fn moved(mut change: FileChange, to: Option<&str>) -> FileChange {
+    let to = to.filter(|to| !to.trim().is_empty());
+    change.cut |= to.is_some_and(|to| !fits(to));
+    change.moved_to = to.map(line);
+    change
+}
+
+/// The file `path` is `text` from then on.
+pub fn written(path: &str, text: &str) -> FileChange {
+    let change = change(path, between("", &cut(text)));
+    let cut = change.cut || text.len() > MAX_TEXT;
+    FileChange { fate: Fate::Written, cut, ..change }
+}
+
+/// The file `path`, in which `text` stands, goes.
+pub fn deleted(path: &str, text: &str) -> FileChange {
+    let change = change(path, between(&cut(text), ""));
+    let cut = change.cut || text.len() > MAX_TEXT;
+    FileChange { fate: Fate::Deleted, cut, ..change }
 }
 
 /// A unified diff of one file, as Codex and git write it.
@@ -177,7 +213,58 @@ pub fn unified(path: &str, diff: &str) -> FileChange {
     lines.retain(|l| l.kind != DiffKind::Meta);
     let mut change = change(path, lines);
     change.cut |= diff.len() > MAX_TEXT;
+    // What stands above the lines and only names the file says nothing more.
+    let names = ["diff --git ", "index ", "Index: ", "====", "--- ", "+++ "];
+    let head = diff.lines().take_while(|l| !l.starts_with("@@"));
+    let mut says =
+        head.filter(|l| !l.trim().is_empty() && !names.iter().any(|n| l.starts_with(n)));
+    change.beside = says.by_ref().take(16).map(line).collect();
+    change.cut |= says.next().is_some();
+    // Another file in the same diff would show as lines of this one.
+    let files = diff.lines().filter(|l| l.starts_with("diff --git ") || l.starts_with("Index: "));
+    change.cut |= files.count() > 1;
     change
+}
+
+/// The title of a call that changes `count` files: the one, and where it goes.
+pub fn changed(changes: &[FileChange], count: usize) -> String {
+    match changes {
+        [FileChange { path, moved_to: Some(to), .. }] => line(&format!("{path} \u{2192} {to}")),
+        [one] => line(&one.path),
+        _ => format!("{count} files"),
+    }
+}
+
+/// What is asked about `changes`: a file that goes or moves is not just changed.
+pub fn asks(changes: &[FileChange]) -> &'static str {
+    let all = |is: fn(&FileChange) -> bool| !changes.is_empty() && changes.iter().all(is);
+    let one = changes.len() == 1;
+    if all(|c| c.fate == Fate::Deleted) {
+        return if one { "Delete this file?" } else { "Delete these files?" };
+    }
+    match (all(|c| c.moved_to.is_some()), all(|c| c.lines.is_empty()), one) {
+        (true, true, true) => "Move this file?",
+        (true, true, false) => "Move these files?",
+        (true, false, true) => "Move and change this file?",
+        (true, false, false) => "Move and change these files?",
+        (false, _, true) => "Change this file?",
+        (false, _, false) => "Change these files?",
+    }
+}
+
+/// The files `changes` are about, a line each: where one goes, which of them are deleted, and what
+/// else happens to one.
+pub fn places(changes: &[FileChange]) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in changes {
+        out.push(match (&c.moved_to, c.fate) {
+            (Some(to), _) => format!("{} \u{2192} {to}", c.path),
+            (None, Fate::Deleted) if changes.len() > 1 => format!("{} (deleted)", c.path),
+            _ => c.path.clone(),
+        });
+        out.extend(c.beside.iter().cloned());
+    }
+    out
 }
 
 /// The change a finished edit reports (`tool_use_result`): with the numbers of its lines.

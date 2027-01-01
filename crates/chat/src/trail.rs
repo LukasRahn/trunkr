@@ -283,6 +283,7 @@ pub fn around(text: &str, find: &str) -> Option<(String, std::ops::Range<usize>)
 mod tests {
     use super::*;
     use crate::model::{FileChange, Tool};
+    use crate::tool::change;
 
     fn says(chat: &mut Chat, at: u64, text: &str) {
         let kind = Kind::User { text: text.into(), images: Vec::new(), sent: Sent::Read };
@@ -300,9 +301,7 @@ mod tests {
         answers(&mut chat, "I look.");
         let mut tool = Tool::new("t", "Edit");
         (tool.kind, tool.status) = (ToolKind::Edit, ToolStatus::Done);
-        let path = "a.rs".to_owned();
-        tool.changes =
-            vec![FileChange { path, lines: Vec::new(), added: 3, removed: 1, cut: false }];
+        tool.changes = vec![FileChange { added: 3, removed: 1, ..change("a.rs", Vec::new()) }];
         chat.thread.push(None, "", Kind::Tool(tool));
         says(&mut chat, 1500, "And the header");
         answers(&mut chat, "# Done\nThe cart is right.");

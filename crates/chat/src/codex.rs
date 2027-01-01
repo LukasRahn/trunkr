@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
+use crate::changes::same_place;
 use crate::claude::{choice, set_sent, visible};
 use crate::engine::{Engine, Message};
 use crate::model::*;
@@ -14,6 +15,8 @@ use crate::tool;
 
 /// Longer than this, a request is refused: nobody could read what is asked.
 const MAX_ASK: usize = 512 * 1024;
+/// At most this many files of one change; where it has more, no yes is taken for it.
+const MAX_FILES: usize = 256;
 /// At most this many models and skills of its lists.
 const MAX_LIST: usize = 1024;
 
@@ -856,13 +859,15 @@ impl Codex {
         }
         let place = self.place(str_of(p, "threadId"));
         let kind = match method {
-            "item/commandExecution/requestApproval" => command_ask(p),
+            "item/commandExecution/requestApproval" => {
+                command_ask(p, self.chat.cwd.as_deref())
+            }
             "item/fileChange/requestApproval" => {
                 let place = place.clone().flatten();
                 let thread = self.chat.thread_of(place.as_deref());
                 file_ask(p, thread.and_then(|t| t.tool(str_of(p, "itemId"))))
             }
-            "item/permissions/requestApproval" => access_ask(p),
+            "item/permissions/requestApproval" => access_ask(p, self.chat.cwd.as_deref()),
             "mcpServer/elicitation/request" => match server_ask(p) {
                 Some(kind) => kind,
                 None => {
@@ -1451,26 +1456,31 @@ fn error_words(text: &str) -> String {
 }
 
 fn changes(i: &Value) -> Vec<FileChange> {
-    list(i, "changes")
-        .take(256)
-        .map(|c| {
-            let (path, diff) = (str_of(c, "path"), cut(str_of(c, "diff")));
-            match c.pointer("/kind/type").and_then(Value::as_str) {
-                // The whole file, not a diff.
-                Some("add") => tool::change(path, tool::between("", &diff)),
-                Some("delete") => tool::change(path, tool::between(&diff, "")),
-                _ => tool::unified(path, &diff),
+    let change = |c: &Value| {
+        let (path, diff) = (str_of(c, "path"), str_of(c, "diff"));
+        match c.pointer("/kind/type").and_then(Value::as_str) {
+            // The whole file, not a diff.
+            Some("add") => tool::written(path, diff),
+            Some("delete") => tool::deleted(path, diff),
+            _ => {
+                let to = c.pointer("/kind/move_path").and_then(Value::as_str);
+                // It names the new place once more, under the lines.
+                let own = to.and_then(|_| diff.rsplit_once("\n\nMoved to: "));
+                let own = own.filter(|(_, under)| !under.contains('\n')).map(|(own, _)| own);
+                tool::moved(tool::unified(path, own.unwrap_or(diff)), to)
             }
-        })
-        .collect()
+        }
+    };
+    let mut all: Vec<FileChange> = list(i, "changes").take(MAX_FILES).map(change).collect();
+    // The files left out belong to what is not shown.
+    if list(i, "changes").nth(MAX_FILES).is_some()
+        && let Some(last) = all.last_mut()
+    {
+        last.cut = true;
+    }
+    all
 }
 
-fn changed(changes: &[FileChange]) -> String {
-    match changes {
-        [one] => line(&one.path),
-        many => format!("{} files", many.len()),
-    }
-}
 
 /// The command as the agent wrote it, without the shell that is wrapped around it.
 fn command_of(i: &Value) -> String {
@@ -1517,7 +1527,8 @@ fn read_tool(id: &str, i: &Value) -> Option<Tool> {
         }
         "fileChange" => {
             t.changes = changes(i);
-            (t.name, t.kind, t.title) = ("Edit".into(), ToolKind::Edit, changed(&t.changes));
+            (t.name, t.kind) = ("Edit".into(), ToolKind::Edit);
+            t.title = tool::changed(&t.changes, list(i, "changes").count());
         }
         "mcpToolCall" => {
             let (server, name) = (str_of(i, "server"), str_of(i, "tool").replace('_', " "));
@@ -1580,14 +1591,23 @@ fn permission(kind: ToolKind, title: &str, what: &str, p: &Value, choices: Vec<C
         kind,
         title: title.into(),
         what: visible(what),
-        reason: tool::text(p, "reason").map(line),
+        reason: tool::text(p, "reason").map(visible),
         changes: Vec::new(),
         choices,
         words: true,
     }
 }
 
-fn command_ask(p: &Value) -> AskKind {
+/// Where it runs, if that is not the folder the chat is in.
+fn elsewhere(p: &Value, cwd: Option<&str>) -> String {
+    let here = |at: &&str| cwd.is_some_and(|cwd| same_place(at, cwd, None));
+    match tool::text(p, "cwd").filter(|at| !here(at)) {
+        Some(at) => format!("\nIn: {at}"),
+        None => String::new(),
+    }
+}
+
+fn command_ask(p: &Value, cwd: Option<&str>) -> AskKind {
     let network = p.get("networkApprovalContext").filter(|n| !n.is_null());
     // Exactly what would run, the shell around it too.
     let mut what = str_of(p, "command").to_owned();
@@ -1599,8 +1619,11 @@ fn command_ask(p: &Value) -> AskKind {
             what = format!("{}://{}\n{what}", str_of(n, "protocol"), str_of(n, "host"));
             "Allow this connection?"
         }
+        // What it types into a program of its that runs.
+        None if str_of(p, "kind") == "writeStdin" => "Type this into its terminal?",
         None => "Run this command?",
     };
+    what.push_str(&elsewhere(p, cwd));
     if let Some(more) = p.get("additionalPermissions").filter(|m| !m.is_null()) {
         what = format!("{what}\nWith access to: {}", pretty(more));
     }
@@ -1621,29 +1644,33 @@ fn command_ask(p: &Value) -> AskKind {
 
 fn file_ask(p: &Value, call: Option<&Tool>) -> AskKind {
     let of = call.map(|t| t.changes.clone()).unwrap_or_default();
-    let mut paths: Vec<&str> = of.iter().map(|c| c.path.as_str()).collect();
     let root = tool::text(p, "grantRoot");
-    paths.extend(root);
-    let what = if paths.is_empty() { "Files it did not name".into() } else { paths.join("\n") };
-    let title = if of.len() == 1 { "Change this file?" } else { "Change these files?" };
+    let mut places = tool::places(&of);
+    places.extend(root.map(str::to_owned));
+    let title = tool::asks(&of);
     let about = match root {
         Some(root) => format!("Everything in {}", visible(root)),
         None => "The same files in this session".to_owned(),
     };
-    let choices = vec![
+    let mut choices = vec![
         choice("accept", "Allow", None, true),
         choice("acceptForSession", "Allow for this session", Some(about), true),
         choice("deny", "Deny", None, false),
     ];
-    let mut kind = permission(ToolKind::Edit, title, &what, p, choices);
+    if of.is_empty() {
+        // Nobody can say yes to what does not show.
+        choices.retain(|choice| !choice.allows);
+        places.insert(0, "It did not say what changes: open it as a terminal to see it".into());
+    }
+    let mut kind = permission(ToolKind::Edit, title, &places.join("\n"), p, choices);
     if let AskKind::Permission { changes, .. } = &mut kind {
         *changes = of;
     }
     kind
 }
 
-fn access_ask(p: &Value) -> AskKind {
-    let what = pretty(p.get("permissions").unwrap_or(&Value::Null));
+fn access_ask(p: &Value, cwd: Option<&str>) -> AskKind {
+    let what = pretty(p.get("permissions").unwrap_or(&Value::Null)) + &elsewhere(p, cwd);
     let choices = vec![
         choice("accept", "Allow", Some("For this turn".into()), true),
         choice("acceptForSession", "Allow for this session", None, true),

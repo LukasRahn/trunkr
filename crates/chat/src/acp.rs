@@ -7,21 +7,27 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use crate::claude::{choice, visible};
+use crate::changes::same_place;
+use crate::claude::{also, choice, visible};
 use crate::engine::{Engine, Message};
 use crate::model::*;
 use crate::page;
 use crate::picture::{self, Picture};
 use crate::tool;
+use trunkr_core::path_links::is_under;
 
 /// Longer than this, a request is refused: nobody could read what is asked.
 const MAX_ASK: usize = 512 * 1024;
 /// At most this many entries of one of its lists.
 const MAX_LIST: usize = 2048;
+/// At most this many places of one call.
+const MAX_PLACES: usize = 256;
 /// The error that asks for a sign-in.
 const SIGN_IN: i64 = -32000;
 /// The no of a question that offers none: it is taken as not answered.
 const NOT_NOW: &str = "trunkr:cancel";
+const AGAIN: &str = "Not asked again for what the agent takes for the same";
+const SAYS_NOTHING: &str = "It did not say what it wants to do";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Call {
@@ -41,14 +47,150 @@ enum Switch {
     Own,
 }
 
+struct Open {
+    /// Our number for it.
+    number: u64,
+    /// The request's id, and what it says.
+    id: Value,
+    params: Value,
+}
+
+/// What a call said that it is to do.
+#[derive(Clone, Default)]
+struct Said {
+    kind: String,
+    input: Value,
+    places: Vec<String>,
+}
+
+impl Said {
+    /// Takes in what `u` says anew. An input that says nothing leaves the one before.
+    fn hears(&mut self, u: &Value) {
+        if let Some(kind) = tool::text(u, "kind") {
+            self.kind = kind.to_owned();
+        }
+        if let Some(Value::Object(more)) = u.get("rawInput") {
+            match &mut self.input {
+                Value::Object(all) => all.extend(more.clone()),
+                input => *input = Value::Object(more.clone()),
+            }
+        }
+        let places = list(u, "locations").filter_map(|l| tool::text(l, "path"));
+        let places: Vec<String> = places.take(MAX_PLACES).map(str::to_owned).collect();
+        if !places.is_empty() {
+            self.places = places;
+        }
+    }
+
+    /// All that call `about` is to do from `folder`, as far as it is known: `title` where it told
+    /// nothing else. Empty: nothing is known.
+    fn what(&self, about: &mut Tool, title: String, folder: &str) -> String {
+        let text_keys = || tool::OLD.iter().chain(&tool::NEW).chain(&["content"]);
+        if about.kind == ToolKind::Edit {
+            // Its own words, where nothing else tells the lines.
+            if about.changes.is_empty()
+                && text_keys().any(|key| self.input.get(key).is_some_and(Value::is_string))
+            {
+                about.changes.extend(tool::input_changes(&self.input));
+            }
+            if self.kind == "delete" {
+                let stays = about.changes.iter_mut().filter(|c| c.moved_to.is_none());
+                stays.for_each(|c| c.fate = Fate::Deleted);
+            }
+        }
+        let same = |a: &str, b: &str| same_place(a, b, Some(folder));
+        let here = |at: &str| at == "." || same(at, folder);
+        let changes = &about.changes;
+        let named = |at: &str| {
+            changes.iter().any(|c| same(at, &c.path) || c.moved_to.as_ref().is_some_and(|to| same(at, to)))
+        };
+        let (mut lines, mut rest) = (Vec::new(), self.input.as_object().cloned().unwrap_or_default());
+        // Every place it speaks of that nothing else here names, and that is no usual one.
+        let spoken = |at: &str| rest.values().filter_map(Value::as_str).any(|said| same(at, said));
+        let usual = |at: &str| here(at) || about.kind != ToolKind::Edit && is_under(at, folder);
+        let places = self.places.iter().filter(|at| !usual(at) && !named(at) && !spoken(at));
+        let places: Vec<String> = places.map(|at| format!("At: {at}")).collect();
+        match about.kind {
+            ToolKind::Shell if !about.detail.is_empty() => {
+                lines.push(about.detail.clone());
+                for key in ["command", "description", "timeout"] {
+                    rest.remove(key);
+                }
+                for key in ["cwd", "workdir", "directory", "dir_path"] {
+                    match rest.get(key).and_then(Value::as_str) {
+                        Some(at) if here(at) => drop(rest.remove(key)),
+                        Some(at) => {
+                            lines.push(format!("In: {at}"));
+                            rest.remove(key);
+                        }
+                        None => {}
+                    }
+                }
+            }
+            ToolKind::Edit if !changes.is_empty() => {
+                lines.extend(tool::places(changes));
+                let files = files_of(&self.input).is_some();
+                for key in tool::PATHS {
+                    // Where it names several files, this is a list of them.
+                    if files || rest.get(key).and_then(Value::as_str).is_some_and(named) {
+                        rest.remove(key);
+                    }
+                }
+                if files {
+                    rest.remove("files");
+                }
+                // They are drawn, line by line.
+                let drawn = ["edits", "diff", "patch", "patchText", "description"];
+                text_keys().chain(&drawn).for_each(|key| drop(rest.remove(*key)));
+            }
+            _ if !rest.is_empty() => {
+                lines.push(serde_json::to_string_pretty(&rest).unwrap_or_default());
+                rest.clear();
+            }
+            _ => {}
+        }
+        lines.push(also(&Value::Object(rest), &[]));
+        lines.retain(|line| !line.is_empty());
+        if lines.is_empty() && !title.is_empty() {
+            lines.push(title);
+        }
+        lines.extend(places);
+        lines.join("\n")
+    }
+}
+
+/// The files a patch is about, where the agent tells each on its own.
+fn files_of(input: &Value) -> Option<Vec<FileChange>> {
+    let file = |f: &Value| {
+        let path = tool::text(f, "filePath")?;
+        let change = tool::unified(path, f.get("patch")?.as_str()?);
+        let fate = match str_of(f, "type") {
+            "delete" => Fate::Deleted,
+            "add" => Fate::Written,
+            _ => Fate::Stays,
+        };
+        Some(tool::moved(FileChange { fate, ..change }, tool::text(f, "movePath")))
+    };
+    let all = input.get("files")?.as_array().filter(|all| !all.is_empty())?;
+    let mut files = all.iter().take(MAX_PLACES).map(file).collect::<Option<Vec<_>>>()?;
+    if all.len() > MAX_PLACES
+        && let Some(last) = files.last_mut()
+    {
+        last.cut = true;
+    }
+    Some(files)
+}
+
 pub struct Acp {
     chat: Chat,
     now: u64,
     out: Vec<String>,
     next: u64,
     calls: HashMap<u64, Call>,
-    /// The permission questions that wait: our number, and the request's id.
-    open: Vec<(u64, Value)>,
+    /// The permission questions that wait.
+    open: Vec<Open>,
+    /// What the calls that run said they are to do: a question about one often only names it.
+    said: HashMap<String, Said>,
     folder: String,
     resume: Option<String>,
     /// What came with the greeting: whether it takes pictures, loads or only resumes.
@@ -85,6 +227,7 @@ impl Acp {
             next: 0,
             calls: HashMap::new(),
             open: Vec::new(),
+            said: HashMap::new(),
             folder: folder.to_owned(),
             resume: resume.map(str::to_owned),
             images: false,
@@ -268,6 +411,7 @@ impl Acp {
 
     fn close_turn(&mut self, outcome: Outcome) {
         let at = self.at();
+        self.said.clear();
         self.chat.thread.end(at, outcome);
         // A subagent lives inside its turn.
         for task in self.chat.tasks.iter_mut().filter(|t| t.status.runs()) {
@@ -287,7 +431,7 @@ impl Acp {
 
     /// Every question that is open is taken as not answered, as the protocol wants it after a stop.
     fn drop_asks(&mut self) {
-        for (number, id) in std::mem::take(&mut self.open) {
+        for Open { number, id, .. } in std::mem::take(&mut self.open) {
             self.chat.asks.retain(|a| a.number != number);
             self.write(json!({"id": id, "result": {"outcome": {"outcome": "cancelled"}}}));
         }
@@ -504,6 +648,12 @@ impl Acp {
             read_call(&mut call, u);
             thread.push(at, &id, Kind::Tool(call));
         }
+        if matches!(str_of(u, "status"), "completed" | "failed" | "cancelled") {
+            self.said.remove(&id);
+        } else {
+            self.said.entry(id.clone()).or_default().hears(u);
+            self.ask_anew(&id);
+        }
         self.live(Live::Thinking);
         self.subagent(&id, u);
     }
@@ -570,60 +720,105 @@ impl Acp {
         if p.to_string().len() > MAX_ASK {
             return self.write(no(-32602, "Too long to show to the user"));
         }
-        let call = p.get("toolCall").unwrap_or(&Value::Null);
-        // What the call said before counts too: a question may only name it.
-        let call_id = str_of(call, "toolCallId");
-        let mut about = self.chat.thread.tool(call_id).cloned();
-        let about = about.get_or_insert_with(|| Tool::new("ask", "Tool"));
-        read_call(about, call);
-        if about.detail.len() >= MAX_TEXT {
+        let Some(kind) = self.question(p) else {
             return self.write(no(-32602, "Too long to show to the user"));
+        };
+        match self.chat.ask(None, kind) {
+            Some(number) => self.open.push(Open { number, id: id.clone(), params: p.clone() }),
+            None => self.write(no(-32603, "Too many questions are open")),
         }
+    }
+
+    /// The question `p` with all that is known of the call it is about; `None`: too long to show.
+    fn question(&self, p: &Value) -> Option<AskKind> {
+        let call = p.get("toolCall").unwrap_or(&Value::Null);
+        let id = str_of(call, "toolCallId");
+        // What the call said before counts too: a question may only name it.
+        let about = self.chat.thread.tool(id).cloned();
+        let mut about = about.unwrap_or_else(|| Tool::new("ask", "Tool"));
+        read_call(&mut about, call);
+        let mut said = self.said.get(id).cloned().unwrap_or_default();
+        said.hears(call);
+        if about.detail.len() >= MAX_TEXT || said.input.to_string().len() > MAX_ASK {
+            return None;
+        }
+        let title = tool::text(call, "title").unwrap_or(&about.title).to_owned();
+        let what = said.what(&mut about, title, &self.folder);
         let mut choices: Vec<Choice> = list(p, "options")
             .take(16)
             .filter_map(|o| {
                 let id = tool::text(o, "optionId").filter(|id| id_ok(id))?;
-                let kind = str_of(o, "kind");
-                let always = kind == "allow_always";
-                let about = always.then(|| "Not asked again for the same".to_owned());
-                let label = line(tool::text(o, "name").unwrap_or(id));
+                let (kind, name) = (str_of(o, "kind"), tool::text(o, "name").unwrap_or(id));
+                let label = line(name);
+                let whole = (label != name.trim()).then(|| visible(name));
+                let always = (kind == "allow_always").then(|| AGAIN.to_owned());
+                let about: Vec<String> = whole.into_iter().chain(always).collect();
+                let about = (!about.is_empty()).then(|| about.join("\n"));
                 // Only what surely is a no may be pressed unread.
                 Some(choice(id, &label, about, !kind.starts_with("reject")))
             })
+            // Nobody can say yes to what does not show.
+            .filter(|choice| !choice.allows || !what.is_empty())
             .collect();
         if choices.iter().all(|c| c.allows) {
             choices.push(choice(NOT_NOW, "Deny", None, false));
         }
-        let input = call.get("rawInput").unwrap_or(&Value::Null);
-        let paths: Vec<&str> = about.changes.iter().map(|c| c.path.as_str()).collect();
-        let what = match about.kind {
-            ToolKind::Shell if !about.detail.is_empty() => about.detail.clone(),
-            ToolKind::Edit if !paths.is_empty() => paths.join("\n"),
-            _ if input.as_object().is_some_and(|i| !i.is_empty()) => {
-                serde_json::to_string_pretty(input).unwrap_or_default()
+        let changes = &about.changes;
+        let title = match (about.kind, said.kind.as_str()) {
+            (ToolKind::Shell, _) => "Run this command?".to_owned(),
+            (ToolKind::Edit, "move") if changes.iter().all(|c| c.moved_to.is_none()) => {
+                "Move this file?".to_owned()
             }
-            _ => str_of(call, "title").to_owned(),
-        };
-        let title = match about.kind {
-            ToolKind::Shell => "Run this command?".to_owned(),
-            ToolKind::Edit => "Change this file?".to_owned(),
-            ToolKind::Read => "Read this?".to_owned(),
-            ToolKind::Web => "Open this?".to_owned(),
+            (ToolKind::Edit, "delete") if changes.is_empty() => "Delete this file?".to_owned(),
+            (ToolKind::Edit, _) if changes.is_empty() => "Change this file?".to_owned(),
+            (ToolKind::Edit, _) => tool::asks(changes).to_owned(),
+            (ToolKind::Read, _) => "Read this?".to_owned(),
+            (ToolKind::Web, _) => "Open this?".to_owned(),
             _ if about.title.is_empty() => "Allow this?".to_owned(),
             _ => format!("Allow {}?", about.title),
         };
-        let kind = AskKind::Permission {
+        // What the agent says in words about it.
+        let words = list(call, "content").filter(|c| str_of(c, "type") == "content");
+        let words = words.filter_map(|c| c.pointer("/content/text").and_then(Value::as_str));
+        let words = words.map(str::trim).filter(|text| !text.is_empty() && !what.contains(text));
+        let words = words.map(visible).collect::<Vec<_>>().join("\n");
+        Some(AskKind::Permission {
             kind: about.kind,
             title,
-            what: visible(&what),
-            reason: None,
-            changes: about.changes.clone(),
+            what: if what.is_empty() { SAYS_NOTHING.into() } else { visible(&what) },
+            reason: (!words.is_empty()).then_some(words),
+            changes: about.changes,
             choices,
             words: false,
-        };
-        match self.chat.ask(None, kind) {
-            Some(number) => self.open.push((number, id.clone())),
-            None => self.write(no(-32603, "Too many questions are open")),
+        })
+    }
+
+    /// More came of call `id`: a question about it that waits says so, and is a new one then. What
+    /// was read of the old one is no yes to this.
+    fn ask_anew(&mut self, id: &str) {
+        for at in 0..self.open.len() {
+            let Open { number, params, .. } = &self.open[at];
+            if params.pointer("/toolCall/toolCallId").and_then(Value::as_str) != Some(id) {
+                continue;
+            }
+            let (was, now) = (*number, self.question(params));
+            let Some(ask) = self.chat.asks.iter_mut().find(|ask| ask.number == was) else {
+                continue;
+            };
+            match now {
+                Some(now) if now == ask.kind => {}
+                Some(now) => {
+                    self.chat.last_ask += 1;
+                    (ask.number, ask.kind) = (self.chat.last_ask, now);
+                    self.open[at].number = ask.number;
+                }
+                // What came is too long to show: it cannot be agreed to.
+                None => {
+                    if let AskKind::Permission { choices, .. } = &mut ask.kind {
+                        choices.retain(|choice| !choice.allows);
+                    }
+                }
+            }
         }
     }
 }
@@ -736,7 +931,7 @@ impl Engine for Acp {
             return;
         }
         let AskKind::Permission { choices, what, .. } = &ask.kind else { return };
-        let Some(open) = self.open.iter().position(|(n, _)| *n == number) else { return };
+        let Some(open) = self.open.iter().position(|o| o.number == number) else { return };
         let what = tool::command_line(what);
         let (outcome, receipt) = match answer {
             Answer::Choice { id, .. } => {
@@ -752,7 +947,7 @@ impl Engine for Acp {
             Answer::Dismiss => (json!({"outcome": "cancelled"}), "Not answered".to_owned()),
             Answer::Questions(_) => return,
         };
-        let (_, request) = self.open.remove(open);
+        let request = self.open.remove(open).id;
         self.chat.asks.retain(|a| a.number != number);
         self.write(json!({"id": request, "result": {"outcome": outcome}}));
         self.chat.thread.settle();
@@ -855,7 +1050,14 @@ fn read_call(t: &mut Tool, u: &Value) {
         match str_of(c, "type") {
             "diff" => {
                 let lines = tool::between(str_of(c, "oldText"), str_of(c, "newText"));
-                changes.push(tool::change(str_of(c, "path"), lines));
+                let change = tool::change(str_of(c, "path"), lines);
+                let fate = match c.pointer("/_meta/kind").and_then(Value::as_str) {
+                    Some("delete") => Fate::Deleted,
+                    // It knows of no text before.
+                    _ if c.get("oldText").is_none_or(Value::is_null) => Fate::Written,
+                    _ => Fate::Stays,
+                };
+                changes.push(FileChange { fate, ..change });
             }
             "content" => texts.extend(c.pointer("/content/text").and_then(Value::as_str)),
             _ => {}
@@ -865,13 +1067,15 @@ fn read_call(t: &mut Tool, u: &Value) {
     let path = path.iter().find_map(|k| tool::text(input, k));
     let path = path.or_else(|| list(u, "locations").find_map(|l| tool::text(l, "path")));
     if t.kind == ToolKind::Edit {
+        if let Some(files) = files_of(input) {
+            changes = files;
+        }
         if changes.is_empty()
             && let Some(path) = path
         {
             let diff = tool::text(input, "diff").map(|d| tool::unified(path, d));
             // The whole text only shows what is written, not what was there.
-            let whole =
-                || Some(tool::change(path, tool::between("", tool::text(input, "content")?)));
+            let whole = || Some(tool::written(path, tool::text(input, "content")?));
             let new = diff.or_else(|| whole().filter(|_| t.changes.is_empty()));
             changes.extend(new);
         }
@@ -879,9 +1083,8 @@ fn read_call(t: &mut Tool, u: &Value) {
             t.changes = changes;
         }
         match t.changes.as_slice() {
-            [one] => t.title = line(&one.path),
             [] => {}
-            many => t.title = format!("{} files", many.len()),
+            all => t.title = tool::changed(all, all.len()),
         }
     } else if t.kind == ToolKind::Read
         && let Some(path) = path

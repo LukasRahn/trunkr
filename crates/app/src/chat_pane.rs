@@ -37,6 +37,7 @@ pub(crate) mod pictures;
 mod pins;
 mod popup;
 mod rail;
+mod reach;
 mod reel;
 mod review;
 pub(crate) mod rich;
@@ -620,7 +621,9 @@ impl ChatView {
         if self.place.as_deref().is_some_and(|id| self.chat().task(id).is_none()) {
             self.place = None;
         }
-        self.ask.follow(self.talk.chat());
+        if self.ask.follow(self.talk.chat()) {
+            self.look_beyond(cx);
+        }
         // Only what is new here: another chat of this agent may have something else in use.
         if !self.offered.as_ref().is_some_and(|offer| offer.is_of(self.talk.chat())) {
             self.offered = Offer::of(self.talk.chat());

@@ -856,7 +856,14 @@ impl Claude {
                 None => return self.refuse(&id, "The questions could not be read"),
             },
             "ExitPlanMode" => {
-                let text = tool::text(&input, "plan").unwrap_or("The plan is empty.").to_owned();
+                let mut text =
+                    tool::text(&input, "plan").unwrap_or("The plan is empty.").to_owned();
+                // What it wants allowed along with the plan is part of what a yes is for. In front:
+                // nothing in the plan can swallow it there.
+                let more = also(&input, &["plan", "planFilePath"]);
+                if !more.is_empty() {
+                    text = format!("**It also asks for**\n\n```\n{more}\n```\n\n{text}");
+                }
                 AskKind::Plan { text, choices: plan_choices(r) }
             }
             _ => permission_kind(&name, &input, r, &suggestions),
@@ -1120,18 +1127,18 @@ fn permission_kind(name: &str, input: &Value, r: &Value, suggestions: &[Value]) 
         ToolKind::Mcp => format!("Use {}?", call.title),
         _ => format!("Use {}?", call.name),
     };
-    let what = match call.kind {
-        ToolKind::Shell => input.get("command").and_then(Value::as_str).map(str::to_owned),
+    let named = match call.kind {
+        ToolKind::Shell => input.get("command").and_then(Value::as_str).map(|c| ("command", c)),
         ToolKind::Edit | ToolKind::Read | ToolKind::Web => {
             let keys = ["file_path", "notebook_path", "path", "url", "query"];
-            keys.iter().find_map(|k| tool::text(input, k)).map(str::to_owned)
+            keys.iter().find_map(|k| Some((*k, tool::text(input, k)?)))
         }
         _ => None,
     };
     // An edit whose change cannot be drawn shows as it came.
-    let what = what.filter(|_| call.kind != ToolKind::Edit || !call.changes.is_empty());
-    let what = match what {
-        Some(what) => format!("{what}{}", more_input(call.kind, input)),
+    let named = named.filter(|_| call.kind != ToolKind::Edit || !call.changes.is_empty());
+    let what = match named {
+        Some((key, what)) => format!("{what}{}", more_input(call.kind, key, input)),
         None => serde_json::to_string_pretty(input).unwrap_or_default(),
     };
     let mut choices = vec![choice("once", "Allow", None, true)];
@@ -1146,12 +1153,15 @@ fn permission_kind(name: &str, input: &Value, r: &Value, suggestions: &[Value]) 
         }
     }
     choices.push(choice("deny", "Deny", None, false));
-    let reason = tool::text(r, "decision_reason").or_else(|| tool::text(r, "blocked_path"));
+    // The place it is about can be another one than the call names: behind a link, say.
+    let place = tool::text(r, "blocked_path").filter(|at| !what.contains(at));
+    let reason = tool::text(r, "decision_reason").into_iter().chain(place);
+    let reason = reason.map(visible).collect::<Vec<_>>().join("\n");
     AskKind::Permission {
         kind: call.kind,
         title,
         what: visible(&what),
-        reason: reason.map(line),
+        reason: (!reason.is_empty()).then_some(reason),
         changes: call.changes,
         choices,
         words: true,
@@ -1160,27 +1170,20 @@ fn permission_kind(name: &str, input: &Value, r: &Value, suggestions: &[Value]) 
 
 /// What else a call says beside what its question shows already, a line each: a command outside the
 /// sandbox, an edit at every place.
-fn more_input(kind: ToolKind, input: &Value) -> String {
+fn more_input(kind: ToolKind, named: &str, input: &Value) -> String {
     let shown: &[&str] = match kind {
-        ToolKind::Shell => &["command", "description"],
-        ToolKind::Edit => &[
-            "file_path",
-            "notebook_path",
-            "content",
-            "old_string",
-            "new_string",
-            "new_source",
-            "edits",
-        ],
-        _ => &["file_path", "notebook_path", "path", "url", "query"],
-    };
-    let mut out = String::new();
-    for (key, value) in input.as_object().into_iter().flatten() {
-        let nothing = value.is_null() || *value == json!(false) || *value == json!("");
-        if !shown.contains(&key.as_str()) && !nothing {
-            out.push_str(&format!("\n{key}: {value}"));
+        ToolKind::Shell => &[named, "description"],
+        // A whole new text is what is drawn of an edit that has one.
+        ToolKind::Edit if input.get("content").is_some_and(Value::is_string) => {
+            &[named, "content"]
         }
-    }
+        ToolKind::Edit => &[named, "old_string", "new_string", "new_source", "edits"],
+        _ => &[named],
+    };
+    let out = match also(input, shown) {
+        more if more.is_empty() => more,
+        more => format!("\n{more}"),
+    };
     // Several edits of one file: which of them are for every place.
     let all = |e: &&Value| e.get("replace_all") == Some(&json!(true));
     let edits = input.get("edits").and_then(Value::as_array).into_iter().flatten();
@@ -1188,6 +1191,20 @@ fn more_input(kind: ToolKind, input: &Value) -> String {
         0 => out,
         n => format!("{out}\nreplace_all: {n} of the edits"),
     }
+}
+
+/// What `input` says beside `shown`, a line each.
+pub(crate) fn also(input: &Value, shown: &[&str]) -> String {
+    let nothing = |v: &Value| {
+        v.is_null()
+            || *v == json!(false)
+            || v.as_str() == Some("")
+            || v.as_array().is_some_and(Vec::is_empty)
+            || v.as_object().is_some_and(serde_json::Map::is_empty)
+    };
+    let more = input.as_object().into_iter().flatten();
+    let more = more.filter(|(key, value)| !shown.contains(&key.as_str()) && !nothing(value));
+    more.map(|(key, value)| format!("{key}: {value}")).collect::<Vec<_>>().join("\n")
 }
 
 fn accepts_edits(s: &Value) -> bool {

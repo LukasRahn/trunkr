@@ -12,7 +12,7 @@ use crate::rows::Changed;
 /// One file a turn changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
-    /// As it was named first.
+    /// As it was named first, or where it was moved to last.
     pub path: String,
     pub change: Joined,
 }
@@ -58,8 +58,8 @@ pub fn edits(tool: &Tool) -> &[FileChange] {
     if tool.status == ToolStatus::Done { &tool.changes } else { &[] }
 }
 
-/// The files turn `turn` changed, in the order they were first touched. One that is as it was before
-/// is left out.
+/// The files turn `turn` changed, in the order they were first touched, each under the name it has
+/// at the end. One that is as it was before is left out.
 pub fn files(chat: &Chat, turn: u64) -> Vec<File> {
     let mut all: Vec<(&str, Vec<&FileChange>)> = Vec::new();
     let mut places: HashMap<String, usize> = HashMap::new();
@@ -71,15 +71,31 @@ pub fn files(chat: &Chat, turn: u64) -> Vec<File> {
                 Some((_, edits)) => edits.push(change),
                 None => all.push((&change.path, vec![change])),
             }
+            if let Some(to) = &change.moved_to {
+                // What follows under the new name is the same file, and the old one is free again.
+                all[place].0 = to;
+                places.remove(&key(&change.path, chat.cwd.as_deref()));
+                let over = places.insert(key(to, chat.cwd.as_deref()), place);
+                if let Some(over) = over.filter(|over| *over != place) {
+                    // It took the place of that one.
+                    all[over].1.clear();
+                }
+            }
         }
     }
     let files = all.into_iter().filter_map(|(path, edits)| {
         let change = join(edits.iter().copied());
-        // An edit that told no line of it is one all the same.
-        let blank = edits.iter().any(|edit| edit.lines.is_empty());
+        // An edit that told no line of it is one all the same, and so is a move.
+        let blank = edits.iter().any(|edit| edit.lines.is_empty() || edit.moved_to.is_some());
         (blank || !change.is_nothing()).then(|| File { path: path.to_owned(), change })
     });
     files.collect()
+}
+
+/// Whether two names are one place, seen from `cwd`.
+pub fn same_place(a: &str, b: &str, cwd: Option<&str>) -> bool {
+    let bare = |path: &str| key(path, cwd).trim_end_matches('/').to_owned();
+    bare(a) == bare(b)
 }
 
 /// The same for two names of one file: from the folder the agent works in, with one kind of slash.

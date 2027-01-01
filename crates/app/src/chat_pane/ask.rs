@@ -6,13 +6,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, FontWeight, HitboxBehavior,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, canvas, div, px,
 };
 use trunkr_chat::model::{
     Answer, Ask, AskKind, Chat, Choice, FileChange, Kind, Question, ToolKind,
@@ -21,10 +21,11 @@ use trunkr_chat::text;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::seen_text::SeenText;
 use trunkr_ui::{
-    Button, ButtonVariant, GUARD, ScrollArea, Size, TextField, TextFieldOptions, Tip,
-    flash_refused, hsla, mono_font,
+    Button, ButtonVariant, GUARD, ScrollArea, Size, TextField, TextFieldEvent, TextFieldOptions,
+    Tip, flash_refused, hsla, mono_font,
 };
 
+use super::reach::{self, Beyond};
 use super::rich::Paper;
 use super::{ChatView, entry};
 use crate::icons;
@@ -33,6 +34,10 @@ use crate::icons;
 const TEXT_H: f32 = 220.0;
 const PLAN_H: f32 = 380.0;
 const TOO_LONG: &str = "Too long to show here. Say no, or open it as a terminal";
+const LOOKING: &str = "Still looking where it goes";
+/// A disk that takes longer says nothing, and the card says so.
+const PATIENCE: Duration = Duration::from_secs(3);
+const NO_LOOK: &str = "Could not look where this leads";
 
 pub(super) struct AskState {
     number: Option<u64>,
@@ -51,6 +56,9 @@ pub(super) struct AskState {
     elsewhere: bool,
     /// Where it stood there in the last frame.
     at: Rc<Cell<Point<Pixels>>>,
+    /// What the disk says of the files it is about, a line each; `None`: not yet.
+    beyond: Option<Vec<String>>,
+    looks: Vec<Task<()>>,
 }
 
 impl Default for AskState {
@@ -66,6 +74,8 @@ impl Default for AskState {
             fields: Vec::new(),
             elsewhere: false,
             at: Rc::default(),
+            beyond: None,
+            looks: Vec::new(),
         }
     }
 }
@@ -76,16 +86,17 @@ impl AskState {
         self.since.set(Instant::now());
     }
 
-    /// Follows the first open question of `chat`.
-    pub(super) fn follow(&mut self, chat: &Chat) {
+    /// Follows the first open question of `chat`. Whether that is another one now.
+    pub(super) fn follow(&mut self, chat: &Chat) -> bool {
         let first = chat.asks.first();
         if first.map(|a| a.number) == self.number {
-            return;
+            return false;
         }
         *self = AskState { number: first.map(|a| a.number), ..AskState::default() };
         if let Some(Ask { kind: AskKind::Questions(all), .. }) = first {
             self.picks = vec![Vec::new(); all.len()];
         }
+        true
     }
 
     /// Whether a press on the card is meant for it.
@@ -141,6 +152,57 @@ impl ChatView {
         self.changed(cx);
     }
 
+    /// Looks where the files lead that its question is about, and what stands there: no yes before
+    /// the card says so.
+    pub(super) fn look_beyond(&mut self, cx: &mut Context<Self>) {
+        let names = match self.chat().asks.first().map(|ask| &ask.kind) {
+            Some(AskKind::Permission { changes, .. }) => reach::names(changes),
+            _ => Vec::new(),
+        };
+        if names.is_empty() {
+            self.ask.beyond = Some(Vec::new());
+            return;
+        }
+        let cwd = self.cwd();
+        let look = cx.background_spawn(async move { reach::look(&cwd, &names) });
+        let looks = cx.spawn(async move |this, cx| {
+            let found = look.await;
+            let _ = this.update(cx, |this, cx| {
+                let lines = found.iter().map(|it| this.says(it)).collect();
+                this.looked_beyond(lines, cx);
+            });
+        });
+        let late = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.ask.beyond.is_none() {
+                    this.looked_beyond(vec![NO_LOOK.to_owned()], cx);
+                }
+            });
+        });
+        self.ask.looks = vec![looks, late];
+    }
+
+    fn looked_beyond(&mut self, lines: Vec<String>, cx: &mut Context<Self>) {
+        if !lines.is_empty() {
+            // The card is another one now: what was read of it before was not all.
+            *self.ask.seen.borrow_mut() = SeenText::default();
+            self.ask.again();
+        }
+        self.ask.beyond = Some(lines);
+        cx.notify();
+    }
+
+    fn says(&self, it: &Beyond) -> String {
+        match it {
+            Beyond::Leads { name, to: Some(to) } => format!("{} leads to {to}", self.short(name)),
+            Beyond::Leads { name, to: None } => {
+                format!("{} is a link to another place", self.short(name))
+            }
+            Beyond::Replaces(name) => format!("Replaces what is in {} now", self.short(name)),
+        }
+    }
+
     /// Whether an answer now is one given outside the chat.
     pub(super) fn answers_elsewhere(&self) -> bool {
         self.ask.elsewhere
@@ -159,12 +221,18 @@ impl ChatView {
                 AskKind::Plan { .. } => "What should change",
                 _ => "What to do instead",
             };
-            self.ask.fields.push(cx.new(|cx| {
+            let field = cx.new(|cx| {
                 TextField::new(
                     TextFieldOptions { placeholder: words.into(), ..Default::default() },
                     cx,
                 )
-            }));
+            });
+            let page = self.ask.fields.len();
+            cx.subscribe(&field, move |this, field, _: &TextFieldEvent, cx| {
+                this.words_come(page, &field, cx)
+            })
+            .detach();
+            self.ask.fields.push(field);
         }
         // The base theme's colours and font: a theme file cannot hide what is asked.
         let t = crate::theme::asking_chrome(cx);
@@ -327,6 +395,9 @@ impl ChatView {
             .when(!what.is_empty(), |d| {
                 d.child(div().font_family(mono_font()).child(plain_lines(what)))
             })
+            .children(self.ask.beyond.iter().flatten().map(|line| {
+                div().mt(px(6.0)).text_color(hsla(t.warning)).child(plain_lines(line))
+            }))
             .when_some(reason, |d, why| {
                 d.child(div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(why)))
             })
@@ -346,7 +417,7 @@ impl ChatView {
                             .px(px(10.0))
                             .py(px(4.0))
                             .text_size(px(tokens::UI_FONT_XS))
-                            .child(trunkr_ui::cut_text(("ask-file", i), self.short(&change.path)))
+                            .child(trunkr_ui::cut_text(("ask-file", i), self.short_way(change)))
                             .child(entry::counts(change.added, change.removed, t)),
                     )
                     .child(paper.diff(change, usize::MAX, cx))
@@ -391,8 +462,19 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// The name of a changed file, and of the place it goes to.
+    fn short_way(&self, change: &FileChange) -> String {
+        match &change.moved_to {
+            Some(to) => format!("{} \u{2192} {}", self.short(&change.path), self.short(to)),
+            None => self.short(&change.path),
+        }
+    }
+
     /// Whether a yes may be pressed by now, or why not.
     fn read(&self) -> Result<(), &'static str> {
+        if self.ask.beyond.is_none() {
+            return Err(LOOKING);
+        }
         self.ask.seen.borrow().whole().then_some(()).ok_or("Read it to the end first")
     }
 
@@ -671,6 +753,21 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// Words of the user's own in the field of question `page` stand for the option picked before,
+    /// where there is one answer only.
+    fn words_come(&mut self, page: usize, field: &Entity<TextField>, cx: &mut Context<Self>) {
+        let Some(Ask { kind: AskKind::Questions(all), .. }) = self.chat().asks.first() else {
+            return;
+        };
+        let one = all.get(page).is_some_and(|q| !q.multi);
+        // The field of a question that is gone may still have something to say.
+        let here = self.ask.fields.get(page) == Some(field);
+        if one && here && !field.read(cx).text(cx).trim().is_empty() {
+            self.ask.picks.get_mut(page).into_iter().for_each(Vec::clear);
+            cx.notify();
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn pick_option(
         &mut self,
@@ -690,6 +787,10 @@ impl ChatView {
             Some(at) if multi => drop(picks.remove(at)),
             _ if multi => picks.push(option),
             _ => *picks = vec![option],
+        }
+        if !multi && let Some(field) = self.ask.fields.get(page).cloned() {
+            // There is one answer: the last one given.
+            field.update(cx, |field, cx| field.set_text("", cx));
         }
         cx.notify();
         if at_once {
