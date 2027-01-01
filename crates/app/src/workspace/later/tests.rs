@@ -145,22 +145,23 @@ fn it_goes_with_its_agent(cx: &mut TestAppContext) {
             (ws.panes[&2].pulse.put, at_rest, ws.messages().len(), ws.bell_rings)
         })
     };
-    let quit = |ws: &mut Workspace, cx: &mut Context<Workspace>| ws.agent_over(2, cx);
-    let ends = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+    let goes = |quit: bool, ws: &mut Workspace, cx: &mut Context<Workspace>| {
+        if quit {
+            return ws.agent_over(2, cx);
+        }
         let exited = PulseInfo { status: Status::Exited, ..PulseInfo::default() };
         ws.panes[&2].view.clone().update(cx, |view, cx| view.set_status(exited, cx));
     };
-    let ways: [&dyn Fn(&mut Workspace, &mut Context<Workspace>); 2] = [&quit, &ends];
-    for goes in ways {
+    for quit in [true, false] {
         for on in [Put::Later(Some(epoch_now_ms())), Put::Later(None), Put::Unread] {
             set_status(&view, 2, Status::Working, cx);
             set_status(&view, 2, Status::Done, cx);
             put(&view, 2, Some(on), cx);
             let (_, _, said, rang) = told(cx);
-            cx.update(|_, cx| view.update(cx, |ws, cx| goes(ws, cx)));
+            cx.update(|_, cx| view.update(cx, |ws, cx| goes(quit, ws, cx)));
             draw(cx);
             sweep(&view, cx);
-            assert_eq!(told(cx), (None, true, said, rang), "{on:?}");
+            assert_eq!(told(cx), (None, true, said, rang), "{on:?}, quit {quit}");
         }
     }
 }
