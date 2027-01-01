@@ -411,9 +411,17 @@ pub(crate) mod tests {
         let found = holders.find(&["pane-1".into(), "pane-2".into()]);
         assert!(matches!(found["pane-1"], Found::Ended));
         assert!(gone[0].wait(Duration::ZERO), "it has ended by then");
-        // Its holder may have gone as well by now.
-        assert!(found.get("pane-2").is_none_or(|found| matches!(found, Found::Ended)));
-        assert!(holders.read().unwrap().is_empty());
+        // Its holder may have gone as well by now, or hear only now that it ended, and says so next.
+        let over = |found: &Found| match found {
+            Found::Ended => true,
+            Found::Chat(kept) => {
+                soon(|| matches!(kept.program.says.try_recv(), Ok(Said::Ended { .. })))
+            }
+            _ => false,
+        };
+        assert!(found.get("pane-2").is_none_or(over));
+        drop(found);
+        assert!(soon(|| holders.read().unwrap().is_empty()));
     }
 
     /// WHEN the file that names the agents cannot be read THEN a chat that closes still ends its own;
