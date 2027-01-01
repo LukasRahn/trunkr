@@ -686,6 +686,10 @@ mod tests {
 
         t.writes("<h1>Pay</h1> louder", 6);
         assert_eq!(t.shown(&pane).1, Some(((2, 3), true)));
+        // Without panes for pages the list opens it in the browser.
+        if !trunkr_core::flags::Flags::this_build().browser_pane {
+            return;
+        }
         let checkout = page("Checkout", t.cx).unwrap().id;
         let open = crate::workspace::OpenPage { id: checkout };
         t.with(|ws, window, cx| ws.open_page(&open, window, cx));
