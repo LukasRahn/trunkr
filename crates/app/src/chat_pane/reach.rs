@@ -166,7 +166,8 @@ mod tests {
             look(&cwd.to_string_lossy(), &names(std::slice::from_ref(&change)))
         };
         let text = |at: PathBuf| at.to_string_lossy().into_owned();
-        let leads = |name: &str, to: PathBuf| Beyond::Leads { name: name.into(), to: Some(text(to)) };
+        let leads =
+            |name: &str, to: PathBuf| Beyond::Leads { name: name.into(), to: Some(text(to)) };
         let slash = |name: &str| name.replace('/', std::path::MAIN_SEPARATOR_STR);
 
         let edit = |path: &str| change(path, Vec::new());

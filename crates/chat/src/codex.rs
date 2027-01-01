@@ -859,9 +859,7 @@ impl Codex {
         }
         let place = self.place(str_of(p, "threadId"));
         let kind = match method {
-            "item/commandExecution/requestApproval" => {
-                command_ask(p, self.chat.cwd.as_deref())
-            }
+            "item/commandExecution/requestApproval" => command_ask(p, self.chat.cwd.as_deref()),
             "item/fileChange/requestApproval" => {
                 let place = place.clone().flatten();
                 let thread = self.chat.thread_of(place.as_deref());
@@ -1480,7 +1478,6 @@ fn changes(i: &Value) -> Vec<FileChange> {
     }
     all
 }
-
 
 /// The command as the agent wrote it, without the shell that is wrapped around it.
 fn command_of(i: &Value) -> String {

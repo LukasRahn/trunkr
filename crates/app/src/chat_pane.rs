@@ -444,6 +444,8 @@ impl ChatView {
             self.leaves = Some(running.gone());
         }
         (self.pump, self.last) = (None, None);
+        // One that ended before it was up has not heard it: the next start says it.
+        self.first = self.first.take().or_else(|| Some(self.talk.take_opening()?.text));
         self.talk.pause();
         self.ask = ask::AskState::default();
         self.lay_out();
@@ -476,6 +478,12 @@ impl ChatView {
     /// `text` is the first the agent hears, once it is up.
     pub(crate) fn hears_first(&mut self, text: String) {
         self.first = Some(text);
+    }
+
+    /// Another conversation comes here: what this one was to begin with is nothing for that.
+    pub(crate) fn forgets_first(&mut self) {
+        self.talk.take_opening();
+        self.first = None;
     }
 
     /// It goes on after a restart, now or once it is up: `first` is what it hears, and behind that all
@@ -552,6 +560,9 @@ impl ChatView {
         self.rail.down.anew();
         self.picks.anew();
         self.turns_anew();
+        self.pages.borrow_mut().clear();
+        self.folds.clear();
+        self.pick = None;
         if let Some(choice) = self.choice.take() {
             self.talk.begin_with(choice);
         }

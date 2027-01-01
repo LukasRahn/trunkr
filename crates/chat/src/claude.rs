@@ -1174,9 +1174,7 @@ fn more_input(kind: ToolKind, named: &str, input: &Value) -> String {
     let shown: &[&str] = match kind {
         ToolKind::Shell => &[named, "description"],
         // A whole new text is what is drawn of an edit that has one.
-        ToolKind::Edit if input.get("content").is_some_and(Value::is_string) => {
-            &[named, "content"]
-        }
+        ToolKind::Edit if input.get("content").is_some_and(Value::is_string) => &[named, "content"],
         ToolKind::Edit => &[named, "old_string", "new_string", "new_source", "edits"],
         _ => &[named],
     };
