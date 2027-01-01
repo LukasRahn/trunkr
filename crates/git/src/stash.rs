@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use crate::changes::Changes;
-use crate::in_the_way::{in_the_way, new_in, standing};
+use crate::in_the_way::{in_the_way, standing};
 use crate::remote::why;
 use crate::run::{Call, HOOKS, LOCAL, Output, SCAN, WRITE, one_line};
 use crate::service::{Git, RepoAt, failure, not_run};
@@ -125,7 +125,7 @@ impl Git {
         self.gate(&at.root)?;
         // What git knew then and does not know here.
         let known = self.differs_in_all(at, &[&format!("{id}^1..{id}"), &format!("HEAD..{id}")])?;
-        let under = self.unknown_at(at, &new_in(&known.unwrap_or_default()))?;
+        let under = self.unknown_at(at, &self.new_files(&known.unwrap_or_default()))?;
         if !under.is_empty() || !self.is_here() {
             return Ok(under);
         }

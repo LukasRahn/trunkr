@@ -862,6 +862,14 @@ mod tests {
         assert_eq!(why, "site in it has worktrees and is not trusted");
         assert!(Path::new(&fix).is_dir());
         assert_eq!(journal::read(&shop.data(), WINDOWS), []);
+
+        // Nothing links the worktrees of a bare one again.
+        let [bare, main] = ["shops/shop.git", "shops/main"].map(|path| shop.at(path));
+        plain(&site, &["clone", "-q", "--bare", ".", &bare]);
+        plain(Path::new(&bare).to_str().unwrap(), &["worktree", "add", "-q", &main, "fix"]);
+        let Err(Why::Said(why)) = rename("shops", "stores").run() else { panic!("it went") };
+        assert_eq!(why, "main in it belongs to a bare repository");
+        assert!(Path::new(&main).is_dir());
     }
 
     /// Somebody made both folders, or gave the first its old name again: nothing is guessed.

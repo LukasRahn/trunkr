@@ -6,7 +6,6 @@ use std::collections::HashSet;
 
 use crate::changes::Entry;
 use crate::finish::Was;
-use crate::in_the_way::new_in;
 use crate::operation::Go;
 use crate::remote::{DEFAULTS, Ended, Pulled};
 use crate::run::{Call, LOCAL, SCAN, WRITE, Watch};
@@ -175,7 +174,7 @@ impl Git {
         let fit = if !under.is_empty() {
             Fit::Open(under)
         } else {
-            match self.unknown_at(&at, &new_in(&changes))? {
+            match self.unknown_at(&at, &self.new_files(&changes))? {
                 there if !there.is_empty() => Fit::InTheWay(there),
                 _ => {
                     let own = (apart.ahead > 0).then(|| self.would_clash(&at, trunk, &incoming));

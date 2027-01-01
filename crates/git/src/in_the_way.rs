@@ -46,7 +46,7 @@ impl Git {
     pub(crate) fn may_step(&self, at: &RepoAt, between: &[&str]) -> Result<(), String> {
         let Some(changes) = self.differs_in_all(at, between)? else { return Ok(()) };
         self.past_no_link(at, &changes)?;
-        self.has_room(at, &new_in(&changes))
+        self.has_room(at, &self.new_files(&changes))
     }
 
     /// The same for what a rebase onto `onto` makes again on its way: a file that a commit of the
@@ -69,6 +69,20 @@ impl Git {
 
     fn has_room(&self, at: &RepoAt, paths: &[&str]) -> Result<(), String> {
         in_the_way(&self.unknown_at(at, paths)?).map_or(Ok(()), Err)
+    }
+
+    /// The files the other side of `changes` has and this one does not. On a server not those below a
+    /// link or a repository of its own that goes for their folder: git knows what stands there, and
+    /// [`Self::ignored_of`] gets no answer about them.
+    pub(crate) fn new_files<'a>(&self, changes: &'a [Differs]) -> Vec<&'a str> {
+        let gone: HashSet<&str> = match self.is_here() {
+            true => HashSet::new(),
+            false => changes.iter().filter(|it| it.gone).map(|it| it.path.as_str()).collect(),
+        };
+        let below =
+            |path: &str| path.match_indices('/').any(|(end, _)| gone.contains(&path[..end]));
+        let new = changes.iter().filter(|it| it.new).map(|it| it.path.as_str());
+        new.filter(|path| !below(path)).collect()
     }
 
     /// The files that differ `between` two commits. `None`: git cannot compare them.
@@ -140,7 +154,9 @@ impl Git {
         // None of them is a pattern: one may begin with a `:`.
         let named: Vec<String> = paths.iter().map(|path| format!("./{path}")).collect();
         let list = nul_ended(&named.iter().map(String::as_str).collect::<Vec<_>>());
-        let args = ["check-ignore", "-z", "--stdin"];
+        // With its index git compares each of them with every file it knows, which takes minutes where
+        // there are many. What it knows goes out in the next step.
+        let args = ["check-ignore", "--no-index", "-z", "--stdin"];
         let call = Call { stdin: Some(&list), ..Call::new(&args, &at.root, &SCAN) };
         let out = self.run(&call).map_err(not_run)?;
         match out.code {
@@ -161,10 +177,6 @@ pub(crate) fn in_the_way(files: &[String]) -> Option<String> {
         0 => format!("{first} is in the way"),
         more => format!("{first} and {more} more are in the way"),
     })
-}
-
-pub(crate) fn new_in(changes: &[Differs]) -> Vec<&str> {
-    changes.iter().filter(|it| it.new).map(|it| it.path.as_str()).collect()
 }
 
 /// From `--raw -z`: `:100644 100644 <id> <id> M` and the path, each ended by a NUL. Between two

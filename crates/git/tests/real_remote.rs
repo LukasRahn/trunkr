@@ -595,6 +595,34 @@ fn what_is_no_part_of_a_merge_can_be_brought_back_once_it_is_taken_back() {
     assert_eq!(here.git.discarded(&here.at), []);
 }
 
+/// To git it is the file the other side took away, under another name.
+#[test]
+fn a_new_file_like_one_the_merge_takes_away_is_no_part_of_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let here = &two_ways(tmp.path());
+    let lines = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    here.write("old.yml", lines);
+    here.commit("old");
+    plain(&here.dir, &["checkout", "-q", "-b", "y"]);
+    plain(&here.dir, &["rm", "-q", "old.yml"]);
+    here.write("a.txt", "y\n");
+    here.commit("on y");
+    plain(&here.dir, &["checkout", "-q", "x"]);
+    here.write("a.txt", "x again\n");
+    here.commit("on x");
+    here.write("new.yml", &format!("{lines}mine\n"));
+    here.git.merge(&here.at, "x", "refs/heads/y").unwrap();
+    let shown = open(here).unwrap();
+    here.write("a.txt", "both\n");
+    plain(&here.dir, &["add", "-A"]);
+    let rows = here.git.beside(&here.at, &shown, Go::Back).unwrap();
+    assert_eq!(rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(), ["new.yml"]);
+    let (_, kept) = here.git.go(&here.at, &shown, Go::Back).unwrap();
+    assert!(!here.has("new.yml"));
+    here.git.undo_discard(&here.at, &kept.unwrap().id).unwrap();
+    assert_eq!(here.read("new.yml"), format!("{lines}mine\n"));
+}
+
 /// A rebase begins without open changes, so whatever else changed came while it was open.
 #[test]
 fn what_is_no_part_of_a_rebase_can_be_brought_back_once_it_is_taken_back() {

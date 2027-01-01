@@ -79,10 +79,12 @@ pub fn linked_worktrees(main: &Path) -> Vec<Linked> {
 /// itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Within {
-    /// Its own checkout.
+    /// Its own checkout. Of a bare one, which has none, the worktree that was found.
     pub main: String,
     /// Those of its worktrees that git finds, wherever they are.
     pub linked: Vec<String>,
+    /// It is bare: its worktrees cannot be linked again.
+    pub bare: bool,
 }
 
 impl Within {
@@ -90,12 +92,16 @@ impl Within {
     fn of(at: &Path, moves: &Moves) -> Option<Within> {
         let inside = |at: &&Path| moves.to(&at.to_string_lossy()).is_some();
         let own = |at: &&Path| at.join(".git").symlink_metadata().is_ok();
-        let (_, common) = preflight::dirs_at(at.ancestors().take_while(inside).find(own)?)?;
-        // A submodule goes with its repository, and a bare one has no folder that is a project's.
-        let main = common.parent().filter(|_| common.ends_with(".git"))?;
+        let at = at.ancestors().take_while(inside).find(own)?;
+        let (dir, common) = preflight::dirs_at(at)?;
+        let name = |at: &Path| straight(at).to_string_lossy().into_owned();
+        let Some(main) = common.parent().filter(|_| common.ends_with(".git")) else {
+            // A submodule goes with its repository.
+            return (dir != common).then(|| Within { main: name(at), linked: vec![], bare: true });
+        };
         let linked = linked_worktrees(main).into_iter().filter(|it| it.whole);
         let linked = linked.map(|it| it.folder).collect();
-        Some(Within { main: straight(main).to_string_lossy().into_owned(), linked })
+        Some(Within { main: name(main), linked, bare: false })
     }
 
     fn name(&self) -> String {
@@ -251,6 +257,9 @@ impl Git {
 
     /// Whether their worktrees can be linked again: git runs only where the user vouched for it.
     pub fn can_mend(&self, within: &[Within]) -> Result<(), String> {
+        if let Some(it) = within.iter().find(|it| it.bare) {
+            return Err(format!("{} in it belongs to a bare repository", it.name()));
+        }
         let cannot = |it: &&Within| !it.linked.is_empty() && !self.is_trusted(&it.main);
         match within.iter().find(cannot) {
             Some(it) => Err(format!("{} in it has worktrees and is not trusted", it.name())),

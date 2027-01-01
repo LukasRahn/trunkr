@@ -199,6 +199,29 @@ fn an_ignored_file_on_a_server_is_in_the_way_of_a_switch() {
     assert_eq!(git.switch(&at, other), Ok(()));
 }
 
+/// git does not look below a repository of its own for what is ignored, and says so with an error.
+#[test]
+fn a_repository_of_its_own_on_a_server_gives_way_to_a_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "app");
+    let (git, at) = trusted(&dir);
+    plain(&dir, &["switch", "-qc", "other"]);
+    fs::create_dir(dir.join("lib")).unwrap();
+    fs::write(dir.join("lib/a.txt"), "theirs\n").unwrap();
+    plain(&dir, &["add", "."]);
+    plain(&dir, &["commit", "-qm", "a folder"]);
+    plain(&dir, &["switch", "-q", "main"]);
+    let tip = plain(&dir, &["rev-parse", "HEAD"]);
+    let entry = format!("160000,{},lib", tip.trim());
+    plain(&dir, &["update-index", "--add", "--cacheinfo", &entry]);
+    plain(&dir, &["commit", "-qm", "its own"]);
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    let branches = git.branches(&at.root).unwrap();
+    let other = branches.all.iter().find(|branch| branch.name == "other").unwrap();
+    assert_eq!(git.switch(&at, other), Ok(()));
+    assert_eq!(fs::read_to_string(dir.join("lib/a.txt")).unwrap(), "theirs\n");
+}
+
 #[test]
 fn what_git_is_in_the_middle_of_is_read_from_its_own_words() {
     let tmp = tempfile::tempdir().unwrap();

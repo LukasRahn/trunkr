@@ -298,8 +298,9 @@ impl Git {
         rows.retain(|row| row.kind == EntryKind::File && goes(row) && there(row));
         if !rows.is_empty() {
             let part = self.part_of(at, shown.kind)?;
-            let is_part = |path: &String| part.contains(path);
-            rows.retain(|row| !is_part(&row.path) && !row.from.as_ref().is_some_and(is_part));
+            // Not by what it came from: to git a new file that is much like one the other side took
+            // away is that one under another name.
+            rows.retain(|row| !part.contains(&row.path));
         }
         Ok((now.status.branch, rows))
     }
