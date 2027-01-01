@@ -18,6 +18,10 @@ pub const OVERVIEW_ICON: f32 = 28.0;
 /// What keeps it off the pill.
 pub const OVERVIEW_LEFT: f32 = 4.0;
 
+/// The least a message takes as the one line in the bar, and its gap from the bell.
+pub const MESSAGE: f32 = 200.0;
+pub const MESSAGE_GAP: f32 = 6.0;
+
 /// The widest a tab's chip gets.
 pub const CHIP_MAX: f32 = 320.0;
 /// The least a chip whose name is cut keeps before one of them goes into `+N`: room for some eight
@@ -39,9 +43,9 @@ pub fn search_pill(space: f32) -> bool {
 }
 
 /// Whether the overview's button has its word, with a free stretch `space` wide beside both icons: only
-/// where the pill of Ctrl+K has its room too.
+/// where the pill of Ctrl+K and a message in the bar have their room too.
 pub fn overview_word(space: f32) -> bool {
-    search_pill(space + OVERVIEW_ICON - OVERVIEW_WORD)
+    search_pill(space + OVERVIEW_ICON - OVERVIEW_WORD - MESSAGE - MESSAGE_GAP)
 }
 
 /// The chips a strip `avail` wide shows, in their order, and how wide each is. `wants`: how wide each
@@ -105,7 +109,7 @@ mod tests {
         let edge = SEARCH_PILL + SPACE_MIN - SEARCH_ICON;
         assert!(search_pill(edge) && !search_pill(edge - 1.0));
         // The word goes first.
-        let word = edge + OVERVIEW_WORD - OVERVIEW_ICON;
+        let word = edge + OVERVIEW_WORD - OVERVIEW_ICON + MESSAGE + MESSAGE_GAP;
         assert!(overview_word(word) && !overview_word(word - 1.0) && search_pill(word - 1.0));
     }
 

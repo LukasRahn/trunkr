@@ -85,13 +85,12 @@ const WIDE_BUTTON: usize = 14;
 /// The × of a message, and of its line in the title bar.
 const CLOSE: f32 = 28.0;
 const CLOSE_IN_LINE: f32 = 22.0;
-/// A message's line in the title bar: the least it takes and the most, its gap from the bell, and
-/// what stays free left of it to move the window by.
-const BAR_LEAST: f32 = 200.0;
+/// A message's line in the title bar: the least it takes and the most, and its gap from the bell.
+const BAR_LEAST: f32 = trunkr_core::header_fit::MESSAGE;
 const BAR_MOST: f32 = 480.0;
 /// The characters of a place's name that stand before what is said in the bell's list.
 const HOME_FITS: usize = 20;
-const BAR_GAP: f32 = 6.0;
+const BAR_GAP: f32 = trunkr_core::header_fit::MESSAGE_GAP;
 
 /// The pane a message is about.
 fn pane_of(target: &Target) -> Option<PaneId> {
