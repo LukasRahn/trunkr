@@ -214,6 +214,8 @@ pub(crate) struct ChatView {
     accounts: Option<Accounts>,
     composer: Entity<TextArea>,
     shots: Vec<composer::Shot>,
+    /// Enter was pressed before all of them were read: then it goes, now or in its turn.
+    sends: Option<bool>,
     pasted: Vec<pasted::Pasted>,
     from_pages: page_notes::FromPages,
     /// How many pictures and texts went along so far.
@@ -364,6 +366,7 @@ impl ChatView {
             composer,
             shots: Vec::new(),
             pasted: Vec::new(),
+            sends: None,
             from_pages: Default::default(),
             along: 0,
             said: Vec::new(),

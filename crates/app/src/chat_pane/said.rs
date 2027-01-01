@@ -59,6 +59,7 @@ impl ChatView {
         self.shots.retain(|shot| !brought.contains(&shot.id));
         self.pasted.retain(|pasted| pasted.changed() || !brought.contains(&pasted.id));
         self.recalled = at;
+        self.sends = None;
         let message = at.and_then(|i| self.said.get(i)).map(|said| said.message.clone());
         let message = message.unwrap_or_default();
         self.composer.update(cx, |area, cx| area.set_text(&message.text, cx));
