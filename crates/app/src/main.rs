@@ -1178,9 +1178,10 @@ fn start_shells(
         let leaf = layout::leaf_id(id);
         let found = found.remove(&leaf);
         let runs = match &found {
-            None => runs(&leaf),
-            Some(Found::Ended) => false,
-            Some(_) => true,
+            None => runs(&leaf).then_some(holders::MAY_RUN),
+            Some(Found::Ended) => None,
+            Some(Found::Stuck) => Some(holders::AGENT_MAY_RUN),
+            Some(_) => Some(holders::MAY_RUN),
         };
         let tools_again = |tools: Option<holders::KeptTools>| {
             if tools.is_some_and(|tools| !launcher.restore_tools(id, &workspace, &tools)) {
@@ -1216,8 +1217,8 @@ fn start_shells(
             Some(Found::Ended | Found::Stuck) | None => {}
         }
         let mut launched = match runs {
-            true => Err(holders::MAY_RUN.to_owned()),
-            false => launcher.launch_pane(id, &launch, &workspace, profiles),
+            Some(why) => Err(why.to_owned()),
+            None => launcher.launch_pane(id, &launch, &workspace, profiles),
         };
         if let Ok(started) = &mut launched {
             started.comes_from(tabs.tab_of(id).and_then(|index| tabs.place(index)));

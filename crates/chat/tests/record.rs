@@ -295,3 +295,48 @@ fn another_apps_doings_are_refused() {
     assert!(Begin::read(&text).is_some());
     assert!(Begin::read(&text.replace("\"v\":1", "\"v\":2")).is_none());
 }
+
+/// WHEN Trunkr is updated while a chat's agent runs THEN the newer one reads what an older one wrote
+/// down of it. The files are from the version in their names: where this fails, chats that run over
+/// the update end and begin anew. `TRUNKR_WRITE_RECORDS=1` writes those of this version, for a change
+/// that [`Begin`] gives a new number.
+#[test]
+fn what_an_older_version_wrote_still_reads() {
+    for (protocol, file, name) in [
+        (Protocol::Claude, "claude/permissions", "claude-0.75.2"),
+        (Protocol::Codex, "codex/approvals", "codex-0.75.2"),
+    ] {
+        let folder = format!("{}/tests/record", env!("CARGO_MANIFEST_DIR"));
+        let (journal, shows) = (format!("{folder}/{name}.jsonl"), format!("{folder}/{name}.txt"));
+        if std::env::var_os("TRUNKR_WRITE_RECORDS").is_some() {
+            let mut play = Play::new(protocol, 0);
+            lines(file).iter().enumerate().for_each(|(i, line)| play.hears(i, line));
+            let rows = play.journal.whole().unwrap().iter().map(|entry| match entry {
+                Entry::Line { n, at, text } => json!({"n": n, "at": at, "line": text}),
+                Entry::Did(note) => json!({ "did": note }),
+                Entry::Ended { at, why } => json!({"at": at, "ended": why}),
+            });
+            let first = json!({"begin": play.begin.text("claude")});
+            let rows: Vec<String> =
+                std::iter::once(first).chain(rows).map(|row| row.to_string() + "\n").collect();
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(&journal, rows.concat()).unwrap();
+            std::fs::write(&shows, outline(play.engine.chat()) + "\n").unwrap();
+        }
+        let text = std::fs::read_to_string(&journal).unwrap();
+        let rows: Vec<Value> = text.lines().map(|row| serde_json::from_str(row).unwrap()).collect();
+        let (_, begin) = Begin::read(rows[0]["begin"].as_str().unwrap()).expect("how it began");
+        let was = rows[1..].iter().map(|row| {
+            let at = row["at"].as_u64().unwrap_or_default();
+            match (row["line"].as_str(), row["did"].as_str()) {
+                (Some(text), _) => Was::Line { n: row["n"].as_u64().unwrap(), at, text },
+                (_, Some(note)) => Was::Did(note),
+                _ => Was::Ended { at, why: row["ended"].as_str().unwrap() },
+            }
+        });
+        let mut engine = replay(&begin, was).expect("what it did");
+        let shown = std::fs::read_to_string(&shows).unwrap().replace('\r', "");
+        assert_eq!(outline(engine.chat()), shown.trim_end_matches('\n'), "{name}");
+        assert_eq!(engine.take_done().unwrap_or_default().lines, [""; 0], "{name}: said anew");
+    }
+}

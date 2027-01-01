@@ -96,7 +96,7 @@ class World {
   at() { return Object.fromEntries((this.note().agents ?? []).map((a) => [a.pane, a.at])) }
   holders() { try { return Object.values(JSON.parse(read(path.join(this.data, 'holders.json')))) } catch { return [] } }
 
-  /** The app alone is killed; its terminals run on. */
+  /** The app alone is killed; its agents and terminals run on. */
   async crash() {
     kill(this.app.pid)
     await this.app.gone
@@ -120,6 +120,18 @@ class World {
       public static void Send(uint pid, uint m, int w, bool seen) { EnumWindows((h, _) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && (!seen || IsWindowVisible(h))) PostMessage(h, m, (IntPtr)w, IntPtr.Zero); return true; }, IntPtr.Zero); } }'; [W]::Send(${this.app.pid}, ${number}, ${wparam}, $${seen})`
     execFileSync('powershell', ['-NoProfile', '-Command', post], { stdio: 'ignore' })
   }
+
+  /** The user closes the window, which asks nothing where `question` is not given: then they say yes
+   *  to that. The scenario has to end with [`World::cross`]. */
+  async quits() {
+    await until('the last step', () => /^ok .*picture works/m.test(read(path.join(this.last, 'script.txt'))))
+    if (windows) this.send(0x10, { seen: true })
+    await Promise.race([this.app.gone, nap(20_000)])
+    holds(this.app.exitCode !== null || this.app.signalCode, 'it did not close')
+  }
+
+  /** The first process of the agent in the chat, or in the terminal. */
+  pid(how) { return this.heard().find((h) => h.how === how).pid }
 
   /** The scenario runs to its end. */
   async done() {
@@ -163,6 +175,9 @@ const cart = 'click 350,60\npause 1s\n'
 const mails = 'click "Mails"\npause 1s\n'
 const home = 'keys ctrl-shift-h\npause 1s\n'
 
+/** The user is done with the window, and [`World.quits`] closes it. */
+const cross = `pause 1s\npicture works\n${windows ? '' : 'click 1256,18\n'}pause 200s\n`
+
 /** Both agents work, and the app has written that down. */
 async function atWork(world, agent = 'claude') {
   world.start(both(agent))
@@ -191,20 +206,75 @@ async function breaksOff(world, why, line) {
 }
 
 const cases = {
-  /** The app alone is killed: the chat goes on, the kept terminal never stopped. */
+  /** The app alone is killed: neither agent stops, neither is told anything, and the next start stops
+   *  a turn and begins another with the one in the chat. */
   async turn(world) {
     await atWork(world)
-    const kept = world.heard().find((h) => h.how === 'terminal').pid
+    const pids = [world.pid('chat'), world.pid('terminal')]
     await world.crash()
-    holds(lives(kept), 'the terminal ended with the app')
-    world.start(`wait "I begin with" 60s\npause 3s\npicture kept\n${cart}wait "I looked" 60s\npause 3s\npicture back\npause 10s\n`)
+    holds(pids.every(lives), 'an agent ended with the app')
+    world.start(`wait "I begin with" 60s\npause 3s\npicture kept\n${cart}wait "I begin with the cart" 60s\npause 1s\npicture back\n`
+      + `click "Message Claude Code"\nkeys escape\npause 400ms\nkeys escape\npause 2s\n${types('and the tests')}wait "Done: and the tests" 30s\npicture on\n`)
     await world.done()
-    const [told, ...more] = world.told('chat')
-    is(more, [], 'told more than once')
-    holds(told.includes('Trunkr stopped without a warning at about'), `not what happened: ${told}`)
-    is(world.said('chat').length, 2, 'the chat heard')
-    is(world.said('terminal'), ['work on the mails'], 'the kept terminal heard')
-    holds(lives(kept), 'the kept terminal was started again')
+    is(world.said('chat'), ['work on the cart', 'and the tests'], 'the chat heard')
+    is(world.said('terminal'), ['work on the mails'], 'the terminal heard')
+    is(new Set(world.heard().map((h) => h.pid)).size, 2, 'the processes')
+  },
+
+  /** The window is closed while the agent of a chat works, and nothing is asked: it gets done alone,
+   *  and the next start shows what it said, tells it nothing and goes on with it. */
+  async closed(world) {
+    world.start(`${field}${types('look slowly at the cart')}${cross}`)
+    await world.quits()
+    const pid = world.pid('chat')
+    holds(lives(pid), 'the agent ended with the app')
+    is(world.note().agents.map((a) => a.kept), [true], 'who runs on')
+    await nap(9000)
+    world.start(`wait "Done: look slowly" 60s\npause 4s\npicture done\nclick "Message Claude Code"\n${types('and the tests')}wait "Done: and the tests" 30s\npicture on\n`)
+    await world.done()
+    is(world.said('chat'), ['look slowly at the cart', 'and the tests'], 'the chat heard')
+    is(new Set(world.heard().filter((h) => h.how === 'chat').map((h) => h.pid)).size, 1, 'the processes')
+    is(world.note().agents, [], 'at work')
+  },
+
+  /** What an agent asks stands open while the app is closed, once, and is answered after the next
+   *  start. */
+  async 'asks-on'(world) {
+    world.start(`${field}${types('ask me')}wait "Which currency" 20s\n${cross}`)
+    await world.quits()
+    world.start(`wait "Which currency" 60s\npause 4s\npicture question\nclick "By country"\npause 500ms\nkeys enter\nwait "Done: ask me" 30s\npicture answered\n`)
+    await world.done()
+    is(world.said('chat'), ['ask me'], 'the chat heard')
+    is(new Set(world.heard().filter((h) => h.how === 'chat').map((h) => h.pid)).size, 1, 'the processes')
+  },
+
+  /** A chat at rest ends with the app, unasked, and the next start has its conversation. */
+  async rests(world) {
+    world.start(`${field}${types('look at the cart')}wait "Done: look at" 20s\n${cross}`)
+    await world.quits()
+    await until('the agent to end', () => !lives(world.pid('chat')), 10_000)
+    world.start('wait "Done: look at" 60s\npause 4s\npicture rests\n')
+    await world.done()
+    is(world.said('chat'), ['look at the cart'], 'the chat heard')
+  },
+
+  /** The first start after the update from a version that wrote no note and ended its chats: the one
+   *  that was cut off goes on, and hears that it was an update. */
+  async 'first-update'(world) {
+    world.start(`${field}${types('work on the cart')}${cross}`)
+    await world.quits()
+    for (const holder of world.holders()) kill(holder.holder)
+    kill(world.pid('chat'))
+    const [note, file] = ['at-work.json', 'trunkr.config.json'].map((name) => path.join(world.data, name))
+    fs.rmSync(note)
+    const config = JSON.parse(read(file))
+    config.ui = { ...config.ui, lastSeenVersion: '0.73.1' }
+    fs.writeFileSync(file, JSON.stringify(config))
+    world.start(rest)
+    await until('the word', () => world.told('chat').length)
+    await nap(5000)
+    is(world.told('chat').length, 1, 'told')
+    holds(world.told('chat')[0].includes('restarted for an update'), world.told('chat')[0])
   },
 
   /** Everything is gone at once: both go on, one after the other, each with its conversation. */
@@ -225,11 +295,11 @@ const cases = {
 
   /** What waited in the chat goes out behind the word on the restart, in its order, once each. */
   async queue(world) {
-    world.start(`${field}${types('work on the cart')}${types('then the mails')}${types('and the tests')}pause 200s\n`)
-    await until('the turn', () => world.said('chat').length && world.at()['pane-1'] === 'works')
+    world.start(`${field}${types('work on the cart')}${types('then the mails')}${types('and the tests')}picture queued\npause 200s\n`)
+    await until('the queue', () => /^ok .*picture queued/m.test(read(path.join(world.last, 'script.txt'))))
     await nap(4000)
     await world.cut()
-    world.start(rest)
+    world.start('pause 20s\npicture after\npause 200s\n')
     await until('all of it', () => world.said('chat').length >= 4)
     await nap(5000)
     const said = world.said('chat').map((text) => (text.startsWith('[Trunkr restarted]') ? 'restarted' : text))
@@ -378,7 +448,7 @@ const cases = {
   },
 
   /** Who waits for the user still does when the app alone is killed again and again, and its
-   *  terminal ran on at rest. */
+   *  terminal ran on at rest. Who works does that too. */
   async waits(world) {
     fs.writeFileSync(path.join(world.home, 'long'), '')
     world.start(`${field}${types('work on the cart')}click "Mails"\npause 1s\n${types('push it')}pause 200s\n`)
@@ -391,9 +461,9 @@ const cases = {
     await until('its place in the note', () => world.note().agents.some((a) => a.waits === 'asked'))
     for (const picture of ['once', 'again']) {
       await world.crash()
-      world.start(`wait "Trunkr stopped hard twice" 60s\nwait "It waited for you" 60s\npause 35s\npicture ${picture}\npause 200s\n`)
-      await until('both to wait', () => new RegExp(`^ok .*picture ${picture}`, 'm').test(read(path.join(world.last, 'script.txt'))), 120_000)
-      is(world.note().agents.map((a) => a.waits), ['twice', 'asked'], 'who waits')
+      world.start(`wait "It waited for you" 60s\npause 35s\npicture ${picture}\npause 200s\n`)
+      await until('it to wait', () => new RegExp(`^ok .*picture ${picture}`, 'm').test(read(path.join(world.last, 'script.txt'))), 120_000)
+      is(world.note().agents.map((a) => a.waits ?? a.at), ['works', 'asked'], 'who waits')
       is([world.told('chat').length, world.told('terminal').length], [1, 0], 'told')
     }
   },
@@ -422,14 +492,16 @@ const cases = {
     is(world.told('chat'), [], 'told')
   },
 
-  /** The window is closed while agents work: the chat goes on, and hears that it was a quit. */
+  /** The user wants nothing to run on: the window asks first, the chat ends, goes on at the next
+   *  start and hears that it was a quit. */
   async quit(world) {
-    const cross = windows ? '' : 'click 1256,18\n'
-    world.start(`${field}${types('work on the cart')}pause 2s\npicture works\n${cross}wait "Quit Trunkr?" 30s\nwait "It goes on with the next start" 1s\npause 500ms\npicture asks\nkeys tab, enter\npause 20s\n`)
+    world.set({ keepTerminals: 'never' })
+    world.start(`${field}${types('work on the cart')}pause 2s\npicture works\n${windows ? '' : 'click 1256,18\n'}wait "Quit Trunkr?" 30s\nwait "goes on with the next start" 1s\npause 500ms\npicture asks\nkeys tab, enter\npause 20s\n`)
     await until('the turn', () => /^ok .*picture works/m.test(read(path.join(world.last, 'script.txt'))))
     if (windows) world.send(0x10, { seen: true })
     await world.app.gone
     is(world.note().end?.way, 'quit', 'the end')
+    await until('the agent to end', () => !lives(world.pid('chat')), 10_000)
     world.start(rest)
     await until('the word', () => world.told('chat').length)
     holds(world.told('chat')[0].includes('Trunkr was quit at'), world.told('chat')[0])

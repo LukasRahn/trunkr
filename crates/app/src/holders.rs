@@ -58,6 +58,8 @@ const ENDED_WAIT: Duration = Duration::from_millis(200);
 const UNREACHED: &str = "Its terminal still runs. Connecting\u{2026}\r\n";
 /// Why a pane did not start: its terminal from before runs, or may, and cannot be shown.
 pub const MAY_RUN: &str = "Its terminal from before may still run";
+/// The same of a chat, whose agent does not end.
+pub const AGENT_MAY_RUN: &str = "Its agent from before may still run";
 /// The agent tools listener's name for this data folder (#765), in [`FOLDER`].
 const TOOLS_NAME: &str = "tools.id";
 

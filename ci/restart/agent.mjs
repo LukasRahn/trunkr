@@ -10,6 +10,7 @@
 //   push    asks for the user's leave to run a command
 //   check   starts its tests in the background, and its turn is over; with `work` that runs on
 //   serve   the same with a server, which never ends by itself
+//   slowly  answers after eight seconds
 //   else    answers, and its turn is over
 // Told of a restart it goes on: for a moment, or on and on while <home>/long is there. While
 // <home>/breaks is there every turn breaks off, for the reason that stands in it: offline, signed-out
@@ -134,7 +135,7 @@ async function hears(text, uuid) {
     else { pulse('ready'); process.stdout.write('\n> ') }
     return
   }
-  await nap(1200)
+  await nap(/\bslowly\b/.test(text) ? 8000 : 1200)
   says({ type: 'text', text: restarted ? 'I looked: two of three were done. Now the third is too.' : `Done: ${text.slice(0, 60)}` }, 'end_turn')
   over()
 }

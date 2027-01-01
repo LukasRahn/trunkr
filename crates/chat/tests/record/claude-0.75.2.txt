@@ -1,0 +1,54 @@
+-- 1 Some(Stopped)
+user Waiting say 5 "ä"
+Shell Stopped mkdir made-by-probe && echo made => Not this folder, use another name. [0]
+Quiet Allowed: mkdir made-by-probe && echo made
+text Went on after the permission answer.
+Warning careful
+-- 2 Some(Stopped)
+Shell Stopped mkdir made-by-probe && echo made => The user doesn't want to proceed with this tool use. The too [0]
+user Waiting say 36 "ä"
+Quiet Allowed: mkdir made-by-probe && echo made
+-- 3 Some(Stopped)
+Shell Done mkdir made-by-probe && echo made => changed [0]
+Warning careful
+Quiet Allowed: mkdir made-by-probe && echo made
+text Went on after the permission answer.
+user Waiting say 67 "ä"
+-- 4 Some(Stopped)
+Shell Done mkdir made-by-probe && echo made => made [0]
+Warning careful
+Quiet Allowed: mkdir made-by-probe && echo made
+text Went on after the permission answer.
+user Waiting say 98 "ä"
+-- 5 Some(Stopped)
+Shell Failed mkdir made-by-probe && echo made => mkdir: cannot create directory 'made-by-probe': File exists [0]
+Warning careful
+text Went on after the permission answer.
+user Waiting say 129 "ä"
+-- 6 Some(Stopped)
+Other Done Which colour should the button have? => Your questions have been answered: "Which colour should the  [0]
+Quiet Colour: Blue · Extras: Icon
+Warning careful
+text Thanks for the answers.
+-- 7 Some(Stopped)
+user Waiting say 160 "ä"
+Other Done Which colour should the button have? => The user answered: "Which colour should the button have?"="S [0]
+Quiet Colour: Blue · Extras: Icon
+Warning careful
+text Thanks for the answers.
+-- 8 Some(Stopped)
+user Waiting say 191 "ä"
+Other Stopped Which colour should the button have? => The user declined to answer. [0]
+Quiet Colour: Blue · Extras: Icon
+text Thanks for the answers.
+Warning careful
+-- 9 Some(Stopped)
+Other Failed the next steps => <tool_use_error>The user was not shown your plan: this tool  [0]
+user Waiting say 222 "ä"
+text The plan was answered.
+Warning careful
+-- 10 Some(Done)
+Other Failed the next steps => <tool_use_error>The user was not shown your plan: this tool  [0]
+user Waiting say 253 "ä"
+text The plan was answered.
+Ready context=false

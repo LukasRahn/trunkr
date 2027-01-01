@@ -1,0 +1,47 @@
+-- 1 Some(Done)
+user Read [[cx-exec]]
+text I will run a command.
+Shell Done Write-Output hello => hello| [0]
+Quiet Allowed: "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\po
+Warning careful
+text Codex went on.
+-- 2 Some(Done)
+user Unread say 36 "ä"
+user Read [[cx-ask]]
+Shell Stopped mkdir made-by-codex =>  [0]
+text Codex went on after the answer.
+Warning careful
+-- 3 Some(Stopped)
+user Read [[cx-ask]]
+user Unread say 67 "ä"
+Shell Stopped mkdir made-by-codex =>  [0]
+Quiet Allowed: "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\po
+-- 4 Some(Done)
+user Read [[cx-ask]]
+Shell Done mkdir made-by-codex => ||    Verzeichnis: C:\demo\work|||Mode                 LastW [0]
+Warning careful
+Quiet Allowed: "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\po
+user Unread say 98 "ä"
+text Codex went on after the answer.
+Warning careful
+-- 5 Some(Done)
+user Read [[cx-patch]]
+Edit Done C:\demo\work\note.txt =>  [1]
+user Unread say 129 "ä"
+text Patched.
+-- 6 Some(Done)
+user Read [[cx-question]]
+Warning careful
+text Codex has the answer.
+-- 7 Some(Done)
+user Unread say 160 "ä"
+user Read [[cx-question]]
+Quiet Colour: Blue (Recommended)
+text Codex has the answer.
+Warning careful
+-- 8 Some(Done)
+user Read [[cx-plan]]
+text # Plan||1. Add the button|2. Test it|
+user Unread say 191 "ä"
+ask Plan { text: "", choices: [Choice { id: "ask", label: "Start, ask first", about: Some("Asks before it leaves this folder"), allows: true }, Choice { id: "auto", label: "Start in Auto", about: Some("A second model checks risky steps"), allows: true }, Choice { id: "deny", label: "Keep planning", about: None, allows: false }] }
+Ready context=true

@@ -2,6 +2,9 @@
 //! down of the agents at work is read before a pane starts, and with their own records it says what
 //! becomes of each. This run's note takes its place before anybody is told anything, so an app that
 //! ends at every start is seen to. The workspace does the rest (`workspace::come_back`).
+//!
+//! Before 0.74.0 no run wrote such a note, and the chats' agents ended with the app: at the first
+//! start after that update the saved session says who was at work ([`of_session`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -11,12 +14,15 @@ use trunkr_config::atomic::write_atomic;
 use trunkr_config::repair::Config;
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::{PaneId, pane_of};
-use trunkr_core::session::Conversation;
+use trunkr_core::onboarding::{Version, parse_version};
+use trunkr_core::session::{self, Conversation};
+use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::accounts::accounts_of;
-use trunkr_pulse::agent_session::resume_sessions_on;
+use trunkr_pulse::agent_session::{LeftState, Thread, left_states, resume_sessions_on};
 use trunkr_pulse::come_back::note::{FILE, LARGEST, Note};
-use trunkr_pulse::come_back::record::{Asked, Homes, Record};
-use trunkr_pulse::come_back::{At, Ended, Entry, Fate, GoOn, Why, fate, twice};
+use trunkr_pulse::come_back::record::{Asked, Homes, Record, Said};
+use trunkr_pulse::come_back::{At, Ended, Entry, Fate, GoOn, Way, Why, fate, twice};
+use trunkr_pulse::state::AgentState;
 use trunkr_pulse::{Agent, codex};
 
 /// An agent that was at work when the last run ended.
@@ -46,11 +52,18 @@ impl CameBack {
         let settings = config.get("settings");
         // Without their conversations nobody goes on, or has a question.
         let go_on = resume_sessions_on(settings).then(|| GoOn::of(settings));
-        Self::at(dir, &homes(config), go_on, boot, epoch_now_ms(), cut)
+        let (homes, now) = (homes(config), epoch_now_ms());
+        let last = match fs::exists(dir.join(FILE)) {
+            Ok(false) => of_session(config, &homes, now),
+            _ => read(&dir.join(FILE)),
+        };
+        Self::at(dir, last, &homes, go_on, boot, now, cut)
     }
 
+    /// `last`: what the run before this one wrote down.
     fn at(
         dir: &Path,
+        last: Option<Note>,
         homes: &Homes,
         go_on: Option<GoOn>,
         boot: u64,
@@ -59,7 +72,7 @@ impl CameBack {
     ) -> CameBack {
         let file = dir.join(FILE);
         let (mut hard, mut who) = (Vec::new(), HashMap::new());
-        if let Some(mut last) = read(&file) {
+        if let Some(mut last) = last {
             for entry in &mut last.agents {
                 entry.kept &= !pane_of(&entry.pane).is_some_and(|pane| cut.contains(&pane));
             }
@@ -134,6 +147,51 @@ fn read(file: &Path) -> Option<Note> {
     note
 }
 
+/// The first version that writes a note.
+const WRITES: Version = Version { major: 0, minor: 74, patch: 0 };
+/// What the last run of an older version was at goes on for so long after it (ms).
+const LATELY: u64 = 24 * 60 * 60 * 1000;
+/// An agent's file can be a moment older than the word of what it does (ms).
+const APART: u64 = 2_000;
+
+/// Whose chat was at work as an older version than [`WRITES`] ended, which wrote no note: the session
+/// that it saved has what each agent did, and the agent's own record has to bear that out.
+fn of_session(config: &Config, homes: &Homes, now: u64) -> Option<Note> {
+    let seen = config.get("ui")?.get("lastSeenVersion")?.as_str().and_then(parse_version)?;
+    if seen >= WRITES {
+        return None;
+    }
+    let left = left_states(config.get("lastLayout"));
+    let session = session::restore(config)?;
+    let leaves = session.tabs.iter().flat_map(|tab| trunkr_core::tree::all_leaves(&tab.tree));
+    let mut end = 0;
+    let works = leaves.filter_map(|leaf| {
+        let launch = PaneLaunch::of_leaf(leaf);
+        let id = leaf.get("id")?.as_str()?;
+        let (agent, talk) = session.sessions.get(&pane_of(id)?)?;
+        let thread = Thread::recorded(agent, talk).filter(|_| launch.chat && launch.ssh.is_none())?;
+        let LeftState { state, since, .. } = *left.get(&pane_of(id)?)?;
+        let at = match state {
+            AgentState::Working => At::Works,
+            AgentState::NeedsYou => homes.asked(&thread).map(|_| At::Asks)?,
+            AgentState::Done => return None,
+        };
+        let (record, wrote) = homes.look(&thread, since);
+        // A message that it never got is nowhere any more.
+        let unread = record.said == Said::Over && record.at < since;
+        if unread || wrote + APART < since || wrote + LATELY < now {
+            return None;
+        }
+        end = end.max(wrote);
+        let pane = id.to_owned();
+        Some(Entry { pane, thread, at, since, agents: 0, commands: 0, kept: false, waits: None })
+    });
+    let agents: Vec<Entry> = works.collect();
+    let end = end.min(now);
+    let note = Note { began: end, written: end, end: Some((Way::Update, end)), hard: vec![], agents };
+    (!note.agents.is_empty()).then_some(note)
+}
+
 /// Where the agents under each account in `config` keep their conversations.
 fn homes(config: &Config) -> Homes {
     let system = crate::agents::system_homes().codex;
@@ -148,8 +206,8 @@ fn homes(config: &Config) -> Homes {
 
 #[cfg(test)]
 mod tests {
-    use trunkr_pulse::agent_session::Thread;
-    use trunkr_pulse::come_back::{How, Way};
+    use serde_json::{Value, json};
+    use trunkr_pulse::come_back::How;
 
     use super::*;
 
@@ -188,7 +246,8 @@ mod tests {
 
     fn start(dir: &Path, now: u64) -> CameBack {
         let homes = Homes { claude: vec![dir.join("claude")], codex: Vec::new() };
-        CameBack::at(dir, &homes, Some(GoOn::Itself), NOW - 1_000 * MIN, now, &HashSet::new())
+        let (last, boot) = (read(&dir.join(FILE)), NOW - 1_000 * MIN);
+        CameBack::at(dir, last, &homes, Some(GoOn::Itself), boot, now, &HashSet::new())
     }
 
     fn fates(came: &CameBack) -> Vec<(PaneId, Fate)> {
@@ -240,7 +299,8 @@ mod tests {
         // The transcript was written just now, and the computer started after that.
         let later = now + 5 * MIN;
         let (go_on, boot) = (Some(GoOn::Itself), now + 2 * MIN);
-        let came = CameBack::at(dir.path(), &homes, go_on, boot, later, &HashSet::new());
+        let last = read(&dir.path().join(FILE));
+        let came = CameBack::at(dir.path(), last, &homes, go_on, boot, later, &HashSet::new());
         assert_eq!(came.who[&1].ended.how, How::PowerCut);
         assert!(came.who[&1].ended.at >= now - MIN);
         assert_eq!(fates(&came), [(1, Fate::GoesOn)]);
@@ -284,6 +344,81 @@ mod tests {
             came.note.agents.iter().map(|e| e.pane.as_str()).collect::<Vec<_>>(),
             ["pane-2"]
         );
+    }
+
+    /// The session an older version saved, with a chat each that did `states`; `chat`: whether they are
+    /// chats.
+    fn saved(version: &str, states: &[(usize, &str, u64)], chat: bool) -> Config {
+        let tabs = states.iter().map(|(n, is, since)| {
+            let leaf = json!({"type": "leaf", "id": format!("pane-{n}"), "chat": chat,
+                "cwd": "/shop", "startCommand": "claude", "agentSession": sid(*n),
+                "agentState": {"is": is, "since": since, "seen": false}});
+            json!({"id": format!("tab-{n}"), "title": "shop", "tree": leaf})
+        });
+        let tabs: Vec<Value> = tabs.collect();
+        let mut config = Config::new();
+        config.insert("lastLayout".into(), json!({"tabs": tabs, "activeTabIndex": 0}));
+        config.insert("ui".into(), json!({"lastSeenVersion": version}));
+        config
+    }
+
+    /// WHEN the app was updated from a version that wrote no note THEN the chats that the update cut
+    /// off in a turn go on by themselves, as their own records bear out, and nobody else does: not one
+    /// that was done, or got done, or whose file is from before, nor a terminal's agent, which ran on.
+    #[test]
+    fn the_first_update_cuts_no_chat_off() {
+        let dir = folder();
+        let project = dir.path().join("claude/projects/shop");
+        fs::create_dir_all(&project).unwrap();
+        let now = epoch_now_ms();
+        let time = |ms: u64| chrono::DateTime::from_timestamp_millis(ms as i64).unwrap();
+        let says = |ago: u64, reason: &str, what: Value| {
+            json!({"type": "assistant", "timestamp": time(now - ago).to_rfc3339(),
+                "message": {"id": "m", "stop_reason": reason, "content": [what]}})
+        };
+        let text = || json!({"type": "text", "text": "Done"});
+        let call = json!({"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "ls"}});
+        let rows = [
+            (1, says(MIN, "tool_use", call.clone())),
+            (2, says(MIN, "end_turn", text())),
+            (3, says(MIN, "tool_use", call.clone())),
+            (4, says(MIN, "end_turn", text())),
+            (5, says(20 * MIN, "end_turn", text())),
+        ];
+        for (n, row) in rows {
+            fs::write(project.join(format!("{}.jsonl", sid(n))), format!("{row}\n")).unwrap();
+        }
+        let since = now - 10 * MIN;
+        // 6 has no file, and 7's is from before what it is said to do.
+        fs::write(project.join(format!("{}.jsonl", sid(7))), "{}\n").unwrap();
+        let states = [
+            (1, "working", since),
+            (2, "done", since),
+            (3, "needsYou", since),
+            (4, "working", since),
+            (5, "working", since),
+            (6, "working", since),
+            (7, "working", now + MIN),
+        ];
+        let homes = Homes { claude: vec![dir.path().join("claude")], codex: Vec::new() };
+        let last = |version, chat, now| of_session(&saved(version, &states, chat), &homes, now);
+        let note = last("0.73.1", true, now).expect("nobody was at work");
+        let at = |n: usize, at| Entry { at, since, ..entry(n, at) };
+        assert_eq!(note.agents, [at(1, At::Works), at(3, At::Asks), at(4, At::Works)]);
+        assert!(matches!(note.end, Some((Way::Update, at)) if at <= now && at + MIN > now));
+        let go_on = Some(GoOn::Itself);
+        let came = CameBack::at(dir.path(), Some(note), &homes, go_on, 0, now, &HashSet::new());
+        assert_eq!(fates(&came), [(1, Fate::GoesOn), (3, Fate::Asked), (4, Fate::Idle)]);
+        // From now on there is a note.
+        assert!(fs::exists(dir.path().join(FILE)).unwrap());
+        for other in [
+            last("0.74.0", true, now),
+            last("", true, now),
+            last("0.73.1", false, now),
+            last("0.73.1", true, now + 2 * LATELY),
+        ] {
+            assert_eq!(other, None);
+        }
     }
 
     /// WHEN the note is half of one, or not there, THEN the start goes on without it and writes its

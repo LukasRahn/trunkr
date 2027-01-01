@@ -605,8 +605,16 @@ mod tests {
     use super::*;
     use crate::config::AppConfig;
     use crate::pane::Shell;
+    use crate::holders::Holders;
+    use crate::holders::chat::Found;
+    use crate::holders::chat::tests::{agent, holders_in};
     use gpui::{TestAppContext, VisualTestContext};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use trunkr_chat::engine::{Engine as _, Message};
     use trunkr_chat::model::{Answer, AskKind, Phase};
+    use trunkr_chat::unsent::Unsent;
+    use trunkr_core::dialog::Running;
     use trunkr_core::layout::Tabs;
     use trunkr_core::projects::Place;
 
@@ -799,5 +807,125 @@ mod tests {
         let plain = PaneLaunch { chat: false, ..chat("claude", &here) };
         assert_eq!(start(&plain, ShellKind::System), None);
         assert_eq!(start(&chat("npm test", &here), ShellKind::System), None);
+    }
+
+    /// A window whose pane 1 shows the chat of an agent that ran on, in the holders it has.
+    fn rejoined(
+        beat: u32,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, Entity<ChatView>, Arc<Holders>, tempfile::TempDir, &mut VisualTestContext)
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let holders = holders_in(dir.path());
+        agent(&holders, "pane-1", beat, None).0.let_go();
+        let Some(Found::Chat(kept)) = holders.find(&["pane-1".into()]).remove("pane-1") else {
+            panic!("it does not run")
+        };
+        let (view, cx) = window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.launcher.keep_terminals(Some(holders.clone()));
+                ws.rejoin_chats(vec![(1, *kept)], window, cx);
+            });
+        });
+        let shown = cx.update(|_, cx| view.read(cx).chat_in(1, cx)).expect("no chat");
+        until(&shown, cx, |chat| chat.phase == Phase::Ready);
+        (view, shown, holders, dir, cx)
+    }
+
+    /// The agent's words come from a process of its own.
+    fn until(
+        shown: &Entity<ChatView>,
+        cx: &mut VisualTestContext,
+        is: impl Fn(&trunkr_chat::model::Chat) -> bool,
+    ) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !cx.update(|_, cx| is(shown.read(cx).chat())) {
+            assert!(Instant::now() < end, "{:?}", cx.update(|_, cx| shown.read(cx).tail(9)));
+            std::thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+    }
+
+    /// WHEN Trunkr is closed while the agent of a chat works THEN nothing is asked and the agent
+    /// works on; the next start shows all that it did, and its pane's close ends it.
+    #[gpui::test]
+    fn a_chat_at_work_runs_on_at_the_quit(cx: &mut TestAppContext) {
+        let (view, shown, holders, _dir, cx) = rejoined(300, cx);
+        cx.update(|_, cx| shown.update(cx, |chat, cx| assert!(chat.tell("hello", cx))));
+        until(&shown, cx, |chat| chat.phase == Phase::Working);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                let one = Running { agents: 1, terminals: 0 };
+                assert_eq!(ws.quit_counts(&[1], cx), (one, one));
+                assert_eq!(ws.live_outside_holders(cx).count(), 0);
+                assert!(ws.should_close(window, cx), "it asked");
+            });
+        });
+        std::thread::sleep(Duration::from_millis(1_200));
+        let Some(Found::Chat(kept)) = holders.find(&["pane-1".into()]).remove("pane-1") else {
+            panic!("it ended")
+        };
+        assert_eq!(kept.engine.chat().thread.turns().len(), 1);
+        assert_eq!(kept.engine.chat().phase, Phase::Ready, "it got done alone");
+        let gone = kept.program.gone();
+        drop(kept);
+        assert!(gone.wait(Duration::from_secs(10)));
+    }
+
+    /// WHEN Trunkr is closed while a chat rests THEN nothing is asked either, and its agent ends with
+    /// Trunkr: the next start brings the conversation back.
+    #[gpui::test]
+    fn a_chat_at_rest_ends_with_the_app(cx: &mut TestAppContext) {
+        let (view, shown, holders, _dir, cx) = rejoined(1, cx);
+        let pid = cx.update(|_, cx| shown.read(cx).process()).expect("it runs");
+        let start = trunkr_askpass::peer::root(pid).unwrap().1;
+        cx.update(|window, cx| {
+            crate::config::set_setting(cx, "resumeSessions", serde_json::json!(true));
+            view.update(cx, |ws, cx| {
+                assert_eq!(ws.live_outside_holders(cx).count(), 0);
+                assert!(ws.should_close(window, cx), "it asked");
+            });
+        });
+        let end = Instant::now() + Duration::from_secs(10);
+        while trunkr_askpass::peer::root(pid).is_some_and(|(_, at)| at == start) {
+            assert!(Instant::now() < end, "it runs on");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(holders.find(&["pane-1".into()]).is_empty());
+    }
+
+    /// WHEN a chat whose agent ran on comes back THEN what waited in its field and in its queue is
+    /// there, and the queue goes out as the agent gets done, without a click.
+    #[gpui::test]
+    fn a_queue_goes_on_with_an_agent_that_ran_on(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let holders = holders_in(dir.path());
+        let (held, mut engine) = agent(&holders, "pane-1", 300, None);
+        engine.send(Message::says("hello"));
+        held.does(engine.take_done().unwrap());
+        held.let_go();
+        let Some(Found::Chat(kept)) = holders.find(&["pane-1".into()]).remove("pane-1") else {
+            panic!("it does not run")
+        };
+        let (view, cx) = window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.launcher.keep_terminals(Some(holders.clone()));
+                ws.rejoin_chats(vec![(1, *kept)], window, cx);
+                let chat = ws.chat_in(1, cx).unwrap();
+                let queue = vec![Message::says("and then")].into_iter().collect();
+                let left =
+                    Unsent { draft: Message::says("maybe"), queue, flows: 1, ..Unsent::default() };
+                chat.update(cx, |chat, cx| chat.takes_back(left, 0, cx));
+            });
+        });
+        let shown = cx.update(|_, cx| view.read(cx).chat_in(1, cx)).expect("no chat");
+        let done = |chat: &trunkr_chat::model::Chat| {
+            chat.thread.turns().len() == 2 && chat.phase == Phase::Ready
+        };
+        until(&shown, cx, done);
+        cx.update(|_, cx| assert_eq!(shown.read(cx).unsent(cx).draft.text, "maybe"));
     }
 }
