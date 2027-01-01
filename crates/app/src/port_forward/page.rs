@@ -421,7 +421,7 @@ mod tests {
             *lock(&cx.global::<Ways>().0[0].run) = Some(run.clone());
         });
         assert_eq!(run.poll(), RunState::Starting);
-        cx.quit();
+        crate::secret_clipboard::tests::quit(cx);
         let begun = Instant::now();
         while !matches!(run.poll(), RunState::Ended { .. }) {
             assert!(begun.elapsed() < Duration::from_secs(20), "it runs on without the app");

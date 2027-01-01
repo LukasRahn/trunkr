@@ -157,17 +157,17 @@ fn a_page_is_found_by_its_name_and_by_its_words(cx: &mut TestAppContext) {
     press(&view, "tab", cx);
     cx.simulate_input("sal");
     assert_eq!(names(&view, cx).0, ["Sales"]);
-    press(&view, "ctrl-a", cx);
+    press(&view, "secondary-a", cx);
     types(&view, "ticket", cx);
     assert_eq!(names(&view, cx).0, ["Sales", "Guide"]);
     let list = card(&view, cx).unwrap();
     let said = cx.update(|_, cx| list.read(cx).said());
     assert_eq!(said, ["\u{2026}bought a ticket", "How to Buy a ticket first"]);
     // The words of the newest version alone: the one before is not what opens.
-    press(&view, "ctrl-a", cx);
+    press(&view, "secondary-a", cx);
     types(&view, "card", cx);
     assert!(names(&view, cx).0.is_empty());
-    press(&view, "ctrl-a", cx);
+    press(&view, "secondary-a", cx);
     // The project it is of finds it too.
     types(&view, "docs", cx);
     assert_eq!(names(&view, cx).0, ["Guide"]);
@@ -185,7 +185,7 @@ fn a_removed_page_comes_back(cx: &mut TestAppContext) {
     // A key that is held down takes one.
     press(&view, "delete", cx);
     assert_eq!(names(&view, cx).0, ["Sales"]);
-    press(&view, "ctrl-z", cx);
+    press(&view, "secondary-z", cx);
     assert_eq!(names(&view, cx), (vec!["Checkout".into(), "Sales".into()], Some(0)));
 
     std::thread::sleep(Duration::from_millis(super::super::super::prompt_list::HELD_MS + 50));
@@ -204,7 +204,7 @@ fn a_page_gets_a_name_of_the_users(cx: &mut TestAppContext) {
     let (view, cx, _two, _data) = window(cx);
     open(&view, None, cx);
     press(&view, "right f2", cx);
-    press(&view, "ctrl-a", cx);
+    press(&view, "secondary-a", cx);
     // The keys of the list are the name's for as long.
     types(&view, "What we sold", cx);
     press(&view, "enter", cx);
@@ -213,7 +213,7 @@ fn a_page_gets_a_name_of_the_users(cx: &mut TestAppContext) {
     assert_eq!((named.kept, named.title()), (true, "Sales"));
     types(&view, "sales", cx);
     assert_eq!(names(&view, cx).0, ["What we sold"], "by its agent's name too");
-    press(&view, "ctrl-a backspace right", cx);
+    press(&view, "secondary-a backspace right", cx);
     press(&view, "f2", cx);
     types(&view, "x", cx);
     press(&view, "escape", cx);
