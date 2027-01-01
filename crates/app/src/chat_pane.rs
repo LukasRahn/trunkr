@@ -1245,6 +1245,8 @@ impl Render for ChatView {
             .flex()
             .flex_col()
             .bg(hsla(t.bg))
+            // The pane cuts nothing off at its round corners.
+            .rounded_b(trunkr_ui::inner_rpx(tokens::RADIUS_MD))
             .text_color(hsla(t.text))
             .text_size(px(self.size))
             .line_height(relative(1.55))

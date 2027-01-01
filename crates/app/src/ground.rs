@@ -8,12 +8,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Corners, Div, Hsla, Pixels, RenderImage, Window, canvas,
-    div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, size,
+    AnyElement, App, Bounds, ContentMask, Corners, Div, Hsla, Pixels, Point, RenderImage, Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 use trunkr_core::browser_pane::around;
 use trunkr_core::chrome::{ChromeTheme, Rgba};
 use trunkr_core::layout::Rect;
+use trunkr_core::oklab;
 use trunkr_core::theme_ground::{self, PATTERN_UNDER_WORDS, PICTURE};
 use trunkr_core::theme_style::{Fill, Light, Pattern, Print, Style};
 use trunkr_ui::hsla;
@@ -344,6 +345,18 @@ pub fn cover(cx: &App) -> Option<impl IntoElement> {
     Some(cover.absolute().top_0().left_0().size_full())
 }
 
+/// The ground's colour at `at` in the window, its pattern aside: for the few pixels at a page's
+/// round corner, where nothing of the ground is drawn. `None` over an image.
+pub fn colour_at(at: Point<Pixels>, window: &Window, cx: &App) -> Option<Rgba> {
+    let theme = cx.try_global::<crate::theme::ActiveTheme>()?;
+    if theme.image.is_some() {
+        return None;
+    }
+    let (whole, chrome) = (window.viewport_size(), &theme.palette.chrome);
+    let own = theme_ground::Ground::of(chrome, &theme.style);
+    Some(oklab::to_rgba(own.at(at.x / whole.width, at.y / whole.height)))
+}
+
 /// How far the pane in use shines: the room between two cards, so never onto the next one.
 const SHINE: f32 = trunkr_core::window_layout::GAP;
 /// How soft its light is: gone within that room, where it would else end in a hard edge. Twice this
@@ -395,6 +408,21 @@ pub fn shine(
 pub fn of_page(t: &ChromeTheme, cx: &App) -> Hsla {
     let image = crate::theme::background(cx).is_some();
     hsla(if image { t.ground } else { Rgba::hexa(0, 0.0) })
+}
+
+/// For a test: how round each thing painted in the lower corners of `at` is there.
+#[cfg(test)]
+pub fn lower_corners(at: Bounds<Pixels>, window: &Window) -> Vec<f32> {
+    let scale = window.scale_factor();
+    let near = |a: gpui::ScaledPixels, b: Pixels| (a.as_f32() / scale - b.as_f32()).abs() < 1.6;
+    let quads = window.drawn_scene().quads.iter().filter(|q| !q.background.is_transparent());
+    let low = quads.filter(|q| near(q.bounds.bottom(), at.bottom()));
+    low.flat_map(|q| {
+        let left = near(q.bounds.left(), at.left()).then_some(q.corner_radii.bottom_left);
+        let right = near(q.bounds.right(), at.right()).then_some(q.corner_radii.bottom_right);
+        [left, right].into_iter().flatten().map(|r| r.as_f32() / scale)
+    })
+    .collect()
 }
 
 #[cfg(test)]

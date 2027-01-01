@@ -542,6 +542,7 @@ impl ChatView {
                 .flex()
                 .flex_col()
                 .bg(hsla(t.bg))
+                .rounded_b(trunkr_ui::inner_rpx(tokens::RADIUS_MD))
                 .child(
                     gpui::canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| {})
                         .absolute()

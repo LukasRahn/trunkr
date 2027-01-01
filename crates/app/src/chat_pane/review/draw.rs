@@ -74,12 +74,15 @@ impl Render for Review {
         let rows = self.render_rows(&t, cx);
         let p = part(self.opens.now);
         let rests = self.opens.rests() && !self.shuts;
+        // The pane's own lower corners: nothing cuts the sheet off there.
+        let end = trunkr_ui::inner_rpx(tokens::RADIUS_MD);
         let inside = div()
             .flex()
             .flex_col()
             .child(top)
             .child(div().flex().flex_1().min_h(px(0.0)).w_full().children(names).child(rows))
-            .children(foot);
+            // The lines end over the round corners: a changed one's ground would lie in them.
+            .child(div().flex_none().w_full().min_h(end).children(foot));
         let sheet = div()
             .id("chat-review")
             .debug_selector(|| "chat-review".into())
@@ -97,7 +100,7 @@ impl Render for Review {
             window.request_animation_frame();
         }
         if rests {
-            return sheet.inset_0().child(inside.size_full());
+            return sheet.inset_0().rounded_b(end).child(inside.size_full());
         }
         // It grows out of the line at the turn's end, and what is in it stands where it will be.
         let line = self.of.line;
@@ -111,7 +114,8 @@ impl Render for Review {
             .top(px(y))
             .w(px(lerp(right, wide, p) - x))
             .h(px(lerp(to, high, p) - y))
-            .rounded(rpx(lerp(tokens::RADIUS_MD, 0.0, p)))
+            .rounded_t(rpx(lerp(tokens::RADIUS_MD, 0.0, p)))
+            .rounded_b(end)
             .child(
                 inside
                     .absolute()
@@ -125,7 +129,8 @@ impl Render for Review {
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(rpx(lerp(tokens::RADIUS_MD, 0.0, p)))
+                    .rounded_t(rpx(lerp(tokens::RADIUS_MD, 0.0, p)))
+                    .rounded_b(end)
                     .border_1()
                     .border_color(hsla(t.border_active).opacity(1.0 - smooth(0.6, 1.0, p))),
             )
