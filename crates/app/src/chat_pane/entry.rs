@@ -687,7 +687,10 @@ impl ChatView {
             (false, false) => DIFF_SHOWN,
         };
         let total = change.lines.len();
-        let path = change.path.clone();
+        // Once it is done, a file that was moved is where it went.
+        let went = change.moved_to.as_ref().filter(|_| tool.status == ToolStatus::Done);
+        let path = went.unwrap_or(&change.path).clone();
+        let name = way(change, |path| self.short_now(path));
         let line = change.lines.iter().find_map(|l| l.new_line);
         let more = total > DIFF_SHOWN || refused;
         div()
@@ -719,10 +722,7 @@ impl ChatView {
                             .text_color(hsla(t.text_dim))
                             .into_any_element(),
                     })
-                    .child(
-                        cut_text(("edit-path", id * 64 + index as u64), self.short_now(&path))
-                            .min_w(px(0.0)),
-                    )
+                    .child(cut_text(("edit-path", id * 64 + index as u64), name).min_w(px(0.0)))
                     .child(counts(change.added, change.removed, t))
                     .when(refused, |d| {
                         let words = if tool.status == ToolStatus::Failed {
@@ -743,7 +743,7 @@ impl ChatView {
                             })),
                     ),
             )
-            .when(most > 0, |d| d.child(p.diff(change, most, cx)))
+            .when(most > 0 && total > 0, |d| d.child(p.diff(change, most, cx)))
             .when(open && !tool.output.trim().is_empty() && refused, |d| {
                 d.child(
                     div()
@@ -859,6 +859,14 @@ impl ChatView {
     /// `path` as it reads from the folder the agent works in.
     pub(super) fn short(&self, path: &str) -> String {
         super::review::under(path, &self.by_now(&self.cwd()))
+    }
+}
+
+/// The file of `change`, and where it goes if it does.
+pub(super) fn way(change: &FileChange, short: impl Fn(&str) -> String) -> String {
+    match &change.moved_to {
+        Some(to) => format!("{} \u{2192} {}", short(&change.path), short(to)),
+        None => short(&change.path),
     }
 }
 

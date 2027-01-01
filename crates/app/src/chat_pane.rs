@@ -37,6 +37,7 @@ pub(crate) mod pictures;
 mod pins;
 mod popup;
 mod rail;
+mod reach;
 mod reel;
 mod review;
 pub(crate) mod rich;
@@ -213,6 +214,8 @@ pub(crate) struct ChatView {
     accounts: Option<Accounts>,
     composer: Entity<TextArea>,
     shots: Vec<composer::Shot>,
+    /// Enter was pressed before all of them were read: then it goes, now or in its turn.
+    sends: Option<bool>,
     pasted: Vec<pasted::Pasted>,
     from_pages: page_notes::FromPages,
     /// How many pictures and texts went along so far.
@@ -363,6 +366,7 @@ impl ChatView {
             composer,
             shots: Vec::new(),
             pasted: Vec::new(),
+            sends: None,
             from_pages: Default::default(),
             along: 0,
             said: Vec::new(),
@@ -440,6 +444,8 @@ impl ChatView {
             self.leaves = Some(running.gone());
         }
         (self.pump, self.last) = (None, None);
+        // One that ended before it was up has not heard it: the next start says it.
+        self.first = self.first.take().or_else(|| Some(self.talk.take_opening()?.text));
         self.talk.pause();
         self.ask = ask::AskState::default();
         self.lay_out();
@@ -472,6 +478,12 @@ impl ChatView {
     /// `text` is the first the agent hears, once it is up.
     pub(crate) fn hears_first(&mut self, text: String) {
         self.first = Some(text);
+    }
+
+    /// Another conversation comes here: what this one was to begin with is nothing for that.
+    pub(crate) fn forgets_first(&mut self) {
+        self.talk.take_opening();
+        self.first = None;
     }
 
     /// It goes on after a restart, now or once it is up: `first` is what it hears, and behind that all
@@ -548,6 +560,9 @@ impl ChatView {
         self.rail.down.anew();
         self.picks.anew();
         self.turns_anew();
+        self.pages.borrow_mut().clear();
+        self.folds.clear();
+        self.pick = None;
         if let Some(choice) = self.choice.take() {
             self.talk.begin_with(choice);
         }
@@ -620,7 +635,9 @@ impl ChatView {
         if self.place.as_deref().is_some_and(|id| self.chat().task(id).is_none()) {
             self.place = None;
         }
-        self.ask.follow(self.talk.chat());
+        if self.ask.follow(self.talk.chat()) {
+            self.look_beyond(cx);
+        }
         // Only what is new here: another chat of this agent may have something else in use.
         if !self.offered.as_ref().is_some_and(|offer| offer.is_of(self.talk.chat())) {
             self.offered = Offer::of(self.talk.chat());

@@ -359,6 +359,9 @@ impl Workspace {
         let Some(launch) = self.panes.get(&pane).map(|p| p.launch.clone()) else { return };
         self.edit_leaf(pane, |tabs| tabs.set_account(pane, account.as_deref()));
         let launch = PaneLaunch { account, ..launch };
+        if let Some(chat) = self.chat_in(pane, cx) {
+            chat.update(cx, |chat, _| chat.forgets_first());
+        }
         self.start_pane_on(pane, launch, Some(on), None, window, cx);
         self.activate_unless_detached(pane, window, cx);
         cx.notify();

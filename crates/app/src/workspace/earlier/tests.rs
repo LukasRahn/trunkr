@@ -288,12 +288,16 @@ fn an_empty_chat_goes_on_with_it(cx: &mut TestAppContext) {
     let pane = chat(&view, "claude", cx);
     until(cx, "the chat", |cx| cx.update(|_, cx| view.read(cx).chat_in(pane, cx).is_some()));
     let panes = cx.update(|_, cx| view.read(cx).panes.len());
+    // What the empty one was to begin with is nothing for the other conversation.
+    let empty = cx.update(|_, cx| view.read(cx).chat_in(pane, cx).unwrap());
+    empty.update(cx, |chat, _| chat.hears_first("You take over".into()));
     open(&view, &EarlierConversations { project: None, pane: Some(pane) }, cx);
     pick(&view, "Fix the cart", cx);
     let has = |cx: &mut Cx, thread: Thread| cx.update(|_, cx| view.read(cx).pane_in_talk(&thread));
     until(cx, "the conversation", |cx| has(cx, thread(Agent::Claude, CART)).is_some());
     assert_eq!(has(cx, thread(Agent::Claude, CART)), Some(pane));
     assert_eq!(cx.update(|_, cx| view.read(cx).panes.len()), panes, "a second pane");
+    assert_eq!(empty.read_with(cx, |chat, _| chat.first_words()), None);
 }
 
 /// WHEN a tab was closed and its conversation goes on from the list THEN Undo of the closed one does
