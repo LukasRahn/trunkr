@@ -19,7 +19,8 @@ use trunkr_account::contract::{
     normalize_invite_code,
 };
 use trunkr_account::copy::{
-    SYNC_NEEDS_PREMIUM, premium_had_text, premium_welcome, premium_welcome_due, redeem_error_text,
+    SYNC_NEEDS_PREMIUM, address_unconfirmed, premium_had_text, premium_welcome,
+    premium_welcome_due, redeem_error_text,
 };
 use trunkr_account::copy::{
     UsernameSave, any_code, delete_error_text, error_text, methods_error_text, password_problem,
@@ -685,19 +686,21 @@ struct Redeeming(bool);
 
 impl gpui::Global for Redeeming {}
 
-/// The line of the message that this account has Premium (#695): once per account on this device,
-/// the first time the app sees it. `None`: nothing to tell.
-pub fn premium_news(cx: &mut App) -> Option<&'static str> {
+/// The message that this account has Premium (#695), as [`premium_welcome`] has it: once per account
+/// on this device, the first time the app sees it. `None`: nothing to tell.
+pub fn premium_news(cx: &mut App) -> Option<(&'static str, &'static str, &'static str)> {
     if cx.try_global::<Redeeming>().is_some_and(|r| r.0) {
         return None;
     }
     let state = account::state(cx);
     let id = premium_welcome_due(&state, &welcomed(cx))?;
+    let unconfirmed = address_unconfirmed(&state);
     let premium = state.premium?;
     // Told as it is said. With no config at all it is not told, or it would come at every look; a
     // config that cannot be saved keeps the mark for this run only.
     premium_told(id, cx);
-    welcomed(cx).contains(&id).then(|| premium_welcome(&premium))
+    let sync_off = crate::sync::is_off(cx);
+    welcomed(cx).contains(&id).then(|| premium_welcome(&premium, unconfirmed, sync_off))
 }
 
 /// Redeem code…: a code for Premium, for an account that has none (#695: the account settings
@@ -1612,7 +1615,7 @@ mod tests {
         cx.update(|_, cx| cx.set_global(Redeeming(true)));
         assert_eq!(news(cx), None, "a code on its way: who typed it knows");
         cx.update(|_, cx| cx.set_global(Redeeming(false)));
-        assert_eq!(news(cx), Some("Active on this account"));
+        assert_eq!(news(cx), Some(("Premium", "Active on this account", "Account")));
         let kept = cx.update(|_, cx| crate::config::setting_value(cx, WELCOMED).cloned());
         assert_eq!(kept, Some(json!([1])), "kept on this device, by the account's id");
         assert_eq!(news(cx), None, "not again for this account");
