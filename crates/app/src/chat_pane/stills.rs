@@ -13,6 +13,7 @@ use gpui::{App, AppContext as _, Bounds, Context, Pixels, RenderImage, Task, Win
 use trunkr_chat::model::Kind;
 use trunkr_chat::page;
 use trunkr_chat::page::wrong::{Around, Way as Does, Wrong};
+use trunkr_chat::pages::Told;
 use trunkr_chat::rows::Row;
 use trunkr_chat::text::{Block, Source};
 use trunkr_chat::versions::{Version, Versions};
@@ -327,6 +328,11 @@ impl Stills {
     /// Which version the page of `key` is, once it is written.
     pub fn version(&self, key: &Key) -> Option<Version> {
         self.versions.get(&key.place)?.at(key.entry, key.n)
+    }
+
+    /// What was told of the page in `file` in the agent's own answers.
+    pub fn told(&self, file: &str) -> Option<&Told> {
+        self.versions.get(&None)?.told(file)
     }
 
     /// Whether the page of `key` is folded to a line: there is a newer one. One that stands there

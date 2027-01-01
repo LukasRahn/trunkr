@@ -1,10 +1,11 @@
-//! The pages of a conversation on their way into the list of all pages ([`crate::page_store`]): as an
-//! answer ends, whether anybody sees it or not, and once more as a conversation is read again, which
-//! adds what the list does not have. And the way back from that list to the answer.
+//! The pages of a conversation on their way into the list of all pages ([`crate::page_store`]): each as
+//! soon as it is whole, whether anybody sees it or not, and once more as a conversation is read again,
+//! which adds what the list does not have. And the way back from that list to the answer.
 
 use gpui::Context;
 use trunkr_chat::model::{Chat, Entry, Kind, Phase};
-use trunkr_chat::pages::{Writer, entry_with, written_in};
+use trunkr_chat::page;
+use trunkr_chat::pages::{Page, Writer, entry_with, written_in};
 use trunkr_ui::chrome;
 
 use super::ChatView;
@@ -15,6 +16,8 @@ use crate::page_store::{are_on, store};
 pub(super) struct Made {
     /// Entries up to this one were.
     upto: u64,
+    /// The entry the agent is still writing, and where its last line began as it was looked at.
+    open: (u64, usize),
     /// The conversation it goes on with, until the agent says that itself.
     talk: Option<String>,
 }
@@ -23,7 +26,7 @@ impl Made {
     /// A start of the chat, in conversation `talk` if it goes on with one: the entries are counted
     /// anew.
     pub fn new(talk: Option<String>) -> Made {
-        Made { upto: 0, talk }
+        Made { talk, ..Made::default() }
     }
 
     /// The entries of the agent's answers that came to their end since the last look.
@@ -34,6 +37,19 @@ impl Made {
         let ended: Vec<&Entry> = new.iter().take_while(writes).collect();
         self.upto = ended.last().map_or(self.upto, |entry| entry.id);
         ended
+    }
+
+    /// The answer the agent is still writing, where one more page of it may be whole since the last
+    /// look: it can be opened from then on. Asked at every word, so only what is new is looked at.
+    fn still_written<'a>(&mut self, chat: &'a Chat) -> Option<&'a Entry> {
+        let all = chat.thread.entries();
+        let entry = all.get(all.partition_point(|entry| entry.id <= self.upto))?;
+        let Kind::Text { text, open: true } = &entry.kind else { return None };
+        let from = if self.open.0 == entry.id { self.open.1 } else { 0 };
+        let new = text.get(from..).unwrap_or(text);
+        self.open = (entry.id, text.rfind('\n').map_or(0, |at| at + 1));
+        let fence = new.contains("```") || new.contains("~~~");
+        (fence && page::count(text) > 0).then_some(entry)
     }
 }
 
@@ -49,6 +65,17 @@ impl ChatView {
         self.made.talk = Some(id.to_owned());
     }
 
+    /// Its agent has answered `text`, in a test.
+    #[cfg(test)]
+    pub(crate) fn has_answered(&mut self, text: &str, cx: &mut Context<Self>) {
+        let mut agent = Box::new(trunkr_chat::engine::Starting::default());
+        let chat = trunkr_chat::engine::Engine::chat_mut(&mut *agent);
+        chat.phase = Phase::Ready;
+        chat.thread.push(Some(1000), "", Kind::Text { text: text.to_owned(), open: false });
+        self.talk = trunkr_chat::talk::Talk::new(agent);
+        self.changed(cx);
+    }
+
     /// Has the pages listed that were written since the last look. Those of a subagent are not the
     /// answer's.
     pub(super) fn note_pages(&mut self, cx: &mut Context<Self>) {
@@ -58,11 +85,13 @@ impl ChatView {
         }
         let Some(talk) = self.talk_id().map(str::to_owned) else { return };
         let ended = self.made.ended(self.talk.chat());
+        let still = self.made.still_written(self.talk.chat());
         if !are_on(cx) {
             return;
         }
         let pages: Vec<_> = ended
             .into_iter()
+            .chain(still)
             .filter_map(|entry| match &entry.kind {
                 Kind::Text { text, .. } => Some(written_in(text, entry.at)),
                 _ => None,
@@ -72,13 +101,22 @@ impl ChatView {
         if pages.is_empty() {
             return;
         }
-        let writer = Writer {
+        let css = self.stills.css(chrome(cx));
+        store(cx).read(cx).note(self.writer(talk), pages, css);
+    }
+
+    fn writer(&self, talk: String) -> Writer {
+        Writer {
             agent: self.agent.id.to_owned(),
             conversation: Some(talk),
             folder: self.folder.to_string_lossy().into_owned(),
-        };
-        let css = self.stills.css(chrome(cx));
-        store(cx).read(cx).note(writer, pages, css);
+        }
+    }
+
+    /// The page in `file` as an answer here has it, where no list has it: the user took it out.
+    pub(crate) fn page_of_answer(&self, file: &str) -> Option<Page> {
+        let told = self.stills.told(file)?;
+        Some(Page::unlisted(&self.writer(self.talk_id()?.to_owned()), told))
     }
 
     /// Brings the last answer with the page in `file` into view. `false`: it is not in what there is
@@ -158,17 +196,22 @@ mod tests {
         cx.new(|cx| ChatView::new(claude, data.join("shop"), None, 13.0, cx))
     }
 
-    /// WHEN an answer with a page ends THEN that is in the list with who wrote it, though nobody has
-    /// looked at it; the same title again is its next version, and the conversation read again adds
-    /// nothing.
+    /// WHEN a page of an answer is whole THEN it is in the list with who wrote it, though nobody has
+    /// looked at it and the agent is still at that answer; the same title again is its next version,
+    /// and the conversation read again adds nothing.
     #[gpui::test]
-    fn an_answers_pages_are_listed_as_it_ends(cx: &mut TestAppContext) {
+    fn an_answers_pages_are_listed_as_they_are_whole(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let view = chat(dir.path(), cx);
         let [one, two] = ["1", "2"].map(page);
         let files = ["1", "2"].map(|html| file_name("Map", html));
-        says(&view, std::slice::from_ref(&one), true, Some("talk-1"), cx);
-        assert!(listed(cx).is_empty(), "the agent is still at it");
+        let end = one.find("\n```\n").unwrap();
+        for part in [&one[..end], &one[..end + 1], &one[..end + 3]] {
+            says(&view, &[part.to_owned()], true, Some("talk-1"), cx);
+            assert!(listed(cx).is_empty(), "the agent is still at it: {part:?}");
+        }
+        says(&view, &[format!("{one}And now")], true, Some("talk-1"), cx);
+        assert_eq!(listed(cx), [files[..1].to_vec()], "the user can open it");
         says(&view, std::slice::from_ref(&one), false, Some("talk-1"), cx);
         assert_eq!(listed(cx), [files[..1].to_vec()]);
         says(&view, &[one.clone(), "Louder?".into(), two.clone()], false, Some("talk-1"), cx);

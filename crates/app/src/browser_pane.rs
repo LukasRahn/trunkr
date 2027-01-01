@@ -71,6 +71,7 @@ use gpui::{
     fill, outline, point, prelude::*, px, relative, size,
 };
 use serde_json::Value;
+use trunkr_chat::pages::Page;
 use trunkr_core::browser_pane::{
     DEV_PORTS, Device, Engine, FEEDS, Go, LeafState, LivePage, LoadError, PageBox, Refusal, Store,
     Zone, address, allowed_url, around, error_text, file_input, file_page_parts, here_addresses,
@@ -206,12 +207,11 @@ pub enum BrowserEvent {
     Pick { to: PaneId, text: String, picture: Option<Vec<u8>> },
     /// The user wants everything gone that the pages in this store left there.
     Clear(Store),
-    /// The user clicked on the page of an agent's with this id, and `words` go to its conversation.
-    /// [`BrowserPane::words_are_there`] hears that they did.
-    Words { page: String, words: Words },
-    /// The user wants to see the answer the page with this id is from. `keep`: something of theirs is
-    /// on the page.
-    ToAnswer { page: String, keep: bool },
+    /// The user clicked on an agent's `page`, and `words` go to its conversation. `None`: nobody knows
+    /// which page that is. [`BrowserPane::words_are_there`] hears that they did.
+    Words { page: Option<Box<Page>>, words: Words },
+    /// The user wants to see the answer `page` is from. `keep`: something of theirs is on the page.
+    ToAnswer { page: Box<Page>, keep: bool },
     /// The user is done with the page that has the whole tab.
     BackToChat { keep: bool },
     /// The user chose what to do with the page in this file.
@@ -625,6 +625,7 @@ impl BrowserPane {
         self.under_way = None;
         self.finding_out = None;
         self.settled = false;
+        self.own.iter_mut().for_each(|own| own.used = false);
         self.seen.page_came();
         #[cfg(page)]
         {
@@ -1692,7 +1693,8 @@ impl BrowserPane {
         // What it plays is asked for only where that keeps it.
         let busy = || {
             let asks = self.popup.is_some() || self.asking.front().is_some();
-            asks || self.downloads.running() > 0 || self.seen.is_looked_at() || self.plays()
+            let used = self.own.as_ref().is_some_and(|own| own.used);
+            asks || used || self.downloads.running() > 0 || self.seen.is_looked_at() || self.plays()
         };
         let busy = hidden.is_some() && (wanted || busy());
         self.has_page().then_some(LivePage { pane, hidden, busy })

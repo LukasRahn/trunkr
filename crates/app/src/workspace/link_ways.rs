@@ -117,7 +117,12 @@ impl Workspace {
     }
 
     /// A browser pane with `url` beside pane `id`, which keeps the keyboard; `None`: no room.
-    fn split_page(&mut self, id: PaneId, url: &str, cx: &mut Context<Self>) -> Option<PaneId> {
+    pub(super) fn split_page(
+        &mut self,
+        id: PaneId,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<PaneId> {
         let new = self.tabs.next_pane_id();
         if !self.tabs.split_beside(id, Dir::Row, new, &PaneLaunch::default()) {
             return None;

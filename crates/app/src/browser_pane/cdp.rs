@@ -1063,12 +1063,15 @@ mod tests {
         use super::super::says::script;
         use trunkr_core::own_page;
         let real = Real::on(ANSWERS);
-        let hear = script("hear", &Value::Null);
+        let hear = script("hear", &json!(false));
         let said = real.begins(&hear);
         real.run("document.querySelector('button').click(); ''");
         real.press(20.0, 60.0);
-        real.press(20.0, 100.0);
         assert!(said.take().is_none(), "none of these is an answer");
+        real.press(20.0, 100.0);
+        assert_eq!(got(&said), r#"{"used":true}"#, "the page's own button is none");
+        let hear = script("hear", &json!(true));
+        let said = real.begins(&hear);
         real.press(20.0, 20.0);
         let answer = json!({"say": "Take A", "fields": [], "button": 1, "mouse": true});
         assert_eq!(serde_json::from_str::<Value>(&got(&said)).unwrap(), answer);
@@ -1082,7 +1085,6 @@ mod tests {
         assert!(said.take().is_none(), "it wants a mail");
         let now = script("now", &Value::Null);
         let wrote = || own_page::now(&real.run(&now).unwrap()).unwrap().wrote;
-        assert!(!wrote());
         real.run("document.querySelector('[name=mail]').focus(); ''");
         real.call("Input.insertText", json!({"text": "me"}));
         assert!(wrote());
@@ -1090,6 +1092,9 @@ mod tests {
         let answer = json!({"say": "Order", "fields": [["size", "M"], ["mail", "me"]],
             "button": 2, "mouse": true});
         assert_eq!(serde_json::from_str::<Value>(&got(&said)).unwrap(), answer);
+        assert!(!wrote(), "it went along");
+        assert_eq!(got(&real.begins(&hear)), r#"{"used":false}"#);
+        let hear = script("hear", &json!(false));
         assert_eq!(real.run("location.href").as_deref(), Some(real.url.as_str()), "it stayed");
         // What comes while nobody waits is kept, and Esc is heard too.
         real.press(20.0, 20.0);
@@ -1100,8 +1105,67 @@ mod tests {
         real.run(&script("look", &json!("body { color: rgb(1, 2, 3); height: 3000px }")));
         let colour = "getComputedStyle(document.body).color";
         assert_eq!(real.run(colour).as_deref(), Some("rgb(1, 2, 3)"));
-        real.run(&script("place", &json!([0, 500])));
+        real.run(&script("place", &json!({"place": [0, 500], "tabs": []})));
         assert_eq!(real.run("String(scrollY)").as_deref(), Some("500"));
+    }
+
+    /// WHEN the user uses a control of a page THEN the app hears that something of theirs is on it, but
+    /// not where they only read, follow a link or choose a tab, nor of what the page does by itself. The
+    /// tabs they chose are chosen in another version by their names.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn what_the_user_left_on_a_page_is_known() {
+        use super::super::says::script;
+        use trunkr_core::own_page;
+        let html = "<style>section { height: 60px }</style><div class=tabs>\
+            <section title=Day><p id=day>One</section><section title=Week><p id=week>Two</section></div>\
+            <button id=more>More</button><p id=card style='cursor:grab'>Card</p><p id=words>Words</p>\
+            <p><a id=down href='#words'>Down</a><p><input id=name><details><summary>Why</summary>So\
+            </details><div style='height:2000px'></div><script>let n = 0;\
+            const more = document.getElementById('more'); more.onclick = () => (n += 1);\
+            addEventListener('load', () => { more.click();\
+            more.dispatchEvent(new MouseEvent('click', {bubbles: true, detail: 1}));\
+            document.getElementById('name').dispatchEvent(new InputEvent('input', {bubbles: true}));\
+            document.getElementById('card').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));\
+            document.querySelectorAll('[data-bar] button')[1]?.click(); });\
+            globalThis.trunkrSays = {wrote: true}</script>";
+        let look = trunkr_core::chrome::ChromeTheme::GRAPHITE;
+        let look = trunkr_chat::page::look(&look, "Segoe UI", "Consolas");
+        let html = trunkr_chat::page::document("Plan", &look, html);
+        let real = Real::on(Box::leak(html.into_boxed_str()));
+        let press = |what: &str| {
+            let at = real.run(&format!(
+                "(() => {{ const at = document.querySelector('{what}').getBoundingClientRect();
+                return JSON.stringify([at.x + at.width / 2, at.y + at.height / 2]) }})()"
+            ));
+            let [x, y] = serde_json::from_str(&at.unwrap()).unwrap();
+            real.press(x, y);
+        };
+        let now = || own_page::now(&real.run(&script("now", &Value::Null)).unwrap()).unwrap();
+        let hear = |used: bool| real.begins(&script("hear", &json!(used)));
+        let said = hear(false);
+        assert_eq!(now().tabs, ["Week"], "the page chose that itself");
+        for what in ["[data-bar] button", "#words", "#day", "#down"] {
+            press(what);
+            assert!(said.take().is_none() && !now().wrote, "{what}");
+        }
+        assert_eq!(now().tabs, ["Day"]);
+        for what in ["#more", "#card", "summary"] {
+            real.load();
+            let said = hear(false);
+            assert!(said.take().is_none() && !now().wrote, "{what}");
+            press(what);
+            assert_eq!((got(&said).as_str(), now().wrote), (r#"{"used":true}"#, true), "{what}");
+        }
+
+        // A tab the next version has not stays as it is, and choosing one is no use of the page.
+        real.load();
+        let said = hear(false);
+        for (tab, chosen) in [("Day", "Day"), ("Month", "Day"), ("Week", "Week")] {
+            real.run(&script("place", &json!({"place": [0, 300], "tabs": [tab, "Else"]})));
+            assert_eq!((now().tabs, now().place), (vec![chosen.to_owned()], [0.0, 300.0]));
+        }
+        assert!(said.take().is_none() && !now().wrote);
     }
 
     const PINNED: &str = "<!doctype html><title>Plan</title><style>body { margin: 0; height: 3000px }\

@@ -14,6 +14,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use trunkr_core::own_page::version_words;
+
 use crate::model::{Kind, Thread, id_ok, line, prefix};
 use crate::page;
 use crate::text::{Block, Source, parse};
@@ -149,6 +151,9 @@ pub struct Version {
     pub file: String,
     /// When it was written, in Unix ms.
     pub at: u64,
+    /// So many times its agent had written the page by then. That is what the agent counts: a version
+    /// it wrote twice is one here. 0: nobody knows.
+    pub count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,6 +176,24 @@ pub struct Page {
 }
 
 impl Page {
+    /// The page `told` by `writer` as one that is in no list: its id is the one it would have there.
+    pub fn unlisted(writer: &Writer, told: &Told) -> Page {
+        Page {
+            id: id_of(writer, told),
+            agent: writer.agent.clone(),
+            conversation: writer.conversation.clone(),
+            folder: writer.folder.clone(),
+            title: title_of(&told.title),
+            named: None,
+            kept: false,
+            versions: vec![Version {
+                file: told.file.clone(),
+                at: told.at.unwrap_or_default(),
+                count: 0,
+            }],
+        }
+    }
+
     /// What it is called: the user's word before the agent's.
     pub fn name(&self) -> &str {
         self.named.as_deref().unwrap_or(&self.title)
@@ -193,6 +216,12 @@ impl Page {
         self.versions.iter().position(|v| v.file == file).map(|at| at + 1)
     }
 
+    /// What its agent is told version `number` by, as far as that is known.
+    pub fn words_for(&self, number: usize) -> Option<String> {
+        let version = self.versions.get(number.checked_sub(1)?).filter(|one| one.count > 0)?;
+        Some(version_words(number, version.count, self.newest().count))
+    }
+
     /// The version `by` steps from the one in `file`.
     pub fn step(&self, file: &str, by: isize) -> Option<&Version> {
         let at = self.number_of(file)?.checked_add_signed(by)?.checked_sub(1)?;
@@ -204,7 +233,14 @@ impl Page {
     }
 
     fn json(&self) -> Value {
-        let versions = self.versions.iter().map(|v| json!({"file": v.file, "at": v.at}));
+        let version = |(i, v): (usize, &Version)| {
+            let mut version = json!({"file": v.file, "at": v.at});
+            if v.count != i + 1 {
+                version["count"] = json!(v.count);
+            }
+            version
+        };
+        let versions = self.versions.iter().enumerate().map(version);
         let mut all = json!({
             "id": self.id,
             "agent": self.agent,
@@ -228,9 +264,13 @@ impl Page {
         let text = |key: &str| v.get(key).and_then(Value::as_str);
         let version = |v: &Value| {
             let file = v.get("file")?.as_str().filter(|file| page::is_file_name(file))?;
-            Some(Version { file: file.to_owned(), at: v.get("at")?.as_u64()? })
+            let count = v.get("count").and_then(Value::as_u64).unwrap_or_default();
+            let count = usize::try_from(count).unwrap_or_default();
+            Some(Version { file: file.to_owned(), at: v.get("at")?.as_u64()?, count })
         };
-        let versions: Vec<_> = v.get("versions")?.as_array()?.iter().filter_map(version).collect();
+        let mut versions: Vec<_> =
+            v.get("versions")?.as_array()?.iter().filter_map(version).collect();
+        in_order(&mut versions);
         let id = text("id").filter(|id| is_id(id))?;
         let title = |key| text(key).map(title_of).filter(|title| !title.is_empty());
         (!versions.is_empty()).then(|| Page {
@@ -243,6 +283,15 @@ impl Page {
             kept: v.get("kept") == Some(&json!(true)),
             versions,
         })
+    }
+}
+
+/// Each of `versions` was written after the one before it.
+fn in_order(versions: &mut [Version]) {
+    let mut before = 0_usize;
+    for version in versions {
+        version.count = version.count.max(before.saturating_add(1));
+        before = version.count;
     }
 }
 
@@ -339,12 +388,15 @@ impl Pages {
     /// `writer` has written `told`, in this order: from one answer, or all of a conversation that is
     /// read again. `now` is for what has no time.
     pub fn note(&mut self, writer: &Writer, told: &[Told], now: u64) -> News {
-        let mut order: Vec<(String, Vec<&Told>)> = Vec::new();
-        for one in told {
-            if !page::is_file_name(&one.file) || self.is_gone(&one.file) {
+        let mut order: Vec<(String, Vec<(usize, &Told)>)> = Vec::new();
+        let mut times: HashMap<String, usize> = HashMap::new();
+        for one in told.iter().filter(|one| page::is_file_name(&one.file)) {
+            let id = id_of(writer, one);
+            let count = times.entry(id.clone()).or_default();
+            *count += 1;
+            if self.is_gone(&one.file) {
                 continue;
             }
-            let id = id_of(writer, one);
             let of = match order.iter().position(|(its, _)| *its == id) {
                 Some(at) => &mut order[at].1,
                 None => {
@@ -353,12 +405,12 @@ impl Pages {
                 }
             };
             // Written once more it is the newest again.
-            of.retain(|before| before.file != one.file);
-            of.push(one);
+            of.retain(|(_, before)| before.file != one.file);
+            of.push((*count, one));
         }
         let mut news = News::default();
         for (id, told) in order {
-            let last = *told.last().expect("each has one");
+            let (_, last) = *told.last().expect("each has one");
             let was = self.page(&id).cloned();
             let nameless = self.of_no_talk(writer, last, now).filter(|_| was.is_none());
             let moved = nameless.as_ref().map(|page| page.id.clone());
@@ -375,19 +427,21 @@ impl Pages {
             (page.id, page.conversation) = (id.clone(), writer.conversation.clone());
             let newest = page.versions.last().map(|v| v.file.clone());
             let mut versions: Vec<Version> = Vec::new();
-            for one in &told {
+            for (times, one) in told {
                 let known = page.versions.iter().position(|v| v.file == one.file);
                 let known = known.map(|at| page.versions.remove(at));
                 // Of what is read again the first word holds: some agents name the time of now then.
                 let again = one.file == last.file && newest.as_ref() != Some(&one.file);
+                let count = known.as_ref().map_or(times, |known| known.count.max(times));
                 let at = match known {
                     Some(known) if !again => known.at,
                     Some(known) => one.at.unwrap_or(now).max(known.at),
                     None => one.at.unwrap_or(now),
                 };
-                versions.push(Version { file: one.file.clone(), at });
+                versions.push(Version { file: one.file.clone(), at, count });
             }
             page.versions.append(&mut versions);
+            in_order(&mut page.versions);
             let over = page.versions.len().saturating_sub(VERSIONS);
             let old: Vec<Version> = page.versions.drain(..over).collect();
             self.forget(&old);
@@ -506,7 +560,7 @@ impl Pages {
             title: if title.is_empty() { page::UNTITLED.into() } else { title },
             named: None,
             kept: false,
-            versions: vec![Version { file: file.file.clone(), at: file.used }],
+            versions: vec![Version { file: file.file.clone(), at: file.used, count: 1 }],
         });
     }
 

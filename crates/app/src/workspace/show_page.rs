@@ -17,6 +17,7 @@ use trunkr_core::page_files::{HtmlFile, html_file, there_without_links};
 use trunkr_core::sftp::visible_name;
 
 use super::Workspace;
+use super::page_home::Seat;
 use crate::agent_tools::Reply;
 use crate::browser_pane::own_file;
 use crate::page_store::{self, store};
@@ -177,7 +178,8 @@ impl Workspace {
         };
         // The panes that had the newest version go on to this one by themselves.
         if self.pane_with_page(&page, cx).is_some() {
-            let which = if number > 1 { format!("version {number} ") } else { String::new() };
+            let count = page.newest().count;
+            let which = if count > 1 { format!("version {count} ") } else { String::new() };
             return says(format!("The user has the page open: {which}is there now."));
         }
         let known = self.answered_pages.seen.contains(&page.id);
@@ -209,8 +211,9 @@ impl Workspace {
         self.answered_pages.seen.insert(id.to_owned());
     }
 
-    /// The card's yes: the newest version of the page beside pane `pane`. Its agent's next page
-    /// takes the place of the one before; that of a page the user opened there only on their click.
+    /// The card's yes: the newest version of the page beside pane `pane`, or in a tab of its own where
+    /// that has no room there. Its agent's next page takes the place of the one before, unless the user
+    /// left something on that; the place of a page the user opened there only on their click.
     pub(super) fn show_new_page(
         &mut self,
         pane: PaneId,
@@ -225,26 +228,31 @@ impl Workspace {
         let url = path.and_then(|p| html_file(&p, &[]).ok().as_ref().map(HtmlFile::url));
         let url = url.ok_or("Not shown: the page is not there any more")?;
         let of_agent: Vec<PaneId> = self.pages_opened_by(pane).collect();
-        let tab = self.tab_index_of_pane(pane).ok_or("Not shown: its pane is in no tab")?;
-        let there = self.panes_in_tab(tab).into_iter().find_map(|id| {
-            let view = self.browser_view_of(id).filter(|_| clicked || of_agent.contains(&id))?;
-            let url = view.read(cx).url().to_owned();
-            Some((view, own_file(&url, cx)?))
-        });
-        match there {
-            Some((view, file)) => {
-                let list = store(cx).read(cx).pages();
-                let had = list.with_file(&file, None).map(|page| page.id.clone());
+        let beside = match self.seat_of_page(pane, |id| clicked || of_agent.contains(&id), cx) {
+            Seat::In(there, view) => {
+                let had = view.read(cx).own_page().and_then(|(_, page)| Some(page?.id.clone()));
                 if let Some(had) = had.filter(|had| self.answered_pages.seen.remove(had)) {
                     self.answered_pages.gave_way.insert(had);
                 }
                 self.unmaximize_tab_of(pane);
                 view.update(cx, |view, cx| view.come_to(&url, window, cx));
+                Some(there)
             }
-            None => self.browser_beside(pane, url, clicked, cx)?,
+            Seat::Beside(by) => {
+                let new = self.split_page(by, &url, cx);
+                new.inspect(|new| _ = self.browsers.by_agent.insert(*new, (pane, clicked)))
+            }
+            Seat::Alone => None,
+        };
+        let at = if beside.is_some() { "in a pane beside yours" } else { "in a tab of its own" };
+        if beside.is_none() {
+            self.in_main(window, cx, move |ws, window, cx| {
+                let new = ws.page_alone(pane, &url, !clicked, window, cx);
+                ws.browsers.by_agent.insert(new, (pane, false));
+            });
         }
         self.page_is_answered(&page.id);
-        Ok("the page is open in a pane beside yours and follows each new version.".into())
+        Ok(format!("the page is open {at} and follows each new version."))
     }
 }
 
@@ -412,6 +420,34 @@ mod tests {
         // It made room for the other one: the user never closed it.
         let said = shows(&view, "Hall", html("Two"), false, cx);
         assert!(said.starts_with("Allowed by the user's setting"), "{said}");
+    }
+
+    /// WHEN the user wrote or chose something on a page THEN another one its agent may show without a
+    /// card does not take its place, nor the user from where they are.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_page_in_use_keeps_its_pane(cx: &mut TestAppContext) {
+        let (data, root) = (folder(), folder());
+        let (view, cx) = window(cx, data.path(), root.path());
+        cx.update(|_, cx| set_setting(cx, ALLOWED, json!({SHOW_PAGE: true})));
+        shows(&view, "Hall", html("One"), false, cx);
+        draw(cx);
+        let hall = open(&view, cx);
+        let pane = cx.update(|_, cx| view.read(cx).browser_view_of(hall[0].0)).unwrap();
+        cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| pane.page_hears(r#"{"used":true}"#, window, cx));
+        });
+        let said = shows(&view, "Ways in", html("One"), false, cx);
+        assert!(said.contains("the page is open in a tab of its own"), "{said}");
+        draw(cx);
+        assert_eq!(open(&view, cx), hall, "the tab the user is in");
+        let all = cx.update(|_, cx| {
+            let ws = view.read(cx);
+            (ws.tabs.count(), ws.tabs.active_index(), ws.active)
+        });
+        assert_eq!(all, (2, 0, 1));
+        let said = shows(&view, "Ways in", html("Two"), false, cx);
+        assert_eq!(said, "The user has the page open: version 2 is there now.");
     }
 
     /// WHEN pages are off, or the agent's answers can show them THEN nothing is stored nor asked,

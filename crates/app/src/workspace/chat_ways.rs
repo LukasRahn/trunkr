@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Task, Window};
-use trunkr_core::browser_pane::stored_url;
 use trunkr_core::layout::Dir;
 use trunkr_core::layout::PaneId;
 use trunkr_core::page_files::there_without_links;
@@ -17,6 +16,7 @@ use trunkr_core::workspace_files::terminal_path_resolver;
 
 use super::Workspace;
 use super::all_pages::address_of;
+use super::page_home::Seat;
 use crate::browser_pane::own_file;
 use crate::page_store::FOLDER as PAGES;
 use crate::pane::{FileWay, PageWay, WebWay};
@@ -157,8 +157,10 @@ impl Workspace {
         .detach();
     }
 
-    /// The page in `file` beside pane `id`: in the browser pane of its tab that has it or another
-    /// page of an answer, else in a new one. The keyboard stays where it is.
+    /// The page in `file` beside pane `id`: in the browser pane of its tab that has it, or has another
+    /// page of an answer that the user left nothing on, else in a new one. Without room for that it is
+    /// in a tab of its own, as where the pane has a window of its own. Beside, the keyboard stays where
+    /// it is.
     pub(super) fn page_beside(
         &mut self,
         id: PaneId,
@@ -166,38 +168,38 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tab_index_of_pane(id) else { return };
         // As the disk has it, which is what a pane says of its page.
         let Some(url) = address_of(file) else { return };
         let own = own_file(&url, cx).is_some();
-        let views = self.panes_in_tab(tab).into_iter().filter_map(|pane| {
-            let view = self.browser_view_of(pane)?;
-            let at = view.read(cx).url().to_owned();
-            let its = view.read(cx).own_page().is_some();
-            Some((pane, view, at == url, own && its))
+        let tab = self.tabs.tab_of(id);
+        let there = tab.and_then(|tab| {
+            let mut panes = self.panes_in_tab(tab).into_iter();
+            panes.find_map(|pane| {
+                let view = self.browser_view_of(pane)?;
+                (view.read(cx).url() == url).then_some((pane, view))
+            })
         });
-        let views: Vec<_> = views.collect();
-        // The one that has it, before one with another page of an answer.
-        let there = views.iter().find(|(.., is, _)| *is).or(views.iter().find(|(.., its)| *its));
-        self.unmaximize_tab_of(id);
-        if let Some((pane, view, is, _)) = there.cloned() {
-            // One that shows it stays as the user left it.
-            if !is || view.read(cx).has_failed() {
-                view.update(cx, |view, cx| view.come_to(&url, window, cx));
+        let seat = match there {
+            Some((pane, view)) => Seat::In(pane, view),
+            None if own || tab.is_none() => self.seat_of_page(id, |_| true, cx),
+            None => Seat::Beside(id),
+        };
+        let pane = match seat {
+            Seat::In(pane, view) => {
+                self.unmaximize_tab_of(id);
+                // One that shows it stays as the user left it.
+                view.update(cx, |view, cx| view.be_on(&url, window, cx));
+                Some(pane)
             }
-            if own {
-                self.whole_if_narrow(pane, id, window, cx);
-            }
-            return cx.notify();
-        }
-        let new = self.tabs.next_pane_id();
-        if !self.tabs.split_beside(id, Dir::Row, new, &PaneLaunch::default()) {
-            return trunkr_ui::flash_refused(window, cx, super::NO_ROOM);
-        }
-        self.tabs.set_browser(new, serde_json::json!({"url": stored_url(&url)}));
-        self.browsers.first_url.insert(new, url);
-        if own {
-            self.whole_if_narrow(new, id, window, cx);
+            Seat::Beside(pane) => self.split_page(pane, &url, cx),
+            Seat::Alone => None,
+        };
+        match pane {
+            Some(pane) if own => self.whole_if_narrow(pane, id, window, cx),
+            Some(_) => {}
+            None => self.in_main(window, cx, move |ws, window, cx| {
+                ws.page_alone(id, &url, false, window, cx);
+            }),
         }
         cx.notify();
     }

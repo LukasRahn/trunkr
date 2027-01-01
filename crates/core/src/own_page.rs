@@ -16,6 +16,9 @@ const ANSWER_MAX: usize = 64 * 1024;
 const FIELDS: usize = 40;
 const NAME_MAX: usize = 60;
 const TITLE_MAX: usize = 120;
+/// Of so many rows of tabs the chosen one goes along to the next version, by its first letters.
+const TABS: usize = 20;
+const TAB_MAX: usize = 200;
 
 /// What the bar shows besides More, or what there is to show: in this order they give way, each into
 /// the More menu, as a pane gets narrower. The versions are the last.
@@ -76,6 +79,8 @@ pub enum Heard {
     Pin(usize),
     /// Esc, which the page has no use for.
     Escape,
+    /// Whether they did something on the page that it would not have once loaded anew.
+    Used(bool),
 }
 
 /// An answer the user clicked on.
@@ -91,13 +96,15 @@ pub struct Say {
 }
 
 /// Where the user is on the page.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Now {
     /// How far it is scrolled, to the right and down.
     pub place: [f64; 2],
+    /// What the chosen tab is called in each row of the app's own tabs, in the page's order.
+    pub tabs: Vec<String>,
     /// How wide the page is laid out.
     pub wide: f64,
-    /// They wrote something on it that is nowhere else.
+    /// They wrote or chose something on it that is nowhere else.
     pub wrote: bool,
 }
 
@@ -110,6 +117,9 @@ pub fn heard(json: &str) -> Option<Heard> {
     let it = read(json)?;
     if it.get("escape") == Some(&Value::Bool(true)) {
         return Some(Heard::Escape);
+    }
+    if let Some(used) = it.get("used").and_then(Value::as_bool) {
+        return Some(Heard::Used(used));
     }
     if let Some(pin) = it.get("pin").and_then(Value::as_u64) {
         return usize::try_from(pin).ok().map(Heard::Pin);
@@ -132,8 +142,10 @@ pub fn heard(json: &str) -> Option<Heard> {
 pub fn now(json: &str) -> Option<Now> {
     let it = read(json)?;
     let place = numbers(it.get("place")?)?;
+    let tabs = it.get("tabs").and_then(Value::as_array).into_iter().flatten().take(TABS);
+    let tabs = tabs.map(|tab| one_line(tab.as_str().unwrap_or_default(), TAB_MAX)).collect();
     let wide = it.get("wide").and_then(Value::as_f64).unwrap_or(0.0);
-    Some(Now { place, wide, wrote: it.get("wrote") == Some(&Value::Bool(true)) })
+    Some(Now { place, tabs, wide, wrote: it.get("wrote") == Some(&Value::Bool(true)) })
 }
 
 /// The pin of a note, as the script says it.
@@ -236,10 +248,33 @@ pub fn with_answer(field: &str, before: Option<&str>, answer: &str) -> String {
     }
 }
 
-/// What asks an agent to go on from version `number` of the page called `title`.
-pub fn go_on_from(title: &str, number: usize) -> String {
+const LAST: &str = "your last version";
+const BEFORE_LAST: &str = "before your last version";
+
+/// What an agent is told a version of its page by. `number` is the one the user reads, `nth` how many
+/// times it had written the page by then, and `all` until now: the number as long as both are the
+/// same. Once it wrote a version again they are not, and it would take the number for another one.
+pub fn version_words(number: usize, nth: usize, all: usize) -> String {
+    match all.saturating_sub(nth) {
+        _ if nth == number => format!("version {number}"),
+        0 => LAST.to_owned(),
+        1 => format!("the one {BEFORE_LAST}"),
+        n => format!("the one {n} {BEFORE_LAST}"),
+    }
+}
+
+/// Whether `words` are of [`version_words`].
+pub fn is_version(words: &str) -> bool {
+    let number = |it: &str| !it.is_empty() && it.bytes().all(|b| b.is_ascii_digit());
+    let back = |it: &str| it.is_empty() || it.strip_suffix(' ').is_some_and(number);
+    let before = words.strip_prefix("the one ").and_then(|it| it.strip_suffix(BEFORE_LAST));
+    words.strip_prefix("version ").is_some_and(number) || words == LAST || before.is_some_and(back)
+}
+
+/// What asks an agent to go on from `version` ([`version_words`]) of the page called `title`.
+pub fn go_on_from(title: &str, version: &str) -> String {
     let title = without_mentions(&one_line(title, TITLE_MAX));
-    format!("Go on from version {number} of the page \"{title}\".")
+    format!("Go on from {version} of the page \"{title}\".")
 }
 
 #[cfg(test)]
@@ -269,20 +304,25 @@ mod tests {
     }
 
     #[test]
-    fn what_the_script_hears_is_one_of_three_things() {
+    fn what_the_script_hears_is_one_of_four_things() {
         let say = r#"{"say":" Take\n B ","fields":[["size","M"],["",1],["note",""]],"button":3,"mouse":true}"#;
         let Some(Heard::Say(say)) = heard(say) else { panic!("an answer") };
         assert_eq!((say.words.as_str(), say.button, say.by_mouse), ("Take B", 3, true));
         assert_eq!(say.fields, [("size".to_owned(), "M".to_owned())]);
         assert_eq!(heard(r#"{"pin":2}"#), Some(Heard::Pin(2)));
         assert_eq!(heard(r#"{"escape":true}"#), Some(Heard::Escape));
+        assert_eq!(heard(r#"{"used":false}"#), Some(Heard::Used(false)));
         for no in ["null", "", "{}", r#"{"say":"x"}"#, r#"{"say":1,"button":1}"#, r#"{"pin":-1}"#] {
             assert_eq!(heard(no), None, "{no}");
         }
         let long = format!(r#"{{"say":"{}","button":1}}"#, "x".repeat(ANSWER_MAX));
         assert_eq!(heard(&long), None);
         let at = now(r#"{"place":[0,812.5],"wide":640,"wrote":true}"#);
-        assert_eq!(at, Some(Now { place: [0.0, 812.5], wide: 640.0, wrote: true }));
+        let mut there = Now { place: [0.0, 812.5], tabs: Vec::new(), wide: 640.0, wrote: true };
+        assert_eq!(at, Some(there.clone()));
+        there.tabs = vec!["Map two".into(), String::new()];
+        let at = now(r#"{"place":[0,812.5],"tabs":[" Map\n two",7],"wide":640,"wrote":true}"#);
+        assert_eq!(at, Some(there));
         assert_eq!(now(r#"{"place":[0,1e30]}"#), None);
     }
 
@@ -330,7 +370,7 @@ mod tests {
         let plain = "Shop a: Yes C:\\keys.txt (b) me@shop.example (to: c)";
         assert_eq!(answer("Shop @a", &file).unwrap(), plain);
         assert_eq!(answer("Shop", &say("@", &[])), None);
-        assert_eq!(go_on_from("A @b", 2), "Go on from version 2 of the page \"A b\".");
+        assert_eq!(go_on_from("A @b", "version 2"), "Go on from version 2 of the page \"A b\".");
         let long = answer("Shop", &say(&"x".repeat(5000), &[])).unwrap();
         assert_eq!(long.chars().count(), SAY_MAX);
         assert!(long.ends_with('\u{2026}'));
@@ -346,8 +386,20 @@ mod tests {
         // What the user changed is theirs.
         assert_eq!(with_answer("Shop: Take A!", Some(a), b), "Shop: Take A!\nShop: Take B");
         assert_eq!(
-            go_on_from("The \"plan\"", 1),
+            go_on_from("The \"plan\"", "version 1"),
             "Go on from version 1 of the page \"The \"plan\"\"."
         );
+    }
+
+    /// WHEN an agent wrote a version once more THEN each is named to it by what it wrote, and not by
+    /// the number the user reads, which it has another one for.
+    #[test]
+    fn a_version_is_named_as_its_agent_counts() {
+        assert_eq!(version_words(1, 1, 3), "version 1");
+        assert_eq!(version_words(3, 3, 3), "version 3");
+        // It wrote one, two, and one again: the user has two and one.
+        assert_eq!(version_words(1, 2, 3), "the one before your last version");
+        assert_eq!(version_words(2, 3, 3), "your last version");
+        assert_eq!(version_words(1, 2, 5), "the one 3 before your last version");
     }
 }

@@ -44,8 +44,8 @@ pub(super) struct Note {
     spot: [f64; 2],
     /// What the script knows the element by.
     sign: Option<String>,
-    /// The version it was made on.
-    version: Option<usize>,
+    /// The file of the version it was made on.
+    made_on: String,
     /// Its element is not on the page that shows.
     pub lost: bool,
 }
@@ -220,7 +220,7 @@ impl BrowserPane {
         };
         self.close_note(cx);
         let Some(own) = &mut self.own else { return };
-        let version = own.version().map(|(at, _)| at);
+        let made_on = own.file.clone();
         let notes = &mut own.notes;
         notes.last += 1;
         let id = notes.last;
@@ -231,7 +231,7 @@ impl BrowserPane {
             selector: pick.selector,
             spot: spot(answer),
             sign: None,
-            version,
+            made_on,
             lost: false,
         });
         let more = notes.list.len() < MOST;
@@ -430,10 +430,14 @@ impl BrowserPane {
     fn add_notes(&mut self, cx: &mut Context<Self>) {
         self.close_note(cx);
         let Some(own) = &self.own else { return };
-        let version = own.version().map(|(at, _)| at);
+        let words = |file: &str| {
+            let page = own.page.as_ref()?;
+            page.words_for(page.number_of(file)?)
+        };
+        let version = words(&own.file);
         let note = |note: &Note| {
-            let made = note.version.filter(|made| Some(*made) != version && note.lost);
-            let older = made.map(|made| format!(" (in version {made})")).unwrap_or_default();
+            let made = words(&note.made_on).filter(|_| note.made_on != own.file && note.lost);
+            let older = made.map(|made| format!(" (in {made})")).unwrap_or_default();
             PageNote { on: format!("{}{older}", note.on), words: note.words.clone() }
         };
         let notes: Vec<_> = own.notes.list.iter().map(note).collect();

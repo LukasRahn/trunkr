@@ -138,7 +138,7 @@ mod tests {
         let take = |what: &str, cx: &mut Cx| {
             let words = Words::Answer { text: what.to_owned(), button: 1, by_mouse: true };
             let there = cx.update(|window, cx| {
-                view.update(cx, |ws, cx| ws.words_from_page(2, &checkout, &words, window, cx))
+                view.update(cx, |ws, cx| ws.words_from_page(2, Some(&checkout), &words, window, cx))
             });
             cx.run_until_parked();
             assert!(there, "{what}");

@@ -63,7 +63,7 @@ struct Browser {
     view: Entity<BrowserPane>,
     /// Its slot, from 1, which no other pane has.
     slot: usize,
-    /// The browser pane whose page opened it in a tab of its own.
+    /// The pane whose page, link or answer opened it in a tab of its own.
     opener: Option<PaneId>,
     _events: Subscription,
 }
@@ -380,8 +380,7 @@ impl Workspace {
                 }
                 BrowserEvent::Clear(store) => this.clear_browsing(store, id, window, cx),
                 BrowserEvent::Words { page, words } => {
-                    let Some(page) = this.page_with_id(page, cx) else { return };
-                    if this.words_from_page(id, &page, words, window, cx) {
+                    if this.words_from_page(id, page.as_deref(), words, window, cx) {
                         view.update(cx, |pane, cx| pane.words_are_there(words, cx));
                     }
                 }
@@ -529,6 +528,11 @@ impl Workspace {
     pub(super) fn pages_opened_by(&self, pane: PaneId) -> impl Iterator<Item = PaneId> + '_ {
         let by = self.browsers.by_agent.iter().filter(move |(_, (by, _))| *by == pane);
         by.map(|(id, _)| *id).filter(|id| self.is_browser(*id))
+    }
+
+    /// The pane that opened browser pane `pane` in a tab of its own.
+    pub(super) fn opener_of(&self, pane: PaneId) -> Option<PaneId> {
+        self.browsers.panes.get(&pane)?.opener
     }
 
     /// Browser pane `pane`'s view, once it was drawn.

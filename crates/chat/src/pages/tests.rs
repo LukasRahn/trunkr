@@ -83,6 +83,48 @@ fn a_page_goes_on_once_its_conversation_is_known() {
     }
 }
 
+/// WHEN an agent writes a version once more, or its oldest ones go, THEN it is told of each by what it
+/// wrote itself: the number the user reads is another one's for it. So it stays over a start, and as
+/// the conversation is read again.
+#[test]
+fn a_version_is_named_by_what_its_agent_wrote() {
+    let mut pages = Pages::default();
+    let all = [told("Shop", "quiet", 1), told("Shop", "loud", 2), told("Shop", "quiet", 3)];
+    let [quiet, loud] = [0, 1].map(|at| all[at].file.clone());
+    let words = |pages: &Pages| {
+        let page = pages.all()[0];
+        [&loud, &quiet].map(|file| page.words_for(page.number_of(file).unwrap()).unwrap())
+    };
+    for one in &all[..2] {
+        pages.note(&claude("a"), std::slice::from_ref(one), 0);
+    }
+    assert_eq!(words(&pages), ["version 2", "version 1"]);
+    pages.note(&claude("a"), &all[2..], 0);
+    assert_eq!(pages.all()[0].number_of(&loud), Some(1));
+    let now = ["the one before your last version", "your last version"];
+    assert_eq!(words(&pages), now);
+    let (mut again, whole) = Pages::read(&pages.to_json()).unwrap();
+    assert!(whole && again == pages);
+    assert!(!again.note(&claude("a"), &all, 0).changed);
+    let mut new = Pages::default();
+    new.note(&claude("a"), &all, 0);
+    assert_eq!(words(&new), now, "all at once");
+
+    let many: Vec<Told> =
+        (0..VERSIONS + 2).map(|n| told("Map", &n.to_string(), n as u64)).collect();
+    many.iter().for_each(|one| _ = pages.note(&claude("b"), std::slice::from_ref(one), 0));
+    let page = pages.with_file(&many[2].file, None).unwrap();
+    assert_eq!(page.number_of(&many[2].file), Some(1));
+    assert_eq!(page.words_for(1).unwrap(), "the one 49 before your last version");
+    assert_eq!((page.words_for(0), page.words_for(51)), (None, None));
+
+    // One that was taken out of the list: of the others nobody knows.
+    let alone = Page::unlisted(&claude("a"), &all[0]);
+    let same = new.all()[0];
+    assert_eq!((&alone.id, alone.title(), &alone.folder), (&same.id, "Shop", &same.folder));
+    assert_eq!((alone.number_of(&quiet), alone.words_for(1)), (Some(1), None));
+}
+
 #[test]
 fn a_number_behind_a_title_is_no_title() {
     for same in ["Season", "season (v3)", "Season v12", "SEASON version 2", "Season (Version 2)"] {

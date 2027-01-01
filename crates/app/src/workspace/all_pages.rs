@@ -160,7 +160,12 @@ impl Workspace {
         match goes {
             None => {}
             Some(Goes::Opens(id)) => self.open_page(&OpenPage { id: id.clone() }, window, cx),
-            Some(Goes::ToAnswer(id)) => self.go_to_answer(id, None, window, cx),
+            Some(Goes::ToAnswer(id)) => {
+                let page = store(cx).read(cx).pages().page(id).cloned();
+                if let Some(page) = page {
+                    self.go_to_answer(page, None, window, cx);
+                }
+            }
             Some(Goes::Way(file, way)) => self.open_page_way(self.active, file, *way, window, cx),
         }
     }
@@ -225,7 +230,8 @@ impl Workspace {
         .detach();
     }
 
-    /// To pane `pane`, which has a page open, with the version in `file`.
+    /// To pane `pane`, which has a page open, with the version in `file`; where the user left something
+    /// on the one that shows that stays.
     fn go_to_page(
         &mut self,
         pane: PaneId,
@@ -238,10 +244,11 @@ impl Workspace {
         // It may be another version that shows, or none yet since the start.
         if let Some(url) = address_of(file) {
             match self.browser_view_of(pane) {
-                Some(view) => view.update(cx, |view, cx| {
-                    if view.url() != url || view.has_failed() {
-                        view.come_to(&url, window, cx);
-                    }
+                Some(view) => view.update(cx, |view, cx| match view.url() == url {
+                    _ if view.has_failed() => view.come_to(&url, window, cx),
+                    true => {}
+                    false if view.is_in_use() => view.stays_on_version(cx),
+                    false => view.come_to(&url, window, cx),
                 }),
                 None => _ = self.browsers.first_url.insert(pane, url),
             }
@@ -334,17 +341,15 @@ impl Workspace {
             || self.home_of_page(page, cx).is_some()
     }
 
-    /// Shows the answer the page with this id is from: in the pane that has its conversation, else
-    /// that is opened again as from the earlier ones: beside `beside`, which shows the page, where that
-    /// leaves room.
+    /// Shows the answer `page` is from: in the pane that has its conversation, else that is opened again
+    /// as from the earlier ones: beside `beside`, which shows the page, where that leaves room.
     pub(super) fn go_to_answer(
         &mut self,
-        id: &str,
+        page: Page,
         beside: Option<PaneId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(page) = store(cx).read(cx).pages().page(id).cloned() else { return };
         let talk = page.conversation.as_deref().and_then(|id| Thread::recorded(&page.agent, id));
         if let Some(pane) = self.home_of_page(&page, cx) {
             match talk.and_then(|thread| self.pane_in_talk(&thread)) {
