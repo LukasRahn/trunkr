@@ -175,6 +175,30 @@ fn many_names_are_cut_but_never_for_one(cx: &mut TestAppContext) {
     hides(&["1 more"], cx);
 }
 
+/// WHEN the folder is one that the repository around it ignores THEN the search finds its files all the
+/// same: the user is in it.
+#[gpui::test]
+fn a_folder_that_is_ignored_around_it_is_searched(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [shop] = &folders(&dir, ["shop"]);
+    real_repository(shop, &[(".gitignore", "scratch/\n*.log\n"), ("a.txt", "a zebra\n")], cx);
+    write(shop, &[("scratch/draft.md", "my zebra\n"), ("b.log", "zebra\n")]);
+    let scratch = PathBuf::from(shop).join("scratch").to_string_lossy().into_owned();
+    let (view, cx) = projects(&[&scratch, shop], cx);
+    let mut store = TrustStore::open(None, Platform::current());
+    store.trust(shop);
+    let git = Git::new(Box::new(trunkr_git::run::run_git), store);
+    cx.update(|_, cx| use_git(git, cx));
+    search(&view, "zebra", cx);
+    shows(&["Text", "my zebra", "1 in 1 file"], cx);
+    search(&view, "draft", cx);
+    shows(&["Files", "draft.md"], cx);
+    // What it ignores in its own folder stays out.
+    change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
+    search(&view, "zebra", cx);
+    shows(&["a zebra", "1 in 1 file"], cx);
+}
+
 /// The search goes with the folder in front, and with what the user does to its files.
 #[gpui::test]
 fn the_search_follows_the_folder(cx: &mut TestAppContext) {

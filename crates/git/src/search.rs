@@ -16,6 +16,9 @@ const MOST_NAMES: usize = 200_000;
 /// Every file of it is opened. On a server others wait for their turn meanwhile.
 const TEXT: Opts = Opts { timeout: Duration::from_secs(40), max_out: 24 << 20, ..SCAN };
 
+/// Why a folder's files are not git's to say.
+pub const IGNORED: &str = "git ignores this folder";
+
 /// What git calls a link, and a repository in this one, in its list.
 const NO_FILES: [&str; 2] = ["120000", "160000"];
 /// The letter of one that is not on the disk.
@@ -40,10 +43,27 @@ impl Git {
         Ok(out.stdout.strip_suffix('\n').unwrap_or(&out.stdout).to_owned())
     }
 
-    /// The files of `folder` in the checkout `at`: what git keeps and what is new and not ignored, as
-    /// far as it is on the disk. No link is one.
-    pub fn files(&self, at: &RepoAt, folder: &str, watch: &Watch) -> Result<FilesOf, String> {
+    /// [`Self::below`], unless git ignores the whole folder: nothing of what is in it is in its lists
+    /// then, though somebody looks at this very folder.
+    fn below_and_known(&self, at: &RepoAt, folder: &str, watch: &Watch) -> Result<String, String> {
         let below = self.below(at, folder, watch)?;
+        if !below.is_empty() {
+            // What git keeps of it all the same is not all that is in it.
+            let folder = format!("./{below}");
+            let call = ["check-ignore", "-q", "--no-index", "--", &folder];
+            let out = self.run(&Call { watch: Some(watch), ..Call::new(&call, &at.root, &SCAN) });
+            // 1: it does not.
+            if done(out.map_err(not_run)?, &[0, 1])?.code == 0 {
+                return Err(IGNORED.into());
+            }
+        }
+        Ok(below)
+    }
+
+    /// The files of `folder` in the checkout `at`: what git keeps and what is new and not ignored, as
+    /// far as it is on the disk. No link is one. `Err` too for a folder that git ignores.
+    pub fn files(&self, at: &RepoAt, folder: &str, watch: &Watch) -> Result<FilesOf, String> {
+        let below = self.below_and_known(at, folder, watch)?;
         let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "-t", "--stage", "--deleted"];
         args.extend(["--others", "--exclude-standard", "--"]);
         args.extend((!below.is_empty()).then_some(below.as_str()));
@@ -89,7 +109,7 @@ impl Git {
         needle: &Needle,
         watch: &Watch,
     ) -> Result<Found, String> {
-        let below = self.below(at, folder, watch)?;
+        let below = self.below_and_known(at, folder, watch)?;
         let most = format!("--max-count={MOST_IN_FILE}");
         let run = |most: Option<&str>| {
             let mut args = vec!["--literal-pathspecs", "grep"];
