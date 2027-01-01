@@ -59,6 +59,8 @@ struct CardLook {
     asking: bool,
     /// The pointer is over another pane's card (#557).
     dimmed: bool,
+    /// A part of a file, a diff or a note lies over it.
+    covered: bool,
     border: Rgba,
 }
 
@@ -69,9 +71,9 @@ impl CardLook {
 }
 
 /// `card` with the shine a theme gives the pane in use (`style.glow`), as strong as its frame is
-/// quiet: not while the frame says something else.
+/// quiet: not while the frame says something else, nor while the card lies under a document.
 fn shining(card: AnyElement, look: CardLook, open: bool, t: &ChromeTheme, cx: &App) -> AnyElement {
-    if look.active && look.blink.is_none() && !look.swap_target() {
+    if look.active && !look.covered && look.blink.is_none() && !look.swap_target() {
         crate::ground::shine(card, trunkr_ui::rpx(CARD_RADIUS), open, t, cx)
     } else {
         card
@@ -229,7 +231,8 @@ impl Workspace {
             t.border
         };
         let dimmed = self.dimmed_by_card(id);
-        CardLook { pane: id, active, hint, blink, asking, dimmed, border }
+        let covered = self.side.front().is_some() && !self.doc_beside(id);
+        CardLook { pane: id, active, hint, blink, asking, dimmed, covered, border }
     }
 
     /// What lands on card `id`: a press, which looks at it and makes it the active pane before its

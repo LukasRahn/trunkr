@@ -346,8 +346,9 @@ pub fn cover(cx: &App) -> Option<impl IntoElement> {
 
 /// How far the pane in use shines: the room between two cards, so never onto the next one.
 const SHINE: f32 = trunkr_core::window_layout::GAP;
-/// How soft its light is.
-const SHINE_BLUR: f32 = 18.0;
+/// How soft its light is: gone within that room, where it would else end in a hard edge. Twice this
+/// far from a card a fiftieth of it is left.
+const SHINE_BLUR: f32 = SHINE / 2.0;
 
 /// `card`, of the pane in use with corners of `radius`, with the light the theme gives it on the
 /// ground around it (`style.glow`). `open`: it may show a page through itself, so nothing is painted
