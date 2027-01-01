@@ -302,6 +302,28 @@ fn a_profiles_prompt_still_sees_the_last_commands_failure() {
     pane.wait_for("[ok=True]>");
 }
 
+/// WHEN a profile sets the strict mode THEN the prompt, its report and the mark of a command that
+/// failed are as without it, after a command too.
+#[test]
+fn a_profiles_strict_mode_leaves_the_prompt_as_it_is() {
+    let dir = two_folders();
+    let mut spec = shell(ShellKind::Powershell);
+    spec.args[2] = trunkr_core::shell::powershell_encoded(&format!(
+        "Set-StrictMode -Version Latest\n{}",
+        trunkr_core::shell::POWERSHELL_REPORT
+    ));
+    let pane = start(spec, dir.path(), Pulse::default());
+    wait_for_report(&pane, dir.path());
+    pane.type_line("cd sub");
+    wait_for_report(&pane, &dir.path().join("sub"));
+    pane.wait_for(&format!("PS {}>", short(&dir.path().join("sub"))));
+    pane.type_line("Get-Item no-such-thing-here; cd '..\\other dir'; Get-Item no-such-thing-here");
+    wait_for_report(&pane, &dir.path().join("other dir"));
+    let prompts = pane.terminal.text().landmarks(None).prompts;
+    let failed: Vec<bool> = prompts.into_iter().map(|(_, failed)| failed).collect();
+    assert_eq!(failed, [false, true, false], "{}", pane.screen());
+}
+
 /// WHEN a command fails THEN its prompt is known as one whose command did, in PowerShell; a prompt
 /// is known in cmd too, which cannot say how a command ended.
 #[test]

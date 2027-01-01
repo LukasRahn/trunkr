@@ -186,7 +186,10 @@ fn resolve_windows(kind: ShellKind, env: &ShellEnv) -> ShellSpec {
 /// while the location is one on disk (OSC 7, a `%` escaped, `\` as `/`), and that a prompt begins
 /// (OSC 133 A). The profile's prompt runs within the first statement, so it still reads the last
 /// command's `$?`, as this does, and sees none of these variables; its text stays as it was.
+/// Under a profile's `Set-StrictMode` a variable nobody set yet is an error, and the prompt would be
+/// PowerShell's bare one.
 pub const POWERSHELL_REPORT: &str = r#"$global:__trunkrPrompt = $function:prompt
+$global:__trunkrLast = 0
 function global:prompt {
   $__trunkrOk, $__trunkrOwn = $?, (& $global:__trunkrPrompt)
   $__trunkrEsc = [string][char]27
