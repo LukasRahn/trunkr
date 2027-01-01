@@ -39,9 +39,10 @@ impl Git {
         self.who_commits(at)?;
         let own = self.ask(at, &["rev-list", "--parents", "--max-count=1", &one, "--"])?;
         let parents = own.split_whitespace().skip(1).count();
-        // What it changed, the other way around. The first commit has nothing before it.
+        // What it changed, the other way around, and is not so here. The first commit has nothing
+        // before it.
         if parents > 0 {
-            self.past_no_link(at, &[&format!("{one}..{one}^1")])?;
+            self.may_step(at, &[&format!("{one}..{one}^1"), &format!("HEAD..{one}^1")])?;
         }
         let before = self.tip(at)?;
         let mut args = vec!["revert", "--no-edit"];
@@ -92,7 +93,7 @@ impl Git {
         if !self.ask(at, &there)?.trim().is_empty() {
             return Err(PUSHED.into());
         }
-        self.past_no_link(at, &[&format!("{after}..{before}")])?;
+        self.may_step(at, &[&format!("{after}..{before}")])?;
         let args = ["reset", "--keep", &before, "--"];
         let out = self.write_while(&Call::new(&args, &at.root, &HOOKS), still)?.map_err(not_run)?;
         match out.code {

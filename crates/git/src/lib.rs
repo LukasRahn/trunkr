@@ -28,6 +28,7 @@ pub mod github;
 pub mod graph;
 pub mod history;
 pub mod ignore;
+mod in_the_way;
 pub mod looked;
 mod merged;
 pub mod news;

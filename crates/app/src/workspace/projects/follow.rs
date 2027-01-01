@@ -298,6 +298,7 @@ impl Workspace {
             Some(match &it.fit {
                 Fit::Clash(files) => format!("{name} would clash in {}", files_short(files)),
                 Fit::Open(files) => format!("{name} has {} uncommitted", files_short(files)),
+                Fit::InTheWay(files) => format!("{name} has {} in the way", files_short(files)),
                 Fit::Fits => name,
             })
         }));
@@ -498,6 +499,10 @@ impl Workspace {
                 Fit::Open(files) => {
                     let has = if files.len() == 1 { "is" } else { "are" };
                     it.stays.push((goes, format!("{} {has} not committed", files_short(&files))));
+                }
+                Fit::InTheWay(files) => {
+                    let has = if files.len() == 1 { "is" } else { "are" };
+                    it.stays.push((goes, format!("{} {has} in the way", files_short(&files))));
                 }
             }
         }

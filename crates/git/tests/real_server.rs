@@ -174,6 +174,31 @@ fn a_commit_a_diff_and_a_merge_go_through_git_alone() {
     assert_eq!(plain(&dir, &["rev-list", "--count", "--merges", "HEAD"]), "1");
 }
 
+/// git itself says what it ignores there: nothing is looked at on this disk.
+#[test]
+fn an_ignored_file_on_a_server_is_in_the_way_of_a_switch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "app");
+    let (git, at) = trusted(&dir);
+    fs::write(dir.join(".gitignore"), "*.local\n").unwrap();
+    plain(&dir, &["add", "."]);
+    plain(&dir, &["commit", "-qm", "ignore"]);
+    plain(&dir, &["switch", "-qc", "other"]);
+    for name in ["keys.local", "more.local", "plain.txt"] {
+        fs::write(dir.join(name), "theirs\n").unwrap();
+    }
+    plain(&dir, &["add", "-f", "."]);
+    plain(&dir, &["commit", "-qm", "keys"]);
+    plain(&dir, &["switch", "-q", "main"]);
+    let branches = git.branches(&at.root).unwrap();
+    let other = branches.all.iter().find(|branch| branch.name == "other").unwrap();
+    fs::write(dir.join("keys.local"), "mine\n").unwrap();
+    assert_eq!(git.switch(&at, other), Err("keys.local is in the way".into()));
+    assert_eq!(fs::read_to_string(dir.join("keys.local")).unwrap(), "mine\n");
+    fs::remove_file(dir.join("keys.local")).unwrap();
+    assert_eq!(git.switch(&at, other), Ok(()));
+}
+
 #[test]
 fn what_git_is_in_the_middle_of_is_read_from_its_own_words() {
     let tmp = tempfile::tempdir().unwrap();
