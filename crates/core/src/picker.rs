@@ -7,6 +7,7 @@
 //! connection data. The one exception is the ad-hoc entry, `@user@host:port`: it carries that
 //! destination and nothing else, checked as main checks it before a spawn.
 
+use crate::doc_tabs::DocKind;
 use crate::home::{path_key, same_path, short_path};
 use crate::js::js_space;
 use crate::layout::PaneId;
@@ -46,6 +47,10 @@ pub enum Target {
         id: &'static str,
         keywords: &'static str,
     },
+    /// A page an agent wrote, by its id. Only what is typed finds one.
+    Page {
+        id: String,
+    },
     /// An installed agent to start where the user is, by its id. Listed with the actions.
     NewAgent {
         id: String,
@@ -64,11 +69,39 @@ pub enum Target {
         agent: String,
         beside: String,
     },
+    /// An open web page, by its pane.
+    WebPage {
+        id: PaneId,
+    },
+    /// An open document. `place`: its checkout, which finds it too.
+    Document {
+        kind: DocKind,
+        place: String,
+    },
+    /// A file of the folder in front: that one's Files key, and the way from there. The line and
+    /// the column are typed behind its name. `fit`: how well it answers, as it was found.
+    File {
+        folder: String,
+        path: String,
+        line: Option<u32>,
+        col: Option<u32>,
+        fit: Fit,
+    },
+    /// An earlier conversation of `agent`'s. `beside`: what was asked in it, which finds it too.
+    Talk {
+        agent: String,
+        beside: String,
+    },
+    /// All the files that answer what is typed.
+    AllFiles,
+    /// What is typed looked for in the files, or in all that was said.
+    InFiles,
+    InTalks,
 }
 
 /// How well an entry answers what was typed, the best first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Fit {
+pub enum Fit {
     /// It is called that.
     Name,
     /// Words of its name begin so.
@@ -111,8 +144,13 @@ impl Entry {
             Target::Checkout { .. } => Kind::Checkout,
             Target::Ssh { .. } => Kind::Server,
             Target::Setting { .. } => Kind::Setting,
+            Target::Page { .. } => Kind::Page,
             Target::Action { .. } | Target::NewAgent { .. } => Kind::Action,
             Target::Pane { .. } => Kind::Pane,
+            Target::WebPage { .. } => Kind::WebPage,
+            Target::Document { .. } => Kind::Document,
+            Target::File { .. } | Target::AllFiles | Target::InFiles => Kind::File,
+            Target::Talk { .. } | Target::InTalks => Kind::Talk,
         }
     }
 
@@ -131,6 +169,8 @@ impl Entry {
             Target::Folder { path, .. } => (path, false),
             // Once more after its project's name: "shop header" finds it as "header shop" does.
             Target::SavedTab { .. } | Target::Checkout { .. } => (&self.label, false),
+            Target::Document { place, .. } => (place, false),
+            Target::Talk { beside, .. } => (beside, false),
             _ => ("", false),
         }
     }
@@ -146,6 +186,9 @@ impl Entry {
     fn fit(&self, text: &str) -> Option<Fit> {
         if matches!(self.target, Target::Ssh { reference: SshRef::Adhoc(_), .. }) {
             return Some(Fit::Name);
+        }
+        if let Target::File { fit, .. } = &self.target {
+            return Some(*fit);
         }
         let slashes = |text: &str| text.to_lowercase().replace('\\', "/");
         let typed = slashes(text);
@@ -191,7 +234,7 @@ impl Entry {
 }
 
 /// Whether a word of `name` begins with `word`.
-fn begins_a_word(name: &str, word: &str) -> bool {
+pub(crate) fn begins_a_word(name: &str, word: &str) -> bool {
     let begins = |(at, _): (usize, &str)| {
         name[..at].chars().next_back().is_none_or(|before| !before.is_alphanumeric())
     };
@@ -200,8 +243,14 @@ fn begins_a_word(name: &str, word: &str) -> bool {
 
 /// Whether the letters `typed` begin words of `name`, in their order ("newt": new worktree), or lie
 /// close together in one word that begins with the first of them ("setings").
-fn has_letters(name: &str, typed: &str) -> bool {
-    let typed: Vec<char> = typed.chars().filter(|c| !c.is_whitespace()).collect();
+pub(crate) fn has_letters(name: &str, typed: &str) -> bool {
+    let typed = || typed.chars().filter(|c| !c.is_whitespace());
+    // Most names of a folder do not even have them in their order: those cost no more than this.
+    let mut letters = name.chars();
+    if !typed().all(|c| letters.any(|letter| letter == c)) {
+        return false;
+    }
+    let typed: Vec<char> = typed().collect();
     let words: Vec<Vec<char>> = name
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -233,11 +282,16 @@ fn has_letters(name: &str, typed: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Pane,
+    WebPage,
+    Document,
     Action,
     Setting,
     Project,
     Saved,
     Checkout,
+    Page,
+    File,
+    Talk,
     Folder,
     /// Last: Enter on one connects to it.
     Server,
@@ -250,10 +304,15 @@ impl Kind {
             Kind::Project => "Projects",
             Kind::Saved => "Saved tabs",
             Kind::Checkout => "Worktrees",
+            Kind::Page => "Pages",
             Kind::Server => "Servers",
             Kind::Action => "Actions",
             Kind::Setting => "Settings",
             Kind::Pane => "Panes",
+            Kind::WebPage => "Web pages",
+            Kind::Document => "Documents",
+            Kind::File => "Files",
+            Kind::Talk => "Conversations",
         }
     }
 }
@@ -325,6 +384,8 @@ pub const NEEDS_YOU: &str = "Needs you";
 
 /// How many recently used entries lead the list before anything is typed.
 pub const RECENT_MAX: usize = 5;
+/// So many pages are listed, the best first: the list of all pages has the rest.
+pub const PAGES_MAX: usize = 5;
 /// How many keys the recent-use list keeps (more than it shows: some go stale).
 pub const MRU_MAX: usize = 30;
 
@@ -500,10 +561,11 @@ pub enum Scope {
     All,
     Action,
     Ssh,
+    File,
 }
 
-/// `>` narrows to actions, `@` to SSH targets; only at the very start, so `root@host` typed as a
-/// plain search stays one.
+/// `>` narrows to actions, `@` to SSH targets, `/` to files; only at the very start, so `root@host`
+/// typed as a plain search stays one.
 pub fn parse_query(raw: &str) -> (Scope, &str) {
     // JavaScript's trim: a pasted BOM goes, U+0085 stays.
     let q = raw.trim_start_matches(js_space);
@@ -512,6 +574,9 @@ pub fn parse_query(raw: &str) -> (Scope, &str) {
     }
     if let Some(rest) = q.strip_prefix('@') {
         return (Scope::Ssh, rest.trim_matches(js_space));
+    }
+    if let Some(rest) = q.strip_prefix('/') {
+        return (Scope::File, rest.trim_matches(js_space));
     }
     (Scope::All, q.trim_matches(js_space))
 }
@@ -556,7 +621,8 @@ fn by_recency(mut entries: Vec<Entry>, mru: &[String]) -> Vec<Entry> {
 ///   projects, saved tabs, servers, folders and the other panes. No actions: twenty commands would
 ///   bury what a user opens; they are one `>` away. No worktrees but those used recently: agents
 ///   leave dozens.
-/// - A prefix alone (`>` or `@`): that one section, recently used first.
+/// - A prefix alone (`>` or `@`): that one section, recently used first. Of files (`/`) those opened
+///   lately, then others.
 /// - Text: what answers it, over every kind in scope, the best first ([`Fit`]); what has but its
 ///   letters only where nothing does better. Hits stand under their kind's heading, the section
 ///   with the best hit first and best first inside each.
@@ -565,14 +631,26 @@ fn by_recency(mut entries: Vec<Entry>, mru: &[String]) -> Vec<Entry> {
 /// entry is listed twice, and no heading stands without an entry under it.
 pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
     let (scope, text) = parse_query(raw_query);
+    // A whole path that was pasted may be a folder's.
+    let path = (scope == Scope::File).then_some(raw_query.trim_matches(js_space));
+    let is_file = |e: &Entry| matches!(e.target, Target::File { .. });
+    let path = path.filter(|path| {
+        !text.is_empty() && (path.matches('/').count() > 1 || !entries.iter().any(is_file))
+    });
+    let is_there = |e: &Entry| {
+        let folder = matches!(e.kind(), Kind::Folder | Kind::Project | Kind::Checkout);
+        folder && path.is_some_and(|path| e.fit(path).is_some_and(|fit| fit != Fit::Loose))
+    };
     let in_scope: Vec<&Entry> = entries
         .iter()
         .filter(|e| match scope {
             Scope::All => true,
             Scope::Action => e.kind() == Kind::Action,
             Scope::Ssh => e.kind() == Kind::Server,
+            Scope::File => is_file(e) || is_there(e),
         })
         .collect();
+    let text = path.filter(|_| in_scope.iter().any(|e| !is_file(e))).unwrap_or(text);
     let last: &[&str] = match scope {
         Scope::All if text.is_empty() => &["just-start", "add-project"],
         Scope::Ssh => &["add-server"],
@@ -592,6 +670,13 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
         let mut out = match scope {
             Scope::Action => all_of(Kind::Action),
             Scope::Ssh => all_of(Kind::Server),
+            Scope::File => {
+                let (lately, others) =
+                    of(Kind::File).into_iter().partition(|e| mru.contains(&e.key));
+                let mut out = section("Recent", by_recency(lately, mru));
+                out.extend(section(Kind::File.title(), others));
+                out
+            }
             Scope::All => Vec::new(),
         };
         if scope != Scope::All {
@@ -620,7 +705,10 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
         out.extend(section(NEEDS_YOU, blocked));
         out.extend(section("Recent", recent.clone()));
         out.extend(section("Favorites", favs));
-        for kind in [Kind::Project, Kind::Saved, Kind::Server, Kind::Folder, Kind::Pane] {
+        for kind in [Kind::Project, Kind::Saved, Kind::Server, Kind::Folder] {
+            out.extend(section(kind.title(), rest(kind)));
+        }
+        for kind in [Kind::Pane, Kind::WebPage, Kind::Document] {
             out.extend(section(kind.title(), rest(kind)));
         }
         out.extend(last);
@@ -642,8 +730,16 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
     hits.retain(|(_, e)| e.kind() != Kind::Setting || !actions.contains(&e.label.to_lowercase()));
     hits.sort_by_cached_key(|(fit, e)| {
         let at = |text_of: String| words_at(&units(&text_of), text);
-        let tight = at(e.label.clone()).or_else(|| at(e.search_key())).unwrap_or(i64::MIN);
+        // These come in the order they were found in.
+        let found = matches!(e.kind(), Kind::File | Kind::Talk);
+        let tight = found.then_some(0).or_else(|| at(e.label.clone()));
+        let tight = tight.or_else(|| at(e.search_key())).unwrap_or(i64::MIN);
         (*fit, e.kind(), !e.needs_you(), std::cmp::Reverse(tight))
+    });
+    let mut pages = 0;
+    hits.retain(|(_, e)| {
+        pages += usize::from(e.kind() == Kind::Page);
+        e.kind() != Kind::Page || pages <= PAGES_MAX
     });
     let mut hits: Vec<Entry> = hits.into_iter().map(|(_, e)| e.clone()).collect();
     if scope == Scope::Ssh {
@@ -715,13 +811,17 @@ pub fn ssh_backspace_fill(
 
 /// Where the selection starts: the first entry, so Ctrl+K and Enter goes to the first agent that
 /// waits. Nowhere where that has but the letters of what was typed: Enter then does nothing, above
-/// all it connects to no server.
+/// all it connects to no server. With nothing found at all it is on what looks for it in the files.
 pub fn start_selection(rows: &[Row], raw_query: &str) -> Option<usize> {
     let text = parse_query(raw_query).1;
     if text.is_empty() {
         return rows.iter().position(|row| row.entry().is_some());
     }
-    let first = rows.iter().position(|row| matches!(row, Row::Entry(_)))?;
+    let found = rows.iter().position(|row| matches!(row, Row::Entry(_)));
+    let Some(first) = found else {
+        let looks = |entry: &Entry| matches!(entry.target, Target::InFiles | Target::InTalks);
+        return rows.iter().position(|row| row.entry().is_some_and(looks));
+    };
     let fit = rows[first].entry().and_then(|entry| entry.fit(text));
     fit.filter(|fit| *fit != Fit::Loose).map(|_| first)
 }
@@ -870,7 +970,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 83] = [
+pub static ACTIONS: [ActionDef; 87] = [
     act("restart", "Restart", "start try again retry terminal", Needs::Ended, None),
     act("reconnect", "Reconnect", "try again retry server ssh", Needs::Lost, None),
     act("go-on", "Waiting agents go on", "restart continue resume all", Needs::Resting, None),
@@ -934,8 +1034,8 @@ pub static ACTIONS: [ActionDef; 83] = [
     act("sidebar", "Show or hide the sidebar", "toggle", Needs::Nothing, None),
     act(
         "side-panel",
-        "Show or hide the right panel",
-        "toggle side panel sidebar git files memory",
+        "Show or hide the right sidebar",
+        "toggle side panel git files memory",
         Needs::Nothing,
         None,
     ),
@@ -946,15 +1046,29 @@ pub static ACTIONS: [ActionDef; 83] = [
     act("git-fetch", "Fetch", "git remote", Needs::Nothing, None),
     act("git-history", "History", "git log commits graph", Needs::Nothing, None),
     act("git-pull-request", "Pull request", "github checks merge review", Needs::Nothing, None),
+    act(
+        "git-all-of-branch",
+        "All of this branch",
+        "git diff review changes against main",
+        Needs::Nothing,
+        None,
+    ),
     act("git-switch", "Switch branch\u{2026}", "git checkout new branch", Needs::Nothing, None),
     act("memory", "Memory panel", "claude notes side panel", Needs::Nothing, None),
     act("project-note", "Project note", "about describe agents memory", Needs::Project, None),
     act("files", "Files panel", "editor side panel", Needs::Nothing, None),
+    act(
+        "find-in-files",
+        "Search in files\u{2026}",
+        "find text grep contents",
+        Needs::Nothing,
+        None,
+    ),
     act("library", "Library", "installed mcp", Needs::Nothing, Some(Flag::Library)),
     act(
         "library-servers",
-        "Library: Servers",
-        "mcp install tools",
+        "Library: MCP servers",
+        "install tools",
         Needs::Nothing,
         Some(Flag::Library),
     ),
@@ -977,6 +1091,13 @@ pub static ACTIONS: [ActionDef; 83] = [
         "earlier",
         "Earlier conversations\u{2026}",
         "chats history past resume old sessions search claude codex",
+        Needs::Nothing,
+        None,
+    ),
+    act(
+        "pages",
+        "Pages\u{2026}",
+        "made by agents chat answers artifacts mockups reports charts html all kept",
         Needs::Nothing,
         None,
     ),
@@ -1025,6 +1146,7 @@ pub static ACTIONS: [ActionDef; 83] = [
         Some(Flag::PortForwards),
     ),
     act("next-waiting", "Next waiting agent", "needs you question", Needs::Nothing, None),
+    act("overview", "Overview", "all panes wall zoom out every agent small", Needs::Tab, None),
     act("prompts", "Prompts", "saved text library", Needs::Tab, None),
     act(
         "continue-with",
@@ -1041,7 +1163,7 @@ pub static ACTIONS: [ActionDef; 83] = [
     act("next-pane", "Next pane", "switch", Needs::Tab, None),
     act("prev-pane", "Previous pane", "switch", Needs::Tab, None),
     act("project-list", "Go to projects", "sidebar keyboard", Needs::Nothing, None),
-    act("panel-keys", "Go to the right panel", "sidebar keyboard", Needs::Nothing, None),
+    act("panel-keys", "Go to the right sidebar", "panel keyboard", Needs::Nothing, None),
     act("focus-left", "Focus left", "pane", Needs::Flip, None),
     act("focus-right", "Focus right", "pane", Needs::Flip, None),
     act("focus-up", "Focus up", "pane", Needs::Flip, None),
@@ -1223,7 +1345,9 @@ mod tests {
             Target::Ssh { .. } => "ssh",
             Target::Action { .. } | Target::NewAgent { .. } => "action",
             Target::Setting { .. } => "setting",
+            Target::Page { .. } => "page",
             Target::Pane { .. } => "pane",
+            _ => "found",
         }
     }
 
@@ -1363,6 +1487,21 @@ mod tests {
         }
         let by_branch = shape(&rows(&entries, "7-hd", &[]));
         assert_eq!(by_branch, ["# Worktrees", "worktree:Header"]);
+    }
+
+    /// WHEN something is typed THEN the pages it names are listed, five at most and under what else is
+    /// called so; the list of all of them has the rest.
+    #[test]
+    fn a_few_pages_are_found_by_their_names() {
+        let mut entries = fixture().entries();
+        entries.extend((1..=7).map(|n| {
+            let target = Target::Page { id: n.to_string() };
+            entry(format!("page:{n}"), format!("Website sketch {n}"), String::new(), target)
+        }));
+        let found = shape(&rows(&entries, "website", &[]));
+        assert_eq!(found[..3], ["# Projects", "project:Website", "# Pages"], "{found:?}");
+        assert_eq!(found.iter().filter(|row| row.starts_with("page:")).count(), PAGES_MAX);
+        assert_eq!(shape(&rows(&entries, "sketch 7", &[])), ["# Pages", "page:Website sketch 7"]);
     }
 
     /// One row per installed agent, before the actions.
@@ -1629,7 +1768,8 @@ mod tests {
         finds("tidy panes", "Even out panes");
         finds("split top/bottom", "Split down");
         finds("split side by side", "Split right");
-        finds("toggle right sidebar", "Show or hide the right panel");
+        finds("toggle right sidebar", "Show or hide the right sidebar");
+        finds("right panel", "Go to the right sidebar");
         finds("git", "Git panel");
         finds("find in terminal", "Find");
         assert_eq!(shape(&rows(&entries, "trunkr", &[]))[0], "# Folders");
@@ -1906,6 +2046,7 @@ mod tests {
             "close-pane",
             "maximize",
             "even",
+            "overview",
             "flip-split",
             "browser-pane",
             "rename-tab",
@@ -1933,6 +2074,7 @@ mod tests {
             "git-fetch",
             "git-history",
             "git-pull-request",
+            "git-all-of-branch",
             "git-switch",
             "memory",
             "files",

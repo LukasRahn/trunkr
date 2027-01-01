@@ -278,7 +278,7 @@ impl Water {
 
 /// All that a window showed in a frame.
 #[derive(Default)]
-struct Old {
+pub(crate) struct Old {
     shadows: Vec<Shadow>,
     quads: Vec<Quad>,
     paths: Vec<Path<ScaledPixels>>,
@@ -289,18 +289,18 @@ struct Old {
 }
 
 /// The same lists, wherever they are.
-struct Lists<'a> {
-    shadows: &'a [Shadow],
-    quads: &'a [Quad],
-    paths: &'a [Path<ScaledPixels>],
-    underlines: &'a [Underline],
-    letters: &'a [MonochromeSprite],
-    sharp: &'a [SubpixelSprite],
-    pictures: &'a [PolychromeSprite],
+pub(crate) struct Lists<'a> {
+    pub shadows: &'a [Shadow],
+    pub quads: &'a [Quad],
+    pub paths: &'a [Path<ScaledPixels>],
+    pub underlines: &'a [Underline],
+    pub letters: &'a [MonochromeSprite],
+    pub sharp: &'a [SubpixelSprite],
+    pub pictures: &'a [PolychromeSprite],
 }
 
 impl Lists<'_> {
-    fn of(scene: &Scene) -> Lists<'_> {
+    pub(crate) fn of(scene: &Scene) -> Lists<'_> {
         Lists {
             shadows: &scene.shadows,
             quads: &scene.quads,
@@ -313,7 +313,7 @@ impl Lists<'_> {
     }
 
     /// The highest place in the order of painting: each list goes up to its last.
-    fn top(&self) -> u32 {
+    pub(crate) fn top(&self) -> u32 {
         let last = [
             self.shadows.last().map(|p| p.order),
             self.quads.last().map(|p| p.order),
@@ -328,7 +328,7 @@ impl Lists<'_> {
 }
 
 impl Old {
-    fn of(scene: &Scene) -> Old {
+    pub(crate) fn of(scene: &Scene) -> Old {
         let lists = Lists::of(scene);
         Old {
             shadows: lists.shadows.to_vec(),
@@ -341,7 +341,7 @@ impl Old {
         }
     }
 
-    fn lists(&self) -> Lists<'_> {
+    pub(crate) fn lists(&self) -> Lists<'_> {
         Lists {
             shadows: &self.shadows,
             quads: &self.quads,
@@ -353,13 +353,13 @@ impl Old {
         }
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.quads.is_empty() && self.pictures.is_empty()
     }
 }
 
 /// A thing in one of the lists.
-trait Bit: Clone {
+pub(crate) trait Bit: Clone {
     /// Where it is in the order of painting.
     fn order(&self) -> u32;
     /// All it can reach, and the part of the window it may show in.
@@ -418,11 +418,11 @@ fn shadow_reach(s: &Shadow) -> Bounds<ScaledPixels> {
     }
 }
 
-fn area(b: Bounds<ScaledPixels>) -> Area {
+pub(crate) fn area(b: Bounds<ScaledPixels>) -> Area {
     [b.origin.x.0, b.origin.y.0, b.origin.x.0 + b.size.width.0, b.origin.y.0 + b.size.height.0]
 }
 
-fn bounds([left, top, right, foot]: Area) -> Bounds<ScaledPixels> {
+pub(crate) fn bounds([left, top, right, foot]: Area) -> Bounds<ScaledPixels> {
     let px = ScaledPixels;
     Bounds { origin: point(px(left), px(top)), size: size(px(right - left), px(foot - top)) }
 }

@@ -68,6 +68,17 @@ impl ChatView {
         self.changed(cx);
     }
 
+    /// A program is behind it, which reads what it is sent and says nothing.
+    pub(crate) fn is_heard(&mut self) {
+        let (program, args) = match cfg!(windows) {
+            true => ("findstr", vec!["/c:nobody writes this line"]),
+            false => ("sh", vec!["-c", "cat > /dev/null"]),
+        };
+        let args = args.into_iter().map(str::to_owned).collect();
+        let launch = trunkr_process::Launch { program: program.into(), args };
+        self.running = Some(trunkr_process::spawn(&launch, &std::env::temp_dir(), &[]).unwrap());
+    }
+
     /// Its agent says `lines`, one after the other.
     pub(crate) fn hears_lines(&mut self, lines: &[Value], cx: &mut gpui::Context<Self>) {
         for line in lines {

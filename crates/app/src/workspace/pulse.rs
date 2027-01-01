@@ -306,6 +306,7 @@ impl Workspace {
                     ws.tick_ages(cx);
                     ws.sweep_quiet(cx);
                     ws.watch_awake(cx);
+                    ws.note_presence(cx);
                 });
                 // A torn-off pane's window that drew the workspace last closed: gpui knows no
                 // window for it until the next frame. The next sweep looks again (#417).
@@ -360,6 +361,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let talk = self.panes.get(&id).filter(|pane| pane.pulse.wait.is_some());
+        let talk = talk.and_then(|pane| pane.agent.remembered.clone());
         self.session_over(id, info, cx);
         self.limit_status(id, info, window, cx);
         self.agent_status(id, info, cx);
@@ -370,6 +373,7 @@ impl Workspace {
             info.agent == trunkr_pulse::Agent::Codex && info.status != trunkr_pulse::Status::Exited;
         let info = Some(info);
         let looked_at = self.looked_at(id, cx);
+        let gone = !self.quit.under_way && self.says_it_left(id, info, cx);
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let drawn = |p: &PanePulse| (p.wait, p.since, p.seen, p.put);
         let before = drawn(&pane.pulse);
@@ -405,8 +409,10 @@ impl Workspace {
         // A question after an approval is the same state, but a wait of its own.
         pane.pulse.wait = wait::next_wait(pane.pulse.wait, kind, began);
         let same = (before.0.map(|w| w.since), was) == (pane.pulse.wait.map(|w| w.since), state);
+        let waited =
+            before.0.filter(|was| pane.pulse.wait.is_none_or(|now| now.since != was.since));
         let still_so = same || still.is_some();
-        pane.pulse.put = pane.pulse.put.filter(|put| put.lasts(was, state, still_so));
+        pane.pulse.put = pane.pulse.put.filter(|put| !gone && put.lasts(was, state, still_so));
         // Kept from before the app's start: its notice now, or the one it had then, is the word for
         // it, no reminder right behind that one.
         if held >= DEFAULT_STUCK_AFTER_MS || still.is_some() {
@@ -420,6 +426,12 @@ impl Workspace {
         let notice = display::next_notice(info, &mut pane.pulse.last_notice);
         let notice = notice.filter(|_| still.is_none());
         let news = !again || before != drawn(&pane.pulse) || notice.is_some();
+        if let Some((wait, talk)) = waited.zip(talk) {
+            self.note_wait(talk, wait.since, cx);
+        }
+        if !same {
+            self.day_goes_on(cx);
+        }
         if rested {
             self.agent_rested(id, cx);
             // Never while it works: the offer is Trunkr's, no word on the agent.
@@ -527,8 +539,12 @@ impl Workspace {
         let channel = notify_channel(&pulse.0, active, watched);
         let last = &mut pane.pulse.last_shown;
         let channel = channel.filter(|_| display::notice_due(last, kind, mono_ms()));
+        // Home says it in its list.
+        let channel = channel.filter(|channel| *channel == Channel::Os || !self.home_lists(cx));
         // One line here is about all of those.
         let channel = channel.filter(|channel| broke.is_none() || *channel == Channel::Os);
+        // The overview shows it at the pane.
+        let channel = channel.filter(|channel| !self.overview_lists() || *channel == Channel::Os);
         self.raise(id, notice, channel, watched && active, cx);
         // A pane that came to need the user rings the bell (#687).
         self.bell_rings += usize::from(asks);
@@ -584,7 +600,7 @@ impl Workspace {
 
     /// Whether what pane `id` finishes goes to an agent: one started it, is still there, and the
     /// user has not taken the pane over since.
-    fn reports_to_agent(&self, id: PaneId, cx: &App) -> bool {
+    pub(super) fn reports_to_agent(&self, id: PaneId, cx: &App) -> bool {
         let Some(started) = self.started.get(&id).filter(|s| !s.kept) else { return false };
         // What stands there may be the last word of one that ended.
         let gone = |info: PulseInfo| {
@@ -677,8 +693,7 @@ impl Workspace {
 
     /// The open pane with leaf id `leaf`.
     pub(super) fn open_pane_of(&self, leaf: &str) -> Option<PaneId> {
-        layout::pane_of(leaf)
-            .filter(|id| self.panes.contains_key(id) || self.browser_view_of(*id).is_some())
+        layout::pane_of(leaf).filter(|id| self.panes.contains_key(id) || self.is_browser(*id))
     }
 
     /// A notification, a message or a row of the bell about the pane with leaf id `leaf` was clicked:

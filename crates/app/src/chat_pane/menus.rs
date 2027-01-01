@@ -13,10 +13,11 @@ use gpui::{
 use serde_json::json;
 use trunkr_chat::model::Kind;
 use trunkr_chat::rows::{self, Row};
+use trunkr_chat::text::Block;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::Dir;
 use trunkr_core::link_ways::{self, Goes, LinksOpen};
-use trunkr_core::markdown::link_misleads;
+use trunkr_core::markdown::{Rich, link_misleads};
 use trunkr_ui::{
     Checkbox, MarkChoice, MenuFamily, MenuItem, Place, Popup, flash_refused, hsla, mono_font,
     open_menu,
@@ -122,6 +123,23 @@ fn peek(file: &Path, line: u32) -> Vec<(u32, String)> {
         trunkr_core::sftp::visible_name(trunkr_chat::model::prefix(&text, 400))
     };
     lines.map(|(i, text)| (i as u32 + 1, shown(text))).collect()
+}
+
+const AS_PAGE: &str = "Show as a page";
+
+/// Whether an answer says enough that a page could say it better: more than a few lines of a chat,
+/// not counting code, and there is none in it yet.
+fn worth_a_page(answer: &[Block]) -> bool {
+    /// About as many letters as go into a line.
+    const LINE: usize = 90;
+    let lines = |text: &Rich| 1 + text.text.chars().count() / LINE;
+    let all = answer.iter().map(|block| match block {
+        Block::Heading { text, .. } | Block::Para { text, .. } => lines(text),
+        Block::Item { text, .. } | Block::Quote(text) => lines(text),
+        Block::Table { rows, .. } => rows.len() + 1,
+        Block::Pictures { .. } | Block::Rule | Block::Code { .. } | Block::Page { .. } => 0,
+    });
+    all.sum::<usize>() > 5 && !answer.iter().any(|block| matches!(block, Block::Page { .. }))
 }
 
 impl ChatView {
@@ -540,6 +558,14 @@ impl ChatView {
             self.replies(text.clone(), cx),
         ];
         if self.place.is_none() {
+            if !self.stills.off && worth_a_page(&self.page(id, text)) {
+                let text = text.clone();
+                let row = self.entry(AS_PAGE, icons::PAGES, cx, move |this, window, cx| {
+                    // So much that one sees which answer is meant.
+                    this.quote_and(&text, 3, "Show this as a page.", window, cx);
+                });
+                items.push(row.tip("Puts the question into your message"));
+            }
             items.push(self.pins(id, cx));
             let did = self.did(turn);
             if !did.files.is_empty() {
@@ -701,7 +727,8 @@ impl ChatView {
             // It is still seen on its way back into the field.
             match card {
                 Card::Picker(picker) => self.chip.leaves = Some(picker.closes()),
-                Card::Pasted(sheet) => self.sheet_closed(&sheet, cx),
+                Card::Pasted(sheet) => self.sheet_closed(sheet.id, cx),
+                Card::Notes(sheet) => self.sheet_closed(sheet.id, cx),
                 Card::Way(_) | Card::Context => {}
             }
             window.focus(&self.composer.focus_handle(cx), cx);
@@ -719,8 +746,10 @@ impl ChatView {
         if matches!(self.card, Some(Card::Picker(_))) {
             return self.picker_key(e, window, cx);
         }
-        // The letters of a pasted text go on to it.
-        if matches!(self.card, Some(Card::Pasted(_))) && e.keystroke.key != "escape" {
+        // The letters of a pasted text and of a note go on to it.
+        if matches!(self.card, Some(Card::Pasted(_) | Card::Notes(_)))
+            && e.keystroke.key != "escape"
+        {
             return;
         }
         cx.stop_propagation();
@@ -728,7 +757,7 @@ impl ChatView {
             _ if e.keystroke.key == "escape" => self.close_card(window, cx),
             Some(Card::Way(_)) => self.way_key(e, window, cx),
             Some(Card::Context) => self.context_key(e, window, cx),
-            Some(Card::Picker(_) | Card::Pasted(_)) | None => {}
+            Some(Card::Picker(_) | Card::Pasted(_) | Card::Notes(_)) | None => {}
         }
     }
 }
@@ -777,6 +806,45 @@ mod tests {
             });
         });
         assert_eq!(opened.take(), Some((now, Some(3))));
+    }
+
+    /// WHEN an answer says more than a few lines THEN its menu asks for it as a page: the question
+    /// waits in the message field, behind what is quoted, for the user to send it. One that is
+    /// short, is code or has a page has no such row, nor has any while pages are off.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_long_answer_can_be_asked_for_as_a_page(cx: &mut gpui::TestAppContext) {
+        use super::super::stills::tests::{chat, settle, temp};
+        let (_dir, data) = temp();
+        let long = "Three ways in:\n\n## All\n\n- The door\n- The gate\n- The roof\n- The cellar";
+        let (view, _, cx) = chat(long, false, 100.0, &data, cx);
+        let row = |view: &gpui::Entity<ChatView>, cx: &mut gpui::VisualTestContext| {
+            let items = view.update(cx, |view, cx| {
+                let id = view.answer_of(1).expect("it said something").0;
+                view.answer_menu(id, cx)
+            });
+            items.into_iter().find_map(|item| match item {
+                MenuItem::Item { label, on_select, .. } if label == AS_PAGE => Some(on_select),
+                _ => None,
+            })
+        };
+        let asks = row(&view, cx).expect("no such row");
+        cx.update(|window, cx| asks(window, cx));
+        settle(cx);
+        let field = cx.update(|_, cx| view.read(cx).unsent(cx).draft.text);
+        let begins = "> Three ways in:\n> \u{2026}\n\nShow this as a page.";
+        assert_eq!(field, begins);
+        cx.update(|_, cx| {
+            let of = |md: &str| worth_a_page(&trunkr_chat::text::parse(md));
+            assert!(of(long) && of(&"So many words. ".repeat(60)));
+            assert!(!of("Done.\n\n- One\n- Two"));
+            assert!(!of(&format!("Here:\n\n```rust\n{}```", "let a = 1;\n".repeat(40))));
+            assert!(!of(&format!("{long}\n\n```html page Ways in\n<p>One\n```")));
+            crate::config::set_setting(cx, crate::page_store::SWITCH, false.into());
+            cx.refresh_windows();
+        });
+        settle(cx);
+        assert!(row(&view, cx).is_none());
     }
 
     /// WHEN a link opens a card THEN the host that shows is the one a browser goes to.

@@ -59,6 +59,8 @@ struct CardLook {
     asking: bool,
     /// The pointer is over another pane's card (#557).
     dimmed: bool,
+    /// A part of a file, a diff or a note lies over it.
+    covered: bool,
     border: Rgba,
 }
 
@@ -69,9 +71,9 @@ impl CardLook {
 }
 
 /// `card` with the shine a theme gives the pane in use (`style.glow`), as strong as its frame is
-/// quiet: not while the frame says something else.
+/// quiet: not while the frame says something else, nor while the card lies under a document.
 fn shining(card: AnyElement, look: CardLook, open: bool, t: &ChromeTheme, cx: &App) -> AnyElement {
-    if look.active && look.blink.is_none() && !look.swap_target() {
+    if look.active && !look.covered && look.blink.is_none() && !look.swap_target() {
         crate::ground::shine(card, trunkr_ui::rpx(CARD_RADIUS), open, t, cx)
     } else {
         card
@@ -165,11 +167,11 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// A browser pane's card: the globe and the page's title, the page under them.
+    /// A browser pane's card: its sign and the page's title, the page under them.
     fn render_browser_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         let title = self.pane_label(id, cx);
         let body = self.render_browser_body(id);
-        self.render_plain_card(id, icons::GLOBE, title, body, cx)
+        self.render_plain_card(id, self.browser_glyph(id), title, body, cx)
     }
 
     /// A browser's or a block's pane card: the frame, a terminal's header with `glyph` and `title`
@@ -229,7 +231,8 @@ impl Workspace {
             t.border
         };
         let dimmed = self.dimmed_by_card(id);
-        CardLook { pane: id, active, hint, blink, asking, dimmed, border }
+        let covered = self.side.front().is_some() && !self.doc_beside(id);
+        CardLook { pane: id, active, hint, blink, asking, dimmed, covered, border }
     }
 
     /// What lands on card `id`: a press, which looks at it and makes it the active pane before its
@@ -630,6 +633,9 @@ impl Workspace {
         let beside = self.open.settings.is_some()
             || self.list_has_keys(window).is_some()
             || self.side.has_keys(window, cx);
+        if !beside && self.overview_menu(window, cx) {
+            return;
+        }
         if beside || !self.panes_in_front() || !self.on_screen.contains(&self.active) {
             return cx.propagate();
         }
@@ -815,7 +821,17 @@ impl Workspace {
         if terminal && (in_row || !detached) {
             let this = this.clone();
             let in_its_row = move |window: &mut Window, cx: &mut gpui::App| {
-                let _ = this.update(cx, |ws, cx| ws.rename_in_row(pane, window, cx));
+                let _ = this.update(cx, |ws, cx| {
+                    // The overview has no row to type a name into: its header does, or, of one out
+                    // in a window of its own, the row beside the panes.
+                    if ws.on_overview() && ws.detached.panes.contains_key(&pane) {
+                        ws.leave_overview(window, cx);
+                    } else if ws.on_overview() {
+                        ws.pick_pane_row(pane, false, window, cx);
+                        return ws.begin_rename(pane, window, cx);
+                    }
+                    ws.rename_in_row(pane, window, cx)
+                });
             };
             let rename = match in_row {
                 true => MenuItem::item("Rename\u{2026}", in_its_row),
@@ -892,10 +908,19 @@ impl Workspace {
             let row = MenuItem::submenu("Connection", list).icon(icons::SERVER);
             rows.push(row.right(tag_text(&value)));
         }
-        let close = MenuItem::item(
-            "Close pane",
-            on(|ws, pane, _, window, cx| ws.close_pane_of(pane, window, cx)),
-        );
+        let first = on(|ws, pane, _, window, cx| ws.close_pane_of(pane, window, cx));
+        let close = {
+            let this = this.clone();
+            move |window: &mut Window, cx: &mut gpui::App| {
+                // From the overview it goes without a visit: the others stay in view.
+                let wall = this.upgrade().is_some_and(|ws| ws.read(cx).on_overview());
+                match this.upgrade().filter(|_| wall) {
+                    Some(ws) => ws.update(cx, |ws, cx| ws.close_pane_of(pane, window, cx)),
+                    None => first(window, cx),
+                }
+            }
+        };
+        let close = MenuItem::item("Close pane", close);
         let close = close.icon(icons::CLOSE).danger();
         // A torn-off window has none of the workspace's keys: there Alt+W goes to the shell.
         let close = if detached { close } else { with_chord(close, KeyAction::ClosePane) };

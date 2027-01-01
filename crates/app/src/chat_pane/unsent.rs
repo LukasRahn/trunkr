@@ -17,7 +17,11 @@ impl ChatView {
         Message {
             text: self.composer.read(cx).text(cx).to_string(),
             pasted: self.pasted.iter().map(|pasted| pasted.text.clone()).collect(),
-            images: self.shots.iter().map(|shot| shot.image.clone()).collect(),
+            images: self
+                .shots
+                .iter()
+                .filter_map(|shot| Some(shot.read.as_ref()?.0.clone()))
+                .collect(),
         }
     }
 
@@ -90,6 +94,6 @@ impl ChatView {
         let bytes = base64::engine::general_purpose::STANDARD.decode(image.base64.as_bytes());
         let small = Arc::new(Picture::from_bytes(format, bytes.unwrap_or_default()));
         let id = self.next_id();
-        self.shots.push(Shot { id, image, small });
+        self.shots.push(Shot { id, read: Some((image, small)) });
     }
 }

@@ -352,7 +352,7 @@ fn as_words(branch: &str) -> String {
 }
 
 /// The text the repository wants a pull request to begin with.
-fn template(root: &Path) -> Option<String> {
+pub(crate) fn template(root: &Path) -> Option<String> {
     let places = [
         ".github/pull_request_template.md",
         ".github/PULL_REQUEST_TEMPLATE.md",
@@ -527,6 +527,8 @@ pub struct PullRequest {
     /// "Approved", "Review needed". `None`: nobody has to.
     pub review: Option<&'static str>,
     pub checks: Vec<Check>,
+    /// When something happened to it last, a comment too.
+    pub updated: String,
 }
 
 /// Whether it can be merged is not known yet.
@@ -613,7 +615,7 @@ pub enum Taken {
 }
 
 const VIEW: &str = "number,title,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,\
-                    mergeStateStatus,reviewDecision,statusCheckRollup";
+                    mergeStateStatus,reviewDecision,statusCheckRollup,updatedAt";
 
 fn pull_request(answer: &Value, repository: &Repository) -> Option<PullRequest> {
     let text = |key: &str| answer[key].as_str().unwrap_or_default();
@@ -641,6 +643,7 @@ fn pull_request(answer: &Value, repository: &Repository) -> Option<PullRequest> 
             _ => None,
         },
         checks: checks(&answer["statusCheckRollup"], repository),
+        updated: text("updatedAt").to_owned(),
     })
 }
 

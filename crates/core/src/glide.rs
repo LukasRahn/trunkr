@@ -19,7 +19,7 @@ const SLOW: f32 = 25.0;
 /// Two edges this near to each other are one.
 const SAME: f32 = 1.0;
 /// The first frame of a movement is this far in (seconds): it shows something already.
-const BEAT: f64 = 0.008;
+pub(crate) const BEAT: f64 = 0.008;
 
 /// How hard the springs pull so that a glide takes `ms`; `None`: nothing moves.
 pub fn pull(ms: u64) -> Option<f32> {
@@ -29,20 +29,20 @@ pub fn pull(ms: u64) -> Option<f32> {
 /// How far a value still is from its goal, and how fast it goes. Pulled back without ever going
 /// past the goal from a rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Spring {
-    off: f32,
-    speed: f32,
+pub(crate) struct Spring {
+    pub(crate) off: f32,
+    pub(crate) speed: f32,
 }
 
 impl Spring {
-    fn after(self, secs: f32, pull: f32) -> Spring {
+    pub(crate) fn after(self, secs: f32, pull: f32) -> Spring {
         let start = self.speed + pull * self.off;
         let left = (-pull * secs).exp();
         let off = self.off + start * secs;
         Spring { off: off * left, speed: (start - pull * off) * left }
     }
 
-    fn rests(self) -> bool {
+    pub(crate) fn rests(self) -> bool {
         self.off.abs() < NEAR && self.speed.abs() < SLOW
     }
 }

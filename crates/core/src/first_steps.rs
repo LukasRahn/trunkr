@@ -134,7 +134,9 @@ impl Sight {
             Sight::Projects => "Each with its branches and open tabs. A click goes there.",
             Sight::NewTab => "The plus opens a terminal. The arrow starts an agent or a browser.",
             Sight::Panel => "This button shows and hides them beside your panes.",
-            Sight::Search => "Projects, agents, settings and every command, by a few letters.",
+            Sight::Search => {
+                "Projects, files, agents, settings and every command, by a few letters."
+            }
             Sight::Bell => "Agents that wait for you are counted here. A click opens the list.",
             Sight::Account => "Your account, Settings and help. The first steps are in there too.",
         }

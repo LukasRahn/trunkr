@@ -81,3 +81,21 @@ fn a_links_target_shows_in_its_tooltip(cx: &mut TestAppContext) {
     next_frame(cx);
     assert_eq!(owner(cx), None, "the tooltip stayed off the link");
 }
+
+/// WHEN a text wraps at a shortcut THEN that goes to the next line whole: half of one reads as
+/// another.
+#[gpui::test]
+fn a_shortcut_is_never_broken_in_two(cx: &mut TestAppContext) {
+    cx.update(trunkr_ui::init);
+    let cx = cx.add_empty_window();
+    cx.update(|window, _| {
+        let text = "Press Ctrl+Shift+F here";
+        let run = window.text_style().to_run(text.len());
+        // Room for 14 characters, which ends within it.
+        let room = Some(px(14.0 * 6.0));
+        let lines = window.text_system().shape_text(text.into(), px(10.0), &[run], room, None);
+        let lines = lines.unwrap();
+        let breaks: Vec<_> = lines[0].wrap_boundaries().iter().map(|b| b.glyph_ix).collect();
+        assert_eq!(breaks, ["Press ".len(), "Press Ctrl+Shift+F ".len()]);
+    });
+}

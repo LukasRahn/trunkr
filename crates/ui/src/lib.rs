@@ -57,7 +57,7 @@ pub use drag::{AtPointer, drag_chip};
 pub use flash::{flash, flash_at, flash_by, flash_refused, flash_result};
 pub use hover::{HoverFade, HoverLook, Hovering, Turn, between, hovering, turn};
 pub use inline_edit::{InlineEdit, InlineEditEvent};
-pub use keys::{RowKey, go_into, list_ring, row_ring, stepping_in, tabbing_in, walk};
+pub use keys::{RowKey, go_into, list_ring, picked_row, row_ring, stepping_in, tabbing_in, walk};
 pub use list::{ListRow, PickerRow};
 pub use mark::{MarkShape, mark};
 pub use menu::{
@@ -73,7 +73,8 @@ pub use popup::{Place, Popup};
 pub use problem::Problem;
 pub use read_text::ReadText;
 pub use scroll::{
-    GUTTER, ScrollArea, UniformScroll, offset_for_thumb, read_on, show_row, thumb_metrics,
+    GUTTER, ListScroll, ScrollArea, UniformScroll, offset_for_thumb, read_on, read_on_list,
+    show_row, thumb_metrics,
 };
 pub use segmented::{Segmented, segmented};
 pub use select::{OptionLine, Select, SelectEvent, SelectLead, step, typeahead_char};
@@ -93,8 +94,8 @@ pub mod text_input_actions {
     };
 }
 pub use style::{
-    PlainFont, backdrop, fill_layer, in_plain_font, inner_rpx, line, plain_font, rpx, set_style,
-    shadow_colour,
+    PlainFont, ask_in_own_font, backdrop, fill_layer, in_plain_font, inner_rpx, line, plain_font,
+    rpx, set_style, shadow_colour,
 };
 pub use text_field::{AreaLook, FieldLook, TextArea, TextField, TextFieldOptions, input_box};
 pub use text_input::{TextFieldEvent, TextInput, submit_on_enter};

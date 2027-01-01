@@ -166,6 +166,30 @@ fn a_question_shows_all_that_a_yes_allows() {
     assert!(cut);
 }
 
+/// WHEN a plan asks for more than itself, or a call is stopped at a path THEN the question says so.
+#[test]
+fn a_question_says_what_comes_along() {
+    let mut c = Claude::new(None, false);
+    let mut asks = |request: serde_json::Value| {
+        let mut request = request;
+        request["subtype"] = "can_use_tool".into();
+        let line = serde_json::json!({"type": "control_request", "request_id": "1",
+            "request": request});
+        c.receive(&line.to_string());
+        c.chat().asks.last().unwrap().kind.clone()
+    };
+    let allowed = serde_json::json!([{"tool": "Bash", "prompt": "push to the server"}]);
+    let asked = asks(serde_json::json!({"tool_name": "ExitPlanMode",
+        "input": {"plan": "Build it", "allowedPrompts": allowed}}));
+    let AskKind::Plan { text, .. } = asked else { panic!("{asked:?}") };
+    assert!(text.contains("push to the server") && text.ends_with("Build it"), "{text}");
+    let asked = asks(serde_json::json!({"tool_name": "Bash", "input": {"command": "cat x"},
+        "decision_reason": "It leads elsewhere", "blocked_path": "/etc/shadow"}));
+    let AskKind::Permission { reason, .. } = asked else { panic!("{asked:?}") };
+    let reason = reason.unwrap();
+    assert!(reason.contains("It leads elsewhere") && reason.contains("/etc/shadow"), "{reason}");
+}
+
 /// Answers the last request of `subtype` in what `c` sent, and gives back that request.
 fn answers(c: &mut Claude, subtype: &str, response: serde_json::Value) -> serde_json::Value {
     let sent = c.take_out();

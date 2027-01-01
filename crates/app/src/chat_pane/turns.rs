@@ -530,8 +530,16 @@ mod tests {
     #[gpui::test]
     fn the_changes_of_a_turn_open_from_its_end(cx: &mut TestAppContext) {
         let mut chat = worked(cx);
+        // The pane cuts nothing off at its round corners: what fills the chat is round there.
+        let round = |chat: &mut Standing| {
+            let at = chat.cx.debug_bounds("chat").expect("the chat");
+            let round = chat.with(|_, window, _| crate::ground::lower_corners(at, window));
+            !round.is_empty() && round.iter().all(|r| *r > 0.0)
+        };
+        assert!(round(&mut chat), "the chat is square at the pane's corners");
         click(&mut chat, "chat-changes");
         assert!(there(&mut chat, "chat-review"));
+        assert!(round(&mut chat), "its changes are");
         let shown = chat.with(|view, _, cx| view.turns.open.as_ref().unwrap().view.read(cx).told());
         assert_eq!(shown, ["src/cart.rs +1 -1", "src/mail.rs +1 -1"]);
         chat.keys("escape");

@@ -213,6 +213,7 @@ impl Workspace {
         if self.sidebar.keys.focus.is_focused(window) {
             return self.keys_home(window, cx);
         }
+        self.leave_overview(window, cx);
         self.sidebar.visible = true;
         self.sidebar.keys.mark = None;
         window.focus(&self.sidebar.keys.focus, cx);

@@ -23,11 +23,14 @@ use trunkr_core::flags::Flags;
 use trunkr_core::folder_move::Moves;
 use trunkr_core::layout::{self, Dir, PaneId};
 use trunkr_core::page_downloads::State;
+use trunkr_core::page_forward::OnServer;
 use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
 
 use super::{Boot, Message, Workspace};
 use crate::browser_pane::{self, BrowserEvent, BrowserPane, Holes};
+use crate::icons;
+use crate::port_forward::page;
 
 // The picker's "Browser pane" and the pane menu's "Browser beside": one beside the active pane.
 actions!(workspace, [SplitBrowser]);
@@ -50,6 +53,10 @@ pub(super) struct Browsers {
     pub(super) by_agent: BTreeMap<PaneId, (PaneId, bool)>,
     /// The browser panes a link of a terminal or a chat opened ([`super::link_ways`]).
     pub(super) links: HashMap<PaneId, super::link_ways::FromLink>,
+    /// The pages with the whole tab, for want of room beside the pane each was opened from.
+    pub(super) whole: HashMap<PaneId, PaneId>,
+    /// The answers of pages in the prompts of terminals.
+    pub(super) answers: HashMap<PaneId, super::page_says::Answer>,
     /// The stores the user has emptied, until they are: no page is made in one meanwhile.
     clearing: Vec<Store>,
 }
@@ -58,7 +65,7 @@ struct Browser {
     view: Entity<BrowserPane>,
     /// Its slot, from 1, which no other pane has.
     slot: usize,
-    /// The browser pane whose page opened it in a tab of its own.
+    /// The pane whose page, link or answer opened it in a tab of its own.
     opener: Option<PaneId>,
     _events: Subscription,
 }
@@ -67,6 +74,14 @@ impl Workspace {
     /// Whether `pane` is a browser pane.
     pub(super) fn is_browser(&self, pane: PaneId) -> bool {
         self.tabs.leaf(pane).is_some_and(is_browser_leaf)
+    }
+
+    /// The sign of browser pane `pane`: the web's, or that of a page an agent wrote.
+    pub(super) fn browser_glyph(&self, pane: PaneId) -> &'static [u8] {
+        match self.tabs.leaf(pane).is_some_and(crate::browser_pane::looks_own) {
+            true => icons::PAGES,
+            false => icons::GLOBE,
+        }
     }
 
     /// The ports the terminals on this computer name as a server's: a dev server says there where
@@ -109,6 +124,21 @@ impl Workspace {
         saved.map(|page| page.url).unwrap_or_default()
     }
 
+    /// The program on a server that browser pane `pane` shows a page of.
+    pub(super) fn page_server(&self, pane: PaneId, cx: &App) -> Option<OnServer> {
+        let server = match self.browsers.panes.get(&pane) {
+            Some(page) => page.view.read(cx).server().cloned(),
+            None => LeafState::parse(self.leaf(pane)?.get("browser")?)?.server,
+        };
+        server.filter(|on| on.has(&self.page_address(pane, cx)))
+    }
+
+    /// Pane `pane` is as after a start: its page was not on screen yet.
+    #[cfg(all(test, page))]
+    pub(super) fn was_not_seen(&mut self, pane: PaneId) {
+        self.browsers.panes.remove(&pane);
+    }
+
     /// What its card shows under the header.
     pub(super) fn render_browser_body(&self, pane: PaneId) -> Div {
         let view = self.browsers.panes.get(&pane).map(|b| b.view.clone());
@@ -129,11 +159,13 @@ impl Workspace {
         self.browsers.panes.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
         self.browsers.by_agent.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
         self.browsers.links.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
+        self.prune_pages(cx);
         let is_new = |ws: &Self, id| ws.is_browser(id) && !ws.browsers.panes.contains_key(&id);
         let new: Vec<PaneId> = drawn.iter().copied().filter(|id| is_new(self, *id)).collect();
         for &id in &new {
             self.make_browser(id, window, cx);
         }
+        self.tell_page_homes(drawn, window, cx);
         let covered = self.browsers_covered(cx);
         let cards = self.cards_over(cx);
         let follow = crate::config::setting(cx, crate::browser_pane::FOLLOW_AGENT, true);
@@ -277,6 +309,7 @@ impl Workspace {
             || overlay.dialog_count() > 0
             || self.open.list()
             || self.open.settings.is_some()
+            || self.plans.is_open()
             || self.side.front().is_some()
             || self.boot != Boot::Gone
             || self.tour_shows(cx)
@@ -357,6 +390,17 @@ impl Workspace {
                     }
                 }
                 BrowserEvent::Clear(store) => this.clear_browsing(store, id, window, cx),
+                BrowserEvent::Connect { on, url } => page::connect(id, url, on.clone(), cx),
+                BrowserEvent::Words { page, words } => {
+                    if this.words_from_page(id, page.as_deref(), words, window, cx) {
+                        view.update(cx, |pane, cx| pane.words_are_there(words, cx));
+                    }
+                }
+                BrowserEvent::ToAnswer { page, keep } => {
+                    this.answer_of_page(id, page, *keep, window, cx);
+                }
+                BrowserEvent::BackToChat { keep } => this.back_to_chat(id, *keep, window, cx),
+                BrowserEvent::Way(file, way) => this.open_page_way(id, file, *way, window, cx),
             });
         // The rows, the chips and the window's title say what the page is called.
         let mut named = None;
@@ -369,6 +413,7 @@ impl Workspace {
             }
         };
         cx.observe(&view, follow).detach();
+        cx.observe(&view, move |this, _, cx| this.page_changed(id, cx)).detach();
         self.browsers.panes.insert(id, Browser { view, slot, opener: None, _events: events });
     }
 
@@ -461,7 +506,12 @@ impl Workspace {
     }
 
     /// The same with a page at `url` in it, once it is shown. Its tab is the one that shows.
-    fn browser_tab(&mut self, url: &str, place: Option<Place>, cx: &mut Context<Self>) -> PaneId {
+    pub(super) fn browser_tab(
+        &mut self,
+        url: &str,
+        place: Option<Place>,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
         let id = self.tabs.next_pane_id();
         self.tabs.open_tab(id, &PaneLaunch::default());
         self.tabs.set_browser(id, json!({"url": stored_url(url)}));
@@ -490,6 +540,11 @@ impl Workspace {
     pub(super) fn pages_opened_by(&self, pane: PaneId) -> impl Iterator<Item = PaneId> + '_ {
         let by = self.browsers.by_agent.iter().filter(move |(_, (by, _))| *by == pane);
         by.map(|(id, _)| *id).filter(|id| self.is_browser(*id))
+    }
+
+    /// The pane that opened browser pane `pane` in a tab of its own.
+    pub(super) fn opener_of(&self, pane: PaneId) -> Option<PaneId> {
+        self.browsers.panes.get(&pane)?.opener
     }
 
     /// Browser pane `pane`'s view, once it was drawn.
@@ -660,12 +715,9 @@ mod tests {
         // macOS has a link on the way to it, and Windows' `\\?\` is the spelling of a device.
         let real = data.path().canonicalize().unwrap();
         let real = std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
-        let folder = real.join(crate::chat_pane::stills::FOLDER);
-        std::fs::create_dir_all(&folder).unwrap();
-        let [one, two] = ["one.html", "two.html"].map(|name| folder.join(name));
-        for page in [&one, &two] {
-            std::fs::write(page, "<p>Hi").unwrap();
-        }
+        let folder = real.join(crate::page_store::FOLDER);
+        let write = |title| crate::page_store::write_page(&folder, "a{}\n", title, "<p>Hi");
+        let [one, two] = ["One", "Two"].map(|title| write(title).unwrap());
         cx.update(|_, cx| cx.set_global(AppConfig(crate::config::load_isolated(data.path()))));
         for page in [&one, &one, &two] {
             view.update_in(cx, |ws, window, cx| ws.open_page_way(1, page, Beside, window, cx));
@@ -887,6 +939,33 @@ mod tests {
             show_tab(&view, index, cx);
         }
         (view, cx)
+    }
+
+    /// WHEN a page is split THEN the terminal beside it starts where the page's tab is.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_terminal_beside_a_page_starts_in_its_folder(cx: &mut TestAppContext) {
+        use super::super::projects::tests::{tab, window};
+        cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
+        let shop = tempfile::tempdir().unwrap();
+        let folder = shop.path().to_str().unwrap();
+        let entry = json!({"id": "shop", "name": "shop", "rootCwd": folder});
+        let (view, cx) = window(json!([entry]), vec![tab(1, "Shop", folder, Some("shop"))], cx);
+        let page = cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                let place = ws.place_of_tab(0);
+                ws.browser_tab_in(place, window, cx);
+                ws.active
+            })
+        });
+        cx.dispatch_action(crate::workspace::SplitRight);
+        cx.run_until_parked();
+        let cwd = cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.is_browser(page) && ws.active != page, "nothing was split");
+            ws.panes[&ws.active].launch.cwd.clone()
+        });
+        assert_eq!(cwd.as_deref(), Some(shop.path()));
     }
 
     #[cfg(page)]

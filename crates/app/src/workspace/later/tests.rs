@@ -132,6 +132,40 @@ fn unread_stays_until_the_user_comes_back(cx: &mut TestAppContext) {
     assert_eq!(shown(&view, 2, cx).0, None);
 }
 
+/// WHEN an agent is quit, or its shell ends, THEN nothing of it is put off or unread any more, and no
+/// time comes at which the user hears of the shell that is left.
+#[gpui::test]
+fn it_goes_with_its_agent(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, 2);
+    active(&view, 1, cx);
+    let told = |cx: &mut Cx| {
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let at_rest = ws.waiting_for_later().is_empty();
+            (ws.panes[&2].pulse.put, at_rest, ws.messages().len(), ws.bell_rings)
+        })
+    };
+    let goes = |quit: bool, ws: &mut Workspace, cx: &mut Context<Workspace>| {
+        if quit {
+            return ws.agent_over(2, cx);
+        }
+        let exited = PulseInfo { status: Status::Exited, ..PulseInfo::default() };
+        ws.panes[&2].view.clone().update(cx, |view, cx| view.set_status(exited, cx));
+    };
+    for quit in [true, false] {
+        for on in [Put::Later(Some(epoch_now_ms())), Put::Later(None), Put::Unread] {
+            set_status(&view, 2, Status::Working, cx);
+            set_status(&view, 2, Status::Done, cx);
+            put(&view, 2, Some(on), cx);
+            let (_, _, said, rang) = told(cx);
+            cx.update(|_, cx| view.update(cx, |ws, cx| goes(quit, ws, cx)));
+            draw(cx);
+            sweep(&view, cx);
+            assert_eq!(told(cx), (None, true, said, rang), "{on:?}, quit {quit}");
+        }
+    }
+}
+
 /// An agent at work has nothing to be put off, and a shell no agent.
 #[gpui::test]
 fn only_an_agent_that_waits_or_rests_has_the_rows(cx: &mut TestAppContext) {

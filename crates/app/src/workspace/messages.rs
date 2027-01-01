@@ -85,13 +85,12 @@ const WIDE_BUTTON: usize = 14;
 /// The × of a message, and of its line in the title bar.
 const CLOSE: f32 = 28.0;
 const CLOSE_IN_LINE: f32 = 22.0;
-/// A message's line in the title bar: the least it takes and the most, its gap from the bell, and
-/// what stays free left of it to move the window by.
-const BAR_LEAST: f32 = 200.0;
+/// A message's line in the title bar: the least it takes and the most, and its gap from the bell.
+const BAR_LEAST: f32 = trunkr_core::header_fit::MESSAGE;
 const BAR_MOST: f32 = 480.0;
 /// The characters of a place's name that stand before what is said in the bell's list.
 const HOME_FITS: usize = 20;
-const BAR_GAP: f32 = 6.0;
+const BAR_GAP: f32 = trunkr_core::header_fit::MESSAGE_GAP;
 
 /// The pane a message is about.
 fn pane_of(target: &Target) -> Option<PaneId> {
@@ -119,6 +118,8 @@ pub struct Message {
     action: Option<(&'static str, Run)>,
     or: Vec<(&'static str, Run)>,
     key: Option<&'static str>,
+    /// Only its button, its × and its key end it.
+    asks: bool,
     sign: Option<&'static [u8]>,
 }
 
@@ -126,7 +127,8 @@ impl Message {
     fn new(kind: Kind, title: impl Into<String>, line: impl Into<String>) -> Self {
         let (title, line) = (title.into(), line.into());
         let (why, target, action, or, key) = (None, Target::None, None, Vec::new(), None);
-        Message { kind, title, line, why, brief: false, target, action, or, key, sign: None }
+        let (brief, asks, sign) = (false, false, None);
+        Message { kind, title, line, why, brief, target, action, or, key, asks, sign }
     }
 
     /// The icon of what it is about, for news: without one it is the bell ([`sign_of`]).
@@ -202,6 +204,12 @@ impl Message {
     pub fn stays(self, key: &'static str) -> Self {
         Message { key: Some(key), ..self }
     }
+
+    /// [`Self::stays`], also when the user looks at its pane, that runs anew, or the bell opens: it asks
+    /// for a word, and nothing else has its button.
+    pub(super) fn asks(self, key: &'static str) -> Self {
+        Message { asks: true, ..self.stays(key) }
+    }
 }
 
 /// [`Workspace::say`] from a view that is not the workspace, in any window: it shows in the main
@@ -224,6 +232,21 @@ pub fn say_in_main(cx: &mut App, m: Message) -> Option<Message> {
         let _ = main.update(cx, |ws, _, cx| ws.say(m, cx));
     });
     None
+}
+
+/// What the button of the message with `title` and `line` offers was done without it: it goes.
+pub fn done_elsewhere(cx: &mut App, title: String, line: String) {
+    let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()) else {
+        return;
+    };
+    cx.defer(move |cx| {
+        let _ = main.update(cx, |ws, _, cx| {
+            if ws.messages.stack.drop_said(&title, &line, mono_ms()).is_some() {
+                ws.message_gone();
+                cx.notify();
+            }
+        });
+    });
 }
 
 /// What the window keeps of its messages.
@@ -330,6 +353,8 @@ struct Drawn {
     sign: Option<&'static [u8]>,
     title: SharedString,
     said: String,
+    /// Its buttons stood under the words.
+    tall: bool,
     /// Where it stood in the window, and how high it was.
     top: f32,
     high: f32,
@@ -442,11 +467,16 @@ fn leaving(l: &Leaving, top: f32, t: &ChromeTheme, cx: &App) -> AnyElement {
     let was = &l.was;
     let words = |d: Div| d.min_w(px(0.0)).overflow_hidden();
     let title = words(div()).whitespace_nowrap().text_ellipsis().text_size(px(tokens::UI_FONT_MD));
+    let title = title.debug_selector(|| "message-head-out".into());
     let title = title.font_weight(FontWeight::SEMIBOLD).child(was.title.clone());
     let dim = if was.title.is_empty() { t.text } else { t.text_dim };
     let line = words(div()).line_clamp(3).text_color(hsla(dim)).child(was.said.clone());
     let text = div().flex().flex_col().flex_1().min_w(px(0.0));
-    let text = text.when(!was.title.is_empty(), |d| d.child(title)).child(line);
+    let text = text.when(!was.title.is_empty(), |d| d.child(title));
+    let text = text.when(!was.said.is_empty(), |d| d.child(line));
+    // The words stay where they were: in the middle of the card, or over the buttons they had.
+    let text = text.when(was.tall, |d| d.self_start());
+    let row = beside_tile(tile(was.kind, was.sign, t)).h_full().pr(px(CLOSE + 10.0)).child(text);
     let el = sheet(t)
         .absolute()
         .left_0()
@@ -454,7 +484,7 @@ fn leaving(l: &Leaving, top: f32, t: &ChromeTheme, cx: &App) -> AnyElement {
         .h(px(was.high))
         .overflow_hidden()
         .text_color(hsla(t.text))
-        .child(beside_tile(tile(was.kind, was.sign, t)).pr(px(CLOSE + 10.0)).child(text));
+        .child(row);
     let name = if l.covered { "message-under" } else { "message-out" };
     let id = SharedString::from(format!("{name}-{}-{}", was.shown.0, l.since));
     if l.covered {
@@ -534,7 +564,7 @@ impl Workspace {
         (card.why, card.brief) = (m.why, m.brief);
         card.action = m.action.map(|(label, run)| (label.to_owned(), run));
         card.or = m.or.into_iter().map(|(label, run)| (label.to_owned(), run)).collect();
-        card.key = m.key.map(str::to_owned);
+        (card.key, card.asks) = (m.key.map(str::to_owned), m.asks);
         (card.sign, card.entry) = (m.sign, entry);
         cx.notify();
         self.show_message(card, now)
@@ -686,11 +716,15 @@ impl Workspace {
     }
 
     /// Whether no message shows for now: the start's screen lies over the window, or the bell's
-    /// list is open, which says the same.
+    /// list is open, which says the same, or a list lies under what needs nothing from the user.
     fn messages_wait(&mut self, cx: &App) -> bool {
         let open = self.overlay.read(cx).open_menu_id();
         self.messages.list = self.messages.list.filter(|list| open == Some(*list));
-        self.boot == super::Boot::Showing || self.messages.list.is_some()
+        let visible = self.messages.stack.visible();
+        let small = visible.iter().all(|card| card.brief && card.action.is_none() && !card.asks);
+        self.boot == super::Boot::Showing
+            || self.messages.list.is_some()
+            || (self.open.list() && small && !visible.is_empty())
     }
 
     /// No message's time passes unseen: it stands while the window is behind another, or while none
@@ -767,7 +801,7 @@ impl Workspace {
 
     /// A message gone from under the pointer sends no hover-out: nothing points at its pane any
     /// more.
-    fn message_gone(&mut self) {
+    pub(super) fn message_gone(&mut self) {
         let visible = self.messages.stack.visible();
         let gone = self.messages.hover.is_some_and(|id| !visible.iter().any(|c| c.id == id));
         self.messages.hover.take_if(|_| gone);
@@ -840,7 +874,8 @@ impl Workspace {
     }
 
     /// Whether a message is the title bar's: an agent's notice counts down while something is in
-    /// front of the panes, or the newest came up there.
+    /// front of the panes, the overview shows, which no card is to cover, or the newest came up
+    /// there.
     fn messages_in_bar(&self, cx: &App) -> bool {
         #[cfg(test)]
         if self.messages.barred {
@@ -849,7 +884,9 @@ impl Workspace {
         let front = self.page.is_some() || self.open.settings.is_some() || self.veils(cx);
         let lined = self.messages.lined.get();
         let stays = |c: &&Card<Run>| lined == Some((c.id, c.at));
-        (front && self.notice_counts()) || self.messages.stack.visible().last().is_some_and(stays)
+        self.on_overview()
+            || (front && self.notice_counts())
+            || self.messages.stack.visible().last().is_some_and(stays)
     }
 
     /// Whether what is drawn after the messages is open: a list over the window or a dialog.
@@ -997,9 +1034,10 @@ impl Workspace {
             }
             let more = if piled && nth == 0 { ids.len() - 1 } else { 0 };
             let (el, words) = self.message_card(at, shown[at], (way, more), t, cx);
-            let (title, said) = words;
+            let (title, said, tall) = words;
             let (kind, sign, id) = (shown[at].kind, shown[at].sign, (shown[at].id, shown[at].at));
-            let drawn = Drawn { shown: id, kind, sign, title, said, top: top + y, high: spot.high };
+            let (top, high) = (top + y, spot.high);
+            let drawn = Drawn { shown: id, kind, sign, title, said, tall, top, high };
             whole.push(drawn);
             let el = div().absolute().left_0().right_0().top(px(y)).child(el);
             cards.push(if nth == 0 { el } else { el.opacity(open) });
@@ -1269,18 +1307,23 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Card<Run>> {
-        let clicked = !window.last_input_was_keyboard();
-        let now = cx.background_executor().now();
-        let came = self.messages.came.get().filter(|(came, _)| *came == id);
-        let is_new = came.is_some_and(|(_, at)| now.duration_since(at) < MEANT);
-        let rests = self.message_under_rest(window, cx) && trunkr_ui::press_rests(window, cx);
-        if clicked && (is_new || rests) {
+        if !self.press_is_meant(id, window, cx) {
             return None;
         }
+        let clicked = !window.last_input_was_keyboard();
         if clicked && (!self.messages.line_at.get().is_empty() || self.messages.stack.piled()) {
             trunkr_ui::rest_pointer(window, cx);
         }
         self.take_message(id, cx)
+    }
+
+    /// Whether a press on message `id` was for that one, not for what was there before it.
+    fn press_is_meant(&self, id: u64, window: &Window, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let came = self.messages.came.get().filter(|(came, _)| *came == id);
+        let is_new = came.is_some_and(|(_, at)| now.duration_since(at) < MEANT);
+        let rests = self.message_under_rest(window, cx) && trunkr_ui::press_rests(window, cx);
+        window.last_input_was_keyboard() || !is_new && !rests
     }
 
     /// Whether the pointer still rests where it pressed another message or a ×, on what came up
@@ -1290,8 +1333,16 @@ impl Workspace {
         under && trunkr_ui::pointer_rests(window, cx)
     }
 
-    /// Message `id` was clicked: it goes, and the user to where it points.
+    /// Message `id` was clicked: it goes, and the user to where it points. One that asks for their word
+    /// stays until it has that.
     fn click_message(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let asks = self.messages.stack.cards().iter().find(|card| card.id == id && card.asks);
+        if let Some(target) = asks.map(|card| card.target.clone()) {
+            if self.press_is_meant(id, window, cx) {
+                self.go_to(&target, window, cx);
+            }
+            return;
+        }
         if let Some(card) = self.press_message(id, window, cx) {
             self.go_to(&card.target, window, cx);
         }
@@ -1313,6 +1364,7 @@ impl Workspace {
         {
             self.close_question(key, window, cx);
             self.names_put_away(key, cx);
+            self.offer_put_away(key, cx);
         }
     }
 
@@ -1357,7 +1409,7 @@ impl Workspace {
         (way, more): (Way, usize),
         t: &ChromeTheme,
         cx: &mut Context<Self>,
-    ) -> (AnyElement, (SharedString, String)) {
+    ) -> (AnyElement, (SharedString, String, bool)) {
         let id = card.id;
         let goes = card.target != Target::None;
         let pointed = hsla(t.active_frame());
@@ -1367,7 +1419,7 @@ impl Workspace {
         let said = [&*line, home.as_deref().unwrap_or_default()];
         let said = said.into_iter().filter(|part| !part.is_empty());
         let said = said.collect::<Vec<_>>().join(" \u{b7} ");
-        let words = (title.clone(), said.clone());
+        let (own_title, own_said) = (title.clone(), said.clone());
         let title = cut_text(("message-title", id), title)
             .h(px(18.0))
             .text_size(px(tokens::UI_FONT_MD))
@@ -1429,7 +1481,8 @@ impl Workspace {
             .min_w(px(0.0))
             .min_h(px(TILE))
             .when(!untitled, |d| {
-                let head = div().flex().items_center().gap(px(8.0)).min_w(px(0.0));
+                let head = div().debug_selector(move || format!("message-head-{index}"));
+                let head = head.flex().items_center().gap(px(8.0)).min_w(px(0.0));
                 d.child(head.child(title).children(named))
             })
             .when(!said.is_empty(), |d| {
@@ -1476,7 +1529,7 @@ impl Workspace {
             }
             _ => el.into_any_element(),
         };
-        (el, words)
+        (el, (own_title, own_said, tall))
     }
 
     /// How far from the window's right edge what lies over the window at the top right stands: beside
@@ -2226,6 +2279,22 @@ pub(super) mod tests {
         assert!(at("message-1", cx).is_some());
     }
 
+    /// WHEN a list lies over the window THEN what happened by itself and needs nothing waits until it is
+    /// closed, and does not lie on its rows; what has a button shows.
+    #[gpui::test]
+    fn small_news_waits_for_an_open_list(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        cx.update(|_, cx| crate::bind_all_keys(cx));
+        cx.dispatch_action(crate::workspace::OpenPicker { query: String::new() });
+        tell(&view, Message::news("3 agents kept running", "").brief(), cx);
+        assert!(at("message-0", cx).is_none(), "it lies on the list");
+        cx.simulate_keystrokes("escape");
+        assert!(at("message-0", cx).is_some(), "it is lost");
+        cx.dispatch_action(crate::workspace::OpenPicker { query: String::new() });
+        tell(&view, Message::news("login", "Closed").action("Undo", |_, _, _| {}), cx);
+        assert!(at("message-1", cx).is_some(), "its Undo is nowhere");
+    }
+
     #[gpui::test]
     fn the_bells_list_closes_on_a_click_beside_it_and_on_escape(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 1);
@@ -2268,8 +2337,8 @@ pub(super) mod tests {
     fn in_bar(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
         draw(cx);
         let line = at("message-line", cx)?;
-        let (bell, search) = (at("tool-bell", cx).unwrap(), at("search-pill", cx).unwrap());
-        assert!(line.right() <= bell.left() && line.left() > search.right(), "{line:?} {bell:?}");
+        let (bell, beside) = (at("tool-bell", cx).unwrap(), at("overview-btn", cx).unwrap());
+        assert!(line.right() <= bell.left() && line.left() > beside.right(), "{line:?} {bell:?}");
         assert!(line.top() >= bell.top() && line.bottom() <= bell.bottom(), "{line:?} {bell:?}");
         assert!(at("message-0", cx).is_none(), "it is there twice");
         Some(line)
@@ -2504,6 +2573,31 @@ pub(super) mod tests {
         assert!(column.size.height >= front.size.height * 3.0, "only {column:?} counts");
         point_at(column.bottom_right() - point(px(20.0), px(20.0)), cx);
         assert!(cx.update(|_, cx| !view.read(cx).messages.stack.piled()), "it closed again");
+    }
+
+    /// WHEN a message goes THEN its words go with it from where they stood: in the middle of the
+    /// card, or over the buttons they had.
+    #[gpui::test]
+    fn the_words_of_a_message_that_goes_stay_where_they_are(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        let short = Message::news("Five agents kept running", "");
+        let one = Message::failed("One", "Something happened");
+        let wide = Message::failed("Two", "Something happened").action("Open", |_, _, _| {});
+        let wide = wide.or("Open beside it", |_, _, _| {});
+        for m in [short, one, wide] {
+            tell(&view, m, cx);
+            a_moment(cx);
+            let stood = at("message-head-0", cx).expect("its first line");
+            let close = at("message-close-0", cx).expect("its close button").center();
+            cx.simulate_mouse_move(close, None, gpui::Modifiers::none());
+            let slow = Motion { mode: Mode::On, speed: Speed::Slow };
+            cx.update(|_, cx| motion::set(cx, slow));
+            cx.simulate_click(close, gpui::Modifiers::none());
+            let goes = at("message-head-out", cx).expect("it goes at once");
+            assert!((stood.top() - goes.top()).abs() < px(0.6), "{stood:?} went to {goes:?}");
+            cx.update(|_, cx| motion::set(cx, Motion { mode: Mode::Off, ..Motion::default() }));
+            draw(cx);
+        }
     }
 
     /// WHEN news lies behind a message that does not go by itself THEN it goes after its time, and

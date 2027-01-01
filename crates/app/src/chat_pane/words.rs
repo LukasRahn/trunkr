@@ -45,6 +45,11 @@ impl Words {
         self.0.is_empty()
     }
 
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     /// They, `size` px large in a place `room` px wide. As tall as they are.
     pub(crate) fn draw(&self, size: f32, room: f32, cx: &App) -> Div {
         let t = chrome(cx);
@@ -63,6 +68,9 @@ impl Words {
             stills: HashMap::new(),
             room,
             about: None,
+            of_file: false,
+            moved: None,
+            stretch: None,
         };
         let word = |word: &Word| match word {
             Word::Mine(text) => div().w_full().flex().justify_end().child(

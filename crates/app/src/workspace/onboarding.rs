@@ -107,8 +107,8 @@ impl Workspace {
         if self.autosave.saver.is_none() {
             return;
         }
-        if let Some(line) = crate::account_dialogs::premium_news(cx) {
-            self.say(Message::news("Premium", line).at(Target::Page("Account")), cx);
+        if let Some((title, line, page)) = crate::account_dialogs::premium_news(cx) {
+            self.say(Message::news(title, line).at(Target::Page(page)), cx);
         }
     }
 }

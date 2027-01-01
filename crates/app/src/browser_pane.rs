@@ -27,12 +27,16 @@ mod asks;
 mod bar;
 #[cfg(windows)]
 mod cdp;
+mod compare;
 mod data;
 mod downloads;
+pub(crate) mod export;
 #[cfg(page)]
 mod guard;
 mod history;
 pub(crate) mod look;
+mod notes;
+mod own;
 #[cfg(windows)]
 mod page;
 #[cfg(target_os = "macos")]
@@ -41,10 +45,13 @@ mod page;
 #[cfg(all(target_os = "linux", page))]
 #[path = "browser_pane/page_linux.rs"]
 mod page;
+mod page_bar;
 #[cfg(page)]
 mod page_menu;
 mod pick;
 mod popup;
+mod says;
+mod server;
 #[cfg_attr(not(page), path = "browser_pane/no_shot.rs")]
 pub(crate) mod shot;
 mod start;
@@ -65,6 +72,7 @@ use gpui::{
     fill, outline, point, prelude::*, px, relative, size,
 };
 use serde_json::Value;
+use trunkr_chat::pages::Page;
 use trunkr_core::browser_pane::{
     DEV_PORTS, Device, Engine, FEEDS, Go, LeafState, LivePage, LoadError, PageBox, Refusal, Store,
     Zone, address, allowed_url, around, error_text, file_input, file_page_parts, here_addresses,
@@ -78,6 +86,7 @@ use trunkr_core::glide::Edges;
 use trunkr_core::layout::{PaneId, Rect};
 use trunkr_core::page_downloads::Downloads;
 use trunkr_core::page_files::{FileServer, html_file};
+use trunkr_core::page_forward::OnServer;
 use trunkr_core::web_history::{Row, RowKind};
 use trunkr_ui::text_input_actions::{Delete, Down, Up};
 use trunkr_ui::{
@@ -87,14 +96,17 @@ use trunkr_ui::{
 };
 
 use crate::icons::{self, PaneMark, icon};
+use crate::port_forward;
 
 pub use bar::bind_keys;
 pub use data::{Project, forget};
+pub(crate) use own::{Back, Home, decoded, looks_own, own_file};
 pub(crate) use pick::PickAgent;
+pub(crate) use says::Words;
 
 use asks::Asking;
 use popup::Popup;
-use start::{Failed, Rows, Why};
+use start::{Failed, Remedy, Rows, Why};
 use strips::Found;
 
 #[cfg(page)]
@@ -198,6 +210,17 @@ pub enum BrowserEvent {
     Pick { to: PaneId, text: String, picture: Option<Vec<u8>> },
     /// The user wants everything gone that the pages in this store left there.
     Clear(Store),
+    /// The user wants the way to this program of a server again, for the page at `url`.
+    Connect { on: OnServer, url: String },
+    /// The user clicked on an agent's `page`, and `words` go to its conversation. `None`: nobody knows
+    /// which page that is. [`BrowserPane::words_are_there`] hears that they did.
+    Words { page: Option<Box<Page>>, words: Words },
+    /// The user wants to see the answer `page` is from. `keep`: something of theirs is on the page.
+    ToAnswer { page: Box<Page>, keep: bool },
+    /// The user is done with the page that has the whole tab.
+    BackToChat { keep: bool },
+    /// The user chose what to do with the page in this file.
+    Way(std::path::PathBuf, crate::pane::PageWay),
 }
 
 /// Whether the pane has its page.
@@ -302,6 +325,8 @@ pub struct BrowserPane {
     found: Option<Found>,
     /// The element the user picks.
     pick: pick::Picker,
+    /// The page of an agent's it shows.
+    own: Option<Box<own::Own>>,
     /// What an agent may see of it.
     seen: look::Seen,
     /// What the page asks.
@@ -311,6 +336,8 @@ pub struct BrowserPane {
     slot: usize,
     /// What serves the folder of the HTML file it shows (#691); `None` on any other page.
     files: Option<FileServer>,
+    /// The zone of the page before that: the web's, or a server's.
+    zone: Zone,
     /// How often an agent's `open_url` reloaded it.
     #[cfg(test)]
     pub(crate) reloads: usize,
@@ -360,7 +387,10 @@ impl EventEmitter<BrowserEvent> for BrowserPane {}
 
 /// What a page at `url` is called while it says no title of its own.
 pub fn place_of(url: &str) -> SharedString {
-    if url.is_empty() { "Browser".into() } else { popup::name_of(url).into() }
+    if url.is_empty() {
+        return "Browser".into();
+    }
+    own::called(url).unwrap_or_else(|| popup::name_of(url)).into()
 }
 
 impl BrowserPane {
@@ -377,6 +407,7 @@ impl BrowserPane {
             url: String::new(),
             device: None,
             rotated: false,
+            server: None,
         });
         let field = cx.new(|cx| {
             let mut field = TextInput::new(false, &state.url, cx);
@@ -495,11 +526,13 @@ impl BrowserPane {
             find,
             found: None,
             pick,
+            own: None,
             seen: look::Seen::default(),
             asking: Asking::new(cx),
             card_scroll: ScrollHandle::new(),
             slot,
             files: None,
+            zone: Zone::Web,
             #[cfg(test)]
             reloads: 0,
             #[cfg(page)]
@@ -538,6 +571,8 @@ impl BrowserPane {
         }));
         #[cfg(page)]
         this.listen_to_loads(window, cx);
+        this.note_own(window, cx);
+        this._subscriptions.push(cx.on_release(|this, cx| this.leave_own(cx)));
         this
     }
 
@@ -550,6 +585,9 @@ impl BrowserPane {
     pub fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.sleeps() {
             return;
+        }
+        if let Some(url) = self.asked.as_ref().map(|asked| asked.url.clone()) {
+            self.keep_server(&url, cx);
         }
         self.made = match () {
             // Where no page can be, `open` says why (#487).
@@ -599,6 +637,7 @@ impl BrowserPane {
         self.under_way = None;
         self.finding_out = None;
         self.settled = false;
+        self.own.iter_mut().for_each(|own| own.used = false);
         self.seen.page_came();
         #[cfg(page)]
         {
@@ -628,6 +667,10 @@ impl BrowserPane {
     /// what it reports.
     #[cfg(page)]
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Made {
+        if self.asked.as_ref().is_some_and(|asked| self.is_away(&asked.url, cx)) {
+            self.not_there(Why::Away, window, cx);
+            return Made::Gone;
+        }
         let store = self.store_for(self.asked.as_ref().map_or("", |asked| &asked.url));
         #[cfg(test)]
         if cx.has_global::<look::TestEngine>() {
@@ -748,6 +791,7 @@ impl BrowserPane {
                 self.page_there(window, cx);
                 self.remember(cx);
                 self.find_again(cx);
+                self.own_is_there(window, cx);
             }
             PageEvent::Loaded(Err(LoadError::Other(0))) => self.find_out(window, cx),
             PageEvent::Loaded(Err(why)) => self.failed(Why::Load(why), window, cx),
@@ -849,12 +893,15 @@ impl BrowserPane {
         }
         let (asked, typed) = self.asked.take().map(|a| (a.url, a.typed)).unzip();
         let url = self.under_way.take().or(asked).unwrap_or_else(|| self.page_url().to_owned());
+        let refused = why == Why::Load(LoadError::Refused);
+        let why = if refused && self.is_away(&url, cx) { Why::Away } else { why };
         self.shown.loading = false;
         self.shown.title.clear();
         self.shown.error = Some(Failed { why, url, typed: typed.flatten() });
         self.settled = false;
         self.keys_to_page.set(false);
         self.put_address(window, cx);
+        self.next_is_drawn(cx);
         cx.notify();
     }
 
@@ -897,7 +944,13 @@ impl BrowserPane {
             let Some(read) = self.page_state() else { return };
             self.shown.can_back = read.can_back;
             self.shown.can_forward = read.can_forward;
-            let own = read.own_url().filter(|_| self.settled);
+            // A page an agent wrote can name itself as it likes: it is the file that was loaded,
+            // and so is where what the user clicks on it goes.
+            let named = match self.own {
+                Some(_) => Some(read.committed.as_str()),
+                None => read.own_url(),
+            };
+            let own = named.filter(|_| self.settled);
             let Some(url) = own.and_then(|url| self.address_of(url)) else { return };
             self.shown.title = read.title;
             if let Some((page, at)) = &self.recorded
@@ -923,6 +976,10 @@ impl BrowserPane {
     fn remember(&mut self, cx: &mut Context<Self>) {
         let url = self.shown.url.clone();
         if url.is_empty() || self.files.is_some() || self.asked.is_some() {
+            return;
+        }
+        // Nor is one whose address goes with its pane.
+        if self.server_of(&url).is_some_and(|on| !port_forward::page::is_saved(on, cx)) {
             return;
         }
         history::record(&url, &self.own_title(&url), cx);
@@ -989,6 +1046,7 @@ impl BrowserPane {
 
     /// Puts the pane's address into the field, unless the user is typing there.
     fn put_address(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.note_own(window, cx);
         let focused = self.field.focus_handle(cx).is_focused(window);
         if focused && (self.rows.is_some() || !self.untouched(cx)) {
             return;
@@ -1179,33 +1237,56 @@ impl BrowserPane {
         if self.shown.error.as_ref().filter(waits).is_some() {
             self.reload(window, cx);
         }
+        if !self.hidden {
+            self.come_back(window, cx);
+        }
     }
 
     /// Loads the address asked for in the page: an HTML file through the server for its folder
     /// (#691), this pane's or a new one; one that is gone says so instead.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(url) = self.asked.as_ref().map(|asked| asked.url.clone()) else { return };
+        self.note_own(window, cx);
+        if self.dress_first(window, cx) {
+            return;
+        }
+        if self.is_away(&url, cx) {
+            return self.not_there(Why::Away, window, cx);
+        }
+        self.zone = self.web_zone(&url, cx);
         let served = match file_input(&url) {
             None => {
                 self.files = None;
-                Ok((url, Zone::Web))
+                Ok((url, self.zone))
             }
             Some(path) => path.and_then(|path| self.serve(&path)),
         };
         match served {
             Ok((_page, _zone)) => {
+                #[cfg(test)]
+                if let Some(own) = &self.own {
+                    own.fake.asked.borrow_mut().push(("load", own.file.clone().into()));
+                }
                 #[cfg(page)]
-                self.with_page(|p| p.navigate(&_page, _zone));
+                self.with_page(|p| match self.own {
+                    Some(_) => p.navigate_own(&_page, _zone),
+                    None => p.navigate(&_page, _zone),
+                });
             }
             Err(refusal) => {
-                if let Some(asked) = &mut self.asked {
-                    asked.begun = true;
-                }
                 let gone = refusal == Refusal::NoFile;
                 let why = if gone { Why::Load(LoadError::FileGone) } else { Why::File(refusal) };
-                self.failed(why, window, cx);
+                self.not_there(why, window, cx);
             }
         }
+    }
+
+    /// The address asked for is not even tried.
+    fn not_there(&mut self, why: Why, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(asked) = &mut self.asked {
+            asked.begun = true;
+        }
+        self.failed(why, window, cx);
     }
 
     /// The address the page loads for HTML file `path`, and its zone: on the server for its
@@ -1329,7 +1410,8 @@ impl BrowserPane {
     /// Reload past what is kept of the page; nothing is of an address that failed.
     #[cfg_attr(not(page), allow(clippy::needless_return))]
     fn hard_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.front_shown().error.is_some() {
+        let other_ways = self.is_away(self.page_url(), cx) || self.has_old_zone(cx);
+        if self.front_shown().error.is_some() || other_ways {
             return self.reload_front(window, cx);
         }
         #[cfg(page)]
@@ -1380,7 +1462,11 @@ impl BrowserPane {
             self.find.focus_handle(cx),
             self.pick.note().focus_handle(cx),
         ];
-        self.focus.contains_focused(window, cx) && !others.iter().any(|f| f.is_focused(window))
+        let own = self.own.as_ref();
+        let note = own.and_then(|own| own.notes.field()).map(|field| field.focus_handle(cx));
+        let compare = own.and_then(|own| own.compare.as_ref()).map(|c| c.focus().clone());
+        let mut others = others.into_iter().chain(note).chain(compare);
+        self.focus.contains_focused(window, cx) && !others.any(|f| f.is_focused(window))
     }
 
     /// Its card glides: how far each of its edges still has to go; `None`: it is where it belongs.
@@ -1450,7 +1536,8 @@ impl BrowserPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fresh = self.store().is_some_and(|held| self.needs_new_page(held, &url));
+        let moved = self.find_server(&url, cx);
+        let fresh = moved || self.store().is_some_and(|held| self.needs_new_page(held, &url));
         self.seen.users_own();
         self.close_popup(window, cx);
         self.ask(url, typed, fresh, window, cx);
@@ -1472,6 +1559,7 @@ impl BrowserPane {
         if self.popup.is_none() {
             self.no_to_all(cx);
         }
+        let fresh = self.keep_server(&url, cx) || fresh;
         self.asked = Some(Asked { url, typed, begun: false });
         if fresh || matches!(self.made, Made::Gone) {
             self.drop_page(window, cx);
@@ -1519,6 +1607,10 @@ impl BrowserPane {
         #[cfg_attr(not(page), allow(clippy::single_match))]
         match again.filter(|(url, _)| !url.is_empty()) {
             Some((url, typed)) => self.ask(url, typed, false, window, cx),
+            None if self.is_away(self.page_url(), cx) => self.failed(Why::Away, window, cx),
+            None if self.has_old_zone(cx) => {
+                self.ask(self.page_url().to_owned(), None, false, window, cx)
+            }
             None => {
                 #[cfg(page)]
                 self.with_page(|p| p.reload());
@@ -1539,7 +1631,7 @@ impl BrowserPane {
     pub fn focus_target(&self, cx: &App) -> Option<FocusHandle> {
         if self.made.without_page() {
             None
-        } else if self.page_has_keys() || self.shows_a_page() {
+        } else if self.page_has_keys() || self.shows_a_page() || self.own.is_some() {
             Some(self.focus.clone())
         } else {
             Some(self.field.focus_handle(cx))
@@ -1642,7 +1734,8 @@ impl BrowserPane {
         // What it plays is asked for only where that keeps it.
         let busy = || {
             let asks = self.popup.is_some() || self.asking.front().is_some();
-            asks || self.downloads.running() > 0 || self.seen.is_looked_at() || self.plays()
+            let used = self.own.as_ref().is_some_and(|own| own.used);
+            asks || used || self.downloads.running() > 0 || self.seen.is_looked_at() || self.plays()
         };
         let busy = hidden.is_some() && (wanted || busy());
         self.has_page().then_some(LivePage { pane, hidden, busy })
@@ -1676,6 +1769,9 @@ impl BrowserPane {
 
     /// The page's title, if it has one.
     pub fn title(&self) -> Option<SharedString> {
+        if let Some(own) = &self.own {
+            return Some(own.name().into());
+        }
         match self.shown.title.trim() {
             "" => None,
             // A file's page without a title (#691): WebView2 names it by its server's address.
@@ -1702,7 +1798,7 @@ impl BrowserPane {
     ) -> Div {
         let card = self.render_card(window, cx);
         // On top of the page: it gets none of the mouse meant for that.
-        let under = self.covered || card.is_some() || self.rows.is_some();
+        let under = self.covered || card.is_some() || self.rows.is_some() || self.compares();
         // While the page that loads asks for a log-in, the engine has a blank one in the old one's
         // place.
         let comes = self.popup.as_ref().map_or(&self.under_way, |popup| &popup.under_way);
@@ -1714,13 +1810,20 @@ impl BrowserPane {
         let (holes, page_at, way) = (self.holes.clone(), self.page_at.clone(), self.way.clone());
         let (ground, line) = (hsla(t.bg), hsla(t.border_soft()));
         let radius = trunkr_ui::inner_rpx(tokens::RADIUS_MD);
+        let (round, frame) = (trunkr_ui::rpx(tokens::RADIUS_MD), trunkr_ui::line());
         #[cfg(page)]
         let (page, behind) = (self.front_page().cloned(), self.page_behind().cloned());
         #[cfg(page)]
         let (keys, focus) = (self.keys_to_page.clone(), self.focus.clone());
-        let user_zoom = self.zoom(cx);
+        let user_zoom = self.zoom(cx) * self.own_scale();
         let over = self.over.clone();
         let rows = self.render_rows(width, t, cx);
+        self.draw_versions(window, cx);
+        // Of an agent's page: the version before while it fades, two of them compared, and a note.
+        let own =
+            [self.render_before(cx), self.render_compare(t, cx), self.render_note_card(t, cx)];
+        let note_at = self.note_card_at();
+        let seat = self.own.as_ref().map(|own| own.seat.clone());
         let error = self.render_error(t, cx);
         let waits = match self.made {
             Made::Pending if self.slow_start => Some("Starting the browser\u{2026}"),
@@ -1795,6 +1898,15 @@ impl BrowserPane {
                 let (b, zoom) = preview_viewport(w, h, device, rotated);
                 let page = page_bounds(stage, b);
                 page_at.set(page);
+                if let Some(seat) = &seat {
+                    seat.set(own::Seat {
+                        page: page.origin - bounds.origin,
+                        wide: page.size.width,
+                        high: page.size.height,
+                        room: bounds.size,
+                        zoom: zoom * user_zoom,
+                    });
+                }
                 let over = over.into_iter().filter(|card| card.intersects(&page));
                 let over: Vec<_> = over.map(|card| under_card(card, page)).collect();
                 let show = show && (LIES_UNDER || over.is_empty());
@@ -1805,9 +1917,10 @@ impl BrowserPane {
                 if let Some(hole) = hole {
                     holes.borrow_mut().push(hole);
                 }
-                (page_box, page, hole, zoom, over)
+                let note = note_at.map(|at| under_card(at + bounds.origin, page_box));
+                (page_box, page, hole, zoom, over, note)
             },
-            move |bounds, (page_box, shown, hole, zoom, over), window, cx| {
+            move |bounds, (page_box, shown, hole, zoom, over, note), window, cx| {
                 let holes: Vec<Rect> = hole.iter().map(|h| rect_of(*h)).collect();
                 let whole = rect_of(bounds);
                 for part in around(whole, &holes) {
@@ -1830,6 +1943,28 @@ impl BrowserPane {
                 if device != Device::Fit {
                     window.paint_quad(outline(page_box, line, gpui::BorderStyle::Solid));
                 }
+                // The page is a rectangle, and lies under the window: past the card's round lower
+                // corners the ground goes on over it.
+                let past = hole.filter(|_| LIES_UNDER).map(|hole| {
+                    let card = bounds.dilate(frame);
+                    past_corners(hole, card, round).map(|corner| (corner, card))
+                });
+                for (corner, card) in past.into_iter().flatten().filter(|(c, _)| !c.is_empty()) {
+                    let Some(colour) = crate::ground::colour_at(corner.center(), window, cx) else {
+                        continue;
+                    };
+                    // The pane's own colour first, as far as under the frame's line: two soft edges
+                    // over each other, or one towards nothing, would be dark over the page.
+                    let under = (ground, frame + px(1.0));
+                    crate::ground::inside(corner, window, |window| {
+                        for (colour, more) in [under, (hsla(colour), px(0.0))] {
+                            let around = outline(card.dilate(round), colour, Default::default());
+                            let around = around.border_widths(round + more);
+                            let around = around.background(colour.opacity(0.0));
+                            window.paint_quad(around.corner_radii(round * 2.0));
+                        }
+                    });
+                }
                 #[cfg(page)]
                 if let Some(page) = &behind {
                     page.place(None, false, &[]);
@@ -1837,7 +1972,8 @@ impl BrowserPane {
                 #[cfg(page)]
                 if let Some(page) = &page {
                     let scale = window.scale_factor();
-                    let over: Vec<_> = over.iter().map(|card| physical(*card, scale)).collect();
+                    let over = over.iter().chain(&note);
+                    let over: Vec<_> = over.map(|card| physical(*card, scale)).collect();
                     let at = shown.map(|page| (physical(page, scale), zoom * user_zoom));
                     page.place(at, under, &over);
                     // The user went on from the field to another part of the app: not to the page.
@@ -1852,7 +1988,7 @@ impl BrowserPane {
                         page.take_keys();
                     }
                 }
-                let _ = (zoom, user_zoom, under, shown, cx);
+                let _ = (zoom, user_zoom, under, shown, note, cx);
             },
         )
         .absolute()
@@ -1865,6 +2001,7 @@ impl BrowserPane {
             .min_h(px(0.0))
             .overflow_hidden()
             .child(stage)
+            .children(own.into_iter().flatten())
             .children(note)
             .children(paused)
             .children(error)
@@ -1895,6 +2032,7 @@ impl Focusable for BrowserPane {
 impl Render for BrowserPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
+        self.wear(cx);
         let this = cx.entity();
         // The strips under the bar go by how much room they leave the page.
         let below = container_query(move |room, window, cx| {
@@ -1908,7 +2046,11 @@ impl Render for BrowserPane {
                 if e.keystroke.key != "escape" {
                     return;
                 }
+                let whole = this.own.as_ref().is_some_and(|own| own.back.is_some());
                 if this.escape_pick(window, cx).is_break() {
+                    cx.stop_propagation();
+                } else if whole && !this.is_at_a_button(window, cx) {
+                    this.back_to_chat(cx);
                     cx.stop_propagation();
                 } else if this.shows_a_page() && this.is_at_a_button(window, cx) {
                     // From a button Tab led to, back into the page.
@@ -2066,6 +2208,14 @@ fn bounds_of(r: Rect) -> Bounds<Pixels> {
     Bounds { origin: point(px(r.x), px(r.y)), size: size(px(r.w), px(r.h)) }
 }
 
+/// Where a page's `hole` reaches into the lower corners of a `card` that is `round` there.
+fn past_corners(hole: Bounds<Pixels>, card: Bounds<Pixels>, round: Pixels) -> [Bounds<Pixels>; 2] {
+    let corner = size(round, round);
+    let (left, right) = (card.bottom_left(), card.bottom_right());
+    [point(left.x, left.y - round), point(right.x - round, right.y - round)]
+        .map(|origin| Bounds { origin, size: corner }.intersect(&hole))
+}
+
 /// The window's ground around `holes` (the pages shown), for the workspace's root: where it paints
 /// nothing, the pages under it show.
 pub fn ground(holes: Holes, colour: Hsla) -> impl IntoElement {
@@ -2130,6 +2280,22 @@ mod tests {
         assert_eq!(under_card(at(200.0, 100.0, 50.0, 50.0), page), at(203.0, 103.0, 44.0, 44.0));
         // The side panel: from over the page down to its corner, its border one pixel further.
         assert_eq!(under_card(at(300.0, 40.0, 201.0, 341.0), page), at(303.0, 40.0, 198.0, 341.0));
+    }
+
+    /// WHEN a page reaches the round lower corners of its card THEN each is covered up to there, and
+    /// one that ends before them is not.
+    #[test]
+    fn a_page_ends_at_its_cards_round_corners() {
+        let at = |x: f32, y: f32, w: f32, h: f32| Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        };
+        let card = at(99.0, 40.0, 402.0, 341.0);
+        let corners = past_corners(at(100.0, 80.0, 400.0, 300.0), card, px(8.0));
+        assert_eq!(corners, [at(100.0, 373.0, 7.0, 7.0), at(493.0, 373.0, 7.0, 7.0)]);
+        // A small device's page in the middle of it.
+        let small = past_corners(at(200.0, 80.0, 200.0, 200.0), card, px(8.0));
+        assert!(small.iter().all(|corner| corner.is_empty()), "{small:?}");
     }
 
     /// A folder `mockups` with `a.html` in it.

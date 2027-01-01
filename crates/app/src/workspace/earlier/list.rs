@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt as _, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Global, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, Point, ScrollHandle, ScrollStrategy, StyledText, Subscription, Task,
+    AnimationExt as _, AnyElement, App, AsyncApp, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, Global, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, ScrollHandle, ScrollStrategy, StyledText, Subscription, Task,
     UniformListScrollHandle, WeakEntity, WeakFocusHandle, Window, div, prelude::*, px,
 };
 use trunkr_chat::{page, when};
@@ -27,7 +27,8 @@ use trunkr_pulse::earlier::{
 };
 use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{
-    ScrollArea, TextFieldEvent, TextInput, UniformScroll, chrome, cut_text, hsla, segmented,
+    Button, Pressed, ScrollArea, Size, TextFieldEvent, TextInput, UniformScroll, chrome, cut_text,
+    hsla, segmented,
 };
 
 use super::{Of, Where, Workspace};
@@ -84,6 +85,27 @@ impl Store {
     }
 }
 
+/// Reads the conversations of `homes` a few at a time, the newest first and at most `most`, and hands
+/// them on, until who takes them is gone: then it says `false`. `near`: as [`logs`] has it.
+pub(crate) async fn read_all(
+    homes: Vec<Home>,
+    near: Option<Vec<String>>,
+    most: usize,
+    cx: &mut AsyncApp,
+    mut take: impl FnMut(Vec<(Talk, bool)>, &mut AsyncApp) -> bool,
+) -> bool {
+    let store = cx.update(|cx| cx.default_global::<Store>().clone());
+    let all = cx.background_spawn(async move { logs(&homes, near.as_deref()) }).await;
+    for piece in all.chunks(PIECE).take(most.div_ceil(PIECE)) {
+        let (piece, store) = (piece.to_vec(), store.clone());
+        let read = cx.background_spawn(async move { store.read(&piece) }).await;
+        if !take(read, cx) {
+            return false;
+        }
+    }
+    true
+}
+
 /// A conversation in the list.
 struct Row {
     talk: Talk,
@@ -131,11 +153,12 @@ impl EarlierList {
         ws: WeakEntity<Workspace>,
         homes: Vec<Home>,
         of: Option<Of>,
+        text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
-            let mut input = TextInput::new(false, "", cx);
+            let mut input = TextInput::new(false, text, cx);
             input.set_placeholder("Search conversations\u{2026}".into(), cx);
             input
         });
@@ -146,7 +169,8 @@ impl EarlierList {
             ws,
             input,
             homes,
-            here: of.is_some(),
+            // What is looked for already is so in all of them.
+            here: of.is_some() && text.is_empty(),
             of,
             rows: Vec::new(),
             shown: Vec::new(),
@@ -177,18 +201,15 @@ impl EarlierList {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.looking = None;
         let near = self.of.as_ref().filter(|_| self.here).map(|of| of.folders.clone());
-        let (homes, store) = (self.homes.clone(), cx.default_global::<Store>().clone());
+        let homes = self.homes.clone();
         self.reading = Some(cx.spawn(async move |this, cx| {
-            let all = cx.background_spawn(async move { logs(&homes, near.as_deref()) }).await;
             let mut first = true;
-            for piece in all.chunks(PIECE).take(MOST / PIECE) {
-                let (piece, store) = (piece.to_vec(), store.clone());
-                let read = cx.background_spawn(async move { store.read(&piece) }).await;
-                let went_on = this.update(cx, |list, cx| list.take(read, first, cx));
-                if went_on.is_err() {
-                    return;
-                }
-                first = false;
+            let take = |read, cx: &mut AsyncApp| {
+                let is_first = std::mem::take(&mut first);
+                this.update(cx, |list, cx| list.take(read, is_first, cx)).is_ok()
+            };
+            if !read_all(homes, near, MOST, cx, take).await {
+                return;
             }
             let _ = this.update(cx, |list, cx| {
                 if first {
@@ -382,23 +403,27 @@ impl EarlierList {
     }
 }
 
+/// Where `talk` was and under which account, with its project where they are listed of `all`.
+pub(super) fn names(talk: &Talk, at: &Where, all: bool, ws: &Workspace) -> String {
+    let account = talk.log.account.as_deref();
+    let several = !ws.launcher.accounts(talk.log.thread.agent.name()).is_empty();
+    let account =
+        several.then(|| account.and_then(|id| ws.launcher.account_name(id)).unwrap_or(OWN_LOGIN));
+    let project = at.project.as_ref().map(|(_, name)| name.clone());
+    let place = match (&project, &at.checkout) {
+        (None, _) => Some(ws.shown_folder(&talk.folder)),
+        (Some(_), Some(checkout)) => Some(checkout.clone()),
+        // In the project's own folder: the branch it had then.
+        (Some(_), None) => talk.branch.as_deref().map(visible_name),
+    };
+    let names = [project.filter(|_| all), place, account.map(str::to_owned)];
+    names.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
+}
+
 impl Row {
     fn new(talk: Talk, at: Where, all: bool, ws: &Workspace) -> Row {
         let agent = talk.log.thread.agent.name();
-        let account = talk.log.account.as_deref();
-        let several = !ws.launcher.accounts(agent).is_empty();
-        let account = several
-            .then(|| account.and_then(|id| ws.launcher.account_name(id)).unwrap_or(OWN_LOGIN));
-        let project = at.project.as_ref().map(|(_, name)| name.clone());
-        let place = match (&project, &at.checkout) {
-            (None, _) => Some(ws.shown_folder(&talk.folder)),
-            (Some(_), Some(checkout)) => Some(checkout.clone()),
-            // In the project's own folder: the branch it had then.
-            (Some(_), None) => talk.branch.as_deref().map(visible_name),
-        };
-        let project = project.filter(|_| all);
-        let names = [project, place, account.map(str::to_owned)];
-        let names = names.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+        let names = names(&talk, &at, all, ws);
         let name = find(agent).map_or("", |def| def.name);
         let branch = talk.branch.as_deref().unwrap_or_default();
         let hay = [&talk.title, &talk.asked, &names, name, branch].map(|part| part.to_lowercase());
@@ -411,7 +436,7 @@ impl Row {
 }
 
 /// `text` with every one of `words` (lower case) in it brought out.
-fn with_found(text: &str, words: &[&str], t: &ChromeTheme) -> StyledText {
+pub(crate) fn with_found(text: &str, words: &[&str], t: &ChromeTheme) -> StyledText {
     let lower = text.to_lowercase();
     let mut found: Vec<_> = Vec::new();
     // Only where lower case keeps the bytes in place.
@@ -583,12 +608,35 @@ impl EarlierList {
         Some(all.into_any_element())
     }
 
-    /// What stands where the list does while it has nothing.
-    fn render_nothing(&self, typed: bool, t: &ChromeTheme, cx: &App) -> Option<AnyElement> {
+    /// What stands where the list does while it has nothing. Of one project it says so: what is looked
+    /// for may be in another one, or in none.
+    fn render_nothing(
+        &self,
+        typed: bool,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.shown.is_empty() {
             return None;
         }
         let busy = self.reading.is_some() || self.looking.is_some();
+        if let Some(of) = self.of.as_ref().filter(|_| self.here && !busy) {
+            let says = match typed {
+                true => format!("Nothing found in {}", of.name),
+                false => format!("No conversations in {} yet", of.name),
+            };
+            let wider = Button::new("earlier-look-in-all", "Look in all projects")
+                .size(Size::Compact)
+                .on_press(cx.listener(|list, _: &Pressed, window, cx| {
+                    list.set_here(false, cx);
+                    window.focus(&list.input.focus_handle(cx), cx);
+                }));
+            let line = cut_text("earlier-nothing", says)
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_faint));
+            let nothing = div().flex().flex_col().items_start().gap(px(tokens::SPACE_SM));
+            return Some(nothing.p(px(10.0)).child(line).child(wider).into_any_element());
+        }
         let says = match () {
             _ if self.reading.is_some() => "Reading\u{2026}",
             _ if busy => "Looking in what was said\u{2026}",
@@ -723,6 +771,12 @@ impl EarlierList {
             (row.talk.title.clone(), shown.said.clone().unwrap_or(row.names.clone()))
         };
         self.shown.iter().map(line).collect()
+    }
+
+    /// Whether the one called `title` is said to be without its folder.
+    pub(super) fn says_gone(&self, title: &str) -> bool {
+        let row = self.rows.iter().find(|row| row.talk.title == title);
+        row.expect("it is not listed").at.gone
     }
 
     pub(super) fn busy(&self) -> bool {

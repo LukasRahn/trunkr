@@ -10,8 +10,14 @@
 //! A server's files are there while its connection stands ([`servers::link`]): the panel then asks
 //! for them once it shows ([`Reach`]). What was read stays while a lost connection is tried again.
 
+mod bin;
+mod colours;
 pub(crate) mod doc;
+mod face;
+mod follow;
 pub(crate) mod moved;
+mod reading;
+mod search;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,18 +27,21 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
-    FocusHandle, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions,
-    ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    FocusHandle, KeyBinding, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
+    PathPromptOptions, ScrollHandle, SharedString, Subscription, SvgRenderer, Task, Window, div,
+    prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::file_kind::opens_outside;
 use trunkr_core::file_stamp::FileStamp;
 use trunkr_core::home::inside;
 use trunkr_core::server_place::ServerPlace;
 use trunkr_core::sftp::{posix_join, visible_name};
 use trunkr_core::unsaved::{At, Unsaved};
 use trunkr_core::workspace_files::{
-    FileError, FileList, FileText, Unreadable, files_root, safe_resolve,
+    FileError, FileList, FileText, Unreadable, files_root, safe_resolve, safe_resolve_real,
 };
+use trunkr_git::refresh::Why;
 use trunkr_sftp::text::NotOpened;
 use trunkr_sftp::{Files, Fs};
 use trunkr_ui::{
@@ -43,6 +52,7 @@ use trunkr_ui::{
 
 use crate::config::AppConfig;
 use crate::editor_dialogs::{Leave, ask_save, gone, unreadable};
+use crate::file_lists::Folder;
 use crate::git_panel::{Help, Off, PATIENCE, middle, off_line, running};
 use crate::icons;
 use crate::list_keys::ListKeys;
@@ -51,6 +61,8 @@ use crate::workspace::Message;
 use crate::workspace::side_panel::{DocEvent, DrawnAt, SideContext, SideTabView, is_asked};
 use crate::workspace::unsaved::{Done, NotBack};
 use doc::{DocOut, FileDoc};
+use face::Opened;
+use search::{Search, SearchEvent};
 
 /// Folders picked with "Change folder", per workspace, for this session: the Files tab browses
 /// them, and a pane's printed paths are files of them.
@@ -85,7 +97,7 @@ pub(crate) fn pane_folder(id: &str) -> Option<PathBuf> {
 }
 
 /// What the row of the file `name` begins with, by its kind where there is an icon for that.
-fn file_icon(name: &str) -> &'static [u8] {
+pub(crate) fn file_icon(name: &str) -> &'static [u8] {
     let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
     match kind.as_deref() {
         Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" | "avif") => {
@@ -176,19 +188,25 @@ enum Reach {
 }
 
 /// Where the caret goes in a file that opens.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Spot {
     /// A line and a column, from 1.
     At(u32, Option<u32>),
+    /// The first of these words from that line on, in the find bar.
+    Found(u32, String),
     /// The first mark of a conflict.
     Mark,
+    /// A heading, where the file shows as it is read.
+    Heading(String),
 }
 
 impl Spot {
     fn show(self, doc: &mut FileDoc, cx: &mut Context<FileDoc>) {
         match self {
             Spot::At(line, col) => doc.go_to(line, col, cx),
+            Spot::Found(line, words) => doc.find_from(line, &words, cx),
             Spot::Mark => doc.go_to_mark(cx),
+            Spot::Heading(name) => doc.go_to_heading(&name, cx),
         }
     }
 }
@@ -234,7 +252,9 @@ fn note_tip(note: &str) -> &'static str {
 
 /// The editor's keys.
 pub fn bindings() -> Vec<KeyBinding> {
-    doc::bindings()
+    let mut keys = doc::bindings();
+    keys.extend(search::bindings());
+    keys
 }
 
 /// Opens `path` (from the folder shown) in the editor, for screenshots without a mouse
@@ -306,7 +326,7 @@ fn level_rows(
         }
     }
     if list.truncated {
-        rows.push(Row::Note { text: "… more items (list truncated)", depth });
+        rows.push(Row::Note { text: "the rest is not shown", depth });
     }
 }
 
@@ -366,20 +386,21 @@ struct Look {
     files: Files,
     dirs: Vec<String>,
     file: Option<(String, FileStamp)>,
+    svg: SvgRenderer,
 }
 
 struct Seen {
     generation: u64,
     listings: Vec<(String, Option<FileList>)>,
     /// The open file read anew, with the version the editor showed when the poll looked.
-    file: Option<(String, FileStamp, FileText)>,
+    file: Option<(String, FileStamp, Opened)>,
     /// The way to the server's files broke: what was read says nothing.
     lost: bool,
 }
 
 impl Look {
     fn run(self) -> Seen {
-        let files = self.files;
+        let (files, svg) = (self.files, self.svg);
         let read = |dir: String| {
             let list = files.list(&dir);
             (dir, list)
@@ -388,7 +409,7 @@ impl Look {
         // The file is read only when its version moved.
         let file = self.file.and_then(|(path, seen)| {
             let moved = files.stamp(&path)? != seen;
-            let file = moved.then(|| files.read(&path).ok()).flatten()?;
+            let file = moved.then(|| face::open(&files, &path, svg).ok()).flatten()?;
             Some((path, seen, file))
         });
         Seen { generation: self.generation, listings, file, lost: files.closed() }
@@ -445,12 +466,23 @@ pub struct FilesPanel {
     declined: Option<Declined>,
     /// The file of a text from the last run is read ([`Self::put_back`]): the panel stays for it.
     putting_back: bool,
+    /// What is on its way to the bin, and from which folder.
+    going: Vec<(Root, String)>,
+    /// What went there, the last one last.
+    undo: Vec<bin::Undo>,
+    /// What git says of the rows.
+    colours: colours::Colours,
     /// What the last action here failed at, under the header until the next one.
     problem: Problem,
     scroll: ScrollHandle,
     /// The keyboard in the tree: a file or folder by its path.
     keys: ListKeys<String>,
+    /// Its field stands over the tree while it is open, what it finds in the tree's place.
+    search: Entity<Search>,
+    searching: bool,
     doc: Entity<FileDoc>,
+    /// The open file as it was on the disk last.
+    on_disk: Option<(String, FileStamp)>,
     /// What the window was told last.
     told_unsaved: bool,
     poll: Option<Task<()>>,
@@ -476,16 +508,34 @@ impl FilesPanel {
             }
             DocOut::Close => this.ask_close(window, cx),
             DocOut::ToList => cx.emit(DocEvent::ToList),
+            DocOut::Follow(to, words) => this.follow(to, words, window, cx),
+            DocOut::Ticked => this.doc.update(cx, |doc, cx| doc.save_ticks(window, cx)),
+            DocOut::Outside | DocOut::Folder => {
+                if let Some(path) = this.doc.read(cx).path().map(str::to_owned) {
+                    match event {
+                        DocOut::Outside => this.open_outside(path, window, cx),
+                        _ => this.show_in_folder(path, window, cx),
+                    }
+                }
+            }
         });
         // The tree marks the file it shows, and its tab says whether it is unsaved.
         cx.observe_in(&doc, window, |this, doc, window, cx| {
-            if doc.read(cx).is_dirty() != this.told_unsaved {
+            let unsaved = doc.read(cx).is_dirty();
+            if unsaved != this.told_unsaved {
+                if !unsaved {
+                    this.colours_moved(Why::OwnWrite, cx);
+                }
                 this.report(false, cx);
             }
             this.move_on_later(window, cx);
+            this.follow_written(cx);
             cx.notify();
         })
         .detach();
+        let search = cx.new(Search::new);
+        cx.subscribe_in(&search, window, Self::searched).detach();
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let keys = ListKeys::new(cx);
         let keyboard = doc.read(cx).whole_focus();
         for focus in [&keyboard, &keys.focus] {
@@ -527,10 +577,16 @@ impl FilesPanel {
             shown: false,
             declined: None,
             putting_back: false,
+            going: Vec::new(),
+            undo: Vec::new(),
+            colours: colours::Colours::default(),
             problem: Problem::default(),
             scroll: ScrollHandle::new(),
             keys,
+            search,
+            searching: false,
             doc,
+            on_disk: None,
             told_unsaved: false,
             poll: None,
             _doc,
@@ -792,6 +848,11 @@ impl FilesPanel {
         {
             return;
         }
+        self.go_on(cx);
+    }
+
+    /// To where the user went while the panel stayed.
+    fn go_on(&mut self, cx: &mut Context<Self>) {
         let Some(Declined { workspace, name }) = self.declined.take() else { return };
         let (root, home) =
             workspace.as_deref().map_or((None, None), |workspace| self.roots(workspace, cx));
@@ -824,11 +885,99 @@ impl FilesPanel {
         self.expanded.clear();
         self.problem.clear();
         self.close_now(cx);
+        self.drop_colours();
         self.refresh(cx);
         self.reach_out(false, cx);
+        self.aim_search(cx);
         self.poll = None;
         self.watch(cx);
         cx.notify();
+    }
+
+    /// The search looks in the folder shown.
+    fn aim_search(&mut self, cx: &mut Context<Self>) {
+        let folder = self.workspace.as_deref().filter(|_| self.root.is_some());
+        let folder = folder.and_then(|key| Folder::of(key, cx));
+        let open = self.searching;
+        self.search.update(cx, |search, cx| search.go_to(folder, open, cx));
+    }
+
+    /// The search over the tree, with the keyboard, on `text`, else on what is marked in the
+    /// open file, else as it was left.
+    pub(crate) fn open_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.root.is_none() {
+            return;
+        }
+        // Not connected: the way to the files is what shows, and the keyboard is there.
+        if self.off(cx).is_some_and(|off| !off.passes()) {
+            return window.focus(&self.keys.focus.clone(), cx);
+        }
+        let doc = self.doc.read(cx);
+        let written = doc.whole_focus().contains_focused(window, cx);
+        let marked = Some(text).filter(|text| !text.is_empty()).map(str::to_owned);
+        let marked = marked.or_else(|| written.then(|| doc.marked_words(cx)).flatten());
+        self.searching = true;
+        self.search.update(cx, |search, cx| search.begin(marked.as_deref(), window, cx));
+        cx.notify();
+    }
+
+    /// Whether what the search finds stands in the tree's place.
+    fn finds(&self, cx: &App) -> bool {
+        self.searching && !self.search.read(cx).is_blank()
+    }
+
+    /// The tree alone again; the search keeps its words for the next time.
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searching = false;
+        self.search.update(cx, |search, _| search.stop());
+        window.focus(&self.keys.focus.clone(), cx);
+        cx.notify();
+    }
+
+    fn searched(
+        &mut self,
+        _: &Entity<Search>,
+        event: &SearchEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SearchEvent::Closed => self.close_search(window, cx),
+            SearchEvent::IntoTree => window.focus(&self.keys.focus.clone(), cx),
+            SearchEvent::Menu { path, at } => {
+                let items = self.entry_items(path.clone(), false, cx);
+                open_menu(window, cx, MenuFamily::Context, *at, items);
+            }
+            SearchEvent::Open { path, at } => {
+                if self.files().is_none() {
+                    return self.say_off(cx);
+                }
+                let spot = at.clone().map(|(line, words)| match words.is_empty() {
+                    true => Spot::At(line, None),
+                    false => Spot::Found(line, words),
+                });
+                self.reveal(path, cx);
+                self.open_file_at(path.clone(), spot, window, cx);
+            }
+        }
+    }
+
+    /// The open file was written, here or by an agent: what the search found in it may stand
+    /// elsewhere now.
+    fn follow_written(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.doc.read(cx).clean_file() else { return };
+        let was = self.on_disk.replace(now.clone());
+        let written = was.is_some_and(|was| was.0 == now.0 && was.1 != now.1);
+        if written && self.searching {
+            self.search.update(cx, |search, cx| search.again(cx));
+        }
+    }
+
+    /// The files are others by the user's own doing.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        let open = self.searching;
+        self.search.update(cx, |search, cx| search.files_changed(open, cx));
     }
 
     /// Reads the root and every open folder again, keeping what is open (`refreshTreePreserving`);
@@ -839,12 +988,14 @@ impl FilesPanel {
         let expanded = &self.expanded;
         self.listings.retain(|dir, _| dir.is_empty() || expanded.contains(dir));
         self.read_dirs(self.open_dirs(), cx);
+        self.colours_moved(Why::OwnWrite, cx);
     }
 
     /// Reads `dirs` off the UI thread; they are taken in unless a change made here came first.
     fn read_dirs(&self, dirs: Vec<String>, cx: &mut Context<Self>) {
         let Some(files) = self.files().filter(|_| !self.waits_for_its_name(cx)) else { return };
-        let look = Look { generation: self.generation, files, dirs, file: None };
+        let svg = cx.svg_renderer();
+        let look = Look { generation: self.generation, files, dirs, file: None, svg };
         let read = cx.background_executor().spawn(async move { look.run() });
         cx.spawn(async move |this, cx| {
             let seen = read.await;
@@ -868,6 +1019,7 @@ impl FilesPanel {
             loop {
                 cx.background_executor().timer(every).await;
                 let look = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.colour(cx);
                     cx.active_window()?;
                     this.reach_out(false, cx);
                     this.look(cx)
@@ -889,6 +1041,7 @@ impl FilesPanel {
             files: self.files().filter(|_| !self.waits_for_its_name(cx))?,
             dirs: self.open_dirs(),
             file,
+            svg: cx.svg_renderer(),
         })
     }
 
@@ -906,13 +1059,18 @@ impl FilesPanel {
         if seen.lost {
             return self.reach_out(false, cx);
         }
+        let mut moved = false;
         for (dir, list) in seen.listings {
             // A folder closed meanwhile keeps nothing.
             let open = dir.is_empty() || self.expanded.contains(&dir);
             if open && self.listings.get(&dir) != Some(&list) {
-                self.listings.insert(dir, list);
+                // One that opens says nothing new.
+                moved |= self.listings.insert(dir, list).is_some();
                 cx.notify();
             }
+        }
+        if moved {
+            self.colours_moved(Why::AgentRested, cx);
         }
         if let Some((path, looked, file)) = seen.file {
             self.doc.update(cx, |doc, cx| doc.follow_disk(&path, looked, file, cx));
@@ -1001,8 +1159,8 @@ impl FilesPanel {
             cx.notify();
         }
         let seq = self.load_seq;
-        let (from, path) = (files.clone(), rel.clone());
-        let read = cx.background_executor().spawn(async move { from.read(&path) });
+        let (from, path, svg) = (files.clone(), rel.clone(), cx.svg_renderer());
+        let read = cx.background_executor().spawn(async move { face::open(&from, &path, svg) });
         let load = cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -1039,12 +1197,24 @@ impl FilesPanel {
                 });
                 this.report(front, cx);
                 this.watch(cx);
+                if front {
+                    this.note_opened(cx);
+                }
                 cx.notify();
             });
         });
         match front {
             true => load.detach(),
             false => self.behind = Some(load),
+        }
+    }
+
+    /// The user opened the file that shows: `/` in Ctrl+K has it first.
+    fn note_opened(&self, cx: &mut Context<Self>) {
+        let path = self.doc.read(cx).path().map(str::to_owned);
+        if let Some((key, path)) = self.workspace.clone().zip(path) {
+            let lists = crate::file_lists::lists(cx);
+            lists.update(cx, |lists, cx| lists.note(&key, &path, cx));
         }
     }
 
@@ -1090,6 +1260,66 @@ impl FilesPanel {
         self.reveal(&rel, cx);
         self.open_file_at(rel, line.map(|line| Spot::At(line, col)), window, cx);
         cx.notify();
+    }
+
+    /// [`open_at`](Self::open_at) for a file found by its name or by what stands in it. On a server
+    /// nothing may have needed the files yet. Where the panel stayed in another folder for what is
+    /// unsaved there, that is asked about again: a pick that did nothing would read as dead.
+    pub(crate) fn open_found(
+        &mut self,
+        id: &str,
+        rel: String,
+        line: Option<u32>,
+        col: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = id.to_owned();
+        let stayed = |to: &Declined| to.workspace.as_ref() == Some(&id);
+        if let Some(open) = self.unsaved(cx).filter(|_| self.declined.as_ref().is_some_and(stayed))
+        {
+            let (this, asked) = (cx.weak_entity(), self.root.clone());
+            let within = Some(self.doc.read(cx).at.within());
+            return ask_save(&file_name(&open), false, within, window, cx, {
+                move |choice, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if choice == Leave::Stay || this.root != asked {
+                            return;
+                        }
+                        this.left_file(choice, window, cx, move |this, window, cx| {
+                            this.go_on(cx);
+                            this.open_found(&id, rel, line, col, window, cx);
+                        });
+                    });
+                }
+            });
+        }
+        let there = match &self.root {
+            Some(Root::There(place)) if self.files().is_none() => place.clone(),
+            _ => return self.open_at(&id, rel, line, col, window, cx),
+        };
+        if let Some(off) = off_line(&there.profile, cx) {
+            return self.refuse(off.line(), window, cx);
+        }
+        let answer = servers::files(&there.profile, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(reached) = answer.recv().await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.root != Some(Root::There(there)) {
+                    return;
+                }
+                if let Err(why) = &reached {
+                    return this.refuse(why, window, cx);
+                }
+                if this.files().is_none() {
+                    this.reached(reached, cx);
+                }
+                if this.files().is_some() {
+                    this.open_at(&id, rel, line, col, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The file `path` of the git checkout in `root`, on the server of the folder shown, as
@@ -1284,10 +1514,22 @@ impl FilesPanel {
         }
     }
 
+    /// The file that is open in the folder with the key `id`: none while the panel stays in another.
+    pub(crate) fn open_in(&self, id: &str, cx: &App) -> Option<String> {
+        let here = self.workspace.as_deref() == Some(id);
+        self.doc.read(cx).path().filter(|_| here).map(str::to_owned)
+    }
+
     /// Whether the open file lies in `folder`: it closes before the panel shows another root.
     fn doc_in(&self, folder: &str, cx: &App) -> bool {
         let open = self.doc.read(cx).path();
         open.zip(self.root.as_ref()).is_some_and(|(path, root)| root.is_in(path, folder))
+    }
+
+    /// What the search is on, while it is open.
+    #[cfg(test)]
+    pub(crate) fn searched_for(&self, cx: &App) -> Option<String> {
+        self.searching.then(|| self.search.read(cx).text().to_owned())
     }
 
     #[cfg(test)]
@@ -1351,12 +1593,18 @@ impl FilesPanel {
             self.entry_item("Copy path", Self::copy_path, path.clone(), cx).icon(icons::COPY),
         ];
         if matches!(self.root, Some(Root::Here(_))) {
+            if !dir && opens_outside(&path) {
+                let open = self.entry_item("Open outside", Self::open_outside, path.clone(), cx);
+                items.push(open.icon(icons::OUTSIDE));
+            }
             let show = self.entry_item("Show in folder", Self::show_in_folder, path.clone(), cx);
             items.push(show.icon(icons::FOLDER));
         }
         let remove: Op = if dir { Self::delete_folder } else { Self::delete_file };
+        // Only what goes for good asks.
+        let says = if matches!(self.root, Some(Root::Here(_))) { "Delete" } else { "Delete…" };
         items.push(MenuItem::Separator);
-        items.push(self.entry_item("Delete…", remove, path, cx).icon(icons::TRASH).danger());
+        items.push(self.entry_item(says, remove, path, cx).icon(icons::TRASH).danger());
         items
     }
 
@@ -1467,7 +1715,7 @@ impl FilesPanel {
         };
         self.run(asked, window, cx, op, move |this, window, cx| {
             this.reveal(&rel, cx);
-            this.refresh(cx);
+            this.changed(cx);
             if folder {
                 this.expand(&rel, cx);
             } else {
@@ -1517,7 +1765,7 @@ impl FilesPanel {
                 this.report(false, cx);
             }
             this.reveal(&to, cx);
-            this.refresh(cx);
+            this.changed(cx);
             cx.notify();
         });
     }
@@ -1535,45 +1783,27 @@ impl FilesPanel {
         }
     }
 
+    /// The file in the system's own program for it.
+    fn open_outside(&mut self, rel: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Root::Here(root)) = &self.root else { return };
+        let Some(file) = safe_resolve_real(root, &rel) else { return };
+        let opens = crate::show_in_folder::open_outside(&file, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if !opens.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.refuse("It could not be opened", window, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
     fn delete_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_delete(path, false, window, cx);
+        self.delete_entry(path, false, window, cx);
     }
 
     fn delete_folder(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_delete(path, true, window, cx);
-    }
-
-    fn ask_delete(&mut self, path: String, dir: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = visible_name(&path);
-        let (title, body) = if dir {
-            let body = format!("“{shown}” and everything inside it will be permanently deleted.");
-            ("Delete folder?", body)
-        } else {
-            ("Delete file?", format!("“{shown}” will be permanently deleted."))
-        };
-        let (this, asked) = (cx.weak_entity(), self.root.clone());
-        confirm(window, cx, title, body, "Delete", "Cancel", move |yes, window, cx| {
-            if yes {
-                let _ = this.update(cx, |this, cx| this.remove(path, asked, window, cx));
-            }
-        });
-    }
-
-    fn remove(
-        &mut self,
-        path: String,
-        asked: Option<Root>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let at = path.clone();
-        let op = move |files: &Files| files.delete(&at);
-        self.run(asked, window, cx, op, move |this, _, cx| {
-            // An open file was it, or inside it.
-            this.close_under(&path, cx);
-            this.refresh(cx);
-            cx.notify();
-        });
+        self.delete_entry(path, true, window, cx);
     }
 
     /// "Change folder": another folder in the system's dialog, for this workspace and session.
@@ -1658,6 +1888,7 @@ impl FilesPanel {
         });
         let glyph = if dir { icons::FOLDER } else { file_icon(name) };
         let glyph = icons::icon(glyph, tokens::ICON).flex_none().text_color(hsla(t.text_faint));
+        let (colour, mark) = self.row_colour(ix, rel, dir, expanded, t);
         div()
             .id(("files-row", ix))
             .relative()
@@ -1671,14 +1902,16 @@ impl FilesPanel {
             .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_MD))
-            .text_color(hsla(t.text))
+            .text_color(hsla(colour))
             .whitespace_nowrap()
             .overflow_hidden()
             .when(active, |d| d.bg(hsla(t.bg_active)))
+            .when(self.is_going(rel), |d| d.opacity(0.4))
             .hover(|s| s.bg(hsla(if active { t.hover_on(t.bg_active) } else { t.hover })))
             .children(chevron)
             .child(glyph)
-            .child(cut_text(("files-row-name", ix), visible_name(name)))
+            .child(cut_text(("files-row-name", ix), visible_name(name)).flex_1())
+            .children(mark)
             .children(ring)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if dir {
@@ -1699,16 +1932,48 @@ impl FilesPanel {
 
     /// The keys of the tree, while the tab itself has the keyboard.
     fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = RowKey::of(&e.keystroke) else { return };
         if !self.keys.focus.is_focused(window) {
+            return;
+        }
+        if e.keystroke.key == "z" && e.keystroke.modifiers == Modifiers::secondary_key() {
+            self.undo_last(window, cx);
+            return cx.stop_propagation();
+        }
+        let key = RowKey::of(&e.keystroke);
+        if self.finds(cx) {
+            if key.is_some_and(|key| self.search.update(cx, |search, cx| search.list_key(key, cx)))
+            {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        // As the system's own file manager has it.
+        let deletes = match cfg!(target_os = "macos") {
+            true => e.keystroke.key == "backspace" && e.keystroke.modifiers == Modifiers::command(),
+            false => e.keystroke.key == "delete" && !e.keystroke.modifiers.modified(),
+        };
+        if key.is_none() && !deletes {
             return;
         }
         let rows = tree_rows(&self.listings, &self.expanded);
         let rows: Vec<(&String, bool, bool)> = rows.iter().filter_map(Row::entry).collect();
         let Some(at) = self.keys.place(&rows, |row, mark| row.0 == mark) else { return };
+        // Up out of the tree is the field over it.
+        if self.searching && at == 0 && key == Some(RowKey::Up) {
+            cx.stop_propagation();
+            return self.search.update(cx, |search, cx| search.focus(window, cx));
+        }
         let page = f32::from(self.scroll.bounds().size.height) / ROW;
         let (rel, dir, open) = (rows[at].0.clone(), rows[at].1, rows[at].2);
         let next = (at + 1).min(rows.len() - 1);
+        let Some(key) = key else {
+            // The keyboard stays about where it was: on what follows, or on what is above.
+            let left = |row: &&(&String, bool, bool)| moved(row.0, &rel, "").is_none();
+            let to = rows[at..].iter().find(left).or_else(|| rows[..at].last());
+            self.keys.mark(to.map_or(rel.clone(), |row| row.0.clone()));
+            self.delete_entry(rel, dir, window, cx);
+            return cx.stop_propagation();
+        };
         let to = match key {
             RowKey::In if open => Some(rows[next].0.clone()),
             RowKey::Out if !open && !parent_dir(&rel).is_empty() => {
@@ -1903,6 +2168,7 @@ impl SideTabView for FilesPanel {
             }
         }
         self.watch(cx);
+        self.colour(cx);
         cx.notify();
     }
 }
@@ -1927,11 +2193,22 @@ impl Render for FilesPanel {
             move |_, _, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.reach_out(false, cx);
-                    this.refresh(cx);
+                    this.changed(cx);
                     cx.notify();
                 });
             }
         });
+        let search = IconButton::svg("files-search", IconKind::Header, icons::SEARCH)
+            .on(self.searching)
+            .on_press(cx.listener(|this, _: &Pressed, window, cx| match this.searching {
+                true => this.close_search(window, cx),
+                false => this.open_search("", window, cx),
+            }));
+        let keys = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
+        let find = match keys.chord(trunkr_core::keybindings::Action::SearchFiles) {
+            Some(chord) => format!("Search in files ({chord})"),
+            None => "Search in files".to_owned(),
+        };
         let header = div()
             .flex()
             .flex_none()
@@ -1954,7 +2231,11 @@ impl Render for FilesPanel {
                     .gap(px(tokens::SPACE_XS))
                     .pl(px(tokens::SPACE_SM))
                     .when(self.files().is_some(), |d| {
-                        d.child(Tip::new("files-new-tip", "New file", new_file))
+                        d.child(Tip::new("files-search-tip", find, search)).child(Tip::new(
+                            "files-new-tip",
+                            "New file",
+                            new_file,
+                        ))
                     })
                     .child(Tip::new("files-refresh-tip", "Refresh", refresh)),
             );
@@ -2022,6 +2303,8 @@ impl Render for FilesPanel {
                     this.row_menu(None, e.position, window, cx)
                 }),
             );
+        let is_on = self.searching && self.files().is_some();
+        let tree = (!is_on || !self.finds(cx)).then_some(tree);
         let close = cx.listener(|this, _: &Pressed, _, cx| {
             this.problem.clear();
             cx.notify();
@@ -2036,7 +2319,8 @@ impl Render for FilesPanel {
             .children(self.problem.row("files-problem", &t, close))
             .children(pathbar)
             .children(stale)
-            .child(tree)
+            .children(is_on.then(|| self.search.clone()))
+            .children(tree)
     }
 }
 
@@ -2097,7 +2381,7 @@ mod tests {
     }
 
     /// Two saved workspaces, Alpha and Beta, each folder holding `a.txt`.
-    fn alpha_and_beta(cx: &mut gpui::TestAppContext) -> [tempfile::TempDir; 2] {
+    pub(super) fn alpha_and_beta(cx: &mut gpui::TestAppContext) -> [tempfile::TempDir; 2] {
         let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         for d in &dirs {
             std::fs::write(d.path().join("a.txt"), "one\n").unwrap();
@@ -2138,7 +2422,7 @@ mod tests {
         (panel, cx, dirs)
     }
 
-    fn at(id: &str, name: &str) -> SideContext {
+    pub(super) fn at(id: &str, name: &str) -> SideContext {
         SideContext {
             shown: true,
             name: Some(name.into()),
@@ -2148,8 +2432,8 @@ mod tests {
     }
 
     /// The panel and its open file with their questions, and a place beside them for the keyboard.
-    struct Host {
-        panel: Entity<FilesPanel>,
+    pub(super) struct Host {
+        pub(super) panel: Entity<FilesPanel>,
         beside: FocusHandle,
         overlay: Entity<trunkr_ui::OverlayHost>,
     }
@@ -2164,7 +2448,7 @@ mod tests {
     }
 
     /// [`two_workspaces`] in such a window.
-    fn hosted(
+    pub(super) fn hosted(
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<Host>, &mut gpui::VisualTestContext, [tempfile::TempDir; 2]) {
         let dirs = alpha_and_beta(cx);
@@ -2182,7 +2466,7 @@ mod tests {
     }
 
     /// The keyboard goes into the open file, or beside the panel.
-    fn keys_to(host: &Entity<Host>, file: bool, cx: &mut gpui::VisualTestContext) {
+    pub(super) fn keys_to(host: &Entity<Host>, file: bool, cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
             let host = host.read(cx);
             let to = if file { host.panel.read(cx).doc_focus(cx) } else { host.beside.clone() };
@@ -2192,7 +2476,7 @@ mod tests {
     }
 
     /// What the focus and the open file tell is heard as the window is drawn.
-    fn settle(cx: &mut gpui::VisualTestContext) {
+    pub(super) fn settle(cx: &mut gpui::VisualTestContext) {
         for _ in 0..2 {
             cx.update(|window, cx| {
                 window.refresh();
@@ -2203,7 +2487,7 @@ mod tests {
     }
 
     /// The workspace shown, the open file, and how many questions are up.
-    fn stands(
+    pub(super) fn stands(
         host: &Entity<Host>,
         cx: &mut gpui::VisualTestContext,
     ) -> (Option<String>, Option<String>, usize) {
@@ -2221,8 +2505,45 @@ mod tests {
         settle(cx);
     }
 
-    fn some(text: &str) -> Option<String> {
+    pub(super) fn some(text: &str) -> Option<String> {
         Some(text.to_owned())
+    }
+
+    /// WHEN a file of the folder in front is picked while the panel stayed in another for what is
+    /// unsaved there THEN that is asked about, and the picked one opens once it is out of the way.
+    #[gpui::test]
+    fn a_found_file_gets_past_the_one_the_panel_stayed_for(cx: &mut gpui::TestAppContext) {
+        let (host, cx, dirs) = hosted(cx);
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        std::fs::write(dirs[1].path().join("b.txt"), "two\n").unwrap();
+        cx.update(|_, cx| panel.update(cx, |p, cx| p.doc.update(cx, |d, cx| d.type_text("x", cx))));
+        goes(&host, &at("wb", "Beta"), cx);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        let open_in = |id: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| panel.read(cx).open_in(id, cx))
+        };
+        assert_eq!(open_in("wa", cx), some("a.txt"));
+        assert_eq!(open_in("wb", cx), None, "Alpha's file is none of Beta's");
+        let found = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                panel.update(cx, |p, cx| p.open_found("wb", "b.txt".into(), None, None, window, cx))
+            });
+            settle(cx);
+        };
+        found(cx);
+        assert_eq!(stands(&host, cx), (some("Alpha"), some("a.txt"), 1));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(stands(&host, cx), (some("Alpha"), some("a.txt"), 0));
+        found(cx);
+        // Save has the keyboard.
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        settle(cx);
+        let saved = std::fs::read_to_string(dirs[0].path().join("a.txt")).unwrap();
+        assert_eq!(saved, "xone\n");
+        assert_eq!(stands(&host, cx), (some("Beta"), some("b.txt"), 0));
     }
 
     /// The user went on to Beta and stayed with Alpha's file for what is unsaved in it. Once that
@@ -2381,12 +2702,11 @@ mod tests {
         cx.update(|_, cx| assert_eq!(panel.read(cx).unsaved(cx).as_deref(), Some("a.txt")));
     }
 
-    /// A file that does not open (binary) leaves the one shown as it is.
+    /// A file that is not there any more leaves the one shown as it is.
     #[gpui::test]
     fn a_file_that_does_not_open_leaves_the_one_shown(cx: &mut gpui::TestAppContext) {
-        let (panel, cx, dirs) = two_workspaces(cx);
-        std::fs::write(dirs[0].path().join("x.bin"), [0u8, 1, 2]).unwrap();
-        cx.update(|window, cx| panel.update(cx, |p, cx| p.open_file("x.bin".into(), window, cx)));
+        let (panel, cx, _dirs) = two_workspaces(cx);
+        cx.update(|window, cx| panel.update(cx, |p, cx| p.open_file("x.txt".into(), window, cx)));
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(panel.read(cx).doc.read(cx).path(), Some("a.txt")));
     }

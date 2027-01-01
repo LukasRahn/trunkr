@@ -5,8 +5,9 @@
 //!
 //! A conversation whose folder is gone goes on in its project's own. Claude Code looks for one by the
 //! folder it is asked in, so its files are laid there first ([`Move::into_folder`]); the old ones stay.
+//! A draft's folder went with nothing in it: that is made again.
 
-mod list;
+pub(super) mod list;
 
 use std::path::{Path, PathBuf};
 
@@ -14,11 +15,13 @@ use gpui::{Action, App, AppContext as _, Context, Entity, Window};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use trunkr_core::agents::{AgentDef, find};
+use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::git_names::worktrees_folder;
-use trunkr_core::home::same_path;
+use trunkr_core::home::{age, same_path};
 use trunkr_core::layout::{PaneId, leaf_id};
 use trunkr_core::path_links::is_under;
-use trunkr_core::projects::{Place, checkout_name};
+use trunkr_core::picker::{Entry, Target};
+use trunkr_core::projects::{Place, Project, checkout_name, clear_draft, make_again, was_draft};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::Agent;
@@ -29,14 +32,16 @@ use trunkr_ui::{MenuItem, flash_refused};
 
 pub(super) use list::EarlierList;
 use list::ListEvent;
+pub(crate) use list::read_all;
 
 use super::Workspace;
 use super::failover::Continue;
+use super::projects::NO_FOLDER;
 use super::sidebar::menus::item;
 use crate::icons;
 
 /// The agents whose conversations can be read here.
-const READABLE: [Agent; 2] = [Agent::Claude, Agent::Codex];
+pub(super) const READABLE: [Agent; 2] = [Agent::Claude, Agent::Codex];
 pub(super) const NAME: &str = "Earlier conversations\u{2026}";
 
 /// The list of earlier conversations: of the project saved entry `project` leads, else of the one the
@@ -49,6 +54,13 @@ pub struct EarlierConversations {
     /// An empty chat, which goes on with what is picked, where it can.
     #[serde(default)]
     pub pane: Option<PaneId>,
+}
+
+/// The list with `text` typed: what was said in any of them.
+#[derive(Clone, Default, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct SearchConversations {
+    pub text: String,
 }
 
 /// The project whose conversations are listed.
@@ -64,13 +76,22 @@ pub(super) struct Of {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Where {
     /// The project's id and name.
-    project: Option<(String, String)>,
+    pub(super) project: Option<(String, String)>,
     /// The checkout, where that is not the project's own folder.
     checkout: Option<String>,
     /// Its folder is gone.
     gone: bool,
     /// Where it goes on; `None`: nowhere.
     folder: Option<String>,
+}
+
+/// The project among `projects` whose worktree `folder` was, or lay in: it is gone since.
+pub(super) fn made_for<'a>(folder: &str, projects: &'a [Project]) -> Option<&'a Project> {
+    projects.iter().find(|project| {
+        let here = project.server().is_none() && !project.folder.is_empty();
+        let made = worktrees_folder(project.folder.as_ref());
+        here && is_under(folder, &made.to_string_lossy())
+    })
 }
 
 impl Workspace {
@@ -91,15 +112,38 @@ impl Workspace {
         if let Some(back) = picker.or(prompts).flatten() {
             window.focus(&back, cx);
         }
+        self.leave_pages(window, cx);
         let of_pane = action.pane.and_then(|pane| {
             let place = self.tabs.place(self.tab_index_of_pane(pane)?)?;
             self.project_of_place(place).map(str::to_owned)
         });
-        let project = action.project.clone().or(of_pane).or_else(|| self.chosen_project());
+        let project = action.project.clone().or(of_pane);
+        self.list_earlier(project, action.pane, "", window, cx);
+    }
+
+    /// The list on `text`, looked for in all of them.
+    pub(super) fn search_conversations(
+        &mut self,
+        action: &SearchConversations,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open.earlier = None;
+        self.list_earlier(None, None, &action.text, window, cx);
+    }
+
+    fn list_earlier(
+        &mut self,
+        project: Option<String>,
+        pane: Option<PaneId>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = project.or_else(|| self.chosen_project());
         let of = project.and_then(|id| self.conversations_of(&id));
         let (this, homes) = (cx.weak_entity(), self.conversation_homes());
-        let list = cx.new(|cx| EarlierList::new(this, homes, of, window, cx));
-        let pane = action.pane;
+        let list = cx.new(|cx| EarlierList::new(this, homes, of, text, window, cx));
         let closed = move |ws: &mut Self,
                            list: &Entity<EarlierList>,
                            event: &ListEvent,
@@ -128,7 +172,7 @@ impl Workspace {
     }
 
     /// Every folder on this computer an account of an agent's keeps its conversations in.
-    fn conversation_homes(&self) -> Vec<Home> {
+    pub(super) fn conversation_homes(&self) -> Vec<Home> {
         let of = |agent: Agent| {
             let own = std::iter::once(None);
             let accounts = self.launcher.accounts(agent.name()).into_iter().map(|(id, _)| Some(id));
@@ -141,7 +185,7 @@ impl Workspace {
     }
 
     /// Where a conversation that was in `folder` belongs. `there`: that folder is on the disk.
-    fn where_is(&self, folder: &str, there: bool) -> Where {
+    pub(super) fn where_is(&self, folder: &str, there: bool) -> Where {
         if let Some(spot) = self.spot_of_folder(folder) {
             let project = &self.projects.built[spot.0];
             let checkout = &project.checkouts[spot.1];
@@ -154,13 +198,8 @@ impl Workspace {
                 folder: Some(if there { folder.to_owned() } else { project.folder.clone() }),
             };
         }
-        let made_for = self.projects.built.iter().find(|project| {
-            let here = project.server().is_none() && !project.folder.is_empty();
-            let made = worktrees_folder(project.folder.as_ref());
-            here && is_under(folder, &made.to_string_lossy())
-        });
         let last = folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next();
-        match made_for {
+        match made_for(folder, &self.projects.built) {
             Some(project) => Where {
                 project: Some((project.id.clone(), visible_name(&project.name))),
                 checkout: last.map(visible_name),
@@ -168,6 +207,8 @@ impl Workspace {
                 folder: Some(if there { folder.to_owned() } else { project.folder.clone() }),
             },
             None => {
+                // A draft's folder went with nothing in it: it is made again.
+                let there = there || was_draft(folder);
                 let folder = there.then(|| folder.to_owned());
                 Where { project: None, checkout: None, gone: !there, folder }
             }
@@ -204,17 +245,31 @@ impl Workspace {
         self.open.earlier = None;
         self.card_closed(back, None, window, cx);
         if let Some((talk, at)) = pick {
-            self.goes_on_with(talk, at, pane, window, cx);
+            self.goes_on_with(talk, at, pane, None, window, cx);
         }
     }
 
+    /// Conversation `talk` was picked elsewhere than in the list. `there`: its folder is on the disk.
+    pub(super) fn picked_talk(
+        &mut self,
+        talk: &Talk,
+        there: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self.where_is(&talk.folder, there);
+        self.goes_on_with(talk, &at, None, None, window, cx);
+    }
+
     /// Conversation `talk`, which was `at` that place, goes on: in `pane`, if that is an empty chat of
-    /// the same agent's in the same folder, else in a new tab.
-    fn goes_on_with(
+    /// the same agent's in the same folder, else in a new tab; beside `page`, a page from it, where that
+    /// leaves room.
+    pub(super) fn goes_on_with(
         &mut self,
         talk: &Talk,
         at: &Where,
         pane: Option<PaneId>,
+        page: Option<PaneId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -238,15 +293,34 @@ impl Workspace {
         let account = talk.log.account.clone();
         let Some(side) = self.launcher.side(thread.agent, account.as_deref()) else { return };
         let (go, thread) = (Move::into_folder(thread, side, folder.as_ref()), thread.clone());
-        let ready = cx.background_spawn(async move { go.copy() });
+        let draft = (at.project.is_none() && was_draft(&folder)).then(|| PathBuf::from(&folder));
+        // Whether its folder was made again for it.
+        let ready = cx.background_spawn(async move {
+            let made = match &draft {
+                Some(folder) => make_again(folder).map_err(|e| {
+                    log::warn!("the draft {} did not come back: {e}", folder.display());
+                    NO_FOLDER.to_owned()
+                })?,
+                None => false,
+            };
+            go.copy().map(|()| made).map_err(|why| {
+                if let Some(folder) = draft.filter(|_| made) {
+                    clear_draft(&folder);
+                }
+                why.to_string()
+            })
+        });
         let main = self.main_window;
         cx.spawn(async move |this, cx| {
             let ready = ready.await;
             let _ = main.update(cx, |_, window, cx| {
                 this.update(cx, |ws, cx| match ready {
                     // Another click was faster.
-                    Ok(()) if ws.pane_in_talk(&thread).is_some() => {}
-                    Ok(()) => {
+                    Ok(_) if ws.pane_in_talk(&thread).is_some() => {}
+                    Ok(made) => {
+                        if made {
+                            ws.draft_made_again(&folder);
+                        }
                         let folder = PathBuf::from(folder);
                         let pane = pane.filter(|&pane| ws.is_empty_chat(pane, def, &folder, cx));
                         ws.closes_no_more(&thread);
@@ -255,9 +329,9 @@ impl Workspace {
                             return ws.goes_on_here(pane, account, on, window, cx);
                         }
                         let launch = ws.launcher.agent_launch(def, account.as_deref(), &folder);
-                        ws.open_tab_on(launch, place, on, window, cx);
+                        ws.open_tab_on(launch, place, on, page, window, cx);
                     }
-                    Err(why) => flash_refused(window, cx, why.to_string()),
+                    Err(why) => flash_refused(window, cx, why),
                 })
             });
         })
@@ -273,7 +347,7 @@ impl Workspace {
 
     /// Pane `pane` has the conversation that was picked. One in which it only waits starts its agent
     /// again, unless something else runs there by now.
-    fn go_to_talk(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_talk(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.show_pane_of(&leaf_id(pane), window, cx);
         let Some(p) = self.panes.get(&pane).filter(|p| p.agent.remembered.is_none()) else {
             return;
@@ -308,23 +382,29 @@ impl Workspace {
         let Some(launch) = self.panes.get(&pane).map(|p| p.launch.clone()) else { return };
         self.edit_leaf(pane, |tabs| tabs.set_account(pane, account.as_deref()));
         let launch = PaneLaunch { account, ..launch };
+        if let Some(chat) = self.chat_in(pane, cx) {
+            chat.update(cx, |chat, _| chat.forgets_first());
+        }
         self.start_pane_on(pane, launch, Some(on), None, window, cx);
         self.activate_unless_detached(pane, window, cx);
         cx.notify();
     }
 
-    /// A new tab in `place` whose agent goes on with the conversation of `on`.
+    /// A new tab in `place`, or a pane beside `page`, whose agent goes on with the conversation of `on`.
     fn open_tab_on(
         &mut self,
         launch: PaneLaunch,
         place: Option<Place>,
         on: Continue,
+        page: Option<PaneId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let id = self.tabs.next_pane_id();
-        let index = self.tabs.add_tab(id, &launch);
-        self.tabs.set_place(index, place);
+        if !page.is_some_and(|page| self.opens_beside_page(page, id, &launch)) {
+            let index = self.tabs.add_tab(id, &launch);
+            self.tabs.set_place(index, place);
+        }
         self.refresh_projects(cx);
         self.start_pane_on(id, launch, Some(on), None, window, cx);
         self.mend_active();
@@ -354,5 +434,26 @@ impl Workspace {
     }
 }
 
+/// Conversation `talk` in Ctrl+K; `None` for one that is open, which is there as its pane, and one
+/// that cannot go on. `there`: its folder is on the disk.
+pub(crate) fn talk_entry(talk: &Talk, there: bool, ws: &Workspace) -> Option<Entry> {
+    let thread = &talk.log.thread;
+    let at = ws.where_is(&talk.folder, there);
+    if at.folder.is_none() || ws.pane_in_talk(thread).is_some() {
+        return None;
+    }
+    let agent = thread.agent.name().to_owned();
+    let names = list::names(talk, &at, true, ws);
+    let when = age(talk.at, epoch_now_ms());
+    let detail = [Some(names).filter(|names| !names.is_empty()), when];
+    let name = find(&agent).map_or("", |def| def.name);
+    Some(Entry {
+        key: format!("talk:{agent}:{}", thread.id),
+        label: talk.title.clone(),
+        detail: detail.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} "),
+        target: Target::Talk { beside: format!("{} {name}", talk.asked), agent },
+    })
+}
+
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

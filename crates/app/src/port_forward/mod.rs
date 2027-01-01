@@ -204,6 +204,7 @@ impl PortForwards {
             if let Some(this) = cx.try_global::<PortForwards>() {
                 this.slots.values().for_each(Slot::stop);
             }
+            page::stop_all(cx);
             async {}
         })
         .detach();

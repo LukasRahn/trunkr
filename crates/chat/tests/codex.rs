@@ -159,6 +159,9 @@ fn the_users_own_instructions_stay() {
     assert_eq!(told(&greet(&mut new(), Value::Null)), NOTE);
     let out = greet(&mut new(), json!("Be brief."));
     assert_eq!(told(&out), format!("Be brief.\n\n{NOTE}"));
+    // Where the user wants no pages, their own words come from their settings as ever.
+    let out = greet(&mut new().without_pages(), json!("Be brief."));
+    assert_eq!(told(&out), Value::Null);
 
     let mut old = new();
     let out = old.take_out();
@@ -237,6 +240,105 @@ fn only_the_answer_picked_goes_back() {
     c.answer(n, pick("deny", "use trash"));
     let out = c.take_out();
     assert!(out[0].contains("decline") && out[1].contains("use trash"), "{out:?}");
+}
+
+/// The question that comes up when Codex wants to make `changes`, as `p` says besides.
+fn asks_to_change(changes: Value, p: Value) -> AskKind {
+    let mut c = ready();
+    say(&mut c, "go");
+    let item = json!({"type": "fileChange", "id": "i", "status": "inProgress",
+        "changes": changes});
+    tell(&mut c, "item/started", json!({"turnId": "t", "item": item}));
+    let mut p = p;
+    p["itemId"] = json!("i");
+    ask(&mut c, "item/fileChange/requestApproval", p);
+    c.chat().asks[0].kind.clone()
+}
+
+/// WHEN a change moves a file or takes one away THEN the question says so and names both places.
+#[test]
+fn a_question_names_where_a_file_goes() {
+    let of = |changes: Value| {
+        let AskKind::Permission { title, what, changes, .. } = asks_to_change(changes, json!({}))
+        else {
+            panic!()
+        };
+        (title, what, changes)
+    };
+    let to = "C:/demo/work/hooks/pre-commit";
+    let goes = |diff: &str| {
+        json!({"path": "C:/demo/work/notes.txt", "diff": format!("{diff}\n\nMoved to: {to}"),
+            "kind": {"type": "update", "move_path": to}})
+    };
+    let (title, what, changes) = of(json!([goes("")]));
+    assert_eq!(title, "Move this file?");
+    assert_eq!(what, format!("C:/demo/work/notes.txt \u{2192} {to}"));
+    assert_eq!(changes[0].moved_to.as_deref(), Some(to));
+    assert!(!changes[0].cut && changes[0].lines.is_empty(), "{changes:?}");
+    let (title, _, changes) = of(json!([goes("@@ -1 +1 @@\n-a\n+b")]));
+    assert_eq!(title, "Move and change this file?");
+    assert_eq!((changes[0].added, changes[0].removed, changes[0].cut), (1, 1, false));
+    let gone = json!({"path": "a.rs", "diff": "a\n", "kind": {"type": "delete"}});
+    let stays = json!({"path": "b.rs", "diff": "@@ -1 +1 @@\n-a\n+b", "kind": {"type": "update"}});
+    assert_eq!(of(json!([gone])).0, "Delete this file?");
+    let (title, what, _) = of(json!([gone, stays]));
+    assert_eq!((title.as_str(), what.as_str()), ("Change these files?", "a.rs (deleted)\nb.rs"));
+}
+
+/// WHEN a change is too large to show whole THEN that is said, and there is no yes to it.
+#[test]
+fn a_change_that_does_not_show_whole_is_cut() {
+    let cut = |changes: Value| {
+        let AskKind::Permission { changes, .. } = asks_to_change(changes, json!({})) else {
+            panic!()
+        };
+        changes.iter().any(|change| change.cut)
+    };
+    // Few rows, so that only the size tells.
+    let rows = |sign: &str| format!("{sign}{}\n", "x".repeat(4000)).repeat(70);
+    let add = |text: String| json!([{"path": "a", "diff": text, "kind": {"type": "add"}}]);
+    let update = |text: String| {
+        let diff = format!("@@ -0,0 +1,70 @@\n{text}");
+        json!([{"path": "a", "diff": diff, "kind": {"type": "update"}}])
+    };
+    assert!(cut(add(rows(""))) && cut(update(rows("+"))));
+    assert!(!cut(add("x\n".repeat(70))) && !cut(update("+x\n".repeat(70))));
+    let many = |n: usize| {
+        let one = |n: usize| json!({"path": n.to_string(), "diff": "a", "kind": {"type": "add"}});
+        Value::from((0..n).map(one).collect::<Vec<_>>())
+    };
+    assert!(cut(many(257)) && !cut(many(256)));
+}
+
+/// WHEN Codex does not say what it changes THEN there is no yes to it.
+#[test]
+fn what_is_not_said_cannot_be_agreed_to() {
+    let asked = asks_to_change(json!([]), json!({"grantRoot": "C:/other"}));
+    let AskKind::Permission { what, choices, .. } = asked else { panic!() };
+    assert!(what.starts_with("It did not say what changes") && what.ends_with("C:/other"));
+    assert!(choices.iter().all(|choice| !choice.allows), "{choices:?}");
+}
+
+/// WHEN a command runs in another folder, or types into a program that runs, THEN the question says
+/// so.
+#[test]
+fn a_command_says_where_it_runs() {
+    let mut c = ready();
+    say(&mut c, "go");
+    let mut of = |p: Value| {
+        ask(&mut c, "item/commandExecution/requestApproval", p);
+        let AskKind::Permission { title, what, .. } = c.chat().asks.last().unwrap().kind.clone()
+        else {
+            panic!()
+        };
+        (title, what)
+    };
+    let here = json!({"command": "ls", "itemId": "i", "cwd": "C:/demo/work"});
+    assert_eq!(of(here), ("Run this command?".into(), "ls".into()));
+    let there = json!({"command": "ls", "itemId": "i", "cwd": "C:/other"});
+    assert_eq!(of(there).1, "ls\nIn: C:/other");
+    let types = json!({"command": "y", "itemId": "i", "kind": "writeStdin"});
+    assert_eq!(of(types).0, "Type this into its terminal?");
 }
 
 #[test]

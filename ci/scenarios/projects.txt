@@ -39,6 +39,27 @@ wait "The first cart" 5s
 see "A shorter cart"
 picture history
 
+# The search finds a file of the project in front, and Enter opens it. What stands in the files is
+# looked for in the tab Files.
+keys ctrl-k
+wait "Projects" 5s
+type "coupon"
+wait "Search “coupon” in files" 5s
+pause 1s
+picture find-file
+keys enter
+gone "Search “coupon” in files" 5s
+wait "Save" 10s
+keys ctrl-shift-f
+wait "Search in files…" 5s
+type "three"
+wait "1 in 1 file" 10s
+picture find-text
+keys enter
+wait "1/1" 10s
+picture found-line
+keys escape, escape
+
 # The search finds a project by its name, and Enter goes there.
 keys ctrl-k
 wait "Projects" 5s

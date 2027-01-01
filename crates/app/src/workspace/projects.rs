@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use gpui::{App, Context, Window};
 use serde_json::{Value, json};
 use trunkr_config::repair::Config;
+use trunkr_core::folder_move::Moves;
 use trunkr_core::home::{same_path, short_path};
 use trunkr_core::layout::{PaneId, Tabs};
 use trunkr_core::path_links::ws_link_key;
@@ -73,7 +74,7 @@ pub(super) use clean_up::CLEAN_UP;
 pub(crate) use clean_up::CleanUpWorktrees;
 pub(crate) use commands::{ShowProject, ShowWorktree};
 pub(crate) use drafts::JustStart;
-pub(super) use drafts::what_starts;
+pub(super) use drafts::{NO_FOLDER, what_starts};
 pub(super) use follow::UPDATE_ALL;
 pub(crate) use follow::UpdateWorktrees;
 pub(crate) use make::MakeProject;
@@ -144,6 +145,9 @@ pub(super) struct Projects {
     names: renamed::Names,
     /// The folder that gets another name, or is looked at for that.
     renaming: Option<rename_folder::Renaming>,
+    /// Where folders went in this run, one after the other, for what only a message has to undo
+    /// ([`Projects::since`]).
+    went: Vec<Moves>,
     /// The folder a project had, by its id, where the one the user picked was not it, or nobody can tell
     /// ([`found_folder`]).
     left_behind: HashMap<String, found_folder::LeftBehind>,
@@ -703,6 +707,9 @@ impl Workspace {
         id
     }
 }
+
+#[cfg(test)]
+pub(super) use rename_folder::Wish;
 
 #[cfg(test)]
 pub(super) mod tests {

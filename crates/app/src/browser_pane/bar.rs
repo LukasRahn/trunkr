@@ -32,12 +32,14 @@ actions!(
 pub const CONTEXT: &str = "BrowserPane";
 
 /// The bar's measures: a button, the gap between two, the room at its sides, the address's least.
-const BUTTON: f32 = 28.0;
-const GAP: f32 = 2.0;
-const PAD: f32 = 6.0;
+pub(super) const BUTTON: f32 = 28.0;
+pub(super) const GAP: f32 = 2.0;
+pub(super) const PAD: f32 = 6.0;
 const ADDRESS_LEAST: f32 = 90.0;
 /// Under this the address has no room for what stands beside it, but for a warning.
 const ADDRESS_ROOMY: f32 = 170.0;
+/// The most a server's name takes of it.
+const TAG_MAX: f32 = 120.0;
 /// Under this the rows under the address take the bar's whole width.
 const ROWS_BESIDE: f32 = 480.0;
 /// The bar's height: the address field with 4 px over and under it.
@@ -105,7 +107,7 @@ fn action_of(key: PageKey) -> Box<dyn gpui::Action> {
 }
 
 /// The chord a menu or a tooltip shows for `key`, if it has one.
-fn chord_of(key: PageKey, cx: &App) -> Option<&'static str> {
+pub(super) fn chord_of(key: PageKey, cx: &App) -> Option<&'static str> {
     let pane = cx.try_global::<PageKeys>()?.pane;
     key.chords(MAC, pane).first().copied()
 }
@@ -192,7 +194,9 @@ impl BrowserPane {
         let row = container_query(move |room, window, cx| {
             this.update(cx, |this, cx| this.bar_row(room.width.into(), &theme, window, cx))
         });
-        let loading = self.ready() && self.front_shown().loading;
+        // A page of an agent's is there at once.
+        let own = self.own.is_some() && self.popup.is_none();
+        let loading = self.ready() && self.front_shown().loading && !own;
         div()
             .relative()
             .flex_none()
@@ -229,6 +233,9 @@ impl BrowserPane {
         let inner = (width - 2.0 * PAD).max(0.0);
         if self.popup.is_some() {
             return self.popup_row(inner, t, cx);
+        }
+        if self.own.is_some() {
+            return self.own_row(inner, t, cx);
         }
         let fit = bar_fit(inner, BUTTON, GAP, ADDRESS_LEAST, picks());
         let acts = [
@@ -270,7 +277,7 @@ impl BrowserPane {
     fn popup_row(&self, inner: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let close = cx.listener(|this, _: &Pressed, window, cx| this.close_popup(window, cx));
         let room = inner - BUTTON - GAP;
-        let tag = self.tag(self.front_url()).filter(|tag| room >= ADDRESS_ROOMY || tag.warns());
+        let tag = self.tag(self.front_url(), cx).filter(|tag| room >= ADDRESS_ROOMY || tag.warns);
         div()
             .size_full()
             .flex()
@@ -327,8 +334,8 @@ impl BrowserPane {
         let line = if in_use { t.field_focus() } else { t.field_line() };
         let roomy = room.is_some_and(|w| w >= ADDRESS_ROOMY);
         let shown = !in_use && !self.bar_url().is_empty();
-        let tag =
-            shown.then(|| self.tag(self.bar_url())).flatten().filter(|tag| roomy || tag.warns());
+        let tag = shown.then(|| self.tag(self.bar_url(), cx)).flatten();
+        let tag = tag.filter(|tag| roomy || tag.warns);
         let text = match shown {
             true => self.address_text(self.bar_url(), t).into_any_element(),
             false => div().flex_1().min_w(px(0.0)).child(self.field.clone()).into_any_element(),
@@ -398,14 +405,23 @@ impl BrowserPane {
     }
 
     /// What stands before the address `url` of the page in front.
-    fn tag(&self, url: &str) -> Option<Tag> {
+    pub(super) fn tag(&self, url: &str, cx: &App) -> Option<Sign> {
         #[cfg(page)]
         let unchecked =
             self.page.as_ref().is_some_and(|page| super::trust::is_unchecked(page.store(), url));
         #[cfg(not(page))]
         let unchecked = false;
         // Past an error, the page of the address is not there to judge.
-        Tag::of(url, unchecked && self.front_shown().error.is_none())
+        let tag = Tag::of(url, unchecked && self.front_shown().error.is_none())?;
+        let server = self.server_of(url).filter(|_| tag == Tag::Local);
+        let named = server.map(|on| crate::port_forward::page::name(&on.ssh, cx));
+        Some(match named {
+            Some(name) => {
+                let tip = format!("A page of {name}").into();
+                Sign { word: name.into(), tip, warns: false }
+            }
+            None => Sign { word: tag.label().into(), tip: tag.tip().into(), warns: tag.warns() },
+        })
     }
 
     /// At the address's end: that the page is silent, and its zoom while it is not whole.
@@ -453,15 +469,17 @@ impl BrowserPane {
     }
 
     /// Lit while the page waits for the click.
-    fn pick_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn pick_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let act = self.pick_act();
-        let colour = if self.pick.waits() { t.accent } else { t.text_dim };
-        let tip = with_key(act.label, PageKey::Pick, cx);
+        let points = self.own.as_ref().is_some_and(|own| own.notes.points());
+        let colour = if self.pick.waits() || points { t.accent } else { t.text_dim };
+        let label = if self.takes_notes() { "Point at what should change" } else { act.label };
+        let tip = with_key(label, PageKey::Pick, cx);
         let press = cx.listener(|this, _: &Pressed, window, cx| this.toggle_pick(window, cx));
         bar_button(act.id, act.glyph, tip, act.enabled, colour, t, press)
     }
 
-    fn preview_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn preview_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let device = self.state.device.unwrap_or(Device::Fit);
         let (tip, colour) = match device {
             Device::Fit => ("Preview size".into(), t.text_dim),
@@ -474,7 +492,7 @@ impl BrowserPane {
         menu_button("bp-device", icons::DEVICES, tip, true, colour, t, open)
     }
 
-    fn preview_items(&self, cx: &Context<Self>) -> Vec<MenuItem> {
+    pub(super) fn preview_items(&self, cx: &Context<Self>) -> Vec<MenuItem> {
         let current = self.state.device.unwrap_or(Device::Fit);
         let rotated = self.state.rotated;
         let set = |device: Device, rotated: bool| {
@@ -568,7 +586,7 @@ impl BrowserPane {
     }
 
     /// How the page is seen and heard.
-    fn view_items(&self, act: MakeRow, cx: &App) -> Vec<MenuItem> {
+    pub(super) fn view_items(&self, act: MakeRow, cx: &App) -> Vec<MenuItem> {
         let zoom = self.zoom(cx);
         let mut items = vec![
             act("Find on page", Some(PageKey::Find), |p, window, cx| p.open_find(window, cx))
@@ -678,7 +696,7 @@ impl BrowserPane {
 
     /// The keys to the address, all of it selected; a page that has them gives them back.
     pub(super) fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.made.without_page() && self.popup.is_none() {
+        if !self.made.without_page() && self.popup.is_none() && self.own.is_none() {
             self.release_keys();
             window.focus(&self.field.focus_handle(cx), cx);
         }
@@ -711,12 +729,17 @@ impl BrowserPane {
                 this.toggle_pick(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
-                if this.can_go_back() && this.popup.is_none() {
+                // Of an agent's page they lead through its versions.
+                if this.popup.is_none() && this.own.is_some() {
+                    this.step_version(-1, window, cx);
+                } else if this.popup.is_none() && this.can_go_back() {
                     this.go_back(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &GoForward, _, cx| {
-                if this.shown.can_forward && this.popup.is_none() {
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| {
+                if this.popup.is_none() && this.own.is_some() {
+                    this.step_version(1, window, cx);
+                } else if this.popup.is_none() && this.shown.can_forward {
                     this.go_forward(cx);
                 }
             }))
@@ -756,15 +779,23 @@ fn percent(zoom: f64) -> SharedString {
     format!("{}%", (zoom * 100.0).round() as i64).into()
 }
 
-fn tag_text(tag: Tag, t: &ChromeTheme) -> Tip {
-    let colour = if tag.warns() { t.warning } else { t.text_faint };
+/// What stands before an address: a word, what it means, and whether it warns.
+pub(super) struct Sign {
+    pub(super) word: SharedString,
+    tip: SharedString,
+    warns: bool,
+}
+
+fn tag_text(tag: Sign, t: &ChromeTheme) -> Tip {
+    let colour = if tag.warns { t.warning } else { t.text_faint };
     let text = div()
         .debug_selector(|| "bp-tag".into())
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(colour))
-        .whitespace_nowrap()
-        .child(tag.label());
-    Tip::new("bp-tag-tip", tag.tip(), text).flex_none()
+        .max_w(px(TAG_MAX))
+        .truncate()
+        .child(tag.word);
+    Tip::new("bp-tag-tip", tag.tip, text).flex_none()
 }
 
 /// The line along the bar's foot while a page loads: a part of it runs, or it is whole and still
@@ -798,7 +829,7 @@ pub(super) fn bar_button(
 }
 
 /// [`bar_button`] for one that opens a menu, which hangs off it.
-fn menu_button(
+pub(super) fn menu_button(
     id: &'static str,
     glyph: &'static [u8],
     tip: SharedString,

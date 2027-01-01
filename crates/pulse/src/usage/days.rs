@@ -1,16 +1,19 @@
-//! The activity calendar's days (#677): what Claude Code did on each local day, read from its
-//! transcripts as the 30-day total reads them (every account folder, a copied line counted once),
-//! and kept in a record of the app's own, since Claude Code deletes a transcript 30 days after its
-//! last use (`cleanupPeriodDays`) and the calendar shows a year.
+//! The activity calendar's days (#677): what Claude Code and Codex did on each local day, read from
+//! their transcripts and kept in a record of the app's own, since Claude Code deletes a transcript 30
+//! days after its last use (`cleanupPeriodDays`) and the calendar shows a year. Claude Code's are read
+//! as the 30-day total reads them: every account folder, a copied line counted once.
 //! - Prompts are what the user wrote (`prompt_of`), agent time is Claude Code's own
-//!   `turn_duration` lines summed, tokens are every token, cache included.
+//!   `turn_duration` lines summed, tokens are every token, cache included. Codex's turns and tokens
+//!   are what its rows say of them (`crate::day`).
+//! - Each agent's days are kept for themselves ([`Records`]): the larger value of two sums would lose
+//!   one agent's.
 //! - The record (`activity-days.json` in the data folder, device-local, never synced) takes in each
 //!   read by the larger value per day ([`Record::merge`]): a day grows while its transcripts are
 //!   found and stays when they are gone. A read after the first takes only the transcripts written
 //!   since the last one began ([`Record::since`]): a day that can still change is wholly in them.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use chrono::{Datelike, Duration, NaiveDate, TimeZone};
@@ -19,7 +22,10 @@ use trunkr_core::folder_move::Past;
 use trunkr_core::picker::label_from_cwd;
 use trunkr_core::token_format::format_tokens;
 
-use super::{DAY_MS, Transcripts, chronologically, day_of, read_all};
+use super::{DAY_MS, Transcripts, chronologically, day_of, read_all, usage_roots};
+use crate::Agent;
+use crate::accounts::accounts_folder;
+use crate::earlier::{self, Home};
 
 /// How far back the record keeps a day: the longest streak is counted over this.
 const KEEP_DAYS: i64 = 5 * 366;
@@ -30,7 +36,7 @@ const MAX_FOLDERS: usize = 40;
 /// The folders a day's tooltip names; the rest are counted.
 const TIP_FOLDERS: usize = 3;
 
-/// What Claude Code did on one local day.
+/// What the agents did on one local day.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Day {
     /// What the user wrote.
@@ -44,9 +50,16 @@ pub struct Day {
 }
 
 impl Day {
-    /// Whether Claude Code worked that day.
+    /// Whether an agent worked that day.
     pub fn active(&self) -> bool {
         self.prompts > 0 || self.agent_ms > 0.0 || self.tokens > 0.0
+    }
+
+    fn add(&mut self, other: &Day) {
+        self.prompts += other.prompts;
+        self.agent_ms += other.agent_ms;
+        self.tokens += other.tokens;
+        self.folders.extend(other.folders.iter().cloned());
     }
 }
 
@@ -97,6 +110,47 @@ pub fn read_days<Tz: TimeZone>(
     Some(days)
 }
 
+/// The folders in which Codex keeps conversations: its own (`system`) and each account's.
+pub fn codex_homes(system: PathBuf, trunkr_home: &Path) -> Vec<Home> {
+    let accounts = accounts_folder("codex").map(|folder| trunkr_home.join(folder));
+    let roots = usage_roots(system, &accounts.unwrap_or_default());
+    let home = |(_, folder)| Home { agent: Agent::Codex, account: None, folder };
+    roots.into_iter().map(home).collect()
+}
+
+/// [`read_days`] for Codex's conversations in `homes`.
+pub fn codex_days<Tz: TimeZone>(
+    homes: &[Home],
+    since: f64,
+    zone: &Tz,
+    abort: &AtomicBool,
+) -> Option<BTreeMap<NaiveDate, Day>> {
+    let mut days: BTreeMap<NaiveDate, Day> = BTreeMap::new();
+    for log in earlier::logs(homes, None) {
+        if (log.written_ms() as f64) < since {
+            break;
+        }
+        let sums = crate::day::sums(&log, abort)?;
+        let mut own: BTreeMap<NaiveDate, Day> = BTreeMap::new();
+        for at in sums.asked {
+            day_of(zone, at as f64).inspect(|day| own.entry(*day).or_default().prompts += 1);
+        }
+        for (at, ms) in sums.took {
+            let day = day_of(zone, at as f64);
+            day.inspect(|day| own.entry(*day).or_default().agent_ms += ms as f64);
+        }
+        for (at, tokens) in sums.tokens {
+            day_of(zone, at as f64).inspect(|day| own.entry(*day).or_default().tokens += tokens);
+        }
+        let folder = earlier::read(&log).map(|talk| talk.folder);
+        for (date, mut day) in own {
+            day.folders.extend(folder.clone().filter(|folder| !folder.is_empty()));
+            days.entry(date).or_default().add(&day);
+        }
+    }
+    Some(days)
+}
+
 /// The folders of `days` by the names they have now: a transcript names a folder that was renamed
 /// since by its old one for good. `zone` is the user's time zone. A second time changes nothing.
 pub fn follow<Tz: TimeZone>(days: &mut BTreeMap<NaiveDate, Day>, past: &Past, zone: &Tz) {
@@ -113,7 +167,7 @@ pub fn follow<Tz: TimeZone>(days: &mut BTreeMap<NaiveDate, Day>, past: &Past, zo
     }
 }
 
-/// The calendar's record: each day as read so far, and when the last read began.
+/// An agent's days as read so far, and when the last read began.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Record {
     pub days: BTreeMap<NaiveDate, Day>,
@@ -124,8 +178,7 @@ pub struct Record {
 impl Record {
     /// The record `text` holds; a day that does not read is left out. `Err` for a text that is no
     /// record at all.
-    pub fn parse(text: &str) -> Result<Record, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    fn of(v: &Value) -> Result<Record, String> {
         let days = v.get("days").and_then(Value::as_object).ok_or("no days")?;
         let days = days
             .iter()
@@ -136,7 +189,7 @@ impl Record {
         Ok(Record { days, read_at: count(v.get("readAt")) })
     }
 
-    pub fn to_text(&self) -> String {
+    fn to_json(&self) -> Value {
         let days: Map<String, Value> = self
             .days
             .iter()
@@ -146,7 +199,7 @@ impl Record {
                 (date.format("%Y-%m-%d").to_string(), day)
             })
             .collect();
-        json!({"readAt": self.read_at, "days": days}).to_string()
+        json!({"readAt": self.read_at, "days": days})
     }
 
     /// From when the next read looks (ms): since the last read began, with a day of slack for a
@@ -176,6 +229,44 @@ impl Record {
     }
 }
 
+/// The calendar's record: the days of each agent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Records {
+    pub claude: Record,
+    pub codex: Record,
+}
+
+impl Records {
+    /// The records `text` holds. `Err` for a text that is none at all.
+    pub fn parse(text: &str) -> Result<Records, String> {
+        let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        // A record from before Codex counted has only Claude Code's days.
+        let codex = v.get("codex").and_then(|codex| Record::of(codex).ok()).unwrap_or_default();
+        Ok(Records { claude: Record::of(&v)?, codex })
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut all = self.claude.to_json();
+        all["codex"] = self.codex.to_json();
+        all.to_string()
+    }
+
+    /// Each day as all agents had it.
+    pub fn days(&self) -> BTreeMap<NaiveDate, Day> {
+        let mut days = self.claude.days.clone();
+        for (date, day) in &self.codex.days {
+            days.entry(*date).or_default().add(day);
+        }
+        days
+    }
+
+    /// [`follow`] for each agent's days.
+    pub fn follow<Tz: TimeZone>(&mut self, past: &Past, zone: &Tz) {
+        follow(&mut self.claude.days, past, zone);
+        follow(&mut self.codex.days, past, zone);
+    }
+}
+
 /// A non-negative finite number, else 0.
 fn count(v: Option<&Value>) -> f64 {
     v.and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0).unwrap_or(0.0)
@@ -192,7 +283,7 @@ fn day_of_json(v: &Value) -> Option<Day> {
     })
 }
 
-/// The current streak and the longest: days in a row Claude Code worked. Today without work yet
+/// The current streak and the longest: days in a row an agent worked. Today without work yet
 /// does not end the current one: it then runs up to yesterday.
 pub fn streaks(days: &BTreeMap<NaiveDate, Day>, today: NaiveDate) -> (u32, u32) {
     let (mut longest, mut run, mut last) = (0, 0, None::<NaiveDate>);
@@ -223,7 +314,7 @@ pub fn shade_steps<'a>(days: impl IntoIterator<Item = &'a Day>) -> [f64; 3] {
     [ms[n / 4], ms[n / 2], ms[3 * n / 4]]
 }
 
-/// A day's shade: 0 when Claude Code did not work, 1 when it did with no agent time on record,
+/// A day's shade: 0 when no agent worked, 1 when it did with no agent time on record,
 /// else one more for each step its agent time reaches, so the busiest quarter is 4.
 pub fn shade(day: Option<&Day>, steps: [f64; 3]) -> u8 {
     match day.filter(|d| d.active()) {
@@ -259,11 +350,11 @@ pub fn agent_time(ms: f64) -> String {
     }
 }
 
-/// A day's tooltip: its date, then what Claude Code did and where, one fact a line.
+/// A day's tooltip: its date, then what the agents did and where, one fact a line.
 pub fn tooltip(date: NaiveDate, day: Option<&Day>) -> String {
     let mut tip = date.format("%a %-d %b %Y").to_string();
     let Some(day) = day.filter(|d| d.active()) else {
-        tip.push_str("\nNo Claude Code");
+        tip.push_str("\nNo agent worked");
         return tip;
     };
     let plural = if day.prompts == 1 { "" } else { "s" };
@@ -283,8 +374,8 @@ pub fn tooltip(date: NaiveDate, day: Option<&Day>) -> String {
         if more > 0 {
             tip.push_str(&format!(" +{more}"));
         }
-        tip.push_str("\nClick to see its folders");
     }
+    tip.push_str("\nClick to unfold it");
     tip
 }
 

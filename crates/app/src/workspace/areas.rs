@@ -102,8 +102,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *chrome(cx);
-        // The introduction has the whole body: nothing beside it asks for a click.
-        if self.on_first_steps() {
+        // The introduction has the whole body: nothing beside it asks for a click. So has the overview.
+        if self.on_first_steps() || self.on_overview() {
             return div().flex_1().min_h(px(0.0)).child(page).into_any_element();
         }
         let width = stand.middle;

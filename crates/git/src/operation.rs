@@ -3,12 +3,13 @@
 //! from what `git status` says ([`Git::operation`]). And the way out of it: a side for each conflict,
 //! then on, over or back.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use crate::changes::{self, BAD_NAME, Conflict, Entry, EntryKind};
-use crate::discard::is_plain_path;
+use crate::discard::{Kept, is_plain_path};
 use crate::preflight;
 use crate::remote::{Ended, why};
 use crate::run::{Call, Failed, HOOKS, SCAN, Watch};
@@ -267,8 +268,95 @@ impl Git {
         Ok(said(&out.stdout))
     }
 
-    /// Takes the operation `shown` one step on, over or back, if it is still where it was.
-    pub fn go(&self, at: &RepoAt, shown: &Operation, how: Go) -> Result<Ended, String> {
+    /// What git takes away with the operation `shown` when it goes `how`, and is no part of it: work
+    /// that was staged beside it, and in a rebase each change of a file git knows.
+    pub fn beside(&self, at: &RepoAt, shown: &Operation, how: Go) -> Result<Vec<Entry>, String> {
+        // What a patch of a mailbox changes git does not say.
+        if how == Go::On || shown.kind == Kind::Am {
+            return Ok(Vec::new());
+        }
+        Ok(self.lost_with(at, shown)?.1)
+    }
+
+    /// [`Self::beside`], and the branch that is checked out.
+    fn lost_with(
+        &self,
+        at: &RepoAt,
+        shown: &Operation,
+    ) -> Result<(Option<String>, Vec<Entry>), String> {
+        let now = self.changes(at, &Watch::default())?;
+        let goes = |row: &Entry| match shown.kind {
+            Kind::Rebase => row.conflict.is_none() && !row.is_new(),
+            _ => row.is_staged(),
+        };
+        let there = |row: &Entry| match at.disk {
+            Disk::Here => fs::symlink_metadata(Path::new(&at.root).join(&row.path))
+                .is_ok_and(|meta| !meta.is_dir()),
+            _ => row.index != 'D' && row.tree != 'D',
+        };
+        let mut rows = now.entries;
+        rows.retain(|row| row.kind == EntryKind::File && goes(row) && there(row));
+        if !rows.is_empty() {
+            let part = self.part_of(at, shown.kind)?;
+            // Not by what it came from: to git a new file that is much like one the other side took
+            // away is that one under another name.
+            rows.retain(|row| !part.contains(&row.path));
+        }
+        Ok((now.status.branch, rows))
+    }
+
+    /// The files an operation changes itself at the step it is at. None between two steps.
+    fn part_of(&self, at: &RepoAt, kind: Kind) -> Result<HashSet<String>, String> {
+        let (from, to) = match kind {
+            Kind::Merge => ("", "MERGE_HEAD"),
+            Kind::CherryPick => ("CHERRY_PICK_HEAD^", "CHERRY_PICK_HEAD"),
+            Kind::Revert => ("REVERT_HEAD", "REVERT_HEAD^"),
+            Kind::Rebase => ("REBASE_HEAD^", "REBASE_HEAD"),
+            Kind::Am => return Ok(HashSet::new()),
+        };
+        let between = match kind {
+            Kind::Merge => format!("HEAD...{to}"),
+            _ => format!("{from}..{to}"),
+        };
+        let mut all = self.differs(at, &between)?.unwrap_or_default();
+        // A file this side renamed has the other side's change under its new name. A git before 2.40
+        // does not say so.
+        let base = format!("--merge-base={from}");
+        let mut args = vec!["merge-tree", "--write-tree", "--no-messages", "--name-only", "-z"];
+        args.extend((kind != Kind::Merge).then_some(base.as_str()));
+        args.extend(["HEAD", to]);
+        let out = self.run(&Call::new(&args, &at.root, &SCAN)).map_err(not_run)?;
+        let tree = out.stdout.split('\0').next().filter(|id| !id.is_empty() && out.code <= 1);
+        if let Some(tree) = tree {
+            all.extend(self.differs(at, &format!("HEAD..{tree}"))?.unwrap_or_default());
+        }
+        Ok(all.into_iter().map(|it| it.path).collect())
+    }
+
+    /// Takes the operation `shown` one step on, over or back, if it is still where it was. What
+    /// [`Self::beside`] names goes where discarded files go, but for a server, which has no such place.
+    pub fn go(
+        &self,
+        at: &RepoAt,
+        shown: &Operation,
+        how: Go,
+    ) -> Result<(Ended, Option<Kept>), String> {
+        self.gate(&at.root)?;
+        if how == Go::On || shown.kind == Kind::Am || at.disk != Disk::Here {
+            return Ok((self.step(at, shown, how)?, None));
+        }
+        let (branch, rows) = self.lost_with(at, shown)?;
+        if rows.iter().any(|row| !row.has_valid_name()) {
+            return Err("The name of a file is not valid text. Use a terminal".into());
+        }
+        // The last commit has none of a new name.
+        let files: Vec<(&str, bool)> =
+            rows.iter().map(|row| (row.path.as_str(), "ACR".contains(row.index))).collect();
+        self.keep_while(at, branch, &files, || self.step(at, shown, how))
+    }
+
+    /// The same without a look at what else is there.
+    pub(crate) fn step(&self, at: &RepoAt, shown: &Operation, how: Go) -> Result<Ended, String> {
         self.gate(&at.root)?;
         let still = || match self.operation(at)? {
             Some(now) if now == *shown => Ok(()),
@@ -341,7 +429,7 @@ impl Git {
             if shown.kind != EntryKind::File {
                 return Err("Resolve a repository of its own in a terminal".into());
             }
-            self.keep_while(at, branch, &shown.path, side.is_none(), || match side {
+            self.keep_while(at, branch, &[(&shown.path, side.is_none())], || match side {
                 Some(side) => one(&["checkout", side]),
                 None => one(&["rm", "-q"]),
             })?;

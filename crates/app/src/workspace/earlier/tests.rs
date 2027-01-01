@@ -17,7 +17,14 @@ const MENU: &str = "0197a111-0000-7000-8000-000000000004";
 const DOCS: &str = "0197a111-0000-7000-8000-000000000005";
 
 /// One of Claude Code's under `account` that was in `folder`, `age` seconds old.
-fn claude(ws: &Workspace, account: Option<&str>, folder: &str, id: &str, title: &str, age: u64) {
+pub(in crate::workspace) fn claude(
+    ws: &Workspace,
+    account: Option<&str>,
+    folder: &str,
+    id: &str,
+    title: &str,
+    age: u64,
+) {
     let side = ws.launcher.side(Agent::Claude, account).unwrap().folder;
     let dir = side.join("projects").join(trunkr_pulse::memory::mangle_project_dir(folder));
     let rows = [
@@ -54,7 +61,7 @@ fn said(file: &Path, rows: &[Value], age: u64) {
 /// A window with the projects "Shop", where both panes are, and "Docs", and five conversations: the
 /// cart's and the menu's in Shop, the footer's in a worktree of it that is gone, and one each in Docs
 /// and in a folder of no project's.
-fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
+pub(in crate::workspace) fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Cx, Two) {
     let (view, cx, two) = setup(cx);
     let found = ["claude", "codex"].iter().filter_map(|id| find(id));
     let found = found.map(|def| (def, def.commands[0])).collect();
@@ -94,7 +101,7 @@ fn list(view: &Entity<Workspace>, cx: &mut Cx) -> Option<Entity<EarlierList>> {
     cx.update(|_, cx| view.read(cx).open.earlier.as_ref().map(|(list, _)| list.clone()))
 }
 
-fn all_read(view: &Entity<Workspace>, cx: &mut Cx) {
+pub(in crate::workspace) fn all_read(view: &Entity<Workspace>, cx: &mut Cx) {
     until(cx, "the list", |cx| {
         let list = list(view, cx).expect("no list");
         cx.executor().advance_clock(Duration::from_millis(300));
@@ -102,7 +109,7 @@ fn all_read(view: &Entity<Workspace>, cx: &mut Cx) {
     });
 }
 
-fn lines(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<(String, String)> {
+pub(in crate::workspace) fn lines(view: &Entity<Workspace>, cx: &mut Cx) -> Vec<(String, String)> {
     let list = list(view, cx).expect("no list");
     cx.update(|_, cx| list.read(cx).lines())
 }
@@ -126,7 +133,10 @@ fn pick(view: &Entity<Workspace>, title: &str, cx: &mut Cx) {
     cx.run_until_parked();
 }
 
-fn started(two: &Two, cx: &mut Cx) -> super::super::failover::tests::Start {
+pub(in crate::workspace) fn started(
+    two: &Two,
+    cx: &mut Cx,
+) -> super::super::failover::tests::Start {
     until(cx, "a start", |_| !two.starts.lock().unwrap().is_empty());
     let mut starts = two.starts.lock().unwrap();
     assert_eq!(starts.len(), 1, "{starts:?}");
@@ -192,6 +202,21 @@ fn the_search_reads_what_was_said(cx: &mut TestAppContext) {
     assert!(list(&view, cx).is_some());
 }
 
+/// WHEN a project's conversations do not say what is looked for THEN the list says that it looked in
+/// that project alone, and a click looks for the same words in all of them.
+#[gpui::test]
+fn a_search_of_one_project_leads_to_all_of_them(cx: &mut TestAppContext) {
+    let (view, cx, _two) = window(cx);
+    open(&view, &EarlierConversations { project: Some("shop".into()), pane: None }, cx);
+    types(&view, "Write the guide", cx);
+    assert!(titles(&view, cx).is_empty());
+    let wider = cx.debug_bounds("button:earlier-look-in-all").expect("no way to the others");
+    cx.simulate_click(wider.center(), gpui::Modifiers::none());
+    all_read(&view, cx);
+    assert_eq!(titles(&view, cx), ["Write the guide"]);
+    assert!(cx.debug_bounds("button:earlier-look-in-all").is_none());
+}
+
 /// WHEN one is picked THEN its agent goes on with it under the account it was in, in a new tab in
 /// its folder; picked again, its pane is gone to and nothing starts twice.
 #[gpui::test]
@@ -241,6 +266,32 @@ fn one_whose_folder_is_gone_goes_on_in_the_project(cx: &mut TestAppContext) {
     assert!(two.starts.lock().unwrap().is_empty(), "it started somewhere");
 }
 
+/// WHEN a draft was closed with nothing in its folder, which went, and the app was started anew THEN
+/// its conversation is not said to be without a folder, and a pick makes that again and goes on in it:
+/// it is a draft as before.
+#[gpui::test]
+fn one_of_a_draft_that_went_goes_on_in_its_folder(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let draft = two.tmp.path().join("draft-2026-12-30-2");
+    let folder = draft.to_string_lossy().into_owned();
+    cx.update(|_, cx| claude(view.read(cx), None, &folder, CART, "Just an idea", 50));
+    open(&view, &EarlierConversations { project: Some("nobody".into()), pane: None }, cx);
+    let list = list(&view, cx).unwrap();
+    cx.update(|_, cx| assert!(!list.read(cx).says_gone("Just an idea"), "its folder is gone"));
+    cx.update(|_, cx| assert!(list.read(cx).says_gone("Elsewhere")));
+    assert!(!draft.exists(), "it was made before anybody asked");
+    pick(&view, "Just an idea", cx);
+    let start = started(&two, cx);
+    assert_eq!(start.cwd, draft);
+    assert!(draft.is_dir(), "its folder was not made");
+    let line = start.lines.last().unwrap();
+    assert!(line.contains(&format!("--resume {CART}")), "{line}");
+    cx.update(|_, cx| {
+        let drafts = &view.read(cx).projects.kept.drafts;
+        assert!(drafts.of(&folder, cfg!(windows)).is_some(), "it is no draft any more");
+    });
+}
+
 /// WHEN one is from longer ago than a start of the app takes up by itself THEN a pick goes on with it
 /// all the same.
 #[gpui::test]
@@ -278,12 +329,16 @@ fn an_empty_chat_goes_on_with_it(cx: &mut TestAppContext) {
     let pane = chat(&view, "claude", cx);
     until(cx, "the chat", |cx| cx.update(|_, cx| view.read(cx).chat_in(pane, cx).is_some()));
     let panes = cx.update(|_, cx| view.read(cx).panes.len());
+    // What the empty one was to begin with is nothing for the other conversation.
+    let empty = cx.update(|_, cx| view.read(cx).chat_in(pane, cx).unwrap());
+    empty.update(cx, |chat, _| chat.hears_first("You take over".into()));
     open(&view, &EarlierConversations { project: None, pane: Some(pane) }, cx);
     pick(&view, "Fix the cart", cx);
     let has = |cx: &mut Cx, thread: Thread| cx.update(|_, cx| view.read(cx).pane_in_talk(&thread));
     until(cx, "the conversation", |cx| has(cx, thread(Agent::Claude, CART)).is_some());
     assert_eq!(has(cx, thread(Agent::Claude, CART)), Some(pane));
     assert_eq!(cx.update(|_, cx| view.read(cx).panes.len()), panes, "a second pane");
+    assert_eq!(empty.read_with(cx, |chat, _| chat.first_words()), None);
 }
 
 /// WHEN a tab was closed and its conversation goes on from the list THEN Undo of the closed one does

@@ -7,9 +7,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollHandle, UniformListScrollHandle, WeakFocusHandle, Window, canvas, div, point,
-    prelude::*, px, uniform_list,
+    AnyElement, App, Bounds, ElementId, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollHandle, UniformListScrollHandle, WeakFocusHandle, Window,
+    canvas, div, list, point, prelude::*, px, uniform_list,
 };
 use trunkr_core::chrome::ChromeTheme;
 
@@ -57,18 +57,65 @@ pub(crate) fn page(offset: f32, viewport: f32, content: f32, down: bool) -> f32 
 /// Page Up and Page Down read on in what `handle` scrolls, Home and End go to its ends. Whether it
 /// was one of them.
 pub fn read_on(handle: &ScrollHandle, key: RowKey) -> bool {
-    let (mut offset, max) = (handle.offset(), handle.max_offset().y);
-    let view = handle.bounds().size.height;
-    let turned = |down| page(-f32::from(offset.y), view.into(), (view + max).into(), down);
-    offset.y = -match key {
-        RowKey::PageUp => px(turned(false)),
-        RowKey::PageDown => px(turned(true)),
-        RowKey::First => px(0.0),
-        RowKey::Last => max,
-        _ => return false,
-    };
-    handle.set_offset(offset);
-    true
+    Handle::Area(handle.clone()).read_on(key)
+}
+
+/// [`read_on`] in a [`ListScroll`].
+pub fn read_on_list(state: &ListState, key: RowKey) -> bool {
+    Handle::List(state.clone()).read_on(key)
+}
+
+/// What a bar moves: a scroll area, or a list whose rows have heights of their own.
+#[derive(Clone)]
+enum Handle {
+    Area(ScrollHandle),
+    List(ListState),
+}
+
+impl Handle {
+    fn bounds(&self) -> Bounds<Pixels> {
+        match self {
+            Handle::Area(handle) => handle.bounds(),
+            Handle::List(state) => state.viewport_bounds(),
+        }
+    }
+
+    fn max_offset(&self) -> Point<Pixels> {
+        match self {
+            Handle::Area(handle) => handle.max_offset(),
+            Handle::List(state) => state.max_offset_for_scrollbar(),
+        }
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        match self {
+            Handle::Area(handle) => handle.offset(),
+            Handle::List(state) => state.scroll_px_offset_for_scrollbar(),
+        }
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        match self {
+            Handle::Area(handle) => handle.set_offset(offset),
+            Handle::List(state) => state.set_offset_from_scrollbar(offset),
+        }
+    }
+
+    fn read_on(&self, key: RowKey) -> bool {
+        let handle = self;
+        let (mut offset, max) = (handle.offset(), handle.max_offset().y);
+        let view = handle.bounds().size.height;
+        let turned = |down| page(-f32::from(offset.y), view.into(), (view + max).into(), down);
+        offset.y = -match key {
+            RowKey::PageUp => px(turned(false)),
+            RowKey::PageDown => px(turned(true)),
+            RowKey::First => px(0.0),
+            RowKey::Last => max,
+            _ => return false,
+        };
+        handle.set_offset(offset);
+        true
+    }
 }
 
 /// Scrolls just enough to show `row`, as it was drawn last, with `over` and `under` px of the list
@@ -181,7 +228,7 @@ impl RenderOnce for ScrollArea {
         let t = self.chrome.unwrap_or(*chrome(cx));
         let bar = Bar {
             id: self.id,
-            handle: self.handle,
+            handle: Handle::Area(self.handle),
             fit: self.fit,
             stable: self.stable,
             margin: self.margin,
@@ -222,17 +269,50 @@ impl RenderOnce for UniformScroll {
             .min_w(px(0.0))
             .h_full()
             .track_scroll(&self.handle);
-        let handle = self.handle.0.borrow().base_handle.clone();
+        let handle = Handle::Area(self.handle.0.borrow().base_handle.clone());
         let bar =
             Bar { id: self.id, handle, fit: false, stable: false, margin: false, t: *chrome(cx) };
         bar.beside(content, window, cx)
     }
 }
 
-/// The scrollbar both kinds draw, and what it needs to follow.
+/// Makes one row.
+type Row = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
+
+/// [`ScrollArea`] for many rows of any height: only those in view are made, and the rows' own state
+/// says how many there are. It fills its parent, and its gutter's room is always there: rows that
+/// wrap keep their width.
+#[derive(IntoElement)]
+pub struct ListScroll {
+    id: ElementId,
+    state: ListState,
+    row: Row,
+}
+
+impl ListScroll {
+    pub fn new(
+        id: impl Into<ElementId>,
+        state: &ListState,
+        row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        ListScroll { id: id.into(), state: state.clone(), row: Box::new(row) }
+    }
+}
+
+impl RenderOnce for ListScroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let content = list(self.state.clone(), self.row).flex_1().min_w(px(0.0)).h_full();
+        let handle = Handle::List(self.state);
+        let bar =
+            Bar { id: self.id, handle, fit: false, stable: true, margin: false, t: *chrome(cx) };
+        bar.beside(content, window, cx)
+    }
+}
+
+/// The scrollbar all kinds draw, and what it needs to follow.
 struct Bar {
     id: ElementId,
-    handle: ScrollHandle,
+    handle: Handle,
     fit: bool,
     stable: bool,
     margin: bool,
@@ -337,9 +417,10 @@ impl Bar {
                         let on = here.as_ref().map(|(on, _)| on.clone());
                         let moved =
                             was_at.update(cx, |was, _| std::mem::replace(was, on.clone()) != on);
-                        if let Some((_, at)) = &here
+                        // A list's rows come and go: it is not led to one.
+                        if let (Some((_, at)), Handle::Area(to_keys)) = (&here, &to_keys)
                             && moved
-                            && show_row(&to_keys, *at, KEYS_AIR, KEYS_AIR)
+                            && show_row(to_keys, *at, KEYS_AIR, KEYS_AIR)
                         {
                             window.on_next_frame(move |_, cx| cx.notify(view));
                         }

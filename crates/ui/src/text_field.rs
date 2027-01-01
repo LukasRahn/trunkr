@@ -95,6 +95,11 @@ impl TextField {
         self.input.update(cx, |i, cx| i.set_text(text, cx));
     }
 
+    /// As [`Self::set_text`], but undo brings back what stood here.
+    pub fn replace_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.replace_text(text, cx));
+    }
+
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.input.update(cx, |i, cx| i.select_all(cx));
     }

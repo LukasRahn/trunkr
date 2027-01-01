@@ -8,6 +8,7 @@ mod agent;
 mod agent_asks;
 mod agent_folder;
 mod agent_place;
+mod all_pages;
 mod apply;
 mod areas;
 mod auto_account;
@@ -28,9 +29,10 @@ pub(crate) mod come_back;
 mod context;
 mod continue_with;
 mod conversation;
-mod earlier;
+pub(crate) mod earlier;
 mod failover;
 pub(crate) mod first_steps;
+pub(crate) mod found;
 mod git;
 mod gliding;
 mod handoff;
@@ -48,9 +50,14 @@ mod memory;
 mod messages;
 mod names;
 pub(crate) mod onboarding;
+mod overview;
 mod own_windows;
+mod page_home;
 mod page_pick;
+mod page_says;
 mod page_tools;
+mod page_ways;
+mod pages_beside;
 mod pane_agent;
 mod parts;
 mod plans;
@@ -70,6 +77,7 @@ mod settings;
 mod settings_account;
 mod settings_admin;
 mod settings_sync;
+mod show_page;
 pub(crate) mod side_panel;
 mod sidebar;
 mod ssh_exit;
@@ -84,8 +92,8 @@ pub(crate) mod tour;
 pub(crate) mod unsaved;
 
 pub(crate) use git::{
-    GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, SwitchBranch, WriteCommit,
-    branch_check, service_on as git_on,
+    GitAllOfBranch, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, SwitchBranch,
+    WriteCommit, branch_check, service_on as git_on,
 };
 pub(crate) use memory::bindings as memory_bindings;
 pub(crate) use projects::bindings as project_bindings;
@@ -93,10 +101,14 @@ pub use settings::{OpenSettings, bindings as settings_bindings};
 pub(crate) use settings::{found_settings, page_failed, page_icon};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
 pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
+pub(crate) use tab_strip::doc_icon;
 
+pub use all_pages::{AllPages, OpenPage};
+pub(crate) use all_pages::{NAME as PAGES, found_pages};
 pub use browser::SplitBrowser;
 pub use earlier::EarlierConversations;
-pub use messages::{Message, say, say_in_main};
+pub use messages::{Message, done_elsewhere, say, say_in_main};
+pub use overview::ShowOverview;
 pub use pane_agent::NewAgent;
 pub use prompts::{OpenPrompts, UsePrompt};
 pub(crate) use pulse::state_mark;
@@ -496,6 +508,8 @@ pub struct Workspace {
     strip_width: f32,
     /// The panes and the columns beside them on their way to another layout.
     gliding: gliding::Gliding,
+    /// The wall of all panes, and the way to it and back.
+    overview: overview::Overview,
     /// The dev servers the terminals run.
     servers: servers::Servers,
     /// The app's button in the taskbar.
@@ -588,6 +602,8 @@ pub struct Workspace {
     codex_offered: bool,
     /// The panes agents started (#439), by the new pane's id.
     started: HashMap<PaneId, agent_asks::Started>,
+    /// The pages agents showed beside their panes, and those the user did not want.
+    answered_pages: show_page::Answered,
     /// When the user last typed into each pane (ms since the epoch): a message an agent sends
     /// there waits while they may be at it (#761).
     typed_at: HashMap<PaneId, u64>,
@@ -621,6 +637,7 @@ pub struct Workspace {
     briefs: Vec<send::Brief>,
     /// The panes whose handoff (#290) waits for its brief.
     handoffs: HashMap<PaneId, handoff::Handoff>,
+    handoff_offers: Vec<handoff::Offer>,
     /// The computer kept awake while agents work.
     awake: awake::KeepAwake,
     /// Esc twice leaves a maximized pane.
@@ -714,6 +731,8 @@ struct Open {
     prompts: Option<(Entity<crate::prompt_list::PromptList>, Subscription)>,
     /// The list of earlier conversations.
     earlier: Option<(Entity<earlier::EarlierList>, Subscription)>,
+    /// The list of all pages.
+    pages: Option<(Entity<all_pages::PagesCard>, Subscription)>,
     /// The workspace wizard.
     wizard: Option<saved::OpenWizard>,
     /// A gallery theme on screen for a look, from the library's page (#942).
@@ -730,7 +749,8 @@ struct Open {
 impl Open {
     /// Whether a list lies over the window and has the keys: one at a time.
     fn list(&self) -> bool {
-        self.picker.is_some() || self.prompts.is_some() || self.earlier.is_some()
+        let words = self.prompts.is_some() || self.earlier.is_some();
+        self.picker.is_some() || words || self.pages.is_some()
     }
 }
 
@@ -982,6 +1002,7 @@ impl Workspace {
             strip_shift: Default::default(),
             strip_width: 0.0,
             gliding: gliding::Gliding::default(),
+            overview: overview::Overview::default(),
             servers: servers::Servers::default(),
             taskbar: crate::taskbar::Taskbar::of(window),
             window_size: (0.0, 0.0),
@@ -1037,6 +1058,7 @@ impl Workspace {
             update_notice: titlebar::UpdateNotice::default(),
             codex_offered: false,
             started: HashMap::new(),
+            answered_pages: Default::default(),
             typed_at: HashMap::new(),
             ssh_allowed: HashMap::new(),
             keeps_name: HashSet::new(),
@@ -1051,6 +1073,7 @@ impl Workspace {
             cat: Default::default(),
             briefs: Vec::new(),
             handoffs: HashMap::new(),
+            handoff_offers: Vec::new(),
             awake: awake::KeepAwake::default(),
             esc: EscPair::default(),
             ssh_panes: HashMap::new(),
@@ -1135,6 +1158,7 @@ impl Workspace {
             this.tell_kept_running(window, cx);
             // The switches the last run announced: once the window is up.
             cx.defer_in(window, Self::resume_switches);
+            cx.defer_in(window, Self::resume_handoffs);
             this.tend_drafts(cx);
             this.offer_unsaved(cx);
         }
@@ -1235,6 +1259,7 @@ impl Workspace {
                 crate::account::window_focused(cx);
                 crate::sync::window_focused(cx);
                 crate::updates::window_focused(cx);
+                crate::agents::look_for_one(cx);
                 crate::helpers::tell(cx);
                 // The OS's reduced motion may have changed meanwhile; a blink that stood still
                 // starts again.
@@ -1243,6 +1268,7 @@ impl Workspace {
                 this.active_back_from_tearoff(cx);
                 this.work_is_seen_again();
                 this.refresh_git(cx);
+                this.note_presence(cx);
             }
         })
         .detach();
@@ -1337,6 +1363,7 @@ impl Workspace {
         let library = self.library.as_ref().filter(|_| self.on_library());
         match library {
             Some(library) => Some(library.focus_handle(cx)),
+            None if self.on_overview() => self.overview_focus(cx),
             None if self.on_home() => Some(self.home.read(cx).keys(self.on_first_step(cx), cx)),
             None if self.on_first_steps() => self.first_steps.as_ref().map(|v| v.focus_handle(cx)),
             None => Some(page.downcast::<crate::wizard::Wizard>().ok()?.focus_handle(cx)),
@@ -1428,8 +1455,7 @@ impl Workspace {
         // Where nothing can say so, yes (WSL's programs run where no list of processes shows
         // them): a question too many ends nothing.
         let Some(p) = self.panes.get(&pane) else { return false };
-        let kind = self.launcher.shell_kind(&p.launch, &self.workspace_launch(pane, cx));
-        let tells = p.launch.ssh.is_none() && kind != ShellKind::Wsl;
+        let tells = p.launch.ssh.is_none() && !self.in_wsl(pane, cx);
         // A pane whose shell is still starting has none that could run something.
         !tells || p.view.read(cx).runs_program(since) == Some(true)
     }
@@ -1505,11 +1531,16 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(AUTOSAVE_EVERY).await;
                 let left = this.update(cx, |this, cx| {
-                    this.settle_left(cx);
+                    let typed = this.keep_typed(cx);
                     this.note_work(cx);
-                    (this.persist(cx), this.unsaved_drafts(cx))
+                    (this.persist(cx), this.unsaved_drafts(cx), typed)
                 });
-                let Ok((job, drafts)) = left else { break };
+                let Ok((job, drafts, typed)) = left else { break };
+                if let Some(typed) = typed
+                    && let Err(e) = cx.background_spawn(async move { typed.run() }).await
+                {
+                    let _ = this.update(cx, |this, _| this.typed_not_kept(&e));
+                }
                 if let Some(drafts) = drafts {
                     cx.background_spawn(async move { drafts.save() }).await;
                 }
@@ -1754,8 +1785,13 @@ impl Workspace {
         if attached {
             agent.runs = programs::Runs::kept(shell_left.and_then(|left| left.version));
         }
-        // One that ran on is in its conversation, with its account or without.
-        if refusal.is_some() || held.is_some() || (account_error.is_some() && !attached) {
+        // One that ran on is in its conversation, with its account or without; so is one that
+        // started without its command, if the user started an agent there by hand.
+        let by_hand = attached && shell_left.is_some();
+        if refusal.is_some()
+            || (held.is_some() && !by_hand)
+            || (account_error.is_some() && !attached)
+        {
             agent.not_started();
         }
         let started = std::time::Instant::now();
@@ -1805,11 +1841,19 @@ impl Workspace {
         id
     }
 
-    /// What pane `id` is called at rest, by the shell its own picks and its project give it.
+    /// The shell pane `id` runs in: what its program is, whatever shell is picked for new ones since;
+    /// else the one its own picks and its project give it.
+    fn shell_in(&self, id: PaneId, cx: &gpui::App) -> Option<ShellKind> {
+        let pane = self.panes.get(&id)?;
+        let runs = pane.view.read(cx).shell_kind();
+        let project = || self.workspace_launch(id, cx);
+        Some(runs.unwrap_or_else(|| self.launcher.shell_kind(&pane.launch, &project())))
+    }
+
+    /// What pane `id` is called at rest, by its shell.
     fn name_shell(&mut self, id: PaneId, cx: &mut Context<Self>) {
-        let project = self.workspace_launch(id, cx);
+        let Some(kind) = self.shell_in(id, cx) else { return };
         let Some(pane) = self.panes.get_mut(&id) else { return };
-        let kind = self.launcher.shell_kind(&pane.launch, &project);
         pane.shell = match &pane.ssh_label {
             // Its project says which server that is.
             Some(_) if pane.launch.ssh_folder.is_some() => "Terminal".into(),
@@ -2280,7 +2324,6 @@ impl Workspace {
             let Some(pane) = self.panes.get(&id) else { continue };
             // The agent's own word: neither its limit nor a question of its tools is work.
             let info = pane.view.read(cx).pulse().filter(|_| self.agent_of(id, cx).is_some());
-            let kind = self.launcher.shell_kind(&pane.launch, &self.workspace_launch(id, cx));
             // What waits in a chat goes with it whatever its agent does, or if that is gone.
             let chat = pane.view.read(cx).chat().is_some();
             ends.unsent += usize::from(chat && pane.view.read(cx).has_unsent());
@@ -2288,7 +2331,7 @@ impl Workspace {
                 Some(AgentState::Working) => ends.working += 1,
                 Some(AgentState::NeedsYou) => ends.waiting += 1,
                 _ if pane.launch.ssh.is_some() => ends.servers += 1,
-                _ if kind == ShellKind::Wsl => ends.unknown += 1,
+                _ if self.in_wsl(id, cx) => ends.unknown += 1,
                 // A chat at rest whose agent left something running beside it.
                 _ if self.chat_leaves(id, cx) > 0 => ends.commands += self.chat_leaves(id, cx),
                 _ if info.is_some() => {
@@ -2645,7 +2688,7 @@ impl Workspace {
         self.former_names.remove(&id);
         self.activated.forget(id);
         self.maximized.remove(&id);
-        self.handoffs.remove(&id);
+        self.forget_handoff(id, cx);
         self.forget_messages(id);
         self.tend_drafts(cx);
     }
@@ -2798,6 +2841,9 @@ impl Workspace {
     }
 
     fn split(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enter_chosen(window, cx) {
+            return;
+        }
         // No pane is on screen to split: the checkout gets its first tab.
         if self.on_empty_place() {
             return self.new_tab(&NewTab, window, cx);
@@ -2812,10 +2858,16 @@ impl Workspace {
             }
             return;
         }
-        // A browser pane has no launch to take over: a fresh one, with the default account. Beside
-        // one in a server's folder it is that folder again.
+        // A browser pane has no launch to take over: a fresh one in the folder of its tab, with the
+        // default account. Beside one in a server's folder it is that folder again.
         let mut launch = match self.panes.get(&self.active).map(|pane| &pane.launch) {
-            None => self.launcher.fresh(),
+            None => {
+                let place = self.place_of_pane(self.active);
+                if place.as_ref().is_some_and(|place| !self.can_start_in(place, window, cx)) {
+                    return;
+                }
+                self.terminal_in(place.as_ref())
+            }
             Some(launch) => match launch.server_place() {
                 Some(there) => PaneLaunch::on_server(&there),
                 None => launch.split(),
@@ -2844,6 +2896,10 @@ impl Workspace {
 
     /// Ctrl+Shift+W. Not under Home or the wizard (#859), as [`Self::close_front_tab`].
     fn close_active(&mut self, _: &ClosePane, window: &mut Window, cx: &mut Context<Self>) {
+        // On the overview it is the one with the ring.
+        if let Some(pane) = self.overview_chosen(cx) {
+            return self.close_pane_of(pane, window, cx);
+        }
         if !self.panes_in_front() {
             return;
         }
@@ -2853,7 +2909,7 @@ impl Workspace {
     }
 
     fn move_focus(&mut self, toward: Toward, window: &mut Window, cx: &mut Context<Self>) {
-        if self.on_empty_place() {
+        if self.overview_arrow(toward, cx) || self.on_empty_place() {
             return;
         }
         let rects = layout::rects(self.tabs.active(), Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 });
@@ -2889,7 +2945,7 @@ impl Workspace {
     }
 
     fn cycle_pane(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.on_empty_place() {
+        if self.overview_step(step < 0, cx) || self.on_empty_place() {
             return;
         }
         let panes = layout::panes(self.tabs.active());
@@ -3012,6 +3068,10 @@ impl Workspace {
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        // It is not to see there, whatever the key did.
+        if self.on_overview() {
+            return;
+        }
         self.sidebar.visible = !self.sidebar.visible;
         cx.notify();
     }
@@ -3082,6 +3142,7 @@ impl Workspace {
         {
             window.focus(&back, cx);
         }
+        self.leave_pages(window, cx);
         // The pane actions need a tab in front; behind Home or the wizard there is none.
         let has_tab = self.panes_in_front() && self.tabs.count() > 0;
         let leaf = layout::leaf_id(self.active);
@@ -3133,6 +3194,10 @@ impl Workspace {
             picker.set_marks(marks, pictures, cx);
             picker.set_button(pill);
         });
+        if what == For::Everything {
+            let places = self.picker_places(cx);
+            picker.update(cx, |picker, cx| picker.finds_in(places, cx));
+        }
         let events = cx.subscribe_in(&picker, window, Self::picker_closed);
         self.open.picker = Some((picker, events));
         cx.notify();
@@ -3140,7 +3205,7 @@ impl Workspace {
 
     /// A pane row of the picker. The list is from when it opened: the pane may have closed since.
     fn show_pane(&mut self, action: &ShowPane, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panes.contains_key(&action.id) {
+        if self.panes.contains_key(&action.id) || self.is_browser(action.id) {
             self.show_pane_of(&layout::leaf_id(action.id), window, cx);
         } else {
             trunkr_ui::flash_refused(window, cx, "That pane is closed");
@@ -3156,8 +3221,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let PickerEvent::Closed(run) = event;
-        let run = run.as_ref().map(|a| a.boxed_clone());
+        let run = match event {
+            PickerEvent::Closed(run) => run.as_ref().map(|a| a.boxed_clone()),
+            PickerEvent::GoOn(..) => None,
+        };
         let (picker, root) = (picker.clone(), self.focus.clone());
         let back = move |window: &Window, cx: &gpui::App| {
             let picker = picker.read(cx);
@@ -3165,6 +3232,9 @@ impl Workspace {
         };
         self.open.picker = None;
         self.card_closed(back, run, window, cx);
+        if let PickerEvent::GoOn(talk, there) = event {
+            self.picked_talk(talk, *there, window, cx);
+        }
     }
 
     /// A card over the window is done (the picker, the prompt list): `back` says where the
@@ -3594,6 +3664,7 @@ impl Workspace {
         d.on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::just_start))
             .on_action(cx.listener(Self::make_project))
+            .on_action(cx.listener(Self::toggle_overview))
             .on_action(|_: &crate::account_card::SignIn, window, cx| {
                 crate::account_card::open(trunkr_account::copy::Mode::Login, window, cx)
             })
@@ -3632,6 +3703,8 @@ impl Workspace {
             .on_action(cx.listener(Self::new_agent))
             .on_action(cx.listener(Self::open_prompts))
             .on_action(cx.listener(Self::open_earlier))
+            .on_action(cx.listener(Self::open_pages))
+            .on_action(cx.listener(Self::open_page))
             .on_action(cx.listener(Self::new_workspace_pane))
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::add_server_project))
@@ -3685,12 +3758,17 @@ impl Workspace {
             .on_action(cx.listener(Self::swap_down))
             .on_action(cx.listener(Self::toggle_side_panel))
             .on_action(cx.listener(Self::show_side_tab))
+            .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::show_document))
+            .on_action(cx.listener(Self::search_files))
+            .on_action(cx.listener(Self::search_conversations))
             .on_action(cx.listener(Self::write_commit))
             .on_action(cx.listener(Self::git_pull))
             .on_action(cx.listener(Self::git_push))
             .on_action(cx.listener(Self::git_fetch))
             .on_action(cx.listener(Self::git_history))
             .on_action(cx.listener(Self::git_pull_request))
+            .on_action(cx.listener(Self::git_all_of_branch))
             .on_action(cx.listener(Self::switch_branch))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::open_picker))
@@ -3801,9 +3879,11 @@ impl Render for Workspace {
         self.put_on_screen(&drawn, window, cx);
         self.drop_stray_question(window, cx);
         self.prepare_browsers(&drawn, window, cx);
+        self.tell_pages_beside(&drawn, cx);
         self.prepare_block_panes(&drawn);
         self.retain_parts();
         self.set_flash_home(&drawn, cx);
+        let panes_drawn = drawn;
         // Only the splits drawn now keep their bounds; an id is never used twice.
         let drawn: HashSet<&str> = tree::all_node_ids(&tab).into_iter().collect();
         self.drags.split_bounds.retain(|id, _| drawn.contains(id.as_str()));
@@ -3811,13 +3891,18 @@ impl Render for Workspace {
         // new view.
         let shown = self.tabs.tab_key(self.tabs.active_index());
         let view_key = shown.map_or(0, |k| k.number() as usize);
+        let page = self.page.as_ref().map(|page| page.entity_id().as_u64() as usize);
+        let flies = self.fly((page.is_some(), page.unwrap_or(view_key)), &panes_drawn, window, cx);
         let body = match self.page.clone() {
             // A page stands beside the sidebar, over all the rest, and fades in.
             Some(page) => {
                 self.no_doc_drawn();
                 let id = ("page", page.entity_id().as_u64() as usize);
                 let view = div().debug_selector(|| "area-page".into()).size_full().child(page);
-                let view = motion::fade_in(view, id, cx).into_any_element();
+                let view = match flies {
+                    true => view.into_any_element(),
+                    false => motion::fade_in(view, id, cx).into_any_element(),
+                };
                 self.render_page_body(view, &stand, cx)
             }
             None => {
@@ -3836,7 +3921,7 @@ impl Render for Workspace {
                     .child(self.track_panes_area(cx))
                     .children(self.render_doc_cover(&t, cx))
                     // The tab fades in when it comes into view.
-                    .child(fade_cover(("view-in", view_key), &t, cx));
+                    .children((!flies).then(|| fade_cover(("view-in", view_key), &t, cx)));
                 self.render_body(view, &stand, cx)
             }
         };
@@ -3927,6 +4012,7 @@ impl Render for Workspace {
             .children(self.open.picker.as_ref().map(|(picker, _)| picker.clone()))
             .children(self.open.prompts.as_ref().map(|(list, _)| list.clone()))
             .children(self.open.earlier.as_ref().map(|(list, _)| list.clone()))
+            .children(self.open.pages.as_ref().map(|(card, _)| card.clone()))
             .children(self.render_hud(cx))
             .when(self.boot != Boot::Gone, |d| {
                 d.child(boot::screen(&t, self.boot == Boot::Fading, cx))

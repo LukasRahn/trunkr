@@ -24,6 +24,10 @@ macro_rules! line_icon {
 
 pub const CHEVRON_UP: &[u8] = line_icon!(r#"<path d="m6 15 6-6 6 6"/>"#);
 pub use trunkr_ui::icons::{CHECK, CHEVRON, CLOSE, RIGHT};
+/// Two arrows away from each other: more of what is between.
+pub const UNFOLD: &[u8] = line_icon!(r#"<path d="m7 9 5-5 5 5"/>"#, r#"<path d="m7 15 5 5 5-5"/>"#);
+/// Two arrows towards each other: less of it.
+pub const FOLD: &[u8] = line_icon!(r#"<path d="m7 4 5 5 5-5"/>"#, r#"<path d="m7 20 5-5 5 5"/>"#);
 pub const PLUS: &[u8] = line_icon!(r#"<path d="M12 5v14"/>"#, r#"<path d="M5 12h14"/>"#);
 pub const MINUS: &[u8] = line_icon!(r#"<path d="M5 12h14"/>"#);
 /// An arrow turning back: discard a change.
@@ -293,6 +297,13 @@ pub const PROMPT: &[u8] =
 /// A magnifier: Ctrl+K's search (#986).
 pub const SEARCH: &[u8] =
     line_icon!(r#"<circle cx="11" cy="11" r="7"/>"#, r#"<path d="m20 20-4.3-4.3"/>"#);
+/// A large letter and a small one: whether that counts.
+pub const CASE: &[u8] = line_icon!(
+    r#"<path d="m2.500 18 4.750-12h.5l4.750 12"/>"#,
+    r#"<path d="M4.200 14h6.600"/>"#,
+    r#"<circle cx="18" cy="14.500" r="3.500"/>"#,
+    r#"<path d="M21.500 11v7"/>"#
+);
 /// A plug: what connects agents to an app, an MCP server.
 pub const PLUG: &[u8] = line_icon!(
     r#"<path d="M9 3v5M15 3v5M12 17.5V21"/>"#,
@@ -665,6 +676,12 @@ pub const EARLIER: &[u8] = line_icon!(
     r#"<path d="M4 4v4.5h4.5"/><path d="M4.4 8.5A8.2 8.2 0 1 1 3.8 13"/>"#,
     r#"<path d="M12 8v4.5l3 1.8"/>"#
 );
+/// A sheet with a heading and a chart: a page an agent wrote.
+pub const PAGES: &[u8] = line_icon!(
+    r#"<rect x="4" y="3" width="16" height="18" rx="2"/>"#,
+    r#"<path d="M8 7.5h8"/>"#,
+    r#"<path d="M8 17v-2.5M12 17v-5M16 17v-3.5"/>"#
+);
 /// An arrow down to a line: brought here.
 pub const FETCH: &[u8] =
     line_icon!(r#"<path d="M12 4v11M7 10.5l5 5 5-5"/>"#, r#"<path d="M5 20h14"/>"#);
@@ -697,6 +714,13 @@ pub const MODEL: &[u8] = line_icon!(
     r#"<circle cx="12" cy="12" r="4"/>"#,
     r#"<path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21"/>"#
 );
+/// Tiles beside and under each other.
+pub const OVERVIEW: &[u8] = line_icon!(
+    r#"<rect x="3.5" y="4.5" width="7.5" height="6" rx="1.4"/>"#,
+    r#"<rect x="13" y="4.5" width="7.5" height="6" rx="1.4"/>"#,
+    r#"<rect x="3.5" y="13.5" width="7.5" height="6" rx="1.4"/>"#,
+    r#"<rect x="13" y="13.5" width="7.5" height="6" rx="1.4"/>"#
+);
 /// Panes as wide as each other.
 pub const EVEN: &[u8] = line_icon!(
     r#"<rect x="3" y="4" width="18" height="16" rx="2"/>"#,
@@ -706,6 +730,17 @@ pub const EVEN: &[u8] = line_icon!(
 pub const TURN: &[u8] = line_icon!(
     r#"<path d="M19.5 10a8 8 0 0 0-14.3-2.5L4 9M4 4.5V9h4.5"/>"#,
     r#"<path d="M4.5 14a8 8 0 0 0 14.3 2.5L20 15M20 19.5V15h-4.5"/>"#
+);
+/// Two halves with a line between them that goes left and right.
+pub const COMPARE: &[u8] = line_icon!(
+    r#"<path d="M12 3.5v17"/>"#,
+    r#"<path d="M8 8.500 4.500 12 8 15.500"/>"#,
+    r#"<path d="M16 8.500 19.500 12 16 15.500"/>"#
+);
+/// An arrow round to where it was.
+pub const UNDO: &[u8] = line_icon!(
+    r#"<path d="M9 5 4.500 9.500 9 14"/>"#,
+    r#"<path d="M5 9.500h9a5 5 0 0 1 0 10h-3"/>"#
 );
 /// An arrow back into its frame.
 pub const BRING_BACK: &[u8] = line_icon!(

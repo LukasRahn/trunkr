@@ -11,6 +11,7 @@ use trunkr_core::git_names::topic_branch;
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{BRANCH_MOVED, NO_IDENTITY};
+use trunkr_git::graph::Oid;
 use trunkr_git::operation::Kind;
 use trunkr_git::pulls::RowPull;
 use trunkr_git::remote::{Apart, Standing, Step, There, is_no_answer};
@@ -48,6 +49,8 @@ const PULL: Asked = Asked { title: "Pull now?", what: "It changes files.", yes: 
 const UPDATE: Asked = Asked { title: "Update now?", what: "It changes files.", yes: "Update" };
 
 const NO_MESSAGE: &str = "Write a message first";
+/// Shows the part that says how.
+const TO_GITHUB: &str = "Put on GitHub\u{2026}";
 const NEW_BRANCH: &str = "On a new branch, whose name you give it";
 
 /// What was pressed, to go on with after a question.
@@ -78,6 +81,8 @@ type Go = Rc<dyn Fn(&mut GitPanel, &mut Window, &mut Context<GitPanel>)>;
 pub(super) struct Offer {
     pub(super) label: &'static str,
     pub(super) go: Go,
+    /// The commit it takes back: its row offers no Undo of its own meanwhile.
+    pub(super) of: Option<Oid>,
 }
 
 impl Offer {
@@ -85,7 +90,7 @@ impl Offer {
         label: &'static str,
         go: impl Fn(&mut GitPanel, &mut Window, &mut Context<GitPanel>) + 'static,
     ) -> Offer {
-        Offer { label, go: Rc::new(go) }
+        Offer { label, go: Rc::new(go), of: None }
     }
 }
 
@@ -102,6 +107,11 @@ pub(super) struct Word {
 impl Word {
     pub(super) fn new(text: impl Into<SharedString>, bad: bool, until: Until) -> Word {
         Word { text: text.into(), bad, offer: None, until, _over: None }
+    }
+
+    /// The commit its button takes back.
+    pub(super) fn takes_back(&self) -> Option<Oid> {
+        self.offer.as_ref()?.of
     }
 }
 
@@ -416,8 +426,15 @@ impl GitPanel {
         let (done, trouble) = (report.done(), report.trouble());
         let Some(Stopped { why, ahead, at: stage, conflicts }) = report.stopped else {
             let updated = press.updates.map(|base| format!("Up to date with {base}"));
-            if let Some(done) = updated.or(done) {
-                self.worked(what, done, here, window, cx);
+            // A commit in a project that is nowhere else: the next step is GitHub.
+            let nowhere = report.committed.is_some() && self.has_no_remote();
+            match updated.or(done) {
+                Some(done) if nowhere && here && self.in_panel => {
+                    let go = Offer::new(TO_GITHUB, |this, window, cx| this.show_pull(window, cx));
+                    self.say_done(done, Some(go), cx)
+                }
+                Some(done) => self.worked(what, done, here, window, cx),
+                None => {}
             }
             if press.pull_request && here && self.in_panel {
                 self.show_pull(window, cx);
@@ -425,7 +442,18 @@ impl GitPanel {
             return;
         };
         if why == NO_IDENTITY && here {
-            return self.ask_identity(at, press, window, cx);
+            // As the button that was pressed: it pushes too.
+            let plan = &press.plan;
+            let says = match (&plan.commit, &plan.pull, &plan.push) {
+                (Some(_), None, Some(_)) => "Commit and push",
+                (Some(_), Some(_), Some(_)) => "Commit and sync",
+                (None, Some(_), Some(_)) => "Sync",
+                _ => what,
+            };
+            let go_on = move |this: &mut Self, at, window: &mut Window, cx: &mut Context<Self>| {
+                this.run_plan(at, press, window, cx)
+            };
+            return self.ask_identity(at, what, says, go_on, window, cx);
         }
         if why == CANCELLED {
             // The user ended it: what was done until then is all there is to say.
@@ -466,6 +494,12 @@ impl GitPanel {
             })
         });
         self.offer(go, cx);
+    }
+
+    /// The branch on screen cannot be pushed: the repository has no remote at all.
+    fn has_no_remote(&self) -> bool {
+        let here = self.open().map(|open| (&open.standing, &open.changes.status.branch));
+        here.is_some_and(|(standing, branch)| branch.is_some() && !standing.has_remote())
     }
 
     /// Says what worked: at the button, or as a message where nobody sees the tab.

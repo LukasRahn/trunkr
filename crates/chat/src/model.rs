@@ -52,14 +52,29 @@ pub enum ToolStatus {
     Stopped,
 }
 
+/// What becomes of a file beside the lines that change in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fate {
+    #[default]
+    Stays,
+    /// All of it is written anew, whatever stood there.
+    Written,
+    Deleted,
+}
+
 /// One file a tool changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileChange {
     pub path: String,
+    /// Where the file goes, if it is moved.
+    pub moved_to: Option<String>,
+    pub fate: Fate,
+    /// What its diff says beside the lines, as it says it: another mode, say.
+    pub beside: Vec<String>,
     pub lines: Vec<DiffLine>,
     pub added: usize,
     pub removed: usize,
-    /// Not all of it is in `lines`: past [`MAX_DIFF`] rows, or a row too long.
+    /// Not all of it is here: past [`MAX_DIFF`] rows, a row or a name too long, files left out.
     pub cut: bool,
 }
 

@@ -52,7 +52,7 @@ impl JustStart {
 const TRIES: [u64; 7] = [0, 300, 700, 1500, 3000, 5000, 8000];
 /// How long a start waits for the first look at which agents there are.
 const AGENTS: Duration = Duration::from_secs(3);
-const NO_FOLDER: &str = "No folder could be made for it";
+pub(in crate::workspace) const NO_FOLDER: &str = "No folder could be made for it";
 const GONE: &str = "Its folder is gone";
 
 /// What this run knows of the drafts.
@@ -443,6 +443,15 @@ impl Workspace {
                 self.projects.keeps = true;
             }
         }
+    }
+
+    /// The folder of a draft that went with nothing in it was made again, as a conversation that was
+    /// in it goes on: it is a draft as before, new, empty and the user's own.
+    pub(in crate::workspace) fn draft_made_again(&mut self, folder: &str) {
+        self.trusted.insert(PathBuf::from(folder));
+        self.projects.kept.drafts.begin(folder, WINDOWS);
+        self.projects.keeps = true;
+        self.projects.drafting.woke(folder);
     }
 
     /// Looks, with git's rounds, at what the drafts in use have become, until that is offered as a

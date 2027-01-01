@@ -7,7 +7,7 @@ use std::path::Path;
 use trunkr_core::diff_lines::{DiffKind, DiffLine, added_lines, diff_lines};
 use trunkr_core::home::same_path;
 
-use crate::run::{Call, FILE, LOCAL, WRITE, Watch};
+use crate::run::{Call, FILE, LOCAL, Opts, Output, WRITE, Watch};
 use crate::service::{Disk, Git, RepoAt, failure, not_run};
 
 /// In front of every diff. `--no-optional-locks`: no `index.lock`, which would race an agent's own
@@ -43,6 +43,8 @@ pub fn is_linked_git_dir(git_dir: &str, common: &str, windows: bool) -> bool {
 
 /// Above this a diff is not shown ([`FILE`] keeps no more).
 pub const MAX_DIFF_BYTES: usize = FILE.max_out;
+/// All of a file with what changed in it: the lines it has and those it had.
+const FULL: Opts = Opts { max_out: 4 * FILE.max_out, ..FILE };
 
 /// Behind [`DIFF_ARGS`] for a diff that is read here: the user's own settings change neither what
 /// the parser reads nor what [`Git::stage_hunks`] hands back to git. The whole ids say later whether
@@ -61,6 +63,8 @@ pub enum Side {
     Staged,
     /// A commit with `parent`, or with nothing when it has none.
     Commit { id: String, parent: Option<String> },
+    /// The file as it is with this commit, whatever of it is staged or committed since.
+    Since(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -73,9 +77,11 @@ pub struct FileDiff {
     pub note: Option<&'static str>,
 }
 
-const TOO_LARGE: &str = "Too large to show";
+pub(crate) const TOO_LARGE: &str = "Too large to show";
 const UNREADABLE: &str = "Could not read this file";
-pub(crate) const BINARY: &str = "Binary file";
+pub const BINARY: &str = "Binary file";
+/// Said by a commit's name that is none.
+const NO_COMMIT: &str = "This is not a commit";
 const EMPTY: &str = "Empty file";
 const FILE_MOVED: &str = "The file changed. Look again";
 
@@ -100,6 +106,20 @@ pub fn untracked_lines(root: &str, file: &str) -> Result<Vec<DiffLine>, &'static
 /// point anywhere, and this would show what it points at. `real_root` is `root` with its links
 /// followed.
 pub(crate) fn new_file(real_root: &Path, root: &Path, file: &str) -> Result<String, &'static str> {
+    let bytes = plain_file(real_root, root, file, MAX_DIFF_BYTES)?;
+    if bytes.contains(&0) {
+        return Err(BINARY);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The plain file `file` of the checkout, no longer than `most`.
+pub(crate) fn plain_file(
+    real_root: &Path,
+    root: &Path,
+    file: &str,
+    most: usize,
+) -> Result<Vec<u8>, &'static str> {
     let path = root.join(file);
     let meta = fs::symlink_metadata(&path).map_err(|_| UNREADABLE)?;
     // The real path too: a folder on the way may have become a link since the list was read.
@@ -107,14 +127,10 @@ pub(crate) fn new_file(real_root: &Path, root: &Path, file: &str) -> Result<Stri
     if !meta.is_file() || !inside.starts_with(real_root) {
         return Err("Not a plain file");
     }
-    if meta.len() > MAX_DIFF_BYTES as u64 {
+    if meta.len() > most as u64 {
         return Err(TOO_LARGE);
     }
-    let bytes = fs::read(&path).map_err(|_| UNREADABLE)?;
-    if bytes.contains(&0) {
-        return Err(BINARY);
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    fs::read(&path).map_err(|_| UNREADABLE)
 }
 
 impl Git {
@@ -128,47 +144,87 @@ impl Git {
         from: Option<&str>,
         watch: &Watch,
     ) -> Result<FileDiff, String> {
+        self.file_diff_and_id(at, side, path, from, watch).map(|(diff, _)| diff)
+    }
+
+    /// The diff, and the id of the file's new version where git said it.
+    pub(crate) fn file_diff_and_id(
+        &self,
+        at: &RepoAt,
+        side: &Side,
+        path: &str,
+        from: Option<&str>,
+        watch: &Watch,
+    ) -> Result<(FileDiff, Option<String>), String> {
         self.gate(&at.root)?;
-        let between = match side {
-            Side::New => {
-                if at.disk != Disk::Here {
-                    return self.new_there(at, path, watch);
-                }
-                return Ok(match untracked_lines(&at.root, path) {
-                    Ok(rows) if rows.is_empty() => noted(EMPTY),
-                    Ok(rows) => FileDiff { rows, ..FileDiff::default() },
-                    Err(note) => noted(note),
-                });
+        if *side == Side::New {
+            if at.disk != Disk::Here {
+                return self.new_there(at, path, watch).map(|diff| (diff, None));
             }
-            Side::Unstaged => vec![],
-            Side::Staged => vec!["--cached"],
-            Side::Commit { id, parent } => {
-                let parent = parent.as_deref().unwrap_or_else(|| empty_tree(id));
-                if !is_object_id(id) || !is_object_id(parent) {
-                    return Err("This is not a commit".into());
-                }
-                vec![parent, id.as_str()]
-            }
-        };
+            let diff = match untracked_lines(&at.root, path) {
+                Ok(rows) if rows.is_empty() => noted(EMPTY),
+                Ok(rows) => FileDiff { rows, ..FileDiff::default() },
+                Err(note) => noted(note),
+            };
+            return Ok((diff, None));
+        }
         // Both names of a rename, or git shows one file gone and another one new.
+        let paths: Vec<&str> = [path].into_iter().chain(from).collect();
+        let out = self.patch(at, side, &[], &paths, &FILE, watch)?;
+        let id = blob_ids(&out.stdout).map(|(_, new)| new.to_owned());
+        let mut diff = if out.cut { noted(TOO_LARGE) } else { file_diff(out.stdout) };
+        // Of a commit there is nothing to stage.
+        let stages = matches!(side, Side::Unstaged | Side::Staged);
+        diff.patch = diff.patch.filter(|_| stages);
+        Ok((diff, id))
+    }
+
+    /// All lines of a file with what `side` changed in it, as one change without a gap. `Err` as well
+    /// where that is too much.
+    pub fn file_in_full(
+        &self,
+        at: &RepoAt,
+        side: &Side,
+        path: &str,
+        from: Option<&str>,
+        watch: &Watch,
+    ) -> Result<Vec<DiffLine>, String> {
+        let paths: Vec<&str> = [path].into_iter().chain(from).collect();
+        let out = self.patch(at, side, &["-U2000000"], &paths, &FULL, watch)?;
+        if out.cut {
+            return Err(TOO_LARGE.into());
+        }
+        Ok(file_diff(out.stdout).rows)
+    }
+
+    /// git's own text of what `side` changed in `paths`.
+    pub(crate) fn patch(
+        &self,
+        at: &RepoAt,
+        side: &Side,
+        more: &[&str],
+        paths: &[&str],
+        opts: &Opts,
+        watch: &Watch,
+    ) -> Result<Output, String> {
+        self.gate(&at.root)?;
+        let between = between(side)?;
         let args = [
             &["-c", "diff.suppressBlankEmpty=false", "--literal-pathspecs"],
             &DIFF_ARGS[..],
             &PATCH_ARGS,
+            more,
             &between,
-            &["--", path],
-            from.as_slice(),
+            &["--"],
+            paths,
         ]
         .concat();
-        let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &FILE) };
+        let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, opts) };
         let out = self.run(&call).map_err(not_run)?;
-        if out.code != 0 {
-            return Err(failure(&out.stderr, "git diff failed"));
+        match out.code {
+            0 => Ok(out),
+            _ => Err(failure(&out.stderr, "git diff failed")),
         }
-        let mut diff = if out.cut { noted(TOO_LARGE) } else { file_diff(out.stdout) };
-        // Of a commit there is nothing to stage.
-        diff.patch = diff.patch.filter(|_| !matches!(side, Side::Commit { .. }));
-        Ok(diff)
     }
 
     /// The diff of a file git does not track yet on a server, with [`untracked_lines`]' refusals: git
@@ -222,7 +278,7 @@ impl Git {
         let (reverse, staged): (&[&str], _) = match side {
             Side::Unstaged => (&["-"], blob_ids(patch).map(|(old, _)| old)),
             Side::Staged => (&["--reverse", "-"], blob_ids(patch).map(|(_, new)| new)),
-            Side::New | Side::Commit { .. } => {
+            Side::New | Side::Commit { .. } | Side::Since(_) => {
                 return Err("This cannot be staged in parts".into());
             }
         };
@@ -246,6 +302,20 @@ impl Git {
     }
 }
 
+/// What git is asked to compare for `side`.
+pub(crate) fn between(side: &Side) -> Result<Vec<&str>, String> {
+    let ids = match side {
+        // git has nothing to compare it with.
+        Side::New | Side::Unstaged => vec![],
+        Side::Staged => return Ok(vec!["--cached"]),
+        Side::Commit { id, parent } => {
+            vec![parent.as_deref().unwrap_or_else(|| empty_tree(id)), id.as_str()]
+        }
+        Side::Since(base) => vec![base.as_str()],
+    };
+    if ids.iter().all(|id| is_object_id(id)) { Ok(ids) } else { Err(NO_COMMIT.into()) }
+}
+
 fn noted(note: &'static str) -> FileDiff {
     FileDiff { note: Some(note), ..FileDiff::default() }
 }
@@ -259,7 +329,7 @@ pub(crate) fn empty_tree(id: &str) -> &'static str {
 }
 
 /// git's answer as it is shown.
-fn file_diff(text: String) -> FileDiff {
+pub(crate) fn file_diff(text: String) -> FileDiff {
     if is_binary_diff(&text) {
         return noted(BINARY);
     }
@@ -294,7 +364,7 @@ fn is_quoted(line: &str) -> bool {
 }
 
 /// The ids of both versions, from `index <old>..<new> <mode>`.
-fn blob_ids(patch: &str) -> Option<(&str, &str)> {
+pub(crate) fn blob_ids(patch: &str) -> Option<(&str, &str)> {
     let index = patch.lines().find_map(|line| line.strip_prefix("index "))?;
     index.split(' ').next()?.split_once("..")
 }

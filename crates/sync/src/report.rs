@@ -139,6 +139,14 @@ pub fn off_areas(config: &Map<String, Value>) -> Vec<Area> {
     Area::ALL.into_iter().filter(off).collect()
 }
 
+/// The areas to list on this device. Favorites only while `config` has one of an earlier version, or
+/// keeps them off: nothing makes one any more.
+pub fn shown_areas(config: &Map<String, Value>) -> Vec<Area> {
+    let some = config.get("favorites").and_then(Value::as_array).is_some_and(|f| !f.is_empty());
+    let favorites = some || listed(config, OFF_KEY, Area::Favorites);
+    Area::ALL.into_iter().filter(|&area| area != Area::Favorites || favorites).collect()
+}
+
 /// `config` with `area` switched off (or back on) for this device.
 pub fn set_off(config: &Map<String, Value>, area: Area, off: bool) -> Map<String, Value> {
     let was = off_areas(config);
@@ -855,6 +863,14 @@ mod tests {
         assert_eq!(on["ui"][OFF_KEY], json!([]), "syncOff does not list it");
         assert!(off_areas(&on).is_empty());
         let other = set_off(&on, Area::Favorites, true);
+        // Nothing makes a favorite: without one the area is not listed, but for one kept off.
+        let none = |c: &Map<String, Value>| {
+            let mut c = c.clone();
+            c.remove("favorites");
+            shown_areas(&c).contains(&Area::Favorites)
+        };
+        assert_eq!((none(&on), none(&other)), (false, true));
+        assert!(shown_areas(&on).contains(&Area::Favorites), "one of an earlier version");
         assert_eq!(other["ui"][ON_KEY], json!(["themes"]), "another switch keeps it on");
         let off = set_off(&other, Area::Themes, true);
         assert_eq!(off["ui"][ON_KEY], json!([]));

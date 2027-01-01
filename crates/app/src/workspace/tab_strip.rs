@@ -579,7 +579,7 @@ impl Workspace {
     }
 }
 
-fn doc_icon(kind: DocKind) -> &'static [u8] {
+pub(crate) fn doc_icon(kind: DocKind) -> &'static [u8] {
     match kind {
         DocKind::File => icons::FILE,
         DocKind::Note => icons::NOTE,

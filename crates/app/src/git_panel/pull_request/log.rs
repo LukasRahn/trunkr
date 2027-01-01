@@ -1,9 +1,14 @@
 //! The end of a failed check's log, as a document over the panes: read step by step, copied, or handed
 //! to an agent. It is asked for once, and its text is only ever shown.
 
+use std::ops::Range;
+
+use trunkr_core::find_text;
 use trunkr_git::checks::failures;
 
 use super::*;
+use crate::finder::{self, Finder, Finds};
+use crate::found::FoundLook;
 
 actions!(git_log, [CloseLog, LineUp, LineDown, PageUp, PageDown, ToStart, ToEnd]);
 
@@ -65,6 +70,13 @@ pub(in crate::git_panel) struct LogDoc {
     /// "Reading…" is said by now.
     slow: bool,
     scroll: ScrollHandle,
+    /// Where it stood when it was drawn last: what is known of the lines' places is from then.
+    drawn: Pixels,
+    finder: Option<Finder>,
+    /// What is looked for, by its step and its place in that.
+    hits: Vec<(usize, Range<usize>)>,
+    /// The one that is marked.
+    hit: Option<usize>,
     /// How many frames it still starts at its end, where the reason is: its lines wrap to the width
     /// of the first one.
     to_end: u8,
@@ -85,6 +97,10 @@ impl LogDoc {
             watch: Watch::default(),
             slow: false,
             scroll: ScrollHandle::new(),
+            drawn: px(0.0),
+            finder: None,
+            hits: Vec::new(),
+            hit: None,
             to_end: 0,
             head_at: Rc::default(),
         }
@@ -126,6 +142,8 @@ impl LogDoc {
         self.epoch += 1;
         self.watch.cancel();
         (self.read, self.failed, self.slow) = (None, None, false);
+        (self.finder, self.hit) = (None, None);
+        self.hits.clear();
     }
 
     fn look(&mut self, cx: &mut Context<Self>) {
@@ -216,7 +234,7 @@ impl LogDoc {
         ));
         let agents = self.panel.upgrade().map(|panel| panel.read(cx).agents(cx));
         let agents = agents.unwrap_or_default();
-        let tell = press("log-tell", "Send to the agent".into(), there && !agents.is_empty())
+        let tell = press("log-tell", "Send to agent".into(), there && !agents.is_empty())
             .menu(agents.len() > 1)
             .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(LogOut::Agent)));
         let tell = div().relative().child(tell).children(notes::anchor(agents.len()));
@@ -291,6 +309,7 @@ impl Render for LogDoc {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = crate::theme::paper(cx).chrome;
         let Some(subject) = &self.subject else { return div().into_any_element() };
+        self.drawn = self.scroll.offset().y;
         let body = match (&self.read, &self.failed) {
             (Some(read), _) => self.render_read(read, &t),
             (None, Some(why)) => {
@@ -311,7 +330,9 @@ impl Render for LogDoc {
         }
         let line = div().flex_none().h(trunkr_ui::line()).bg(hsla(t.border));
         let focus = self.focus.clone();
-        div()
+        let finder = finder::render(self, &t, cx);
+        let body = div().relative().flex().flex_col().flex_1().min_h(px(0.0)).child(body);
+        finder::hears(div(), cx)
             .key_context(LOG)
             .track_focus(&self.focus)
             .size_full()
@@ -333,13 +354,123 @@ impl Render for LogDoc {
             .on_action(cx.listener(|this, _: &ToEnd, _, cx| this.scroll_by(1e9, cx)))
             .child(head)
             .child(line)
-            .child(body)
+            .children(finder.line)
+            .child(body.children(finder.over))
             .into_any_element()
+    }
+}
+
+impl LogDoc {
+    /// Shows what was found in the step `at`. `here`: the one of all that is stepped to.
+    fn lay(&self, at: usize, here: Option<usize>, cx: &mut Context<Self>) {
+        let Some((_, text)) = self.read.as_ref().and_then(|read| read.steps.get(at)) else {
+            return;
+        };
+        let from = self.hits.partition_point(|(step, _)| *step < at);
+        let hits = self.hits[from..].iter().take_while(|(step, _)| *step == at);
+        let hits = hits.zip(from..).map(|((_, part), n)| (part.clone(), here == Some(n)));
+        let ink = hsla(crate::theme::paper(cx).chrome.text_dim);
+        let found = FoundLook::of(cx).over(Vec::new(), hits, ink);
+        let here = here.and_then(|n| self.hits.get(n)).map(|(_, part)| part.clone());
+        text.update(cx, |text, cx| text.show_found(found, here, cx));
+    }
+}
+
+impl Finds for LogDoc {
+    fn finder(&mut self) -> &mut Option<Finder> {
+        &mut self.finder
+    }
+
+    fn can_find(&self) -> bool {
+        self.read.is_some()
+    }
+
+    fn look_for(&mut self, query: &str, cx: &mut Context<Self>) -> usize {
+        let Some(read) = &self.read else { return 0 };
+        self.hits.clear();
+        for (at, (_, text)) in read.steps.iter().enumerate() {
+            let found = find_text::matches(text.read(cx).content(cx), query);
+            self.hits.extend(found.into_iter().map(|part| (at, part)));
+        }
+        if query.is_empty() {
+            self.hit = None;
+        }
+        for at in 0..read.steps.len() {
+            self.lay(at, None, cx);
+        }
+        cx.notify();
+        self.hits.len()
+    }
+
+    fn first(&self, window: &Window, cx: &App) -> Option<usize> {
+        let last = self.hits.len().checked_sub(1)?;
+        let read = self.read.as_ref()?;
+        // While more is typed the match stays the one it was; else it is looked for from the first
+        // line in view.
+        let marked = || {
+            read.steps.iter().enumerate().find_map(|(at, (_, text))| {
+                let part = text.read(cx).marked(cx);
+                (self.hit.is_some() && !part.is_empty()).then_some((at, part.start))
+            })
+        };
+        let top = self.scroll.bounds().origin;
+        let in_view = || {
+            let begins =
+                |text: &Entity<ReadText>| text.read(cx).top(cx).is_some_and(|y| y <= top.y);
+            let at = read.steps.iter().rposition(|(_, text)| begins(text))?;
+            Some((at, read.steps[at].1.read(cx).at(top, window, cx)))
+        };
+        let from = marked().or_else(in_view).unwrap_or_default();
+        let at = self.hits.partition_point(|(step, part)| (*step, part.start) < from);
+        Some(if at > last { 0 } else { at })
+    }
+
+    fn show_match(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some((step, part)), Some(read)) = (self.hits.get(n).cloned(), &self.read) else {
+            return;
+        };
+        self.hit = Some(n);
+        for (at, (_, text)) in read.steps.iter().enumerate() {
+            let here = at == step;
+            let had = !text.read(cx).marked(cx).is_empty();
+            text.update(cx, |text, cx| text.mark(if here { part.clone() } else { 0..0 }, cx));
+            if here || had {
+                self.lay(at, here.then_some(n), cx);
+            }
+        }
+        self.to_end = 0;
+        let Some(y) = read.steps[step].1.read(cx).row_top(part.start, window, cx) else { return };
+        // Where it is on screen now, as it was drawn at another place.
+        let view = self.scroll.bounds();
+        let y = y + self.scroll.offset().y - self.drawn;
+        if y < view.top() || y + px(LINE) > view.bottom() {
+            self.scroll_by(f32::from(y - view.center().y), cx);
+        }
+        cx.notify();
+    }
+
+    fn own_focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    fn wide(&self) -> Pixels {
+        self.head_at.get().size.width
     }
 }
 
 #[cfg(test)]
 impl LogDoc {
+    /// While its find bar is open: the marked match, and how many there are.
+    pub(in crate::git_panel) fn finds(&self, cx: &App) -> Option<(Option<String>, usize)> {
+        self.finder.as_ref()?;
+        let text = self.hit.and_then(|hit| {
+            let (step, _) = self.hits.get(hit)?;
+            let text = self.read.as_ref()?.steps[*step].1.read(cx);
+            Some(text.content(cx)[text.marked(cx)].to_owned())
+        });
+        Some((text, self.hits.len()))
+    }
+
     /// What it shows, line by line; `None` while it is closed.
     pub(in crate::git_panel) fn says(&self) -> Option<Vec<String>> {
         self.subject.as_ref()?;

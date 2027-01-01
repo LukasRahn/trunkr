@@ -170,7 +170,7 @@ fn host_name(s: &str) -> bool {
 
 /// A target, `host:port`, as it goes to ssh. An IPv6 literal must be bracketed: ssh splits the
 /// spec at its colons.
-fn parse_target(t: &str) -> Option<String> {
+pub(crate) fn parse_target(t: &str) -> Option<String> {
     let (host, port) = match t.strip_prefix('[') {
         Some(inner) => {
             let (v6, port) = inner.split_once("]:")?;

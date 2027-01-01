@@ -70,8 +70,11 @@ pub(in crate::workspace) struct GoesOn {
     at: u64,
     /// When it is told.
     due: u64,
-    /// It hears what waits in its chat, and nothing else.
+    /// It hears what waits in its chat.
     queue: bool,
+    /// It hears the word where nothing waits there: the user said that it goes on, not only that this
+    /// goes out.
+    word: bool,
     step: Step,
 }
 
@@ -158,7 +161,7 @@ impl Workspace {
     /// user took it back, unless every agent goes on.
     fn promise_of(&self, pane: PaneId, cx: &App) -> Option<&GoesOn> {
         let goes = self.panes.get(&pane)?.limit.goes_on.as_ref()?;
-        (!goes.queue || self.waits_in_chat(pane, cx) || Self::always(cx)).then_some(goes)
+        (goes.word || self.waits_in_chat(pane, cx) || Self::always(cx)).then_some(goes)
     }
 
     /// Whether pane `pane`'s agent, which waits at its limit, waits for nobody: the user said that it
@@ -182,10 +185,14 @@ impl Workspace {
         pane: PaneId,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.room_at(pane, cx).is_some_and(|at| self.promise(pane, at, false, cx))
+        let promised = self.room_at(pane, cx).is_some_and(|at| self.promise(pane, at, false, cx));
+        // What waits in its chat goes first.
+        self.promise_queue(pane, cx);
+        promised
     }
 
-    /// The agent of pane `pane` goes on `at`; `queue`: what waits in its chat goes out then.
+    /// The agent of pane `pane` goes on `at`: with the word, or if only the `queue` is promised with what
+    /// waits in its chat.
     fn promise(&mut self, pane: PaneId, at: u64, queue: bool, cx: &mut Context<Self>) -> bool {
         let now = now_ms(cx);
         let agent = self.accounts_agent(pane, cx).and_then(Agent::from_name);
@@ -196,8 +203,9 @@ impl Workspace {
         let event = p.limit.event.clone().unwrap_or_default();
         let waits = Pending { thread, from, event, provider: None };
         let due = if at > now { at + MARGIN } else { now };
-        agents::promise(Promise { waits: waits.clone(), at, queue }, cx);
-        p.limit.goes_on = Some(GoesOn { waits, at, due, queue, step: Step::Waits });
+        let word = !queue;
+        agents::promise(Promise { waits: waits.clone(), at, queue, word }, cx);
+        p.limit.goes_on = Some(GoesOn { waits, at, due, queue, word, step: Step::Waits });
         self.watch_limit(pane, cx);
         cx.notify();
         true
@@ -214,8 +222,9 @@ impl Workspace {
 
     /// The promise to pane `pane`'s agent, for when the pane comes back that closes now.
     pub(in crate::workspace) fn promised_to(&self, pane: PaneId) -> Option<Promise> {
-        let GoesOn { waits, at, queue, .. } = self.panes.get(&pane)?.limit.goes_on.clone()?;
-        Some(Promise { waits, at, queue })
+        let goes = self.panes.get(&pane)?.limit.goes_on.clone()?;
+        let GoesOn { waits, at, queue, word, .. } = goes;
+        Some(Promise { waits, at, queue, word })
     }
 
     /// The pane `promise` was made to comes back, and it holds as before. Not once its time went by:
@@ -256,6 +265,36 @@ impl Workspace {
         ahead && Self::always(cx) && self.promise_to_go_on(pane, cx)
     }
 
+    /// What waits in the chat of pane `pane` changed. Where that goes out by itself once the limit is
+    /// over it is promised from then on, as what waited there when the limit was met. So it is where
+    /// the user said before that the agent goes on.
+    pub(in crate::workspace) fn promise_queue(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let own = self.panes.get(&pane).and_then(|p| p.limit.met()).flatten();
+        let Some(own) = own.filter(|&at| at > now_ms(cx)) else { return };
+        // One that is on its way to another account takes it along.
+        let goes = !self.failover.contains_key(&pane) && self.goes_on_itself(pane, cx);
+        if !goes || self.chat_in(pane, cx).is_none() {
+            return;
+        }
+        match self.panes.get_mut(&pane).and_then(|p| p.limit.goes_on.as_mut()) {
+            None => _ = self.promise(pane, own, true, cx),
+            Some(goes) if !goes.queue => {
+                goes.queue = true;
+                if let Some(promise) = self.promised_to(pane) {
+                    agents::promise(promise, cx);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// The Cancel of what the user promised pane `pane`'s agent. What waits in its chat still goes out
+    /// where that does so by itself: the line says so then.
+    fn cancel_promise(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        self.unpromise(pane, cx);
+        self.promise_queue(pane, cx);
+    }
+
     /// "Continues at 18:00", of a pane whose agent goes on without the user.
     pub(in crate::workspace) fn promise_line(&self, pane: PaneId, cx: &App) -> Option<String> {
         let limit = &self.panes.get(&pane)?.limit;
@@ -276,7 +315,7 @@ impl Workspace {
         // What waits in a chat goes out after a restart only where agents go on by themselves.
         let restarts = only.is_none() && GoOn::of(crate::config::settings(cx)) != GoOn::Itself;
         let rests = restarts && !Self::always(cx);
-        for Promise { waits, at, queue } in agents::promises(cx).to_vec() {
+        for Promise { waits, at, queue, word } in agents::promises(cx).to_vec() {
             let its =
                 |p: &super::super::super::Pane| p.agent.remembered.as_ref() == Some(&waits.thread);
             let pane = self.panes.iter().find(|(_, p)| its(p)).map(|(id, _)| *id);
@@ -284,7 +323,8 @@ impl Workspace {
                 continue;
             }
             let agent = waits.thread.agent;
-            let on = on && !(queue && rests);
+            let queue = queue && !rests;
+            let on = on && (queue || word);
             let pane =
                 pane.filter(|&id| on && self.plan_of(id, agent).as_ref() == Some(&waits.from));
             let Some((pane, p)) = pane.and_then(|id| Some((id, self.panes.get_mut(&id)?))) else {
@@ -294,7 +334,7 @@ impl Workspace {
             let mark = agents::full(&waits.from, cx).filter(|mark| !mark.guess);
             p.limit.wait_at(Some(Some(mark.map_or(at, |mark| mark.until))));
             let due = if at + MARGIN < now { now + LATE_COUNT } else { at + MARGIN };
-            p.limit.goes_on = Some(GoesOn { waits, at, due, queue, step: Step::Waits });
+            p.limit.goes_on = Some(GoesOn { waits, at, due, queue, word, step: Step::Waits });
             self.watch_limit(pane, cx);
         }
         cx.notify();
@@ -377,13 +417,13 @@ impl Workspace {
     ) -> Option<Duration> {
         let now = now_ms(cx);
         let p = self.panes.get(&pane)?;
-        let GoesOn { waits, step, queue, .. } = p.limit.goes_on.clone()?;
+        let GoesOn { waits, step, queue, word, .. } = p.limit.goes_on.clone()?;
         let Step::Tries(since) = step else { return None };
         let long = now.saturating_sub(since) >= TRIES;
-        if queue {
-            if self.unsent.reads() && !long {
-                return Some(TRY);
-            }
+        if queue && self.unsent.reads() && !long {
+            return Some(TRY);
+        }
+        if queue && !word {
             let holds = self.promise_of(pane, cx).is_some();
             let Some(chat) = self.chat_in(pane, cx).filter(|_| holds) else {
                 self.unpromise(pane, cx);
@@ -533,9 +573,13 @@ impl Workspace {
         let own = p.limit.met()?;
         let now = now_ms(cx);
         let itself = self.goes_on_itself(pane, cx);
-        if let Some(goes) = self.promise_of(pane, cx).filter(|goes| !(goes.queue && itself)) {
+        // That what waits goes out by itself has a line of its own.
+        let promise = self.promise_of(pane, cx).filter(|goes| goes.word || !itself);
+        if let Some(goes) = promise {
             let left = goes.due.saturating_sub(now);
-            let queue = goes.queue && self.waits_in_chat(pane, cx);
+            // Where another account has room before, the agent goes on there.
+            let here = !goes.word || own.is_none_or(|own| own <= goes.at);
+            let queue = here && goes.queue && self.waits_in_chat(pane, cx);
             let what = if queue { "What waits goes out" } else { "Continues" };
             return Some(match goes.step {
                 Step::Waits if goes.at > now && left > MINUTE => {
@@ -647,7 +691,7 @@ impl Workspace {
                 (text, first.chain([self.accounts_button(pane, cx)]).collect())
             }
             Line::Promised { text } => {
-                let stop = button("continue-cancel", "Cancel".into(), Self::unpromise);
+                let stop = button("continue-cancel", "Cancel".into(), Self::cancel_promise);
                 let tip = "Every agent that stops at a limit goes on by itself once that is over";
                 let always = Checkbox::new(("continue-always", pane), Self::always(cx))
                     .title("Always")

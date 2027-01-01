@@ -21,7 +21,7 @@ use trunkr_core::agents::{AgentDef, StateFrom, of_line};
 use trunkr_core::chrome::tokens;
 use trunkr_core::claude_models::{
     ConfirmMatcher, MODEL_SWITCH_CONFIRM_ANSWER, MODEL_SWITCH_CONFIRM_WINDOW_MS, composer_row,
-    has_unsent, model_switch_input, model_switch_sequence, prompt_row,
+    has_unsent, model_switch_input, model_switch_sequence, prompt_row, takes_back,
 };
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::command_name;
@@ -30,7 +30,7 @@ use trunkr_core::osc::osc7_path_plausible;
 use trunkr_core::palette::{Rgb, Theme};
 use trunkr_core::paste::{has_paste_controls, needs_multiline_paste_warning};
 use trunkr_core::path_links::too_long_to_start_in;
-use trunkr_core::shell::PaneLaunch;
+use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_core::ssh_guard::logged_in;
 use trunkr_core::terminal_look::CursorLook;
 use trunkr_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
@@ -202,6 +202,9 @@ impl Shell {
             })
             .ok()
         });
+        if let (Some(keep), Some(_), Some(command)) = (&launch.keep, &hold, &launch.held) {
+            keep.holders.note_held(&keep.leaf, Some(command));
+        }
         let (terminal, on_holder) = match hold {
             Some(hold) => {
                 let (terminal, on_holder) = hold.terminal(palette.terminal, wake, launch.guards)?;
@@ -235,7 +238,7 @@ impl Shell {
     /// the holder paints it. No line is typed and nothing is armed: it ran already.
     pub fn kept(kept: Kept, ssh_label: Option<String>, theme: Theme) -> anyhow::Result<Shell> {
         let (wake, woken) = async_channel::bounded(1);
-        let Kept { hold, account_error, program, cwd, started, .. } = kept;
+        let Kept { hold, account_error, held, program, cwd, started, .. } = kept;
         let (terminal, on_holder) = hold.terminal(theme, wake, None)?;
         Ok(Shell {
             terminal,
@@ -248,7 +251,7 @@ impl Shell {
             refusal: None,
             started,
             resumed: None,
-            held: None,
+            held,
             on_holder: Some(on_holder),
             attached: true,
             left: None,
@@ -421,6 +424,12 @@ impl Shell {
             left: None,
             goes_back: false,
         }
+    }
+
+    /// As [`Shell::idle`], on `program`, which ran on while the app was closed, for the window tests.
+    #[cfg(test)]
+    pub(crate) fn kept_for_test(program: &str) -> Shell {
+        Shell { program: Some(program.into()), attached: true, ..Shell::idle() }
     }
 }
 
@@ -901,6 +910,9 @@ pub struct TerminalView {
     read_back: Cell<Option<Instant>>,
     /// Whether the pane's shell ran a program when it was last looked at ([`Self::ran_program`]).
     busy: Cell<bool>,
+    /// Who said the status is gone: it stays only to be seen, and the pane goes by what its shell
+    /// runs.
+    left: bool,
     /// The look whether a program that rests is still there ([`Self::look_rested`]).
     rest_look: Look,
     /// The look for the start report of an agent ([`Self::look_start`]).
@@ -1129,6 +1141,7 @@ impl TerminalView {
             typed: Cell::new(false),
             read_back: Cell::default(),
             busy: Cell::new(true),
+            left: false,
             rest_look: Look::default(),
             start_look: Look::default(),
             on_screen: Cell::new(false),
@@ -1353,7 +1366,7 @@ impl TerminalView {
     /// the first, which waits for nothing; that none runs any more at once. Nothing to
     /// look for while an agent speaks: the pane goes by that one.
     fn look_command(&mut self, cx: &mut Context<Self>) {
-        if !self.command_look.on || self.pulse.as_ref().is_some_and(speaks) {
+        if !self.command_look.on || !self.left && self.pulse.as_ref().is_some_and(speaks) {
             self.command_look.watch.forget();
             return;
         }
@@ -1488,6 +1501,11 @@ impl TerminalView {
     /// Whether its program runs in a holder of its own (#765).
     pub fn on_holder(&self) -> bool {
         self.on_holder
+    }
+
+    /// The shell its program is, if it is one of those there are to pick.
+    pub fn shell_kind(&self) -> Option<ShellKind> {
+        ShellKind::of_program(self.program.as_deref()?)
     }
 
     /// Whether its program ran on while the app was closed, and no agent was seen to end here since:
@@ -1668,6 +1686,12 @@ impl TerminalView {
         let shown =
             |row: &String| row.trim_start_matches('\u{276f}').trim_start().starts_with(&head);
         composer_row(&rows).is_some_and(|at| shown(&rows[at]))
+    }
+
+    /// Takes `text` out of Claude's prompt again, where that alone stands there. Whether it goes.
+    pub fn takes_back(&self, text: &str) -> bool {
+        let keys = takes_back(&self.terminal.screen_rows(), text);
+        keys.map(|keys| self.terminal.input(keys.as_bytes())).is_some()
     }
 
     /// Whether the shell here has put up its prompt.
@@ -1890,6 +1914,7 @@ impl TerminalView {
                     let ended = seen && !busy && fresh;
                     if running && ended {
                         view.set_status(program::gone(), cx);
+                        view.shell_is_back(cx);
                     }
                     view.program_watch = running && !ended;
                     view.program_watch
@@ -1912,7 +1937,7 @@ impl TerminalView {
                 && info.key != Some(Key::Idle)
                 && !program::running(Some(info))
         };
-        if !self.busy.get() || !self.pulse.as_ref().is_some_and(rests) || self.rest_look.asked() {
+        if self.left || !self.pulse.as_ref().is_some_and(rests) || self.rest_look.asked() {
             return;
         }
         let Some(pid) = self.terminal.pid() else { return };
@@ -1928,6 +1953,9 @@ impl TerminalView {
                 let again = view.update(cx, |view, cx| {
                     if view.status_at == at && view.pulse.as_ref().is_some_and(rests) {
                         view.note_program(busy, cx);
+                        if !busy {
+                            view.shell_is_back(cx);
+                        }
                     }
                     view.rest_look.ended()
                 });
@@ -2085,7 +2113,7 @@ impl TerminalView {
         // Another agent speaks, or what spoke is gone.
         let other = !matches!(info.agent, Agent::Program | Agent::Codex);
         self.codex &= !other && info.key != Some(Key::Idle);
-        self.leaves = false;
+        (self.leaves, self.left) = (false, false);
         self.busy.set(info.key != Some(Key::Idle));
         self.pulse = Some(info.clone());
         self.status_at = epoch_now_ms();
@@ -2110,6 +2138,23 @@ impl TerminalView {
             None => cx.notify(),
         }
         self.busy.set(false);
+        self.shell_is_back(cx);
+    }
+
+    /// Who said the status is gone, and the shell runs nothing: what it runs from now on names the
+    /// pane, is told once it took long, and is no agent.
+    fn shell_is_back(&mut self, cx: &mut Context<Self>) {
+        self.left = true;
+        self.command_look.seen = None;
+        if self.command.take().is_some() {
+            cx.emit(PaneEvent::Command);
+        }
+        self.look_command(cx);
+    }
+
+    /// Whether who said [`Self::pulse`] is gone.
+    pub fn has_left(&self) -> bool {
+        self.left
     }
 
     /// Whether this pane could take its agent's start report: none of its agents has said anything,

@@ -13,7 +13,9 @@ const APP: &str = "https://github.com/jane/app.git";
 #[derive(Default)]
 pub(super) struct Hub {
     pub(super) pull: Option<Value>,
-    calls: Vec<String>,
+    /// What was written at it.
+    pub(super) talk: Value,
+    pub(super) calls: Vec<String>,
     /// The end of the log of every job.
     pub(super) log: String,
     /// Why nothing is answered.
@@ -52,6 +54,11 @@ impl Hub {
                 String::new()
             }
             ["run", "view"] => self.log.clone(),
+            ["api", "graphql"] if call.args.iter().any(|arg| arg.contains("TrunkrTalk")) => {
+                let nothing = json!({"body": "", "author": {"login": "jane"}});
+                let talk = if self.talk.is_null() { &nothing } else { &self.talk };
+                json!({"data": {"repository": {"pullRequest": talk}}}).to_string()
+            }
             // What the rows of the sidebar ask, for each of their branches.
             ["api", "graphql"] => {
                 let asked = call.args.iter().filter_map(|arg| arg.split_once('='));
@@ -141,6 +148,38 @@ pub(super) fn seen(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<
 fn log(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Vec<String>> {
     draw(cx);
     cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).pull_says(cx).1)
+}
+
+/// WHEN something is committed in a project that has no remote THEN the line that says so leads to
+/// GitHub: there stands the command that puts it there, to be copied. Trunkr asks GitHub nothing.
+#[gpui::test]
+fn a_commit_that_goes_nowhere_is_shown_the_way_to_github(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [shop] = &folders(&dir, ["shop"]);
+    real_repository(shop, &[("a.txt", "a\n")], cx);
+    let hub: Arc<Mutex<Hub>> = Arc::default();
+    let asks = hub.clone();
+    cx.update(|cx| use_gh(Box::new(move |call| Ok(asks.lock().unwrap().answer(call))), cx));
+    std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
+    let (view, cx) = in_front(shop, cx);
+    draw(cx);
+    click("git-message", cx);
+    cx.simulate_input("Mine");
+    click("git-next", cx);
+    assert_eq!(said(&view, cx).as_deref(), Some("Committed 1 file"));
+    click("git-offer", cx);
+    assert_eq!(seen(&view, cx), ["This project is not on GitHub", "Copy command"]);
+    click("button:pull-help", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("gh repo create --source=. --private --push"));
+    assert_eq!(asked(&hub), Vec::<String>::new());
+    // It is somewhere else by now: what is next there is a push.
+    let far = PathBuf::from(shop).with_file_name("far").to_string_lossy().into_owned();
+    git(shop, &["init", "-q", "--bare", &far]);
+    git(shop, &["remote", "add", "lab", &far]);
+    look_again(&view, cx);
+    click("git-fetch", cx);
+    assert_eq!(seen(&view, cx), ["This project is not on GitHub"]);
 }
 
 /// "Commit, push, pull request" on the branch everybody's work goes to asks for one of its own. That
@@ -414,6 +453,20 @@ fn a_failed_check_is_read_and_told(cx: &mut TestAppContext) {
     assert_eq!(asked(&hub), ["run view"]);
     let lines = ["Run tests", "assertion failed: 1 == 2"].map(str::to_owned).to_vec();
     assert_eq!((log(&view, cx), diff(&view, cx)), (Some(lines), None));
+    // Find goes through it, and Esc closes the bar before the log.
+    let found = |cx: &mut VisualTestContext| panel(&view, cx, |panel, cx| panel.log_finds(cx));
+    super::finding::look_for("ed", cx);
+    assert_eq!(found(cx), Some((Some("ed".into()), 1)));
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("s");
+    let steps = (0..4).map(|_| {
+        cx.simulate_keystrokes("enter");
+        found(cx).unwrap().1
+    });
+    assert_eq!(steps.collect::<Vec<_>>(), [2; 4]);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(found(cx), None);
+    assert!(log(&view, cx).is_some());
     claude_waits(&view, cx);
     let told = "1 check failed on pull request #3 (branch login). Find out why";
     click("button:log-tell", cx);
@@ -453,8 +506,8 @@ fn the_checks_are_read_with_the_keyboard_alone(cx: &mut TestAppContext) {
     change(&view, cx, |ws, window, cx| ws.git_pull_request(&GitPullRequest, window, cx));
     assert_eq!(seen(&view, cx)[0], "#3 Open");
     asked(&hub);
-    // "Open on GitHub" comes before them.
-    for (keys, job) in [("tab tab enter", "--job=1"), ("tab enter", "--job=2")] {
+    // "Open on GitHub" and "All of this branch" come before them.
+    for (keys, job) in [("tab tab tab enter", "--job=1"), ("tab enter", "--job=2")] {
         cx.simulate_keystrokes(keys);
         assert!(log(&view, cx).is_some(), "{keys}");
         let calls = std::mem::take(&mut hub.lock().unwrap().calls);

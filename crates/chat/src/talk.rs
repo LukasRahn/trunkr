@@ -5,7 +5,7 @@
 use trunkr_pulse::come_back::words;
 
 use crate::engine::{Engine, Message, Starting};
-use crate::model::{Answer, Ask, AskKind, Chat, Kind, Outcome, Phase, Sent, cut};
+use crate::model::{Answer, Ask, AskKind, Chat, Kind, Level, Outcome, Phase, Sent, cut};
 use crate::offer::Choice;
 
 /// How long an agent that is up may take to name its models, in milliseconds.
@@ -17,6 +17,8 @@ const LATE: usize = 400;
 /// What waits for the plan's limit goes out this long after the reset, in milliseconds: clocks
 /// differ, and one refused again takes a message with it.
 pub const MARGIN: u64 = 15_000;
+
+const NO_PICTURES: &str = "The agent takes no pictures: none went along";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
@@ -234,6 +236,12 @@ impl Talk {
         self.choice = Some((choice, None));
     }
 
+    /// What the agent was to hear first and has not: for its next start. A word on a restart is said
+    /// anew by whoever has it go on.
+    pub fn take_opening(&mut self) -> Option<Message> {
+        self.opening.take_if(|first| !words::is_told(&first.text))
+    }
+
     /// `message` is the first the agent hears once it is up.
     pub fn open_with(&mut self, message: Message, time: u64) {
         self.opening = Some(message);
@@ -409,7 +417,20 @@ impl Talk {
         over
     }
 
-    fn send(&mut self, message: Message) {
+    fn send(&mut self, mut message: Message) {
+        // They were put to it before it was up, and only now it says that it takes none.
+        if !message.images.is_empty() && !self.engine.takes_images() {
+            message.images.clear();
+            if !message.is_empty() {
+                self.send(message);
+            }
+            let at = (self.now > 0).then_some(self.now);
+            let chat = self.engine.chat_mut();
+            chat.notice(at, NO_PICTURES, Level::Warning);
+            chat.revision += 1;
+            // Nothing of it went out: the next one may.
+            return self.look();
+        }
         // One that goes into a turn does not begin it.
         if self.chat().phase != Phase::Working {
             self.last = Some(message.clone());
@@ -584,6 +605,8 @@ mod tests {
     struct Fake {
         chat: Chat,
         got: Vec<String>,
+        /// It takes no pictures.
+        blind: bool,
     }
 
     impl Engine for Fake {
@@ -614,6 +637,9 @@ mod tests {
             self.chat.phase = Phase::Working;
             self.got.push(message.text);
         }
+        fn takes_images(&self) -> bool {
+            !self.blind
+        }
         fn interrupt(&mut self) {}
         fn answer(&mut self, _: u64, _: Answer) {
             self.chat.asks.clear();
@@ -629,6 +655,40 @@ mod tests {
         fn exited(&mut self, why: &str) {
             self.chat.over(None, why);
         }
+    }
+
+    /// WHEN a picture was sent before the agent was up, and that takes none, THEN the chat says so,
+    /// the words go out, and so does what waits behind.
+    #[test]
+    fn a_picture_that_cannot_go_along_is_told() {
+        let mut talk = Talk::new(Box::new(Fake { blind: true, ..Fake::default() }));
+        let image =
+            || crate::engine::Image { mime: "image/png".into(), base64: "".into(), path: None };
+        let with = |text: &str| Message { images: vec![image()], ..says(text) };
+        talk.submit(with(""), false, 1);
+        talk.submit(with("look"), false, 1);
+        talk.engine.chat_mut().phase = Phase::Ready;
+        talk.receive("up", 2);
+        assert_eq!(talk.engine.take_out(), ["look"]);
+        let told = talk.chat().thread.entries().iter();
+        let told =
+            told.filter(|e| matches!(&e.kind, Kind::Notice { text, .. } if text == NO_PICTURES));
+        assert_eq!(told.count(), 2);
+    }
+
+    /// WHEN an agent ends before it heard what it was to hear first THEN that is there for its next
+    /// start, but for the word on a restart.
+    #[test]
+    fn what_was_not_heard_is_there_again() {
+        let mut talk = Talk::new(Box::<Fake>::default());
+        talk.open_with(says("You take over"), 1);
+        assert_eq!(talk.take_opening(), Some(says("You take over")));
+        assert_eq!(talk.take_opening(), None);
+        talk.open_with(says(&format!("{} The app started again", words::MARK)), 1);
+        assert_eq!(talk.take_opening(), None);
+        let mut talk = Talk::new(up());
+        talk.open_with(says("heard"), 1);
+        assert_eq!(talk.take_opening(), None);
     }
 
     #[test]

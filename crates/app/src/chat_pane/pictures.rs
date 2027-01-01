@@ -311,7 +311,7 @@ fn picture(
         return frame
             .bg(gpui::transparent_black())
             .border_dashed()
-            .border_color(hsla(t.border_active))
+            .border_color(hsla(t.track()))
             .px(px(tokens::SPACE_MD))
             .flex()
             .items_center()

@@ -289,7 +289,7 @@ mod tests {
     fn ctrl_alone_opens_the_ctrl_bindings_with_shift_shown() {
         let h = held_modifier(mods("ctrl"), WIN, &win()).unwrap();
         assert_eq!(h.label, "Ctrl");
-        assert_eq!(row(&h, "folders").unwrap().combos, combos(&[&["K"]]));
+        assert_eq!(row(&h, "search").unwrap().combos, combos(&[&["K"]]));
         assert_eq!(row(&h, "home").unwrap().combos, combos(&[&["Shift", "H"]]));
     }
 
@@ -343,7 +343,7 @@ mod tests {
         let alt = held_modifier(mods("alt"), WIN, &w).unwrap();
         let hit = |key, m, h| resolve_chord(key, mods(m), h).and_then(|(_, r)| r).map(|r| r.desc);
         let (token, r) = resolve_chord("k", mods("ctrl"), &ctrl).unwrap();
-        assert_eq!((token.as_str(), r.map(|r| r.desc)), ("K", Some("folders")));
+        assert_eq!((token.as_str(), r.map(|r| r.desc)), ("K", Some("search")));
         assert_eq!(hit("left", "alt", &alt), Some("focus"));
         assert_eq!(hit("enter", "alt", &alt), Some("maximize"));
         assert_eq!(hit(",", "ctrl", &ctrl), Some("settings"));

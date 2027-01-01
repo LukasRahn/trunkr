@@ -62,6 +62,8 @@ pub(super) struct Seen {
     /// Its page has another site in a frame.
     #[cfg(test)]
     fake_frame: bool,
+    #[cfg(test)]
+    shots: std::cell::Cell<usize>,
 }
 
 impl Seen {
@@ -200,6 +202,26 @@ impl BrowserPane {
         })
     }
 
+    /// Whether the page is there, loaded and to see.
+    pub(crate) fn is_to_see(&self) -> bool {
+        let there = self.look().is_some_and(|look| look.there);
+        there && self.in_sight() && !self.shown.loading
+    }
+
+    /// A picture of the page as it shows now (PNG), for the overview; `None` while it is not
+    /// [`Self::is_to_see`]. It is kept in memory alone.
+    pub(crate) fn picture_now(
+        &self,
+    ) -> Option<impl Future<Output = Option<Option<Vec<u8>>>> + use<>> {
+        self.is_to_see().then(|| self.shot())
+    }
+
+    /// How many pictures of it were taken.
+    #[cfg(test)]
+    pub(crate) fn shots(&self) -> usize {
+        self.seen.shots.get()
+    }
+
     /// The page's console, where the engine has that page.
     #[cfg(page)]
     fn console(&self, there: bool) -> impl Future<Output = Option<Vec<String>>> + use<> {
@@ -218,6 +240,8 @@ impl BrowserPane {
     #[cfg(page)]
     fn shot(&self) -> impl Future<Output = Option<Option<Vec<u8>>>> + use<> {
         let (done, png) = pick::answer();
+        #[cfg(test)]
+        self.seen.shots.set(self.seen.shots.get() + 1);
         #[cfg(test)]
         if self.page.is_none() {
             done(self.seen.fake.1.clone());

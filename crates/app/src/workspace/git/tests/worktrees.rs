@@ -9,6 +9,7 @@ use trunkr_pulse::{Key, PulseInfo};
 
 use super::pulls::{Hub, at_github, check, in_front, pull, seen};
 use super::*;
+use crate::workspace::projects::Wish;
 use crate::workspace::projects::tests::shown;
 
 /// The project "shop" on its branch `main`, with a worktree beside it on each of `names`. Each has one
@@ -272,7 +273,63 @@ fn the_project_s_own_folder_goes_back_to_main(cx: &mut TestAppContext) {
     assert!(has("notes.txt"));
 }
 
-/// An agent went on there after "Finish": its files stay as they are under it.
+/// WHEN the project's folder got another name after "Finish" or an update THEN Undo finds it there.
+#[gpui::test]
+fn what_happened_before_a_rename_can_be_undone_after_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = &folders(&dir, ["shop", "far", "other"]);
+    let hub = at_github(all, cx);
+    let [shop, _, other] = all;
+    git(shop, &["push", "-q", "-u", "origin", "login"]);
+    let tip = head(shop);
+    let world = Shop { shop: shop.clone(), other: other.clone(), beside: Vec::new(), hub };
+    world.take_in("login");
+    world.pull("login", &tip, "MERGED", None);
+    let (view, cx) = in_front(shop, cx);
+    change(&view, cx, |ws, window, cx| ws.git_pull_request(&GitPullRequest, window, cx));
+    seen(&view, cx);
+    click("button:pull-done", cx);
+    until(&view, cx, |ws, _| ws.messages().iter().any(|(title, _)| title == "Finished #5"));
+
+    let store = Path::new(shop).with_file_name("store").to_string_lossy().into_owned();
+    rename(&view, shop, "store", cx);
+    press_on(&view, true, cx);
+    until(&view, cx, |_, _| git(&store, &["branch", "--show-current"]) == "login");
+    assert_eq!(head(&store), tip);
+    assert!(!Path::new(shop).exists());
+
+    // A worktree beside it that followed `main`.
+    let fix = Path::new(shop).with_file_name("store.worktrees").join("fix");
+    let fix = fix.to_string_lossy().into_owned();
+    git(&store, &["worktree", "add", "-q", "-b", "fix", &fix, "main"]);
+    let before = head(&fix);
+    world.main_gets(|other| commit(other, "a.txt", "theirs\n", "Theirs"));
+    change(&view, cx, |ws, _, cx| ws.project_changed(&store, cx));
+    until(&view, cx, |ws, _| ws.projects.built[0].checkouts.len() == 2);
+    change(&view, cx, |ws, window, cx| ws.update_checkout(&fix, window, cx));
+    until(&view, cx, |ws, _| ws.messages().iter().any(|(title, _)| title == "fix"));
+    assert_ne!(head(&fix), before, "{:?}", messages(&view, cx));
+    rename(&view, &store, "shop", cx);
+    press_on(&view, true, cx);
+    let back = Path::new(shop).with_file_name("shop.worktrees").join("fix");
+    until(&view, cx, |_, _| head(&back.to_string_lossy()) == before);
+}
+
+/// The folder of the project on `folder` gets the name `name`. What was said before is the last message
+/// again.
+fn rename(view: &Entity<Workspace>, folder: &str, name: &str, cx: &mut VisualTestContext) {
+    let wish = Wish { folder: folder.to_owned(), name: name.to_owned(), ..Wish::default() };
+    change(view, cx, |ws, window, cx| ws.rename_folder(wish, None, window, cx));
+    let asks = |ws: &Workspace, cx: &App| ws.overlay.read(cx).dialog_count() > 0;
+    until(view, cx, asks);
+    cx.simulate_keystrokes("enter");
+    let renamed = format!("Renamed to {name}");
+    until(view, cx, |ws, _| ws.messages().iter().any(|(title, _)| *title == renamed));
+    change(view, cx, |ws, _, cx| ws.take_message(ws.last_message().unwrap(), cx));
+}
+
+/// An agent went on there after "Finish": its files stay as they are under it, and once it is done
+/// another try brings the branch back.
 #[gpui::test]
 fn undoing_a_finish_leaves_an_agent_at_work_alone(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -293,6 +350,9 @@ fn undoing_a_finish_leaves_an_agent_at_work_alone(cx: &mut TestAppContext) {
     press_on(&view, true, cx);
     until(&view, cx, |ws, _| ws.messages().iter().any(|(title, _)| title == "Not undone"));
     assert_eq!(git(shop, &["branch", "--show-current"]), "main");
+    set_status(&view, pane, Status::Idle, cx);
+    press_on(&view, true, cx);
+    until(&view, cx, |_, _| git(shop, &["branch", "--show-current"]) == "login");
 }
 
 /// "main has new commits" and "Conflicts with main" lead on: what is new comes in and goes out with it,
@@ -362,6 +422,35 @@ fn the_worktrees_follow_main(cx: &mut TestAppContext) {
     until(&view, cx, |ws, _| ![cart, pay].into_iter().any(|folder| ws.is_removing(folder)));
     assert_eq!([cart, list, pay].map(|folder| head(folder)), before);
     assert_eq!([cart, pay].map(|folder| git(folder, &["status", "--porcelain"])), ["", ""]);
+}
+
+/// WHEN a worktree whose agent worked has by then a file that git ignores where `main` brings one THEN
+/// the message names it, and the file is as it was.
+#[gpui::test]
+fn a_late_update_says_what_is_in_the_way(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (at, view, cx) = with_worktrees(&dir, &["cart", "pay"], cx);
+    let [_, pay] = at.beside.as_slice() else { unreachable!() };
+    until(&view, cx, |ws, _| ws.updates_from((0, 1)).is_some());
+    commit(&at.shop, "a.txt", "theirs\n", "Theirs");
+    std::fs::create_dir(Path::new(&at.shop).join("target")).unwrap();
+    std::fs::write(Path::new(&at.shop).join("target/keys.txt"), "main's\n").unwrap();
+    git(&at.shop, &["add", "-f", "target/keys.txt"]);
+    git(&at.shop, &["commit", "-qm", "Keys"]);
+    until_says(&view, &[say("main moved on", "2 worktrees can follow")], cx);
+    set_status(&view, 3, Status::Working, cx);
+    press_on(&view, true, cx);
+    until_says(&view, &[say("1 of 2 follow main", "1 waits for its agent")], cx);
+    // Its agent makes one of its own.
+    let keys = Path::new(pay).join("target/keys.txt");
+    std::fs::create_dir(keys.parent().unwrap()).unwrap();
+    std::fs::write(&keys, "my own\n").unwrap();
+    let before = head(pay);
+    set_status(&view, 3, Status::Idle, cx);
+    let line = "Not updated. target/keys.txt is in the way";
+    until_says(&view, &[say("pay", line)], cx);
+    assert_eq!(std::fs::read_to_string(&keys).unwrap(), "my own\n");
+    assert_eq!(head(pay), before);
 }
 
 /// One worktree is updated from its menu; the one that would clash can be merged there and resolved,

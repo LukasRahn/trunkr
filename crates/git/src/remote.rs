@@ -432,7 +432,7 @@ impl Git {
     }
 
     /// The answer of a call that only reads refs.
-    fn ask(&self, at: &RepoAt, args: &[&str]) -> Result<String, String> {
+    pub(crate) fn ask(&self, at: &RepoAt, args: &[&str]) -> Result<String, String> {
         let out = self.run(&Call::new(args, &at.root, &LOCAL)).map_err(not_run)?;
         if out.code != 0 {
             return Err(failure(&out.stderr, &format!("git {} failed", args[0])));
@@ -545,7 +545,7 @@ impl Git {
 
     /// Whether `branch` is still the one checked out: a fetch or a question may take a while, and an
     /// agent may switch meanwhile.
-    fn still_on(&self, at: &RepoAt, branch: &str) -> Result<(), String> {
+    pub(crate) fn still_on(&self, at: &RepoAt, branch: &str) -> Result<(), String> {
         let head = self.ask(at, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
         if head.trim().strip_prefix("refs/heads/") == Some(branch) {
             return Ok(());
@@ -564,7 +564,7 @@ impl Git {
         match (apart.ahead, apart.behind) {
             (_, 0) => Ok(Pulled::UpToDate),
             (0, new) => {
-                self.past_no_link(at, &[&format!("HEAD..{from}")])?;
+                self.may_step(at, &[&format!("HEAD..{from}")])?;
                 let args = ["merge", "--ff-only", from];
                 let call = Call::new(&args, &at.root, &HOOKS);
                 let ran = self.write_while(&call, || self.still_on(at, branch))?;
@@ -578,7 +578,7 @@ impl Git {
     pub fn merge(&self, at: &RepoAt, branch: &str, from: &str) -> Result<Ended, String> {
         self.gate(&at.root)?;
         // What is new there, but for what is here already.
-        self.past_no_link(at, &[&format!("HEAD...{from}"), &format!("HEAD..{from}")])?;
+        self.may_step(at, &[&format!("HEAD...{from}"), &format!("HEAD..{from}")])?;
         let short = self.short_name(at, from);
         self.join(at, branch, &["merge", "--no-edit", short.unwrap_or(from)])
     }
@@ -596,7 +596,8 @@ impl Git {
     /// Puts the commits of `branch`, the one checked out, on top of `onto`.
     pub fn rebase(&self, at: &RepoAt, branch: &str, onto: &str) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        self.past_no_link(at, &[&format!("HEAD..{onto}")])?;
+        self.may_step(at, &[&format!("HEAD..{onto}")])?;
+        self.may_replay(at, onto)?;
         self.join(at, branch, &["rebase", onto])
     }
 

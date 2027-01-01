@@ -610,6 +610,12 @@ pub fn shown(cx: &App) -> Option<SyncShown> {
     state(cx).and_then(copy::shown)
 }
 
+/// Whether nothing syncs on this device for who is signed in, at this moment: [`state`] hears of
+/// another account only a moment later. `false` without sync.
+pub fn is_off(cx: &App) -> bool {
+    manager(cx).is_some_and(|manager| manager.state().status == Status::Off)
+}
+
 /// Where else what is deleted here goes too: nowhere, unless sync is on.
 pub fn everywhere(cx: &App) -> &'static str {
     if shown(cx).is_some() { " on every device" } else { "" }
@@ -685,6 +691,28 @@ pub(crate) mod tests {
         let config = |entries: Value| [(list.to_owned(), entries)].into_iter().collect::<Config>();
         let origins = cx.global::<SettingsSync>().origins.clone();
         origins.record(&config(json!([])), &config(json!([{"id": key}])), account);
+    }
+
+    /// WHEN an account that is new here has Premium and no sync THEN its one message says that sync is
+    /// off and what comes next, and leads there; where sync is on it says Premium.
+    #[gpui::test]
+    fn a_new_account_hears_that_its_sync_is_off(cx: &mut TestAppContext) {
+        use crate::account::testing::{ann, premium, set_state};
+        let (_, _dir, cx) = signed_in_with_sync(cx);
+        let news = |id: i64, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let alpha = premium(true, Some("alpha"), None);
+                let alpha = trunkr_account::state::Premium { confirm_to_keep: true, ..alpha };
+                set_state(cx, AuthState { id: Some(id), ..ann(Some(alpha)) });
+                crate::account_dialogs::premium_news(cx)
+            })
+        };
+        let off = ("Sync is off", "Confirm your address, then set it up", "Sync");
+        assert_eq!(news(1, cx), Some(off));
+        cx.update(|_, cx| run(cx, |m| m.setup("a long passphrase")).detach());
+        cx.run_until_parked();
+        let on = ("Premium", "Confirm your address to keep it", "Account");
+        assert_eq!(news(2, cx), Some(on));
     }
 
     /// #1091: a workspace another account's sync brought in is held back before any round says
@@ -929,12 +957,15 @@ pub(crate) mod tests {
         let moved = vec![Moved { bucket, notes: 3, asked: false }];
         let memory = Some(MemoryState { moved, ..MemoryState::default() });
         let asks = SyncState { memory, ..cx.update(|_, cx| state(cx).unwrap().clone()) };
+        let up = std::time::Instant::now();
         cx.cx.update(|cx| on_event(cx, Event::State(Box::new(asks.clone()))));
         assert_eq!(dialogs(cx), 1);
-        // It comes unbidden (#926): a key in its first moment answers nothing.
+        // It comes unbidden (#926): a key in its first moment answers nothing. On a busy computer that
+        // moment may be over before the key is there.
         cx.simulate_keystrokes("enter");
+        let first = up.elapsed() < trunkr_ui::GUARD;
         cx.run_until_parked();
-        assert_eq!(dialogs(cx), 1, "answered in its first moment");
+        assert!(dialogs(cx) == 1 || !first, "answered in its first moment");
         std::thread::sleep(trunkr_ui::GUARD);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

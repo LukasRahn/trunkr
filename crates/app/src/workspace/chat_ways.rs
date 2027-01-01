@@ -6,17 +6,19 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Task, Window};
-use trunkr_core::browser_pane::stored_url;
 use trunkr_core::layout::Dir;
 use trunkr_core::layout::PaneId;
-use trunkr_core::page_files::{HtmlFile, html_file, there_without_links, url_of};
+use trunkr_core::page_files::there_without_links;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::terminal_paths::parse_terminal_path;
 use trunkr_core::workspace_files::terminal_path_resolver;
 
 use super::Workspace;
-use crate::chat_pane::stills::FOLDER as PAGES;
+use super::all_pages::address_of;
+use super::page_home::Seat;
+use crate::browser_pane::own_file;
+use crate::page_store::FOLDER as PAGES;
 use crate::pane::{FileWay, PageWay, WebWay};
 use crate::show_in_folder::{self, as_the_system_writes};
 
@@ -134,6 +136,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(way, PageWay::Keep(_) | PageWay::All) {
+            return self.do_with_page(id, file, way, window, cx);
+        }
         let file = file.to_path_buf();
         let own = crate::config::data_dir(cx).map(|data| data.join(PAGES));
         let own = own.is_some_and(|own| file.parent() == Some(&own));
@@ -141,47 +146,61 @@ impl Workspace {
             let look = file.clone();
             let there = cx.background_spawn(async move { still_there(&look, own) }).await;
             let _ = this.update_in(cx, |ws, window, cx| match way {
-                _ if !there => ws.hint(id, "It is not there", true, cx),
+                _ if !there => ws.page_is_missed(id, own, window, cx),
                 PageWay::Folder => show_in_folder::show(&file, cx).detach(),
                 PageWay::Browser => show_in_folder::browse(&file, cx),
                 PageWay::Beside => ws.page_beside(id, &file, window, cx),
+                PageWay::Save(_) | PageWay::Copy => ws.take_page(id, file, own, way, window, cx),
+                PageWay::Keep(_) | PageWay::All => {}
             });
         })
         .detach();
     }
 
-    /// The page in `file` beside pane `id`: in the browser pane of its tab that has it or another
-    /// page of an answer, else in a new one. The keyboard stays where it is.
-    fn page_beside(
+    /// The page in `file` beside pane `id`: in the browser pane of its tab that has it, or has another
+    /// page of an answer that the user left nothing on, else in a new one. Without room for that it is
+    /// in a tab of its own, as where the pane has a window of its own. Beside, the keyboard stays where
+    /// it is.
+    pub(super) fn page_beside(
         &mut self,
         id: PaneId,
         file: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tab_index_of_pane(id) else { return };
         // As the disk has it, which is what a pane says of its page.
-        let page = html_file(file, &[]).ok();
-        let Some(url) = page.as_ref().map(HtmlFile::url).or_else(|| url_of(file)) else { return };
-        let ours = page.as_ref().zip(crate::config::data_dir(cx)).and_then(|(page, dir)| {
-            let own = html_file(&dir.join(PAGES).join(&page.name), &[]).ok()?;
-            (own == *page).then(|| url_of(&page.folder).map(|url| format!("{url}/")))?
+        let Some(url) = address_of(file) else { return };
+        let own = own_file(&url, cx).is_some();
+        let tab = self.tabs.tab_of(id);
+        let there = tab.and_then(|tab| {
+            let mut panes = self.panes_in_tab(tab).into_iter();
+            panes.find_map(|pane| {
+                let view = self.browser_view_of(pane)?;
+                (view.read(cx).url() == url).then_some((pane, view))
+            })
         });
-        let views = self.panes_in_tab(tab).into_iter().filter_map(|p| self.browser_view_of(p));
-        let views: Vec<_> = views.collect();
-        let there = |is: &dyn Fn(&str) -> bool| views.iter().find(|v| is(v.read(cx).url()));
-        let ours = |at: &str| ours.as_deref().is_some_and(|ours| at.starts_with(ours));
-        if let Some(view) = there(&|at| at == url).or_else(|| there(&ours)).cloned() {
-            self.unmaximize_tab_of(id);
-            return view.update(cx, |view, cx| view.come_to(&url, window, cx));
+        let seat = match there {
+            Some((pane, view)) => Seat::In(pane, view),
+            None if own || tab.is_none() => self.seat_of_page(id, |_| true, cx),
+            None => Seat::Beside(id),
+        };
+        let pane = match seat {
+            Seat::In(pane, view) => {
+                self.unmaximize_tab_of(id);
+                // One that shows it stays as the user left it.
+                view.update(cx, |view, cx| view.be_on(&url, window, cx));
+                Some(pane)
+            }
+            Seat::Beside(pane) => self.split_page(pane, &url, cx),
+            Seat::Alone => None,
+        };
+        match pane {
+            Some(pane) if own => self.whole_if_narrow(pane, id, window, cx),
+            Some(_) => {}
+            None => self.in_main(window, cx, move |ws, window, cx| {
+                ws.page_alone(id, &url, false, window, cx);
+            }),
         }
-        self.unmaximize_tab_of(id);
-        let new = self.tabs.next_pane_id();
-        if !self.tabs.split_beside(id, Dir::Row, new, &PaneLaunch::default()) {
-            return trunkr_ui::flash_refused(window, cx, super::NO_ROOM);
-        }
-        self.tabs.set_browser(new, serde_json::json!({"url": stored_url(&url)}));
-        self.browsers.first_url.insert(new, url);
         cx.notify();
     }
 

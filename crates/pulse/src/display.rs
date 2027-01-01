@@ -66,7 +66,7 @@ pub fn next_notice(info: Option<&PulseInfo>, last: &mut Option<&'static str>) ->
 
 /// `Done in 6 min`, `Done in 37 s`, or `Done` for a turn whose time nobody knows. `dur` in the
 /// hook's shape: `37s`, `6m4s`.
-fn done_line(dur: Option<&str>) -> String {
+pub fn done_line(dur: Option<&str>) -> String {
     match dur.and_then(|d| d.strip_suffix('s')) {
         Some(d) => match d.split_once('m') {
             Some((min, _)) => format!("Done in {min} min"),

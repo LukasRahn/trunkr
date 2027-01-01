@@ -22,6 +22,7 @@ one.
 - A `?` that ends a word (nothing or a blank after it) wraps with that word and never stands alone
   on the next line; inside an address the text may still break before it (`LineWrapper::joins_word`,
   used by `wrap_line`, `truncate_wrapped_line` and the layout of wrapped text).
+- A shortcut (`Ctrl+Shift+F`) goes to the next line whole: a `+` joins what stands beside it.
 - `KeystrokeEvent::is_held` tells a keystroke interceptor that a key is held down, as the key event
   itself does: a chord that closes something counts once per press.
 - `Window::set_focus_fallback` names what keys and actions go to while the focused element is not in

@@ -9,12 +9,17 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
 use trunkr_core::chrome::{ChromeTheme, Rgba};
 
-/// So many pages of one answer show; the rest stays code.
+pub mod wrong;
+
+/// So many pages of one answer show with their picture; those after them are a line that opens them.
 pub const MAX: usize = 8;
+/// So many of one answer are pages at all; the rest stays code.
+pub const MOST: usize = 100;
 /// What a page's document may load: what it has in itself, nothing from any network and no file. A
 /// file could lie on another computer, and Windows would sign the user in there.
 pub const RULES: &str = "default-src 'none'; script-src 'unsafe-inline'; \
@@ -28,17 +33,26 @@ Your answers show in a chat that can draw a page inside them. Where a picture sa
 (a chart, a diagram, a comparison, a mockup, a report), write the page into your answer as a fenced \
 block whose first line is ```html page Short title. The user sees the page in that place, never its \
 code, so do not announce the block or explain how it is made.\n\
-- Write only what goes into <body>, with <style> and <script> where needed. The page has no network: \
-no library, font or picture from elsewhere loads. Draw charts as inline SVG.\n\
+- Write only what goes into <body>, with <style> and <script> where needed: no whole document, and \
+no library, font or picture from elsewhere, for the page has no network. If it has three backticks \
+in it, fence it with four.\n\
 - It has the app's look already: ground, font, headings, tables, links, buttons. Use no colours of \
 your own but these, so it fits light and dark: var(--text), var(--dim), var(--line), var(--card), \
 var(--accent), var(--good), var(--warn), var(--bad), and var(--c1) to var(--c6) in that order for \
-the series of a chart, each with a label. Classes there are: .cards (a grid that wraps), .card, \
-.big (a large number), .dim.\n\
-- The answer shows a still picture of it, 300 to 780 px wide and as high as the page, 1600 px at \
-most. It must say everything without a click or a hover, and wrap in a narrow one. The user can open \
-the page itself, where buttons and fields work.\n\
-- Keep it small. To change a page, write it again whole.\n\
+the series of a chart, each with a label.\n\
+- Classes there are: .cards (a grid that wraps) with .card in it, .big (a large number), .dim, \
+.note (a word on the side, also with .good, .warn or .bad), <ol class=\"steps\"> (a timeline where \
+each begins with a <time>), <div class=\"tabs\"> (a tab for each <section title=\"Name\"> in it).\n\
+- For a chart write <table data-chart=\"bars\"> or \"lines\": the first column has the labels, each \
+other one is a series with its name in the head. The app draws it. Any other drawing is inline \
+SVG.\n\
+- The answer shows a still picture of it, 300 to 780 px wide. It must say everything without a \
+click or a hover, wrap in a narrow one, and begin with what matters most: what is higher than the \
+chat goes on only where the user opens the page itself. There buttons and fields work.\n\
+- Where you ask for a choice, give each button data-say=\"Take B\" (or a form, which adds its named \
+fields): a click writes that into the user's next message.\n\
+- Keep it small. To change a page, write it again whole under the same title: that makes it the \
+next version.\n\
 - An HTML file that is there already shows the same way with ![title](path/to/file.html).\n\
 Use it where it helps, not for plain text. Code the user asked for stays a normal block.";
 
@@ -55,7 +69,10 @@ pub fn aside() -> String {
 
 /// The sums of every [`aside`] a version of the app has sent, the one of now first. Another note
 /// gets another sum: the one before stays, for the conversations that have it.
-const ASIDES: &[&str] = &["c4c9bcb532b14422d1372f4337b9f011a8c6be44004fde9d7ab2945b21acf193"];
+const ASIDES: &[&str] = &[
+    "d4429b84b8f06ae3cdbcea0cded9dba98add67bf2e0516973c87497cc17dd586",
+    "c4c9bcb532b14422d1372f4337b9f011a8c6be44004fde9d7ab2945b21acf193",
+];
 
 /// What the user said of a message that may end with an [`aside`]. Only the app's own words go:
 /// whatever else stands between such marks is somebody's, and the user is to see it.
@@ -102,8 +119,19 @@ pub fn without(md: &str) -> Cow<'_, str> {
     without_at(md).0
 }
 
+/// `md` with each page as one without a word in it: for a place that draws an answer small, and of a
+/// page its name alone.
+pub fn names_only(md: &str) -> Cow<'_, str> {
+    pages_as(md, |title| format!("~~~html page {title}\n~~~")).0
+}
+
 /// [`without`], and where in it the line of each page begins.
 pub fn without_at(md: &str) -> (Cow<'_, str>, Vec<usize>) {
+    pages_as(md, |title| format!("[{title}]"))
+}
+
+/// `md` with `says` in place of each page, by its title, and where that begins.
+fn pages_as(md: &str, says: impl Fn(&str) -> String) -> (Cow<'_, str>, Vec<usize>) {
     let mut at = Vec::new();
     if count(md) == 0 {
         return (Cow::Borrowed(md), at);
@@ -128,8 +156,8 @@ pub fn without_at(md: &str) -> (Cow<'_, str>, Vec<usize>) {
                     open = Some((fence, title.is_some()));
                     if let Some(title) = title {
                         at.push(out.len());
-                        let _ =
-                            writeln!(out, "[{}]", if title.is_empty() { "Page" } else { title });
+                        out.push_str(&says(if title.is_empty() { "Page" } else { title }));
+                        out.push('\n');
                         continue;
                     }
                 }
@@ -138,6 +166,12 @@ pub fn without_at(md: &str) -> (Cow<'_, str>, Vec<usize>) {
         out.push_str(line);
     }
     (Cow::Owned(out), at)
+}
+
+/// Whether an answer that has ended broke off within the page `html`, whose fence stayed open: some
+/// agents only forget to close it.
+pub fn broke_off(html: &str) -> bool {
+    !html.trim_end().ends_with('>')
 }
 
 /// The marks a line opens a fenced block with, and what stands behind them.
@@ -156,6 +190,9 @@ pub(crate) fn closes(line: &str, fence: &str) -> bool {
         && line.chars().all(|c| fence.starts_with(c))
 }
 
+/// What a page without a title is called.
+pub const UNTITLED: &str = "Page";
+
 /// What a page is called: what the agent wrote behind the fence, else its own title.
 pub fn name_of(title: &str, html: &str) -> String {
     let own = || {
@@ -166,12 +203,13 @@ pub fn name_of(title: &str, html: &str) -> String {
     };
     let name = Some(title.trim().to_owned()).filter(|t| !t.is_empty()).or_else(own);
     let name = name.map(|name| crate::model::line(&name)).filter(|name| !name.is_empty());
-    name.unwrap_or_else(|| "Page".to_owned())
+    name.unwrap_or_else(|| UNTITLED.to_owned())
 }
 
 /// The whole document of a page called `name`, whose body the agent wrote as `html`, with the style
 /// sheet `look`. A document of its own it may have written: a browser goes on from here as if it
-/// were one.
+/// were one. The style sheet is the last of ours before the agent's words, which [`parts_of`] goes by:
+/// whatever else the app puts there stands before it.
 pub fn document(name: &str, look: &str, html: &str) -> String {
     let name = name.replace('&', "&amp;").replace('<', "&lt;");
     format!(
@@ -179,8 +217,59 @@ pub fn document(name: &str, look: &str, html: &str) -> String {
          <meta http-equiv=\"Content-Security-Policy\" content=\"{RULES}\">\n\
          <meta name=\"referrer\" content=\"no-referrer\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n\
-         <title>{name}</title>\n<style>\n{look}</style>\n{html}\n"
+         <title>{name}</title>\n<script>\n{}</script>\n<style>\n{look}</style>\n{html}\n",
+        *OWN
     )
+}
+
+/// The name and the body of the page `document` was made of ([`document`]), to give it another look.
+/// `None`: it is none of the app's.
+pub fn parts_of(document: &str) -> Option<(String, &str)> {
+    let head = document.strip_prefix("<!doctype html>\n<meta charset=\"utf-8\">\n")?;
+    let (head, html) = head.split_once("</style>\n")?;
+    let (_, name) = head.split_once("<title>")?;
+    let (name, _) = name.split_once("</title>")?;
+    let name = name.replace("&lt;", "<").replace("&amp;", "&");
+    Some((name, html.strip_suffix('\n').unwrap_or(html)))
+}
+
+/// The words a page shows, for a search: at most so many bytes, one gap between two.
+pub fn words(html: &str) -> String {
+    const MOST: usize = 20_000;
+    // As long as `html`, byte for byte.
+    let low = html.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut at = 0;
+    while out.len() < MOST {
+        let Some(tag) = low[at..].find('<').map(|i| at + i) else {
+            out.push_str(&html[at..]);
+            break;
+        };
+        out.push_str(&html[at..tag]);
+        out.push(' ');
+        let end = |of: &str| low[tag..].find(of).map(|i| tag + i + of.len());
+        let unseen = ["script", "style", "title"];
+        let unseen = unseen.into_iter().find(|name| low[tag + 1..].starts_with(name));
+        let next = match unseen {
+            _ if low[tag..].starts_with("<!--") => end("-->"),
+            Some(name) => end(&format!("</{name}")).and_then(|i| Some(i + low[i..].find('>')? + 1)),
+            // `a < b` is no tag.
+            None if !low[tag + 1..]
+                .starts_with(|c: char| c.is_ascii_alphabetic() || "/!".contains(c)) =>
+            {
+                out.push('<');
+                Some(tag + 1)
+            }
+            None => end(">"),
+        };
+        let Some(next) = next else { break };
+        at = next;
+    }
+    let out = [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&amp;", "&")]
+        .into_iter()
+        .fold(out, |out, (code, it)| out.replace(code, it));
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::model::prefix(&out, MOST).to_owned()
 }
 
 /// The file the page `html` called `name` goes into: another one gets another name, the same one the
@@ -202,9 +291,17 @@ pub fn file_name(name: &str, html: &str) -> String {
 
 /// Whether a file is called as [`file_name`] calls one, so it is the app's.
 pub fn is_file_name(name: &str) -> bool {
-    let sum = name.strip_suffix(".html").and_then(|name| name.rsplit_once('-'));
-    let is_sum = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
-    sum.is_some_and(|(slug, sum)| !slug.is_empty() && sum.len() == 16 && sum.bytes().all(is_sum))
+    sum_in(name).is_some()
+}
+
+/// What in a file's name tells of its page, and nothing of what it says; `None`: the name is none of
+/// [`file_name`]'s.
+pub fn sum_in(name: &str) -> Option<&str> {
+    let (slug, sum) = name.strip_suffix(".html")?.rsplit_once('-')?;
+    let of_slug = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'z' | b'-');
+    let of_sum = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+    let is = !slug.is_empty() && slug.bytes().all(of_slug);
+    (is && sum.len() == 16 && sum.bytes().all(of_sum)).then_some(sum)
 }
 
 /// The colours of a chart's series on a dark ground and on a light one: neighbours stay apart for
@@ -215,15 +312,35 @@ const SERIES: [[u32; 6]; 2] = [
 ];
 
 /// The style sheet of the pages: the theme's colours by name, and what of a page needs no style of
-/// its own then.
+/// its own then. On a ground that is as light as the theme is dark, or the other way round, the
+/// colours are the other theme's (`own.js` finds such a one), and on paper the light one's.
 pub fn look(t: &ChromeTheme, ui_font: &str, mono_font: &str) -> String {
-    let css = |c: Rgba| {
-        // On the page's ground: a veil over another colour would be another one.
-        let Rgba { r, g, b, .. } = c.over(t.bg);
-        format!("#{r:02x}{g:02x}{b:02x}")
-    };
     let font = |name: &str| name.replace(['"', '\\', ';', '}', '<', '\n'], "");
-    let mut out = format!(":root{{color-scheme:{};", if t.is_light() { "light" } else { "dark" });
+    let scheme = |t: &ChromeTheme| if t.is_light() { "light" } else { "dark" };
+    let other = if t.is_light() { &ChromeTheme::GRAPHITE } else { &ChromeTheme::LIGHT };
+    let mine = colours(t);
+    let mut out = format!(
+        ":root{{color-scheme:{};{mine}--font:\"{}\",system-ui,sans-serif;\
+         --mono:\"{}\",ui-monospace,monospace}}\n",
+        scheme(t),
+        font(ui_font),
+        font(mono_font)
+    );
+    for t in [t, other] {
+        let _ = writeln!(out, "[data-ground={0}]{{color-scheme:{0};{1}}}", scheme(t), colours(t));
+    }
+    let paper = if t.is_light() { mine } else { colours(&ChromeTheme::LIGHT) };
+    let _ = writeln!(out, "@media print{{:root{{color-scheme:light;{paper}}}}}");
+    out.push_str(&SHEET);
+    out
+}
+
+/// The colours a page can name, as a theme has them.
+fn colours(t: &ChromeTheme) -> String {
+    let light = usize::from(t.is_light());
+    // On the page's ground: a veil over another colour would be another one.
+    let own = |c: Rgba| c.over(t.bg);
+    let mut out = String::new();
     for (name, colour) in [
         ("bg", t.bg),
         ("text", t.text),
@@ -237,58 +354,46 @@ pub fn look(t: &ChromeTheme, ui_font: &str, mono_font: &str) -> String {
         ("warn", t.warning),
         ("bad", t.danger),
     ] {
-        let _ = write!(out, "--{name}:{};", css(colour));
+        let Rgba { r, g, b, .. } = own(colour);
+        let _ = write!(out, "--{name}:#{r:02x}{g:02x}{b:02x};");
     }
-    for (i, colour) in SERIES[usize::from(t.is_light())].iter().enumerate() {
+    for (i, colour) in SERIES[light].iter().enumerate() {
         let _ = write!(out, "--c{}:#{colour:06x};", i + 1);
     }
-    let _ = writeln!(
-        out,
-        "--font:\"{}\",system-ui,sans-serif;--mono:\"{}\",ui-monospace,monospace}}",
-        font(ui_font),
-        font(mono_font)
-    );
-    out.push_str(STYLES);
+    // These are seen on the ground and on a card alike.
+    for (name, colour, veil) in [
+        ("wash", t.text, [0.08, 0.07]),
+        ("wash-more", t.text, [0.14, 0.12]),
+        ("thumb", t.text, [0.22, 0.25]),
+        ("good-wash", t.added, [0.13, 0.1]),
+        ("warn-wash", t.warning, [0.13, 0.1]),
+        ("bad-wash", t.danger, [0.13, 0.1]),
+    ] {
+        let Rgba { r, g, b, .. } = own(colour);
+        let _ = write!(out, "--{name}:rgb({r} {g} {b}/{});", veil[light]);
+    }
     out
 }
 
-const STYLES: &str = "\
-*,*::before,*::after{box-sizing:border-box}
-html{background:var(--bg)}
-body{margin:0;padding:16px;background:var(--bg);color:var(--text);font:14px/1.5 var(--font);\
-overflow-wrap:break-word}
-body>:first-child{margin-top:0}
-body>:last-child{margin-bottom:0}
-h1,h2,h3,h4{margin:1.2em 0 .5em;line-height:1.25;font-weight:600}
-h1{font-size:20px}h2{font-size:17px}h3{font-size:15px}h4{font-size:14px}
-p,ul,ol,table,pre,figure,blockquote{margin:0 0 12px}
-ul,ol{padding-left:22px}
-a{color:inherit;text-decoration-color:var(--dim);text-underline-offset:2px}
-hr{border:0;border-top:1px solid var(--line);margin:16px 0}
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
-th,td{padding:6px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
-th{color:var(--dim);font-weight:600}
-code,pre,kbd{font-family:var(--mono);font-size:.93em}
-code,kbd{background:var(--card);border-radius:4px;padding:1px 4px}
-pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;\
-white-space:pre-wrap}
-pre code{background:none;padding:0}
-blockquote{border-left:2px solid var(--line);padding-left:12px;color:var(--dim)}
-img,svg,video,canvas{max-width:100%}
-svg text{font-family:var(--font);fill:var(--text)}
-button,input,select,textarea{font:inherit;color:var(--text);background:var(--card);\
-border:1px solid var(--line);border-radius:6px;padding:5px 10px}
-button{cursor:pointer}
-button:hover{background:var(--active)}
-:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;\
-margin:0 0 12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
-.card>:first-child{margin-top:0}
-.card>:last-child{margin-bottom:0}
-.big{font-size:26px;line-height:1.2;font-weight:600}
-.dim{color:var(--dim)}
-";
+/// What a page looks like without a style of its own, and the app's own part of one: tabs, charts
+/// from a table, a text that is read on its ground.
+static SHEET: LazyLock<String> = LazyLock::new(|| bare(include_str!("page/sheet.css")));
+static OWN: LazyLock<String> = LazyLock::new(|| bare(include_str!("page/own.js")));
+
+/// `source` without what only we read: its comments, each in lines of its own, and its indents.
+fn bare(source: &str) -> String {
+    let mut out = String::new();
+    let mut comment = false;
+    for line in source.lines().map(str::trim) {
+        comment |= line.starts_with("/*");
+        if !comment && !line.is_empty() && !line.starts_with("//") {
+            out.push_str(line);
+            out.push('\n');
+        }
+        comment &= !line.ends_with("*/");
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
@@ -315,8 +420,16 @@ mod tests {
         let shown = "````md\n```html page X\nx\n```\n````";
         assert_eq!(without(shown), shown);
         assert_eq!(without("```html page\n<b>not done"), "[Page]\n");
+        assert!(broke_off("<b>not done") && !broke_off("<b>done</b>\n"));
         assert_eq!(without_at(md).1, ["Here:\n\n".len()]);
         assert!(matches!(without("no page here"), Cow::Borrowed(_)));
+        use crate::text::{Block, Source};
+        let named = crate::text::parse(&names_only(md));
+        let page = named.iter().find_map(|block| match block {
+            Block::Page { title, what: Source::Html(html), .. } => Some((title.as_str(), html)),
+            _ => None,
+        });
+        assert_eq!(page, Some(("Sales", &String::new())));
         assert!(may_have(md) && may_have("![a](b.HTML)") && count(&format!("{md}\n{md}")) == 2);
         assert!(!may_have("![a](b.png) and a.html".trim_end_matches(" and a.html")));
     }
@@ -344,6 +457,12 @@ mod tests {
         let rules = page.find("Content-Security-Policy").unwrap();
         assert!(!page.contains("</title><script>x()"));
         assert!(rules < page.find("<html>").unwrap() && rules < page.find("<script").unwrap());
+        // Ours says nothing that ends it or that reads as the end of the head.
+        assert_eq!(page.matches("</style>").count(), 1);
+        assert_eq!(page.matches("</script>").count(), 2);
+        assert!(!OWN.contains("//") || !OWN.lines().any(|line| line.starts_with("//")));
+        // The list of pages reads the beginning of a file for its title and must find it whole.
+        assert!(page.find("</style>").unwrap() < 48 * 1024);
         assert!(page.find("<style>\nb{}\n</style>").unwrap() < page.find("<html>").unwrap());
         for no in ["http", "\"", "*", "file:", "'self'"] {
             assert!(!RULES.contains(no), "{no}");
@@ -363,6 +482,30 @@ mod tests {
         assert!(is_file_name(&file) && !is_file_name("report.html"));
     }
 
+    /// WHEN a page gets another look THEN its words and its title are the ones the agent wrote,
+    /// whatever stands in them.
+    #[test]
+    fn a_page_is_read_out_of_its_document() {
+        let html = "<style>\nb{}</style>\n<p>1 &lt; 2</p>\n";
+        let page = document("A & <b> &lt;", "a{}\n", html);
+        assert_eq!(parts_of(&page), Some(("A & <b> &lt;".to_owned(), html)));
+        assert_eq!(parts_of("<html><style>\n</style>\nx"), None);
+        for no in
+            ["../a-0123456789abcdef.html", "a/b-0123456789abcdef.html", "-0123456789abcdef.html"]
+        {
+            assert!(!is_file_name(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_pages_words_are_what_it_shows() {
+        let html = "<!-- no --><h1>Sales</h1><style>a > b{}</style><script>if (a < b) {}</script>\
+            <p>1 < 2&nbsp;&amp; <b>more</b><br>here</p><STYLE>x</STYLE><script>open";
+        assert_eq!(words(html), "Sales 1 < 2 & more here");
+        assert!(words(&"\u{e4} ".repeat(20_000)).len() <= 20_000);
+        assert_eq!(words("a <"), "a <");
+    }
+
     #[test]
     fn the_look_has_every_colour_the_agents_are_told_of() {
         for t in [&ChromeTheme::GRAPHITE, &ChromeTheme::LIGHT] {
@@ -372,9 +515,30 @@ mod tests {
             for name in names {
                 assert!(css.contains(&format!("{name}:#")), "{name}");
             }
-            for class in [".cards", ".card", ".big", ".dim"] {
-                assert!(NOTE.contains(class) && css.contains(&format!("\n{class}{{")), "{class}");
+            for class in [".cards", ".card", ".big", ".dim", ".note"] {
+                assert!(
+                    NOTE.contains(class) && css.contains(&format!(":where({class}){{")),
+                    "{class}"
+                );
             }
+            // Whatever the sheet names is there, on a ground of the page's own too.
+            for of in css.split("var(").skip(1).filter_map(|v| v.split(')').next()) {
+                let of_note = ["--its", "--sign"].contains(&of);
+                assert!(of_note || css.contains(&format!("{of}:")), "{of}");
+            }
+            assert!(css.contains("[data-ground=light]{") && css.contains("[data-ground=dark]{"));
+            assert!(!css.contains("/*") && !css.contains("*/"));
+        }
+        let paper = |t| {
+            look(t, "a", "b")
+                .lines()
+                .find(|l| l.starts_with("@media print{:root"))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(paper(&ChromeTheme::GRAPHITE), paper(&ChromeTheme::LIGHT));
+        for part in ["class=\"steps\"", "class=\"tabs\"", "data-chart=\"bars\"", "data-say="] {
+            assert!(NOTE.contains(part), "{part}");
         }
         assert!(look(&ChromeTheme::LIGHT, "a", "b").starts_with(":root{color-scheme:light"));
     }

@@ -164,7 +164,7 @@ fn a_commit_a_diff_and_a_merge_go_through_git_alone() {
     let resolve = |choice| git.resolve(&at, &row, choice, false);
     assert_eq!(resolve(Choice::Ours), Err("Does not work on a server yet".into()));
     assert_eq!(resolve(Choice::AsItIs), Ok(Resolved::MarksLeft));
-    assert_eq!(git.go(&at, &open, Go::Back), Ok(Ended::Done));
+    assert_eq!(git.go(&at, &open, Go::Back), Ok((Ended::Done, None)));
     assert_eq!(git.operation(&at), Ok(None));
     merge().unwrap();
     fs::write(dir.join("a.txt"), "mine\n").unwrap();
@@ -172,6 +172,54 @@ fn a_commit_a_diff_and_a_merge_go_through_git_alone() {
     // It changes no file, and is a commit all the same.
     git.commit(&at, "Merged", &all(&git, &at), false, &watch).unwrap();
     assert_eq!(plain(&dir, &["rev-list", "--count", "--merges", "HEAD"]), "1");
+}
+
+/// git itself says what it ignores there: nothing is looked at on this disk.
+#[test]
+fn an_ignored_file_on_a_server_is_in_the_way_of_a_switch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "app");
+    let (git, at) = trusted(&dir);
+    fs::write(dir.join(".gitignore"), "*.local\n").unwrap();
+    plain(&dir, &["add", "."]);
+    plain(&dir, &["commit", "-qm", "ignore"]);
+    plain(&dir, &["switch", "-qc", "other"]);
+    for name in ["keys.local", "more.local", "plain.txt"] {
+        fs::write(dir.join(name), "theirs\n").unwrap();
+    }
+    plain(&dir, &["add", "-f", "."]);
+    plain(&dir, &["commit", "-qm", "keys"]);
+    plain(&dir, &["switch", "-q", "main"]);
+    let branches = git.branches(&at.root).unwrap();
+    let other = branches.all.iter().find(|branch| branch.name == "other").unwrap();
+    fs::write(dir.join("keys.local"), "mine\n").unwrap();
+    assert_eq!(git.switch(&at, other), Err("keys.local is in the way".into()));
+    assert_eq!(fs::read_to_string(dir.join("keys.local")).unwrap(), "mine\n");
+    fs::remove_file(dir.join("keys.local")).unwrap();
+    assert_eq!(git.switch(&at, other), Ok(()));
+}
+
+/// git does not look below a repository of its own for what is ignored, and says so with an error.
+#[test]
+fn a_repository_of_its_own_on_a_server_gives_way_to_a_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "app");
+    let (git, at) = trusted(&dir);
+    plain(&dir, &["switch", "-qc", "other"]);
+    fs::create_dir(dir.join("lib")).unwrap();
+    fs::write(dir.join("lib/a.txt"), "theirs\n").unwrap();
+    plain(&dir, &["add", "."]);
+    plain(&dir, &["commit", "-qm", "a folder"]);
+    plain(&dir, &["switch", "-q", "main"]);
+    let tip = plain(&dir, &["rev-parse", "HEAD"]);
+    let entry = format!("160000,{},lib", tip.trim());
+    plain(&dir, &["update-index", "--add", "--cacheinfo", &entry]);
+    plain(&dir, &["commit", "-qm", "its own"]);
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    let branches = git.branches(&at.root).unwrap();
+    let other = branches.all.iter().find(|branch| branch.name == "other").unwrap();
+    assert_eq!(git.switch(&at, other), Ok(()));
+    assert_eq!(fs::read_to_string(dir.join("lib/a.txt")).unwrap(), "theirs\n");
 }
 
 #[test]
@@ -196,13 +244,13 @@ fn what_git_is_in_the_middle_of_is_read_from_its_own_words() {
     assert_eq!(rebase.step, Some((1, 2)));
     fs::write(dir.join("a.txt"), "both\n").unwrap();
     plain(&dir, &["add", "."]);
-    assert_eq!(git.go(&at, &rebase, Go::On), Ok(Ended::Done));
+    assert_eq!(git.go(&at, &rebase, Go::On), Ok((Ended::Done, None)));
     for (step, kind) in [("cherry-pick", Kind::CherryPick), ("revert", Kind::Revert)] {
         plain(&dir, &[step, "main~"]);
         let open = git.operation(&at).unwrap().unwrap();
         assert_eq!(open.kind, kind);
         assert!(plain(&dir, &["rev-parse", "main~"]).starts_with(&open.id) && !open.id.is_empty());
-        assert_eq!(git.go(&at, &open, Go::Back), Ok(Ended::Done));
+        assert_eq!(git.go(&at, &open, Go::Back), Ok((Ended::Done, None)));
     }
 }
 

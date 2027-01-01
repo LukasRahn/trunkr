@@ -26,14 +26,23 @@ of the work and the testing happens on Windows.
   they are. For Claude Code, Codex, OpenCode, Gemini CLI and Qoder the sidebar and the pane show
   who works, who needs you and who is done. An agent can show as a chat instead, where you see what
   a turn changed and write to it on a line.
+- **Home and overview.** Home lists who needs you, who works and what got done. A chat's question you
+  answer right there, a terminal's one click away. One click shows every pane of every project at once,
+  with agents and terminals live.
+- **Pages.** An agent can make a page, such as a chart, a table or a mockup. It opens beside its
+  chat and keeps its versions, which you can lay over each other on Windows. Your notes on it and
+  the buttons you press go into the message you write.
 - **Accounts.** Claude Code, Codex and OpenCode can each have several accounts, and you pick one
   per agent you start. When a plan reaches its limit, the agent goes on with the same conversation
   under the account with the most room. You have 10 seconds to stop that, and can switch it off.
   Without such an account it goes on once the limit resets, if you say so.
 - **Git.** One button always does the next step: commit, push, pull or open a pull request. Tick the
   files that go in, and let Claude write the message if you like. Browse the history, switch
-  branches and settle conflicts. A note you write on a changed line goes to the agent. Pull requests
-  and their checks need GitHub's `gh`.
+  branches and settle conflicts. All that a branch changed shows in one scroll, where you tick off
+  what you have looked at. A note you write on a changed line goes to the agent. Pull requests, their
+  comments and their checks need GitHub's `gh`.
+- **Files and search.** Edit text, see pictures, and read Markdown as it is meant to look. The search
+  finds projects, files, agents and earlier conversations, and the words in a project's files.
 - **Browser pane.** Pick an element of the page and send it to an agent, with a note and a picture.
 - **Servers.** Terminals, agents, git and files over SSH, with saved passwords and reconnect. "Add
   project" offers the hosts of your SSH config. Copy files over SFTP, and switch on port forwards.
@@ -114,7 +123,8 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 
 | Windows, Linux | Mac | Action |
 |---|---|---|
-| Ctrl+K | Cmd+K | Search projects, agents and actions |
+| Ctrl+K | Cmd+K | Search projects, files, agents and actions |
+| Ctrl+Shift+F | Shift+Cmd+F | Search in the files of a project |
 | Ctrl+T / Ctrl+W | Cmd+T / Cmd+W | New tab / close tab |
 | Ctrl+Shift+N | Shift+Cmd+N | Just start, without a project |
 | Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp | the same | Next / previous tab |
@@ -125,6 +135,7 @@ and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 | Ctrl+B / Ctrl+J | Cmd+B / Cmd+J | Show / hide the sidebar / the right sidebar |
 | Ctrl+Shift+B / Ctrl+Shift+J | Shift+Cmd+B / Shift+Cmd+J | Keyboard into the projects / the right sidebar |
 | Ctrl+Shift+A | Shift+Cmd+A | Go round the agents that wait for you or are done |
+| Ctrl+Shift+O | Shift+Cmd+O | Overview: all panes of all projects, small |
 | Ctrl+Shift+M | Shift+Cmd+M | Messages |
 | Shift+Enter | the same | New line in the prompt of Claude Code, Codex or OpenCode |
 | Alt+arrows | Alt+Cmd+arrows | Move focus |

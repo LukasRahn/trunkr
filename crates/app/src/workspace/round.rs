@@ -116,6 +116,11 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(super) fn round_at(&self) -> Option<PaneId> {
+        self.round.as_ref().map(|round| round.here.pane)
+    }
+
     fn has_card(&self, pane: PaneId) -> bool {
         self.asks.iter().any(|ask| ask.pane == pane)
     }
@@ -172,12 +177,15 @@ impl Workspace {
         Stop { active: self.active, ..stop }
     }
 
-    /// Whether the user is still where the round brought them.
+    /// Whether the user is still where the round brought them: at its pane, in front of its window, or
+    /// on Home, which has the card itself.
     fn is_at(&self, stop: &Stop) -> bool {
         let gone = !self.panes.contains_key(&stop.pane);
         gone || self.active == stop.active
             && self.open.settings.is_none()
-            && (self.panes_in_front() || self.detached.panes.contains_key(&stop.pane))
+            && (self.panes_in_front()
+                || self.detached.panes.contains_key(&stop.pane)
+                || self.on_home() && self.has_card_on_home(stop.pane))
     }
 
     /// On to the next one; back once none is left. `by_itself`: nobody pressed anything, so the keys

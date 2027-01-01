@@ -6,16 +6,21 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{Conflict, Entry, EntryKind};
+use trunkr_git::discard::Kept;
 use trunkr_git::operation::{Choice, Go, Kind, Operation, Resolved};
-use trunkr_git::service::{Git, RepoAt};
+use trunkr_git::remote::Ended;
+use trunkr_git::service::{Disk, Git, RepoAt};
 use trunkr_ui::{
     Button, ButtonVariant, ChoiceKind, DialogOptions, MenuFamily, MenuItem, Pressed, Size, Tip,
     cut_text, hsla, menu_anchor, open_dropdown,
 };
 
 use super::changes::{Later, NO_NAME, split};
+use super::discard::kept_label;
+use super::next::Offer;
 use super::{GitPanel, Job, Open, Shows, keeps_keys};
 use crate::icons;
+use crate::workspace::{Message, say};
 
 /// What an operation other than a plain commit is at: "Merging · 2 conflicts",
 /// "Rebasing feat/login · 3 of 7".
@@ -47,6 +52,28 @@ fn words(kind: Kind) -> (&'static str, &'static str, &'static str) {
         Kind::CherryPick => ("Abort the cherry-pick?", "Cherry-pick", "Commit picked"),
         Kind::Revert => ("Abort the revert?", "Revert", "Commit reverted"),
     }
+}
+
+const BRING_BACK: &str = "Bring back";
+
+/// What the question says of the changes `rows`, which go too and are no part of it. None is kept on a
+/// server.
+fn beside_line(rows: &[Entry], during: Kind, on_disk: bool) -> Option<String> {
+    let of = match during {
+        Kind::Merge => "the merge",
+        Kind::Rebase => "the rebase",
+        Kind::Am => "the patches",
+        Kind::CherryPick => "the cherry-pick",
+        Kind::Revert => "the revert",
+    };
+    let first = name(rows.first()?);
+    let (who, are, go, them) = match rows.len() - 1 {
+        0 => (first, "is", "goes", "it"),
+        more => (format!("{first} and {more} more"), "are", "go", "them"),
+    };
+    let back = format!("{go} too. You can bring {them} back for 7 days.");
+    let lost = if on_disk { back } else { format!("{are} lost too.") };
+    Some(format!("{who} {are} not part of {of} and {lost}"))
 }
 
 /// What a conflict is about. git calls the side a rebase puts the commits on "ours".
@@ -170,13 +197,9 @@ impl GitPanel {
     }
 
     fn ask_abort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.open() else { return };
-        let Some(operation) = open.operation.clone() else { return };
-        let mut body = "What you resolved so far is lost.".to_owned();
-        if self.agent_works(&open.at, cx) {
-            body.push_str(" An agent is working here.");
-        }
-        self.ask_go(words(operation.kind).0, body, "Abort", "Keep going", Go::Back, window, cx);
+        let Some(operation) = self.open().and_then(|open| open.operation.as_ref()) else { return };
+        let (title, body) = (words(operation.kind).0, "What you resolved so far is lost.");
+        self.ask_go(title, body, "Abort", "Keep going", Go::Back, window, cx);
     }
 
     fn ask_skip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -185,13 +208,50 @@ impl GitPanel {
         if !open.has_changes() {
             return self.go(Go::Over, window, cx);
         }
-        let body = "Its changes are left out.".to_owned();
+        let body = "Its changes are left out.";
         self.ask_go("Skip this commit?", body, "Skip", "Cancel", Go::Over, window, cx);
+    }
+
+    /// Looks what else would go, which the question names, and asks.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_go(
+        &mut self,
+        title: &'static str,
+        body: &'static str,
+        yes: &'static str,
+        no: &'static str,
+        how: Go,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.checkout().cloned() else { return };
+        if !self.may_start(&at, window, cx) {
+            return;
+        }
+        let Some(operation) = self.open().and_then(|open| open.operation.clone()) else { return };
+        let (kind, epoch, on_disk) = (operation.kind, self.epoch, at.disk == Disk::Here);
+        let job = Job::new(Shows::Late, "Looking\u{2026}");
+        let work = move |git: &Git, at: &RepoAt| git.beside(at, &operation, how);
+        self.run(at, job, window, cx, work, move |this, beside, _, window, cx| {
+            if this.epoch != epoch {
+                return;
+            }
+            let beside = match beside {
+                Ok(beside) => beside,
+                Err(why) => return this.failed(words(kind).1, why, true, window, cx),
+            };
+            let agent =
+                how == Go::Back && this.open().is_some_and(|open| this.agent_works(&open.at, cx));
+            let agent = agent.then(|| "An agent is working here.".to_owned());
+            let body = [Some(body.to_owned()), beside_line(&beside, kind, on_disk), agent];
+            let body = body.into_iter().flatten().collect::<Vec<_>>().join(" ");
+            this.ask_sure(title, body, yes, no, how, window, cx);
+        });
     }
 
     /// Asks, and goes on only while it is still at the same step.
     #[allow(clippy::too_many_arguments)]
-    fn ask_go(
+    fn ask_sure(
         &mut self,
         title: &'static str,
         body: String,
@@ -231,9 +291,40 @@ impl GitPanel {
         };
         let work = move |git: &Git, at: &RepoAt| git.go(at, &operation, how);
         let job = Job::new(Shows::Bar, says);
-        self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
-            this.ended(what, said, done, here, window, cx)
+        let back = at.clone();
+        self.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
+            Ok((Ended::Done, Some(kept))) => {
+                this.say_kept(what, said, back, kept, here, window, cx)
+            }
+            done => this.ended(what, said, done.map(|(ended, _)| ended), here, window, cx),
         });
+    }
+
+    /// Says that it is over, and what went with it can be brought back.
+    #[allow(clippy::too_many_arguments)]
+    fn say_kept(
+        &mut self,
+        what: &'static str,
+        said: &'static str,
+        at: RepoAt,
+        kept: Kept,
+        here: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = format!("{said}. Kept {}", kept_label(&kept));
+        let back = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let undo = Later::Undo { id: kept.id.clone(), first: kept.first.clone() };
+            this.start(at.clone(), undo, window, cx)
+        };
+        if here && self.in_panel {
+            return self.say_done(line, Some(Offer::new(BRING_BACK, back)), cx);
+        }
+        let panel = cx.weak_entity();
+        let message = Message::news(what, line).action(BRING_BACK, move |_, window, cx| {
+            let _ = panel.update(cx, |this, cx| back(this, window, cx));
+        });
+        say(window, cx, message)
     }
 
     /// What can become of a file in conflict, for its row's button and its menu.

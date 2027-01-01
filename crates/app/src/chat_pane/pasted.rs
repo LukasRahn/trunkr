@@ -10,6 +10,7 @@ use gpui::{
     IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, canvas, deferred, div, px,
 };
+use trunkr_chat::page_notes::PageNotes;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_ui::{
     Button, ButtonVariant, IconButton, IconKind, Place, Popup, Size, TextArea, TextFieldEvent, Tip,
@@ -46,11 +47,31 @@ struct Shows {
     name: String,
     first: String,
     peek: String,
+    /// It is the user's notes on a page.
+    notes: Option<PageNotes>,
 }
 
 impl Pasted {
     pub(super) fn changed(&self) -> bool {
         self.changed
+    }
+
+    /// The notes on a page it is.
+    pub(super) fn notes(&self) -> Option<&PageNotes> {
+        self.shows.notes.as_ref()
+    }
+
+    pub(super) fn at(&self) -> Rc<Cell<Bounds<Pixels>>> {
+        self.at.clone()
+    }
+
+    /// The user wrote in it.
+    pub(super) fn is_now(&mut self, text: String) {
+        // Notes without one are gone once they close, and are notes until then.
+        let notes = self.shows.notes.take().filter(|_| text.is_empty());
+        self.shows = Shows::of(&text);
+        self.shows.notes = notes.or(self.shows.notes.take());
+        (self.text, self.changed) = (text, true);
     }
 }
 
@@ -63,13 +84,14 @@ impl Shows {
         if lines.next().is_some() {
             peek.push("\u{2026}".into());
         }
-        Shows { name: name(text), first, peek: peek.join("\n") }
+        let notes = PageNotes::read(text);
+        Shows { name: name(text), first, peek: peek.join("\n"), notes }
     }
 }
 
 /// One that is open.
 pub(super) struct Sheet {
-    id: u64,
+    pub(super) id: u64,
     area: Entity<TextArea>,
     _typed: Subscription,
 }
@@ -80,6 +102,9 @@ pub(super) fn is_long(text: &str) -> bool {
 
 /// `Pasted, 214 lines`. Of one long line that says nothing.
 pub(super) fn name(text: &str) -> String {
+    if let Some(notes) = PageNotes::read(text) {
+        return super::page_notes::called(&notes);
+    }
     match text.lines().count() {
         0 | 1 => format!("Pasted, {} characters", text.chars().count()),
         n => format!("Pasted, {n} lines"),
@@ -102,10 +127,12 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The cross on it. What the user wrote into it is not on the clipboard any more: it asks.
-    fn remove_pasted(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    /// The cross on it. What the user wrote into it is not on the clipboard any more, and notes never
+    /// were: it asks. Those of a message from before still stand there.
+    pub(super) fn remove_pasted(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pasted) = self.pasted.iter().find(|pasted| pasted.id == id) else { return };
-        if !pasted.changed {
+        let notes = pasted.notes().is_some() && !self.brought.contains(&id);
+        if !pasted.changed && !notes {
             self.close_card(window, cx);
             return self.drop_pasted(id, cx);
         }
@@ -118,8 +145,14 @@ impl ChatView {
                 }
             });
         };
-        let body = "You changed it, and it cannot be brought back.";
-        trunkr_ui::confirm(window, cx, "Remove the text?", body, "Remove", "Keep it", done);
+        let (title, body, no) = match pasted.notes() {
+            Some(_) => ("Remove the notes?", "They cannot be brought back.", "Keep them"),
+            None => {
+                let body = "You changed it, and it cannot be brought back.";
+                ("Remove the text?", body, "Keep it")
+            }
+        };
+        trunkr_ui::confirm(window, cx, title, body, "Remove", no, done);
     }
 
     pub(super) fn open_pasted(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -130,8 +163,7 @@ impl ChatView {
         let typed = cx.subscribe(&area, move |this, area, _: &TextFieldEvent, cx| {
             let text = area.read(cx).text(cx).to_string();
             if let Some(pasted) = this.pasted.iter_mut().find(|p| p.id == id && p.text != text) {
-                pasted.shows = Shows::of(&text);
-                (pasted.text, pasted.changed) = (text, true);
+                pasted.is_now(text);
                 this.note_face(cx);
                 cx.notify();
             }
@@ -142,10 +174,10 @@ impl ChatView {
     }
 
     /// An open one closed: with nothing left in it, it is none any more.
-    pub(super) fn sheet_closed(&mut self, sheet: &Sheet, cx: &mut Context<Self>) {
-        let empty = |pasted: &Pasted| pasted.id == sheet.id && pasted.text.trim().is_empty();
+    pub(super) fn sheet_closed(&mut self, id: u64, cx: &mut Context<Self>) {
+        let empty = |pasted: &Pasted| pasted.id == id && pasted.text.trim().is_empty();
         if self.pasted.iter().any(empty) {
-            self.drop_pasted(sheet.id, cx);
+            self.drop_pasted(id, cx);
         }
     }
 
@@ -163,7 +195,10 @@ impl ChatView {
 
     /// The pasted texts, as small sheets beside the pictures.
     pub(super) fn render_pasted(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let sheet = |pasted: &Pasted| {
+        let sheet = |pasted: &Pasted, cx: &mut Context<Self>| {
+            if let Some(notes) = pasted.notes() {
+                return self.render_notes(pasted, notes, t, cx);
+            }
             let (id, shows) = (pasted.id, &pasted.shows);
             let group = SharedString::from(format!("pasted-{id}"));
             let open = matches!(&self.card, Some(Card::Pasted(sheet)) if sheet.id == id);
@@ -209,7 +244,7 @@ impl ChatView {
                 .child(drop.invisible().group_hover(group, |s| s.visible()))
                 .into_any_element()
         };
-        self.pasted.iter().map(sheet).collect()
+        self.pasted.iter().map(|pasted| sheet(pasted, cx)).collect()
     }
 
     pub(super) fn render_sheet(

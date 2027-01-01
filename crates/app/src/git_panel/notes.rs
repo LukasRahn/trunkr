@@ -27,6 +27,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_git::graph::Oid;
 use trunkr_git::notes::{Found, InCommit, Lines, MAX_TEXT, Note, Notes, find, message, numbers};
 use trunkr_git::run::Watch;
+use trunkr_git::service::RepoAt;
 use trunkr_ui::{
     AreaLook, Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, TextArea, TextFieldEvent,
     Tip, confirm, flash, flash_refused, hsla, menu_anchor, open_dropdown, open_dropdown_above, rpx,
@@ -34,7 +35,7 @@ use trunkr_ui::{
 };
 
 use super::changes::{Group, find as find_file, grouped, split};
-use super::diff::{Columns, DiffDoc, DiffOut, LINE, Subject};
+use super::diff::{Columns, DiffDoc, DiffOut, LINE, Sheet, Subject};
 use super::history::Picked;
 use super::{GitPanel, keeps_keys};
 use crate::folder_move::NOTES_FILE;
@@ -243,10 +244,14 @@ pub(super) struct Noted {
 /// A note as the rows show it.
 pub(super) struct Mark {
     pub(super) id: u64,
-    /// Where they stand in the diff on screen.
+    /// Which of the files on screen has them.
+    pub(super) file: usize,
+    /// Where they stand in its diff.
     pub(super) lines: Lines,
-    /// The last one's row.
-    pub(super) row: usize,
+    /// The last one: in the file's diff, and the row on screen that has it. That is `None` while the
+    /// file is folded.
+    pub(super) line: usize,
+    pub(super) row: Option<usize>,
     pub(super) sent: bool,
     pub(super) text: SharedString,
 }
@@ -255,6 +260,10 @@ pub(super) struct Mark {
 pub(super) struct Card {
     /// `None`: a new one.
     id: Option<u64>,
+    /// Which of the files on screen has them, and what a new note is on: that file may be gone by
+    /// the time it is written.
+    file: usize,
+    on: Option<(String, Option<InCommit>)>,
     pub(super) lines: Lines,
     /// The diff does not have them any more.
     pub(super) gone: bool,
@@ -279,28 +288,38 @@ impl Card {
     }
 }
 
-/// The rows of the first and the last of `lines`.
-fn rows_of(lines: &Lines, rows: &[trunkr_core::diff_lines::DiffLine]) -> Option<(usize, usize)> {
+/// Which of `rows` are the first and the last of `lines`.
+pub(super) fn lines_of(
+    lines: &Lines,
+    rows: &[trunkr_core::diff_lines::DiffLine],
+) -> Option<(usize, usize)> {
     let held = |row| lines.hold(row);
     Some((rows.iter().position(held)?, rows.iter().rposition(held)?))
 }
 
 impl DiffDoc {
-    /// The notes of the file as they stand in the diff on screen. A note whose lines moved is told
-    /// where they are, and the card goes along with its own.
+    /// The notes of what is on screen, as they stand there. A note whose lines moved is told where they
+    /// are, and the card goes along with its own.
     pub(super) fn look_at_notes(&mut self, cx: &mut Context<Self>) {
-        let (Some(subject), Some(sheet)) = (&self.subject, &self.sheet) else {
-            self.noted.marks.clear();
-            return;
-        };
-        let (rows, commit) = (&sheet.diff.rows, subject.commit.as_ref().map(|c| c.id.to_string()));
+        self.noted.marks.clear();
+        let Some(root) = self.on_disk().map(RepoAt::key) else { return };
+        self.look_at_looks(cx);
+        let files: Vec<(usize, String, Option<String>, Arc<Sheet>)> = self
+            .files_shown()
+            .into_iter()
+            .map(|(n, path, commit, sheet)| (n, path.to_owned(), commit.map(|c| c.id), sheet))
+            .collect();
         let (mut marks, mut moved) = (Vec::new(), Vec::new());
-        for note in all(cx).of(&subject.at.key()) {
+        let notes: Vec<Note> = match files.is_empty() {
+            true => Vec::new(),
+            false => all(cx).of(&root).cloned().collect(),
+        };
+        for note in notes {
             let of = note.commit.as_ref().map(|commit| &commit.id);
-            if note.path != subject.entry.path || of != commit.as_ref() {
-                continue;
-            }
-            let mut lines = note.lines.clone();
+            let is_of = |path: &str, commit: Option<&String>| note.path == path && of == commit;
+            let own = files.iter().find(|(_, path, commit, _)| is_of(path, commit.as_ref()));
+            let Some((file, _, _, sheet)) = own else { continue };
+            let (rows, mut lines) = (&sheet.diff.rows, note.lines.clone());
             match find(&lines, rows) {
                 Found::Here => {}
                 Found::Moved(first) => {
@@ -309,18 +328,28 @@ impl DiffDoc {
                 }
                 Found::Gone => continue,
             }
-            let Some((_, row)) = rows_of(&lines, rows) else { continue };
-            let (sent, text) = (note.sent_at.is_some(), note.text.clone().into());
-            marks.push(Mark { id: note.id, lines, row, sent, text });
+            let Some((_, line)) = lines_of(&lines, rows) else { continue };
+            let (sent, text) = (note.sent_at.is_some(), note.text.into());
+            marks.push(Mark { id: note.id, file: *file, lines, line, row: None, sent, text });
         }
         self.noted.marks = marks;
+        self.lay_notes(cx);
+        let on = self.noted.card.as_ref().and_then(|card| card.on.as_ref());
+        let now = on.map(|(path, _)| self.file_named(path));
         if let Some(card) = &mut self.noted.card {
+            card.file = now.map_or(card.file, |now| now.unwrap_or(usize::MAX));
+            let own = files.iter().find(|(n, ..)| *n == card.file);
+            let rows = own.map_or(&[][..], |(.., sheet)| &sheet.diff.rows);
             let found = find(&card.lines, rows);
             if let Found::Moved(first) = found {
                 card.lines.move_to(first);
             }
             card.gone = found == Found::Gone;
-            card.rows = rows_of(&card.lines, rows).filter(|_| !card.gone).unwrap_or(card.rows);
+            if let Some(on_screen) = self.rows.rows_of_lines(card.file, &card.lines)
+                && !card.gone
+            {
+                card.rows = on_screen;
+            }
             // It was deleted in the list.
             if card.id.is_some_and(|id| all(cx).get(id).is_none()) {
                 self.noted.card = None;
@@ -335,6 +364,12 @@ impl DiffDoc {
         cx.notify();
     }
 
+    /// Where the notes stand on screen.
+    pub(super) fn place_notes(&mut self) {
+        let rows = &self.rows;
+        self.noted.marks.iter_mut().for_each(|mark| mark.row = rows.row_of(mark.file, mark.line));
+    }
+
     /// Opens the card of note `id`, of the file shown, as soon as the diff is there.
     pub(super) fn show_note(&mut self, id: u64, cx: &mut Context<Self>) {
         self.noted.wants = Some(id);
@@ -343,20 +378,34 @@ impl DiffDoc {
 
     fn open_note(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(note) = all(cx).get(id).cloned() else { return };
-        let mark = self.noted.marks.iter().find(|mark| mark.id == id);
+        let on_screen = |mark: &&Mark| mark.id == id;
+        let file = self.noted.marks.iter().find(on_screen).map(|mark| mark.file);
+        if let Some(file) = file {
+            self.unfold(file, cx);
+        }
+        let mark = self.noted.marks.iter().find(on_screen);
         let (row, lines) = mark.map(|mark| (mark.row, mark.lines.clone())).unzip();
-        self.open_card(Some(id), lines.unwrap_or(note.lines), &note.text, cx);
+        let file = file.or_else(|| self.file_named(&note.path)).unwrap_or(usize::MAX);
+        self.open_card(Some(id), file, lines.unwrap_or(note.lines), &note.text, cx);
         let view = self.view();
-        if let Some(row) = row.filter(|row| !view.contains(row)) {
+        if let Some(row) = row.flatten().filter(|row| !view.contains(row)) {
             self.list.scroll_to_item(row, ScrollStrategy::Center);
         }
     }
 
-    fn open_card(&mut self, id: Option<u64>, lines: Lines, text: &str, cx: &mut Context<Self>) {
+    fn open_card(
+        &mut self,
+        id: Option<u64>,
+        file: usize,
+        lines: Lines,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
         self.keep_card(cx);
-        let Some(sheet) = &self.sheet else { return };
-        let rows = rows_of(&lines, &sheet.diff.rows);
-        let gone = rows.is_none() || find(&lines, &sheet.diff.rows) != Found::Here;
+        let on = self.file_of(file).map(|(path, commit)| (path.to_owned(), commit));
+        let rows = self.rows.rows_of_lines(file, &lines);
+        let here = |sheet: &Arc<Sheet>| find(&lines, &sheet.diff.rows) == Found::Here;
+        let gone = rows.is_none() || !self.rows.sheet(file).is_some_and(here);
         let area = cx.new(|cx| {
             let mut area = TextArea::new(3, text, cx).look(AreaLook::Panel).wraps(cx).grows(8);
             area.set_placeholder("Note for the agent".into(), cx);
@@ -370,6 +419,8 @@ impl DiffDoc {
         let before = area.read(cx).text(cx);
         self.noted.card = Some(Card {
             id,
+            file,
+            on,
             lines,
             gone,
             rows: rows.unwrap_or_default(),
@@ -395,21 +446,20 @@ impl DiffDoc {
     /// The card's text as its note, all of it. An empty one changes nothing.
     fn write(&self, card: &Card, cx: &mut App) -> Result<(), &'static str> {
         let text = card.text(cx);
-        let Some(subject) = self.subject.as_ref().filter(|_| !text.is_empty()) else {
+        if text.is_empty() {
             return Ok(());
-        };
+        }
         if let Some(id) = card.id {
             change(cx, |notes| notes.rewrite(id, text));
             return Ok(());
         }
-        let commit = subject.commit.as_ref().map(|commit| InCommit {
-            id: commit.id.to_string(),
-            parent: commit.parent.map(|parent| parent.to_string()),
-        });
+        let (Some(at), Some((path, commit))) = (self.on_disk(), card.on.clone()) else {
+            return Ok(());
+        };
         let note = Note {
             id: 0,
-            root: subject.at.key(),
-            path: subject.entry.path.clone(),
+            root: at.key(),
+            path,
             commit,
             lines: card.lines.clone(),
             text,
@@ -448,8 +498,7 @@ impl DiffDoc {
 
     /// A press on row `at`'s gutter. The lines are picked when the button goes up.
     pub(super) fn press_gutter(&mut self, at: usize, cx: &mut Context<Self>) {
-        let line = |sheet: &Arc<super::diff::Sheet>| Lines::pick(&sheet.diff.rows, at, at);
-        if self.sheet.as_ref().and_then(line).is_some() {
+        if self.takes_notes() && self.rows.pick(at, at).is_some() {
             self.noted.pick = Some((at, at));
             cx.notify();
         }
@@ -457,9 +506,9 @@ impl DiffDoc {
 
     /// The mouse is at `y` with the button down.
     pub(super) fn drag_gutter(&mut self, y: Pixels, cx: &mut Context<Self>) {
-        let (Some((from, to)), Some(sheet)) = (self.noted.pick, &self.sheet) else { return };
+        let Some((from, to)) = self.noted.pick else { return };
         let list = self.list.0.borrow().base_handle.clone();
-        let (seen, last) = (list.bounds(), sheet.diff.rows.len().saturating_sub(1));
+        let (seen, last) = (list.bounds(), self.rows.count().saturating_sub(1));
         let row = (f32::from(y - seen.top() - list.offset().y) / LINE).floor().max(0.0) as usize;
         // Beyond the edge the list goes along.
         if y < seen.top() {
@@ -481,7 +530,7 @@ impl DiffDoc {
         cx.notify();
         if from == to {
             let here: Vec<u64> =
-                self.noted.marks.iter().filter(|mark| mark.row == to).map(|mark| mark.id).collect();
+                self.noted.marks.iter().filter(|m| m.row == Some(to)).map(|mark| mark.id).collect();
             let open = self.noted.card.as_ref().and_then(|card| card.id);
             let open = here.iter().position(|id| Some(*id) == open);
             let next = open.map_or(here.last(), |at| here.get((at + 1) % here.len()));
@@ -489,19 +538,18 @@ impl DiffDoc {
                 return self.open_note(id, cx);
             }
         }
-        let lines = self.sheet.as_ref().and_then(|sheet| Lines::pick(&sheet.diff.rows, from, to));
-        if let Some(lines) = lines {
-            self.open_card(None, lines, "", cx);
+        if let Some((file, lines)) = self.rows.pick(from, to) {
+            self.open_card(None, file, lines, "", cx);
         }
     }
 
-    /// The lines that are picked now, or that the card is about.
-    pub(super) fn held(&self) -> Option<Lines> {
+    /// The lines that are picked now, or that the card is about, and their file.
+    pub(super) fn held(&self) -> Option<(usize, Lines)> {
         match self.noted.pick {
-            Some((from, to)) => Lines::pick(&self.sheet.as_ref()?.diff.rows, from, to),
+            Some((from, to)) => self.rows.pick(from, to),
             None => {
                 let card = self.noted.card.as_ref().filter(|card| !card.gone)?;
-                Some(card.lines.clone())
+                Some((card.file, card.lines.clone()))
             }
         }
     }
@@ -617,6 +665,8 @@ pub(super) struct Strip {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stands {
     In(Group),
+    /// Committed since, or before: among all that the branch changed.
+    Branch,
     Gone,
     /// Nobody looked: a commit's stay where they are, and for others there was no time.
     Unread,
@@ -898,28 +948,41 @@ impl GitPanel {
         for note in all(cx).of(&at.key()).filter(|note| note.commit.is_none()) {
             files.entry(note.path.clone()).or_default().push((note.id, note.lines.clone()));
         }
-        let files: Vec<_> =
-            files.into_iter().map(|(path, notes)| (self.subjects(&path), notes)).collect();
-        let git = git_on(&at.disk, cx);
+        let own = |path: &str| {
+            let files = open.all.iter().flat_map(|all| &all.files.files);
+            files.clone().find(|file| file.entry.path == path).cloned()
+        };
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|(path, notes)| (self.subjects(&path), own(&path), notes))
+            .collect();
+        let (git, on) = (git_on(&at.disk, cx), at.clone());
         let look = cx.background_executor().spawn(async move {
             let (mut stand, began) = (HashMap::new(), Instant::now());
-            for (subjects, notes) in files {
+            for (subjects, whole, notes) in files {
                 if began.elapsed() > LOOK {
                     break;
                 }
                 let diffs: Vec<_> = subjects
                     .iter()
-                    .map(|subject| (subject.group, subject.diff(&git, &Watch::default())))
+                    .map(|subject| {
+                        let diff = subject.diff(&git, &Watch::default());
+                        (Stands::In(subject.group), diff)
+                    })
+                    .chain(whole.iter().map(|file| {
+                        let read = git.read_one(&on, file, &Watch::default());
+                        (Stands::Branch, read.map(|read| read.diff))
+                    }))
                     .collect();
                 for (id, lines) in notes {
                     // A diff that does not read says nothing about its lines.
                     let unread = diffs.iter().any(|(_, diff)| diff.is_err());
                     let mut place = (if unread { Stands::Unread } else { Stands::Gone }, None);
-                    for (group, diff) in &diffs {
+                    for (stands, diff) in &diffs {
                         let Ok(diff) = diff else { continue };
                         match find(&lines, &diff.rows) {
-                            Found::Here => place = (Stands::In(*group), Some(lines.first)),
-                            Found::Moved(first) => place = (Stands::In(*group), Some(first)),
+                            Found::Here => place = (*stands, Some(lines.first)),
+                            Found::Moved(first) => place = (*stands, Some(first)),
                             Found::Gone => continue,
                         }
                         break;
@@ -1012,7 +1075,18 @@ impl GitPanel {
         if let Some(commit) = note.commit {
             return self.go_to_commit_note(id, note.path, commit, window, cx);
         }
+        // Where all of the branch shows, its lines are there too.
+        let shown = self.doc.read(cx).shows_branch().is_some();
         let mut subjects = self.subjects(&note.path);
+        let there = self.open().and_then(|open| open.all.as_ref());
+        let there = there
+            .is_some_and(|all| all.files.files.iter().any(|file| file.entry.path == note.path));
+        if there && (shown || stands == Stands::Branch || subjects.is_empty()) {
+            if !shown {
+                self.open_all_of(cx);
+            }
+            return self.doc.update(cx, |doc, cx| doc.show_note(id, cx));
+        }
         if let Some(at) = subjects.iter().position(|one| Stands::In(one.group) == stands) {
             subjects.swap(0, at);
         }

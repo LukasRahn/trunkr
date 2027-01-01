@@ -14,9 +14,13 @@ mod come_back;
 mod config;
 mod doc_head;
 mod editor_dialogs;
+mod file_lists;
 mod files_panel;
 mod find_bar;
+mod finder;
+mod flight;
 mod folder_move;
+mod found;
 mod gallery;
 mod git_panel;
 mod global_key;
@@ -31,15 +35,21 @@ mod list_keys;
 mod mac_menu;
 mod mcp_library;
 mod mcp_sign_in;
+mod page_files_out;
+mod page_rows;
+mod page_store;
+mod page_tiles;
 mod pane;
 mod pane_start;
 mod paste_confirm;
 mod picker;
+mod picture;
 mod port_forward;
 mod programs;
 mod prompt_form;
 mod prompt_list;
 mod pulse;
+mod recycle;
 mod rename;
 mod resume;
 mod script;
@@ -329,9 +339,11 @@ fn key_action(
         A::Home => (Box::new(OpenHome), ws),
         A::Launcher => (Box::new(OpenPicker::default()), ws),
         A::Prompts => (Box::new(OpenPrompts), ws),
+        A::Pages => (Box::new(AllPages::default()), ws),
         A::Sidebar => (Box::new(ToggleSidebar), ws),
         A::Settings => (Box::new(OpenSettings), ws),
         A::Find => (Box::new(Find), term),
+        A::SearchFiles => (Box::new(found::SearchFiles::default()), ws),
         A::NextSession => (Box::new(NextTab), ws),
         A::PrevSession => (Box::new(PrevTab), ws),
         A::NextPane => (Box::new(NextPane), ws),
@@ -343,6 +355,7 @@ fn key_action(
         A::NextWorktree => (Box::new(NextWorktree), ws),
         A::PrevWorktree => (Box::new(PrevWorktree), ws),
         A::NextWaiting => (Box::new(NextWaiting), ws),
+        A::Overview => (Box::new(workspace::ShowOverview), ws),
         A::Copy => (Box::new(Copy), term),
         A::Paste => (Box::new(Paste), term),
         A::BringToFront => return None,
@@ -432,6 +445,10 @@ fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
         if def.action == A::Find {
             // The same chord finds in the open file while the Files editor has the keys.
             keys.push(KeyBinding::new(k, files_panel::doc::FindInFile, Some("FileDoc")));
+            // The same in a diff, in a check's log, and in the bar over them; the history filters.
+            for context in ["GitDiff", "GitLog", "DocFind", "GitHistory"] {
+                keys.push(KeyBinding::new(k, finder::Find, Some(context)));
+            }
         }
         if def.action == A::Paste {
             // In the find bar the chord pastes into its field, not into the shell under it.
@@ -494,6 +511,7 @@ fn bind_all_keys(cx: &mut App) {
     cx.bind_keys(wizard::bindings());
     cx.bind_keys(files_panel::bindings());
     cx.bind_keys(git_panel::bindings());
+    cx.bind_keys(finder::bindings());
     cx.bind_keys(chat_pane::bindings());
     cx.bind_keys(sftp::column_bindings());
     cx.bind_keys(sftp::editor_bindings());

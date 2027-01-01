@@ -42,11 +42,10 @@ const SHOT_FILE: u64 = 40_000_000;
 
 const NOW_TIP: &str = "Ctrl+Enter in an empty field";
 
-/// A picture that goes along with the next message.
+/// A picture that goes along with the next message: it has its place before it is read.
 pub(super) struct Shot {
     pub id: u64,
-    pub image: Image,
-    pub small: Arc<Picture>,
+    pub read: Option<(Image, Arc<Picture>)>,
 }
 
 impl ChatView {
@@ -59,7 +58,7 @@ impl ChatView {
             return;
         }
         cx.stop_propagation();
-        if !self.enter_takes(window, cx) {
+        if !self.enter_opens(cx) && !self.enter_takes(window, cx) {
             self.submit(false, window, cx);
         }
     }
@@ -77,8 +76,14 @@ impl ChatView {
             let words = format!("{} takes no pictures", self.agent.name);
             return flash_refused(window, cx, words);
         }
-        let images = self.shots.drain(..).map(|shot| shot.image).collect();
+        if self.shots.iter().any(|shot| shot.read.is_none()) {
+            self.sends = Some(now);
+            return;
+        }
+        self.sends = None;
+        let images = self.shots.drain(..).filter_map(|shot| Some(shot.read?.0)).collect();
         let pasted = self.pasted.drain(..).map(|pasted| pasted.text).collect();
+        self.from_pages.are_sent();
         let message = Message { text, images, pasted };
         self.recalled = None;
         self.brought.clear();
@@ -218,23 +223,37 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let work = cx.background_spawn(async move { fit(&read()?) });
+        if self.shots.len() >= SHOTS {
+            return flash_refused(window, cx, "No more pictures fit");
+        }
+        let id = self.next_id();
+        self.shots.push(Shot { id, read: None });
+        self.note_face(cx);
+        cx.notify();
+        let work = cx.background_spawn(async move {
+            let (mime, format, bytes) = fit(&read()?)?;
+            let base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let image = Image { mime: mime.to_owned(), base64: base64.into(), path };
+            Some((image, Arc::new(Picture::from_bytes(format, bytes))))
+        });
         cx.spawn_in(window, async move |this, cx| {
             let done = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let Some((mime, format, bytes)) = done else {
-                    return flash_refused(window, cx, "Could not read the picture");
-                };
-                if this.shots.len() >= SHOTS {
-                    return flash_refused(window, cx, "No more pictures fit");
+                // Taken away meanwhile.
+                let Some(at) = this.shots.iter().position(|shot| shot.id == id) else { return };
+                if done.is_some() {
+                    this.shots[at].read = done;
+                } else {
+                    // The words may be about it: they wait for another Enter.
+                    this.shots.remove(at);
+                    this.sends = None;
+                    flash_refused(window, cx, "Could not read the picture");
                 }
-                let base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                let image = Image { mime: mime.to_owned(), base64: base64.into(), path };
-                let small = Arc::new(Picture::from_bytes(format, bytes));
-                let id = this.next_id();
-                this.shots.push(Shot { id, image, small });
                 this.note_face(cx);
                 cx.notify();
+                if let Some(now) = this.sends {
+                    this.submit(now, window, cx);
+                }
             });
         })
         .detach();
@@ -279,6 +298,7 @@ impl ChatView {
                 }
                 if self.popup.take().is_some() {
                     window.focus(&self.composer.focus_handle(cx), cx);
+                } else if self.leave_page(cx) {
                 } else if here && self.recalled.is_some() {
                     self.recall(None, cx);
                 } else if self.tasks_open || self.todos_open {
@@ -317,7 +337,7 @@ impl ChatView {
             }
             "up" | "down" if held.alt != held.control && held.shift && !held.platform => {
                 cx.stop_propagation();
-                self.jump_pin(key == "up", cx);
+                self.jump_mark(key == "up", cx);
             }
             "end" if here && !held.modified() => self.end_key(window, cx),
             "pageup" | "pagedown" if !held.modified() => self.scroll_page(key, cx),
@@ -356,7 +376,7 @@ impl ChatView {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ask = self.render_ask(cx);
+        let ask = self.ask_here(cx);
         let state = self.render_state(t, cx);
         let queue = self.render_queue(t, cx);
         let chips = self.render_chips(t, cx);
@@ -750,6 +770,7 @@ impl ChatView {
                             .absolute()
                             .inset_0(),
                     )
+                    .children(self.render_glow(t, cx))
                     .children(self.render_esc(t, cx)),
             )
             .child(self.render_ground(t, cx))
@@ -793,30 +814,42 @@ impl ChatView {
                     .debug_selector(|| "shot-drop".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.shots.retain(|s| s.id != id);
+                        this.sends = None;
                         this.note_face(cx);
                         cx.notify();
                     }));
-                let picture = img(shot.small.clone())
-                    .h(px(56.0))
-                    .max_w(px(160.0))
-                    .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-                    .border_1()
-                    .border_color(hsla(t.border))
-                    .object_fit(gpui::ObjectFit::Cover);
+                let picture = shot.read.as_ref().map(|(_, small)| {
+                    let picture = img(small.clone())
+                        .h(px(56.0))
+                        .max_w(px(160.0))
+                        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                        .border_1()
+                        .border_color(hsla(t.border))
+                        .object_fit(gpui::ObjectFit::Cover);
+                    div()
+                        .id(("shot", id))
+                        .debug_selector(|| "chat-shot".into())
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.88))
+                        .child(picture)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_viewer(&Which::Shot(id), window, cx)
+                        }))
+                        .into_any_element()
+                });
+                let empty = || {
+                    div()
+                        .size(px(56.0))
+                        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                        .border_1()
+                        .border_color(hsla(t.border))
+                        .bg(hsla(t.bg_elev))
+                        .into_any_element()
+                };
                 div()
                     .group(group.clone())
                     .relative()
-                    .child(
-                        div()
-                            .id(("shot", id))
-                            .debug_selector(|| "chat-shot".into())
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.88))
-                            .child(picture)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_viewer(&Which::Shot(id), window, cx)
-                            })),
-                    )
+                    .child(picture.unwrap_or_else(empty))
                     .child(drop.invisible().group_hover(group, |s| s.visible()))
                     .into_any_element()
             })
@@ -981,6 +1014,47 @@ mod tests {
             cx.notify();
         });
         assert!(!told(&mut chat));
+    }
+
+    /// WHEN Enter comes before the pictures are read THEN the message goes once they are, with all of
+    /// them in the order they came; where one cannot be read it stays in the field.
+    #[gpui::test(iterations = 6)]
+    fn enter_waits_for_the_pictures(cx: &mut gpui::TestAppContext) {
+        let mut chat = super::super::standing::chat(cx);
+        let folder = chat.folder.path().to_path_buf();
+        let paths =
+            [("large.png", 700), ("small.png", 4), ("other.png", 90)].map(|(name, side)| {
+                image::DynamicImage::new_rgb8(side, side).save(folder.join(name)).unwrap();
+                folder.join(name)
+            });
+        let enter = |chat: &mut super::super::standing::Standing, paths: Vec<PathBuf>| {
+            let view = chat.view.clone();
+            // In one go: nothing is read meanwhile.
+            chat.cx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    let count = paths.len();
+                    view.attach(paths, window, cx);
+                    assert_eq!(view.shots.len(), count, "each has its place at once");
+                    view.submit(false, window, cx);
+                })
+            });
+            chat.cx.run_until_parked();
+        };
+        chat.cx.simulate_input("Look");
+        enter(&mut chat, paths.to_vec());
+        chat.with(|view, _, _| {
+            let images = &view.said.last().expect("it went").message.images;
+            let name = |i: &Image| i.path.as_ref()?.rsplit(['/', '\\']).next().map(str::to_owned);
+            let names: Vec<String> = images.iter().filter_map(name).collect();
+            assert_eq!(names, ["large.png", "small.png", "other.png"]);
+            assert!(view.shots.is_empty());
+        });
+        assert_eq!(chat.field(), "");
+        std::fs::write(folder.join("broken.png"), "no picture").unwrap();
+        chat.cx.simulate_input("And this");
+        enter(&mut chat, vec![folder.join("broken.png")]);
+        assert_eq!(chat.field(), "And this");
+        chat.with(|view, _, _| assert!(view.shots.is_empty() && view.said.len() == 1));
     }
 
     /// WHEN a question comes THEN it is in sight, whatever stands open over the field.

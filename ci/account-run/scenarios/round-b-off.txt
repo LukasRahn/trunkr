@@ -10,7 +10,7 @@ wait "Synced" 10s
 click "Search settings"
 type "a file over 64 kb"
 keys enter
-wait "Favorites"
+wait "Server groups"
 wait "Theme files"
 click "Theme files"
 pause 1s

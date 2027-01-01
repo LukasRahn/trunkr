@@ -28,10 +28,15 @@ const fn in_empty(key: ChatKey) -> ChatKey {
 }
 
 /// All of them, in the order the page lists them.
-pub fn chat_keys(mac: bool) -> [ChatKey; 10] {
+pub fn chat_keys(mac: bool) -> [ChatKey; 11] {
     // The two that Cmd would take to the pane on a Mac are Ctrl's there too.
     let (now, changes) = ("Ctrl+Enter", "Ctrl+D");
     let find = if mac { "Cmd+F" } else { "Ctrl+F" };
+    // macOS keeps Ctrl with the arrows for itself (Mission Control); a chat takes either.
+    let (messages, marks) = match mac {
+        true => ("Alt+Up, Alt+Down", "Alt+Shift+Up, Alt+Shift+Down"),
+        false => ("Ctrl+Up, Ctrl+Down", "Ctrl+Shift+Up, Ctrl+Shift+Down"),
+    };
     [
         key("New line", "Shift+Enter"),
         hinted("Send without waiting for the turn", now, "sends now"),
@@ -40,13 +45,15 @@ pub fn chat_keys(mac: bool) -> [ChatKey; 10] {
         in_empty(key("More or less effort", "Shift+Up, Shift+Down")),
         key("Next permission mode", "Shift+Tab"),
         key("Stop", "Esc, Esc"),
-        hinted("Your message before or after", "Ctrl+Up, Ctrl+Down", "your messages"),
+        hinted("Your message before or after", messages, "your messages"),
+        key("Page or pin before or after", marks),
         hinted("Find in the chat", find, "finds in the chat"),
         hinted("Changes of the last turn", changes, "shows the changes"),
     ]
 }
 
-/// `held` with what the held modifiers `mods` do in a chat's field.
+/// `held` with what the held modifiers `mods` do in a chat's field. Not for a Mac's Option, which is
+/// held to type `@` as well.
 pub fn with_chat(held: Option<HeldModifier>, mods: Mods, mac: bool) -> Option<HeldModifier> {
     let label = match mods {
         Mods { ctrl: true, alt: false, shift: false, meta: false } => "Ctrl",
@@ -90,5 +97,18 @@ mod tests {
         let own = HeldModifier { label: "Ctrl".into(), rows: vec![own] };
         assert_eq!(does("enter", &with_chat(Some(own), CTRL, false).unwrap()), Some("splits"));
         assert_eq!(with_chat(None, Mods { alt: true, ..Mods::default() }, false), None);
+    }
+
+    /// WHEN the app runs on a Mac THEN no key of a chat is named that macOS takes before it: Ctrl with
+    /// an arrow shows all windows there.
+    #[test]
+    fn a_mac_names_keys_that_reach_the_chat() {
+        let all = chat_keys(true).map(|key| key.keys);
+        let taken = |chord: &str| chord.starts_with("Ctrl") && chord.ends_with(['p', 'n']);
+        assert!(!all.iter().flat_map(|keys| keys.split(", ")).any(taken), "{all:?}");
+        assert!(all.contains(&"Alt+Up, Alt+Down"));
+        let held = with_chat(None, CTRL, true).unwrap();
+        let does = |key| resolve_chord(key, CTRL, &held).and_then(|(_, row)| Some(row?.desc));
+        assert_eq!((does("up"), does("enter")), (None, Some("sends now")));
     }
 }

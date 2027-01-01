@@ -45,7 +45,7 @@ struct Shown {
 }
 
 /// How long something has held, from the first minute on.
-fn held(ms: u64) -> Option<String> {
+pub(in crate::workspace) fn held(ms: u64) -> Option<String> {
     match ms / 60_000 {
         0 => None,
         minutes if minutes < 60 => Some(format!("{minutes} min")),

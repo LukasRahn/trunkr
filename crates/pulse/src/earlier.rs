@@ -32,7 +32,7 @@ const WORDS_MOST: u64 = 8 * 1024 * 1024;
 /// How much of its end is searched.
 const SEARCH_MOST: u64 = 64 * 1024 * 1024;
 const TITLE_CHARS: usize = 160;
-const WORDS_CHARS: usize = 3000;
+pub(crate) const WORDS_CHARS: usize = 3000;
 /// What of the text round a find is shown.
 const BEFORE: usize = 30;
 const AFTER: usize = 120;
@@ -68,7 +68,7 @@ impl Log {
         self.size
     }
 
-    fn written_ms(&self) -> u64 {
+    pub(crate) fn written_ms(&self) -> u64 {
         self.written.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
     }
 }
@@ -488,14 +488,14 @@ fn has_word(row: &[u8], word: &[u8]) -> bool {
 }
 
 /// The first line of `text` that says anything, as a title.
-fn line(text: &str) -> Option<String> {
+pub(crate) fn line(text: &str) -> Option<String> {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     let line: String = line.chars().filter(|c| !c.is_control()).collect();
     Some(short(&line, TITLE_CHARS)).filter(|line| !line.is_empty())
 }
 
 /// `text`, or its first `most` characters and `…`.
-fn short(text: &str, most: usize) -> String {
+pub(crate) fn short(text: &str, most: usize) -> String {
     match text.char_indices().nth(most) {
         Some((at, _)) => format!("{}\u{2026}", text[..at].trim_end()),
         None => text.to_owned(),

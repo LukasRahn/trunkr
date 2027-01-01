@@ -1118,6 +1118,12 @@ mod tests {
         let card = cx.debug_bounds(terminal).expect("its terminal is drawn");
         assert!(shine.left() <= card.left() && shine.right() >= card.right(), "{shine:?} {card:?}");
         assert!(shine.size.width < window.width / 2.0, "it reaches over the other card: {shine:?}");
+        // A document lies over the cards: no light around one that nobody sees.
+        let focus = cx.update(|_, cx| view.read(cx).focus.clone());
+        cx.update(|window, cx| window.focus(&focus, cx));
+        cx.dispatch_action(crate::workspace::side_panel::OpenTestDoc);
+        assert!(cx.update(|_, cx| view.read(cx).side.front().is_some()), "no document in front");
+        assert_eq!(at("pane-shine", cx), None, "under a document");
         // Home and the settings lie on it.
         view.update_in(cx, |ws, window, cx| ws.show_home(window, cx));
         assert_eq!(at("ground-layer", cx).map(|b| b.size), Some(window), "under Home");

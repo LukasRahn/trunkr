@@ -66,6 +66,12 @@ pub(super) struct PlansCard {
     open: Option<Open>,
 }
 
+impl PlansCard {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
 /// The card while it is open.
 struct Open {
     focus: FocusHandle,
@@ -206,7 +212,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(hsla(t.hover)))
             .when(open, |d| d.bg(hsla(t.hover)))
-            .child(ring(f32::from(used) / 100.0, shown, t.border_active.with_alpha(0.65)))
+            .child(ring(f32::from(used) / 100.0, shown, t.track_soft()))
             .child(gpui::canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().inset_0())
             .on_click(cx.listener(|ws, _, window, cx| ws.toggle_plans(window, cx)));
         Some(Tip::new("plans-tip", tip, button).above().flex_none())
@@ -509,7 +515,7 @@ fn render_meter(
         .relative()
         .flex_1()
         .h(px(14.0))
-        .child(line(2.0).w_full().bg(hsla(t.border_active)))
+        .child(line(2.0).w_full().bg(hsla(t.track())))
         .child(line(4.0).rounded(trunkr_ui::rpx(2.0)).bg(hsla(fill)).with_animation(
             id,
             motion::animation(cx, 320, Curve::EASE_OUT),

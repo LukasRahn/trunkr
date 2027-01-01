@@ -129,9 +129,16 @@ pub(super) fn row_shown(id: &str, cx: &App) -> bool {
     match id {
         "set-sync-trust" => s.trust,
         "set-sync-disable" => s.disable,
+        "set-sync-area-favorites" => !s.sign_in && shown_here(cx).contains(&Area::Favorites),
         // "What this device syncs" and its area rows.
         _ => !s.sign_in,
     }
+}
+
+/// The areas this device lists ([`report::shown_areas`]).
+fn shown_here(cx: &App) -> Vec<Area> {
+    let config = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config);
+    config.map_or_else(|| Area::ALL.to_vec(), report::shown_areas)
 }
 
 /// The section, or nothing without sync (no data folder, the gallery) or while nobody is signed in:
@@ -232,7 +239,7 @@ pub(super) fn sync_section(
     let mut synced = area_rows(open, fold, t, cx);
     synced.extend(memory_rows(sync, t));
     if s.details {
-        synced.extend(details_rows(sync, s.trouble, s.any_trouble, t));
+        synced.extend(details_rows(sync, s.trouble, s.any_trouble, &shown_here(cx), t));
     }
     let missing = issues(missing, cx);
     let relink = if missing.is_empty() { Vec::new() } else { relink_rows(&missing, t) };
@@ -241,11 +248,13 @@ pub(super) fn sync_section(
 }
 
 /// What the last round did, area by area, behind its toggle, and what to do when an area is in
-/// trouble (`any`; `trouble` counts them for the toggle).
+/// trouble (`any`; `trouble` counts them for the toggle). One that is not `shown` here has a line only
+/// for its trouble.
 fn details_rows(
     sync: &SettingsSync,
     trouble: usize,
     any: bool,
+    shown: &[Area],
     t: &ChromeTheme,
 ) -> Vec<AnyElement> {
     let open = sync.details_open;
@@ -263,7 +272,7 @@ fn details_rows(
     if !open {
         return rows;
     }
-    rows.push(plain(areas(sync, t)));
+    rows.push(plain(areas(sync, shown, t)));
     if any {
         let ctrl = div()
             .flex()
@@ -281,7 +290,7 @@ fn details_rows(
     rows
 }
 
-/// "What this device syncs" (#395): a row with "All" or "7 of 8" that unfolds a switch row per area,
+/// "What this device syncs" (#395): a row with "All" or "6 of 7" that unfolds a switch row per area,
 /// Claude logins under Claude accounts. One switched off stays off on this device only (`ui.syncOff`;
 /// theme files are off until switched on, `ui.syncOn`, #943).
 fn area_rows(
@@ -292,12 +301,13 @@ fn area_rows(
 ) -> Vec<AnyElement> {
     let config = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config);
     let off = config.map(report::off_areas).unwrap_or_default();
-    let count = value(areas_on_label(&off), t);
+    let shown = shown_here(cx);
+    let count = value(areas_on_label(&shown, &off), t);
     let mut rows = vec![fold_row(SYNC_AREAS, count, open, t, fold)];
     if !open {
         return rows;
     }
-    let switches = area_switches(&off).into_iter().map(|s| {
+    let switches = area_switches(&shown, &off).into_iter().map(|s| {
         let area = s.area;
         let toggle = move |on: bool, _: &mut gpui::Window, cx: &mut App| {
             edit_config(cx, |c| report::set_off(c, area, !on))
@@ -327,12 +337,15 @@ fn area_row_id(area: Area) -> &'static str {
 }
 
 /// One line per area: a dot, its name and summary, and an ⓘ that unfolds the reasons.
-fn areas(sync: &SettingsSync, t: &ChromeTheme) -> Div {
+fn areas(sync: &SettingsSync, shown: &[Area], t: &ChromeTheme) -> Div {
     let state = &sync.state;
     let rows = report::rows(state.status, state.areas.as_ref(), state.note.map(|n| n.as_str()));
+    let facts = state.areas.as_ref();
+    let trouble = |area: Area| facts.is_some_and(|facts| !facts[area as usize].issues.is_empty());
     let lines = rows
         .into_iter()
         .enumerate()
+        .filter(|(_, r)| shown.contains(&r.area) || trouble(r.area))
         .map(|(i, r)| report_line(i, r.level, r.area.label(), r.summary, &r.details, sync, t));
     div().flex().flex_col().gap(px(tokens::SPACE_SM)).children(lines)
 }
@@ -510,6 +523,14 @@ mod tests {
         let off = cx.update(|_, cx| report::off_areas(&cx.global::<AppConfig>().0.config));
         assert_eq!(off, [Area::Themes], "a new device: theme files wait to be switched on");
         assert!(click("set-sync-area-theme-files-label", cx).is_empty(), "theme files on");
+        // Nothing makes a favorite any more: only who has one of an earlier version has the switch.
+        assert!(cx.debug_bounds("set-sync-area-favorites-label").is_none());
+        cx.update(|_, cx| {
+            cx.update_global::<AppConfig, _>(|config, _| {
+                let one = serde_json::json!([{"path": "/p", "label": "p"}]);
+                config.0.config.insert("favorites".into(), one);
+            })
+        });
         assert_eq!(click("set-sync-area-favorites-label", cx), [Area::Favorites]);
         assert!(click("set-sync-area-favorites-label", cx).is_empty(), "not switched back on");
         let accounts_off = [Area::ClaudeAccounts];

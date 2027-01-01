@@ -20,11 +20,16 @@ mod foot;
 mod glance;
 mod keys;
 mod library;
+mod lit;
 mod look;
+mod made;
 mod marks;
 pub(crate) mod menus;
 mod offers;
 mod own;
+mod page_foot;
+mod page_keys;
+mod page_notes;
 mod pasted;
 mod picker;
 mod picks;
@@ -32,9 +37,10 @@ pub(crate) mod pictures;
 mod pins;
 mod popup;
 mod rail;
+mod reach;
 mod reel;
 mod review;
-mod rich;
+pub(crate) mod rich;
 mod said;
 mod sign_in;
 pub(crate) mod stage;
@@ -85,6 +91,7 @@ use trunkr_pulse::{Agent, PulseInfo};
 use trunkr_ui::text_input_actions as text;
 
 use crate::folder_move;
+use crate::found::FoundLook;
 use crate::pane::{ChatAsks, Face};
 use trunkr_ui::{MenuItem, TextArea, TextFieldEvent, chrome, hsla, ui_font};
 
@@ -125,6 +132,8 @@ pub(crate) enum ChatEvent {
 pub(crate) struct Started {
     pub engine: Box<dyn Engine>,
     pub running: Running,
+    /// The conversation it goes on with.
+    pub talk: Option<String>,
 }
 
 /// Where a chat's agent works.
@@ -205,7 +214,10 @@ pub(crate) struct ChatView {
     accounts: Option<Accounts>,
     composer: Entity<TextArea>,
     shots: Vec<composer::Shot>,
+    /// Enter was pressed before all of them were read: then it goes, now or in its turn.
+    sends: Option<bool>,
     pasted: Vec<pasted::Pasted>,
+    from_pages: page_notes::FromPages,
     /// How many pictures and texts went along so far.
     along: u64,
     /// The messages sent from here, for Up in the empty field; how far back it is.
@@ -237,6 +249,8 @@ pub(crate) struct ChatView {
     signing_in: Option<sign_in::SigningIn>,
     shelf: pictures::Shelf,
     stills: stills::Stills,
+    made: made::Made,
+    lit: Option<lit::Lit>,
     /// How many pictures came since the start.
     came: u64,
     rail: rail::Rail,
@@ -288,6 +302,8 @@ enum Card {
     Context,
     /// A long text that was pasted.
     Pasted(pasted::Sheet),
+    /// The notes on a page.
+    Notes(Box<page_notes::NotesSheet>),
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -312,7 +328,11 @@ impl ChatView {
             area.set_placeholder(format!("Message {}", agent.name).into(), cx);
             area.grows(12)
         });
-        let typed = cx.subscribe(&composer, |this, _, _: &TextFieldEvent, cx| this.typed(cx));
+        let typed = cx.subscribe(&composer, |this, _, _: &TextFieldEvent, cx| {
+            // There is more to say: what Enter was to send waits for another one.
+            this.sends = None;
+            this.typed(cx)
+        });
         cx.on_release(|this, cx| this.stills.clear(cx)).detach();
         crate::git_panel::follow_notes(cx, |this: &mut ChatView, cx| {
             this.count_notes(cx);
@@ -350,6 +370,8 @@ impl ChatView {
             composer,
             shots: Vec::new(),
             pasted: Vec::new(),
+            sends: None,
+            from_pages: Default::default(),
             along: 0,
             said: Vec::new(),
             recalled: None,
@@ -373,6 +395,8 @@ impl ChatView {
             signing_in: None,
             shelf: pictures::Shelf::default(),
             stills: stills::Stills::default(),
+            made: made::Made::default(),
+            lit: None,
             came: 0,
             rail: rail::Rail::default(),
             card: None,
@@ -424,6 +448,8 @@ impl ChatView {
             self.leaves = Some(running.gone());
         }
         (self.pump, self.last) = (None, None);
+        // One that ended before it was up has not heard it: the next start says it.
+        self.first = self.first.take().or_else(|| Some(self.talk.take_opening()?.text));
         self.talk.pause();
         self.ask = ask::AskState::default();
         self.lay_out();
@@ -456,6 +482,12 @@ impl ChatView {
     /// `text` is the first the agent hears, once it is up.
     pub(crate) fn hears_first(&mut self, text: String) {
         self.first = Some(text);
+    }
+
+    /// Another conversation comes here: what this one was to begin with is nothing for that.
+    pub(crate) fn forgets_first(&mut self) {
+        self.talk.take_opening();
+        self.first = None;
     }
 
     /// It goes on after a restart, now or once it is up: `first` is what it hears, and behind that all
@@ -532,6 +564,9 @@ impl ChatView {
         self.rail.down.anew();
         self.picks.anew();
         self.turns_anew();
+        self.pages.borrow_mut().clear();
+        self.folds.clear();
+        self.pick = None;
         if let Some(choice) = self.choice.take() {
             self.talk.begin_with(choice);
         }
@@ -546,6 +581,7 @@ impl ChatView {
         self.running = Some(started.running);
         self.shelf.clear();
         self.stills.clear(cx);
+        self.made = made::Made::new(started.talk);
         self.meets(started.engine);
         self.read_said();
         self.pump = Some(cx.spawn(async move |this, cx| {
@@ -603,7 +639,9 @@ impl ChatView {
         if self.place.as_deref().is_some_and(|id| self.chat().task(id).is_none()) {
             self.place = None;
         }
-        self.ask.follow(self.talk.chat());
+        if self.ask.follow(self.talk.chat()) {
+            self.look_beyond(cx);
+        }
         // Only what is new here: another chat of this agent may have something else in use.
         if !self.offered.as_ref().is_some_and(|offer| offer.is_of(self.talk.chat())) {
             self.offered = Offer::of(self.talk.chat());
@@ -614,6 +652,7 @@ impl ChatView {
         self.away.changed(epoch_now_ms());
         let folder = crate::config::data_dir(cx);
         self.pins.follow(self.talk.chat().session.as_deref(), folder.as_deref());
+        self.note_pages(cx);
         self.lay_out();
         self.follow_turns(cx);
         let info = trunkr_chat::status::pulse(self.chat(), self.kind);
@@ -886,6 +925,7 @@ impl ChatView {
         self.texts.borrow_mut().forget();
         self.dragging = hit.is_some();
         self.pick = hit.map(|at| Pick { from: at, to: at });
+        self.leave_page(cx);
         cx.notify();
     }
 
@@ -915,7 +955,7 @@ impl ChatView {
 
     fn copy(&mut self, _: &text::Copy, _: &mut Window, cx: &mut Context<Self>) {
         let own = !self.composer.read(cx).input().read(cx).selection().is_empty()
-            || matches!(self.card, Some(Card::Pasted(_)))
+            || matches!(self.card, Some(Card::Pasted(_) | Card::Notes(_)))
             || self.reviews(cx);
         if let Some(text) = self.picked().filter(|_| !own) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -991,12 +1031,15 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let elsewhere = self.answers_elsewhere();
         self.talk.answer(number, answer, epoch_now_ms());
         if self.talk.engine.agreed() {
             cx.emit(ChatEvent::Asks(ChatAsks::Trusted));
         }
         cx.emit(ChatEvent::Typed);
-        window.focus(&self.composer.focus_handle(cx), cx);
+        if !elsewhere {
+            window.focus(&self.composer.focus_handle(cx), cx);
+        }
         self.changed(cx);
     }
 
@@ -1042,15 +1085,19 @@ impl ChatView {
         slot.1.clone()
     }
 
+    /// How wide a row is. Never asked of the list, which is at work on it while it is drawn.
+    fn row_room(&self) -> f32 {
+        let room = f32::from(self.body.get().size.width - px(2.0 * tokens::SPACE_LG));
+        room.clamp(120.0, COLUMN)
+    }
+
     fn row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some((row, _)) = self.shown.get(index).cloned() else {
             return div().into_any_element();
         };
         let t = *chrome(cx);
         let turn = self.turn_of(&row);
-        // Never asked of the list, which is at work on this very row.
-        let room = f32::from(self.body.get().size.width - px(2.0 * tokens::SPACE_LG));
-        let room = room.clamp(120.0, COLUMN);
+        let room = self.row_room();
         let paper = Paper {
             t: &t,
             size: self.size,
@@ -1059,15 +1106,19 @@ impl ChatView {
             row: row.key(),
             index,
             span: self.span(),
-            find: self.looks_for(cx).map(SharedString::from),
+            find: self.looks_for(cx).map(|words| (words.into(), FoundLook::of(cx))),
             part: Cell::new(0),
             whole: false,
             pictures: self.named_pictures(&row, cx),
             stills: self.stills_of(&row, room, window, cx),
             room,
             about: self.about.clone(),
+            of_file: false,
+            moved: None,
+            stretch: None,
         };
         let body = self.render_row(&row, &paper, cx);
+        let light = self.light_of(&row, &t, cx);
         let key = row.key();
         let above = if index == 0 { tokens::SPACE_LG } else { entry::gap(&row) };
         let below = if index + 1 == self.shown.len() { tokens::SPACE_LG } else { 0.0 };
@@ -1088,7 +1139,15 @@ impl ChatView {
                     cx.notify();
                 }
             }))
-            .child(div().w_full().max_w(px(COLUMN)).min_w(px(0.0)).child(body))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .max_w(px(COLUMN))
+                    .min_w(px(0.0))
+                    .children(light)
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -1141,6 +1200,7 @@ impl Render for ChatView {
         let t = *chrome(cx);
         self.texts.borrow_mut().begin();
         self.shelf.places.clear();
+        self.move_pages(window, cx);
         self.stills.begin_frame();
         self.keep_place();
         if std::mem::take(&mut self.stills.moved) {
@@ -1181,6 +1241,7 @@ impl Render for ChatView {
             Some(Card::Way(way)) => Some(self.render_way(way, &t, cx)),
             Some(Card::Context) => Some(self.render_context(&t, cx)),
             Some(Card::Pasted(sheet)) => Some(self.render_sheet(sheet, &t, cx)),
+            Some(Card::Notes(sheet)) => Some(self.render_notes_sheet(sheet, &t, cx)),
             Some(Card::Picker(_)) | None => picker,
         };
         let (area, this) = (self.body.clone(), cx.entity());
@@ -1205,6 +1266,8 @@ impl Render for ChatView {
             .flex()
             .flex_col()
             .bg(hsla(t.bg))
+            // The pane cuts nothing off at its round corners.
+            .rounded_b(trunkr_ui::inner_rpx(tokens::RADIUS_MD))
             .text_color(hsla(t.text))
             .text_size(px(self.size))
             .line_height(relative(1.55))
@@ -1216,6 +1279,7 @@ impl Render for ChatView {
             .capture_action(cx.listener(Self::harder))
             .capture_action(cx.listener(Self::easier))
             .capture_action(cx.listener(Self::paste))
+            .capture_action(cx.listener(Self::page_menu_key))
             .capture_action(cx.listener(|this, _: &text::Backspace, window, cx| {
                 this.rail_takes("backspace", window, cx)
             }))

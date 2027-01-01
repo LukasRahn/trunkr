@@ -16,8 +16,9 @@ use gpui::{
 };
 use trunkr_account::contract::Code;
 use trunkr_account::copy::{
-    self, Mode, RESET_CODE_FAILED, Stage, Typed, error_text, login_error_text, precheck,
-    provider_error_text, reset_precheck, reset_sent, submit_label, totp_value, wrong_password_text,
+    self, Mode, RESET_CODE_FAILED, Stage, Typed, USERNAME_PUBLIC, error_text, login_error_text,
+    precheck, provider_error_text, reset_precheck, reset_sent, submit_label, totp_value,
+    wrong_password_text,
 };
 use trunkr_account::manager::link_kept;
 use trunkr_account::oauth::provider_name;
@@ -166,7 +167,7 @@ fn title_of(mode: Mode, stage: Stage) -> &'static str {
 
 impl AccountCard {
     fn new(mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let username = field("", false, cx);
+        let username = field("Optional", false, cx);
         let email = field("", false, cx);
         let password = field("", true, cx);
         let reset_code = field("123456", false, cx);
@@ -372,6 +373,11 @@ impl AccountCard {
         if let Err(e) = precheck(mode, &email, &password, &username) {
             return self.refuse(e, window, cx);
         }
+        let username = Some(username).filter(|name| !name.is_empty());
+        if mode == Mode::Register && username.is_none() {
+            // Left empty here: no dialog asks for it right behind this card.
+            crate::account_dialogs::put_off_username(cx);
+        }
         let remember = self.remember;
         let task = match mode {
             Mode::Login => {
@@ -381,7 +387,9 @@ impl AccountCard {
             // The account at once, no code (#635): the mailed link confirms the address later.
             Mode::Register => {
                 self.busy = Some("Creating account…");
-                account::run(cx, move |m| m.register(&email, &password, Some(&username), remember))
+                account::run(cx, move |m| {
+                    m.register(&email, &password, username.as_deref(), remember)
+                })
             }
         };
         cx.notify();
@@ -408,6 +416,9 @@ impl AccountCard {
             }
             Some(Ok(LoginOk::SignedIn)) => {
                 self.busy = None;
+                if mode == Mode::Register && Self::text(&self.username, cx).trim().is_empty() {
+                    crate::account_dialogs::leave_unnamed(cx);
+                }
                 self.leave(window, cx);
             }
             // A newer submit owns the card.
@@ -750,7 +761,16 @@ impl Render for AccountCard {
                 .child(fld("New password", &self.password));
         } else {
             if register {
-                form = form.child(fld("Username", &self.username));
+                form = form.child(
+                    fld("Username", &self.username).child(
+                        div()
+                            .mt(px(4.0))
+                            .text_size(px(tokens::UI_FONT_XS))
+                            .text_color(hsla(t.text_faint))
+                            .debug_selector(|| "auth-username-public".into())
+                            .child(USERNAME_PUBLIC),
+                    ),
+                );
             }
             form = form.child(fld("Email", &self.email)).child(fld("Password", &self.password));
         }
@@ -918,7 +938,7 @@ impl Render for AccountCard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account::testing::{resp, session, settle, setup};
+    use crate::account::testing::{resp, session, session_with, settle, setup};
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::json;
     use trunkr_account::AuthStatus;
@@ -1271,6 +1291,42 @@ mod tests {
         let register = calls.iter().find(|c| c.path == "/v1/register").unwrap().json();
         assert_eq!(register["username"], "ann_1");
         assert_eq!(register.get("inviteCode"), None);
+    }
+
+    /// WHEN the username is left empty at the sign-up THEN the account is made without one, no dialog
+    /// asks for it, now or at the next start, and the field says what a name is for.
+    #[gpui::test]
+    fn an_account_can_be_made_without_a_name(cx: &mut TestAppContext) {
+        let (fake, _dir, cx) = setup(cx, |path, _| match path {
+            "/v1/register" => session_with(json!({ "username": null })),
+            _ => resp(404, json!({})),
+        });
+        cx.update(|window, cx| open(Mode::Register, window, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            use trunkr_config::{repair::Platform, store::ConfigFile};
+            cx.set_global(crate::config::AppConfig(ConfigFile::detached(Platform::current())));
+        });
+        let public = cx.debug_bounds("auth-username-public");
+        assert!(public.is_some(), "nothing says that it is public");
+        type_into(cx, |c| &c.email, "ann@b.de");
+        type_into(cx, |c| &c.password, "a-long-password");
+        submit(cx);
+        settle(cx, signed_in);
+        let calls = fake.calls();
+        let register = calls.iter().find(|c| c.path == "/v1/register").unwrap().json();
+        assert_eq!(register.get("username"), None);
+        let asked = |cx: &mut VisualTestContext| {
+            cx.update(crate::account_dialogs::ensure_username);
+            cx.update(|window, cx| {
+                let host = trunkr_ui::OverlayHost::for_window(window, cx);
+                host.map_or(0, |host| host.read(cx).dialog_count())
+            })
+        };
+        assert_eq!(asked(cx), 0, "it is asked for at once");
+        // As a start has it: nothing of this run is left but the config.
+        cx.update(crate::account_dialogs::drop_username_prompt);
+        assert_eq!(asked(cx), 0, "every start asks");
     }
 
     fn click_forgot(cx: &mut VisualTestContext) {

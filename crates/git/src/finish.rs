@@ -9,7 +9,7 @@ use crate::branches::Branch;
 use crate::github::Repository;
 use crate::remote::{Apart, Pulled, There};
 use crate::run::{Call, LOCAL, SCAN, WRITE, Watch};
-use crate::service::{Git, RepoAt, Unfinished, failure, lock, not_run};
+use crate::service::{Git, NoRepo, NoRoot, RepoAt, Unfinished, failure, is_missing, lock, not_run};
 use crate::worktrees::same_path;
 
 /// The pull request that was merged.
@@ -194,7 +194,11 @@ impl Git {
         was: &Was,
         watch: &Watch,
     ) -> Result<(), String> {
-        let at = self.repo_at(root).map_err(|_| "git could not look into it")?;
+        let at = self.repo_at(root).map_err(|why| match why {
+            NoRepo::No(NoRoot::Failed(why)) => why,
+            _ if self.is_here() && is_missing(root) => "Its project's folder is not there".into(),
+            _ => "git could not look into it".to_owned(),
+        })?;
         let own = same_path(&at.root, folder);
         if !own && self.is_taken(root, folder, watch)? {
             return Err("Something else is in its folder by now".into());

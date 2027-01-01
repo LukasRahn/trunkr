@@ -26,8 +26,8 @@ pub fn setup_error_text(flow: Flow, error: SetupError) -> String {
             Some("Could not reach the sync server. Check your connection and try again".into())
         }
         SetupError::TooLarge => Some(
-            "Your settings are too large for the sync server to accept. Remove a few projects or \
-             favorites and try again"
+            "Your settings are too large for the sync server to accept. Remove a few projects and \
+             try again"
                 .into(),
         ),
         SetupError::Passphrase(PassphraseError::TooShort) => {
@@ -250,22 +250,22 @@ pub struct AreaSwitch {
     pub under: Option<bool>,
 }
 
-/// The switches of "Sync on this device", in [`Area::ALL`] order, for the areas `off` keeps off
-/// on this device.
-pub fn area_switches(off: &[Area]) -> Vec<AreaSwitch> {
+/// The switches of "Sync on this device" for the areas `shown` ([`report::shown_areas`]), of which
+/// `off` are kept off on this device.
+pub fn area_switches(shown: &[Area], off: &[Area]) -> Vec<AreaSwitch> {
     let accounts = !off.contains(&Area::ClaudeAccounts);
     let switch = |area: Area| AreaSwitch {
         area,
         on: !off.contains(&area),
         under: (area == Area::ClaudeSessions).then_some(accounts),
     };
-    Area::ALL.into_iter().map(switch).collect()
+    shown.iter().copied().map(switch).collect()
 }
 
 /// The heading's value: "All", or how many areas this device syncs ("6 of 8"). Claude logins
 /// count only while Claude accounts sync too.
-pub fn areas_on_label(off: &[Area]) -> String {
-    let switches = area_switches(off);
+pub fn areas_on_label(shown: &[Area], off: &[Area]) -> String {
+    let switches = area_switches(shown, off);
     let syncing = switches.iter().filter(|s| s.on && s.under != Some(false)).count();
     if syncing == switches.len() {
         "All".into()
@@ -628,29 +628,35 @@ mod tests {
     /// syncs and follows a switch.
     #[test]
     fn each_area_has_a_switch_and_the_heading_counts_what_syncs() {
-        let all = area_switches(&[]);
+        let label = |off: &[Area]| areas_on_label(&Area::ALL, off);
+        let all = area_switches(&Area::ALL, &[]);
         assert_eq!(all.iter().map(|s| s.area).collect::<Vec<_>>(), Area::ALL);
         assert!(all.iter().all(|s| s.on));
         let under: Vec<_> = all.iter().filter_map(|s| Some((s.area, s.under?))).collect();
         assert_eq!(under, [(Area::ClaudeSessions, true)]);
-        assert_eq!(areas_on_label(&[]), "All");
+        assert_eq!(label(&[]), "All");
         // A new device: everything but theme files (#943), which wait to be switched on.
-        assert_eq!(areas_on_label(&report::off_areas(&serde_json::Map::new())), "7 of 8");
+        assert_eq!(label(&report::off_areas(&serde_json::Map::new())), "7 of 8");
         let config = report::set_off(&serde_json::Map::new(), Area::Favorites, true);
-        assert_eq!(areas_on_label(&report::off_areas(&config)), "6 of 8");
+        assert_eq!(label(&report::off_areas(&config)), "6 of 8");
         let config = report::set_off(&config, Area::SshGroups, true);
-        assert_eq!(areas_on_label(&report::off_areas(&config)), "5 of 8");
+        assert_eq!(label(&report::off_areas(&config)), "5 of 8");
         let config = report::set_off(&config, Area::Favorites, false);
-        assert_eq!(areas_on_label(&report::off_areas(&config)), "6 of 8");
+        assert_eq!(label(&report::off_areas(&config)), "6 of 8");
         let config = report::set_off(&config, Area::Themes, false);
-        assert_eq!(areas_on_label(&report::off_areas(&config)), "7 of 8");
+        assert_eq!(label(&report::off_areas(&config)), "7 of 8");
         // Accounts off: the logins' row greys out, and their own switch no longer counts.
-        let logins = |off: &[Area]| area_switches(off)[Area::ClaudeSessions as usize];
+        let logins = |off: &[Area]| area_switches(&Area::ALL, off)[Area::ClaudeSessions as usize];
         assert!(logins(&[Area::ClaudeAccounts]).on);
         assert_eq!(logins(&[Area::ClaudeAccounts]).under, Some(false));
-        assert_eq!(areas_on_label(&[Area::ClaudeAccounts]), "6 of 8");
-        assert_eq!(areas_on_label(&[Area::ClaudeAccounts, Area::ClaudeSessions]), "6 of 8");
-        assert_eq!(areas_on_label(&Area::ALL), "0 of 8");
+        assert_eq!(label(&[Area::ClaudeAccounts]), "6 of 8");
+        assert_eq!(label(&[Area::ClaudeAccounts, Area::ClaudeSessions]), "6 of 8");
+        assert_eq!(label(&Area::ALL), "0 of 8");
+        // Who never had a favorite sees no switch for them, and counts none.
+        let new = serde_json::Map::new();
+        let (shown, off) = (report::shown_areas(&new), report::off_areas(&new));
+        assert!(area_switches(&shown, &off).iter().all(|s| s.area != Area::Favorites));
+        assert_eq!(areas_on_label(&shown, &off), "6 of 7");
     }
 
     #[test]

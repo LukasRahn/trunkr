@@ -214,7 +214,7 @@ impl Look {
         }
         let at = match git.repo_at(&folder) {
             Ok(at) => Some(at),
-            Err(NoRepo::No(NoRoot::NotRepo)) if !has_git(Path::new(&folder)) => None,
+            Err(NoRepo::No(NoRoot::NotRepo | NoRoot::Bare)) if !has_git(Path::new(&folder)) => None,
             Err(why) => return Err(no_repo(why)),
         };
         // Of a linked worktree it is the repository's own checkout.
@@ -254,15 +254,23 @@ impl Look {
         if last_name(&folder) == name {
             return Err("It is called that already".into());
         }
-        let moves = Moves::rename(&folder, &name, worktrees_folder(path).is_dir(), WINDOWS);
+        // A repository without a worktree has no such folder, and an Undo of the last one's removal makes
+        // it again: under the new name, where that is not another's.
+        let (its, new) = (worktrees_folder(path), worktrees_folder(&path.with_file_name(&name)));
+        let beside = its.is_dir() || at.is_some() && fs::symlink_metadata(new).is_err();
+        let moves = Moves::rename(&folder, &name, beside, WINDOWS);
         let taken = |(old, new): &(String, String)| is_in_the_way(Path::new(old), Path::new(new));
         if let Some((_, new)) = moves.folders().find(taken) {
             return Err(format!("{} is there already", visible_name(last_name(&new))));
         }
+        // Of a plain folder those of the repositories in it.
+        let within = git.within(&moves, &projects);
+        git.can_move_within(&within)?;
         let linked: Vec<String> = linked_worktrees(path)
             .into_iter()
             .map(|it| it.folder)
             .filter(|it| Path::new(it).is_dir())
+            .chain(within.into_iter().flat_map(|it| it.linked))
             .collect();
         let old = || std::iter::once(&folder).chain(&linked);
         if old().filter_map(|it| moves.to(it)).any(|it| too_long_to_start_in(&it)) {
@@ -751,6 +759,9 @@ impl Workspace {
         self.projects.watch.let_go(&moves);
         if let Some(panel) = self.git_panel.clone() {
             panel.update(cx, |panel, cx| panel.let_go(&moves, cx));
+        }
+        if let Some(files) = self.files.clone() {
+            files.update(cx, |files, _| files.let_go(&moves));
         }
         leave_folder(&moves, cx);
         let mut ending = Ending::now();

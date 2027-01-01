@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::doc_tabs::{DocInfo, DocKind, DocRow, DocTabs, Effects};
+use trunkr_core::folder_move::Moves;
 use trunkr_core::layout::{self, Dir};
 use trunkr_core::projects::{Place, label};
 use trunkr_core::server_place::ServerPlace;
@@ -65,7 +66,7 @@ impl SideTab {
     pub(super) const ALL: [SideTab; 3] = [SideTab::Git, SideTab::Files, SideTab::Memory];
 
     /// As `ui.sidePanelTab` keeps it.
-    fn id(self) -> &'static str {
+    pub(super) fn id(self) -> &'static str {
         match self {
             SideTab::Git => "git",
             SideTab::Files => "files",
@@ -331,6 +332,11 @@ impl SidePanel {
         self.over.then(|| self.over_at.get()).filter(|at| !at.is_empty())
     }
 
+    /// The same place, for as long as it lies there.
+    pub(super) fn lies_over(&self) -> Option<Rc<Cell<Bounds<Pixels>>>> {
+        self.over.then(|| self.over_at.clone())
+    }
+
     /// Finds its place in this frame's row, `row` wide with a sidebar of `sidebar`: beside `across`
     /// panes side by side. Where it loses its room (a smaller window, one more pane) it steps aside
     /// and comes back with it; one the user opens there, or that has the keyboard (`keys`) as that
@@ -405,6 +411,23 @@ impl SidePanel {
         self.docs.rows().into_iter().filter(here).collect()
     }
 
+    /// All that are open, wherever they were opened.
+    pub(super) fn docs(&self) -> Vec<DocRow> {
+        self.docs.rows()
+    }
+
+    /// Where the document was opened; `None`: with a loose tab in front.
+    pub(super) fn place_of(&self, kind: DocKind) -> Option<&Place> {
+        self.docs_at.get(&kind)?.as_ref()
+    }
+
+    /// The folders have the names `moves` gives them: what was opened in them is open there.
+    pub(super) fn move_folders(&mut self, moves: &Moves) {
+        for place in self.docs_at.values_mut().flatten() {
+            *place = moves.place(place);
+        }
+    }
+
     fn mount(&self, tab: SideTab) -> Option<&Mount> {
         self.mounts.iter().find(|m| m.tab == tab)
     }
@@ -455,6 +478,9 @@ impl Workspace {
                     DocEvent::ToList => return this.keys_to_list(kind, window, cx),
                 };
                 this.doc_effects(kind, doc, window, cx);
+                if !matches!(event, DocEvent::Open { unsaved: true, .. }) {
+                    this.keep_settled(cx);
+                }
             });
         let at = DrawnAt::default();
         view.update(cx, |view, cx| view.set_doc_at(at.clone(), cx));
@@ -487,6 +513,10 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // As the sidebar.
+        if self.on_overview() {
+            return;
+        }
         self.side.visible = !self.side.visible;
         self.side.asked = self.side.visible;
         self.side.held &= self.side.visible;

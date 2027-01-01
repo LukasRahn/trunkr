@@ -43,6 +43,12 @@ impl ShellKind {
         ShellKind::ALL.into_iter().find(|kind| kind.as_str() == value)
     }
 
+    /// The shell `program` is, by its file's name; `None` for none of these.
+    pub fn of_program(program: &Path) -> Option<ShellKind> {
+        let name = program.file_stem()?.to_string_lossy().to_lowercase();
+        ShellKind::parse(&name).filter(|kind| *kind != ShellKind::System)
+    }
+
     /// The name in the config.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -186,7 +192,10 @@ fn resolve_windows(kind: ShellKind, env: &ShellEnv) -> ShellSpec {
 /// while the location is one on disk (OSC 7, a `%` escaped, `\` as `/`), and that a prompt begins
 /// (OSC 133 A). The profile's prompt runs within the first statement, so it still reads the last
 /// command's `$?`, as this does, and sees none of these variables; its text stays as it was.
+/// Under a profile's `Set-StrictMode` a variable nobody set yet is an error, and the prompt would be
+/// PowerShell's bare one.
 pub const POWERSHELL_REPORT: &str = r#"$global:__trunkrPrompt = $function:prompt
+$global:__trunkrLast = 0
 function global:prompt {
   $__trunkrOk, $__trunkrOwn = $?, (& $global:__trunkrPrompt)
   $__trunkrEsc = [string][char]27

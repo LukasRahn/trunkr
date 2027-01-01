@@ -10,13 +10,14 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Bounds, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, StyledText, TextLayout,
-    TextRun, WeakEntity, Window, canvas, div, px, relative,
+    Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    TextLayout, TextRun, WeakEntity, Window, canvas, div, px, relative,
 };
 use trunkr_chat::model::FileChange;
 use trunkr_chat::text::{Align, Block, Mark, Source};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::diff_lines::DiffKind;
+use trunkr_core::file_links::{Lead, lead};
 use trunkr_core::markdown::{Link, Rich};
 use trunkr_core::syntax::Lang;
 use trunkr_core::terminal_paths::parse_terminal_path;
@@ -24,10 +25,11 @@ use trunkr_ui::{IconButton, IconKind, LinkTip, Pressed, Tip, hsla, mono_font, ui
 
 use super::ChatView;
 use super::pictures::{Tile, gallery};
+use crate::found::{FoundLook, layered};
 use crate::icons;
 
 /// A row's key, and the piece of text in it.
-pub(super) type At = ((u8, u64), usize);
+pub(crate) type At = ((u8, u64), usize);
 
 /// The links of a piece of text: where, what to, and the words on it.
 pub(super) type Links = Rc<Vec<(Range<usize>, To, String)>>;
@@ -44,18 +46,24 @@ struct Drawn {
 
 /// The texts on screen, and those a selection passed.
 #[derive(Default)]
-pub(super) struct Texts {
+pub(crate) struct Texts {
     drawn: Vec<Drawn>,
     passed: HashMap<At, SharedString>,
 }
 
 impl Texts {
-    pub(super) fn begin(&mut self) {
+    pub(crate) fn begin(&mut self) {
         self.drawn.clear();
     }
 
+    /// How many are on screen.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.drawn.len()
+    }
+
     /// The place in the text under `at`; the nearest one above or below for a drag (`near`).
-    pub(super) fn hit(&self, at: Point<Pixels>, near: bool) -> Option<(At, usize)> {
+    pub(crate) fn hit(&self, at: Point<Pixels>, near: bool) -> Option<(At, usize)> {
         let index = |layout: &TextLayout| layout.index_for_position(at).unwrap_or_else(|i| i);
         if let Some(d) = self.drawn.iter().find(|d| d.bounds.contains(&at)) {
             return Some((d.at, index(&d.layout)));
@@ -74,7 +82,7 @@ impl Texts {
     }
 
     /// The link under `at`, with its words.
-    pub(super) fn link(&self, at: Point<Pixels>) -> Option<(To, String)> {
+    pub(crate) fn link(&self, at: Point<Pixels>) -> Option<(To, String)> {
         let d = self.drawn.iter().find(|d| d.bounds.contains(&at))?;
         let byte = d.layout.index_for_position(at).ok()?;
         let hit = d.links.iter().find(|(range, ..)| range.contains(&byte))?;
@@ -97,6 +105,13 @@ impl Texts {
         Some(Bounds::from_corners(gpui::point(left, line), gpui::point(right, line + high)))
     }
 
+    /// Where byte `byte` of the text at `at` stands, in the window.
+    pub(crate) fn place(&self, at: At, byte: usize) -> Option<Bounds<Pixels>> {
+        let d = self.drawn.iter().find(|d| d.at == at)?;
+        let origin = d.layout.position_for_index(byte)?;
+        Some(Bounds { origin, size: gpui::size(px(1.0), d.layout.line_height()) })
+    }
+
     /// The block of code under `at`.
     pub(super) fn code(&self, at: Point<Pixels>) -> Option<(At, String)> {
         let d = self.drawn.iter().find(|d| d.code && d.bounds.contains(&at))?;
@@ -117,31 +132,86 @@ impl Texts {
 }
 
 /// What is chosen, both ends included: a row's index, the piece in it, the byte.
-pub(super) type Span = ((usize, usize, usize), (usize, usize, usize));
+pub(crate) type Span = ((usize, usize, usize), (usize, usize, usize));
 
 /// What one row is drawn on.
-pub(super) struct Paper<'a> {
-    pub t: &'a ChromeTheme,
-    pub size: f32,
-    pub view: WeakEntity<ChatView>,
-    pub texts: Rc<RefCell<Texts>>,
-    pub row: (u8, u64),
-    pub index: usize,
-    pub span: Option<Span>,
-    /// The words looked for, lower case.
-    pub find: Option<SharedString>,
+pub(crate) struct Paper<'a> {
+    pub(super) t: &'a ChromeTheme,
+    pub(super) size: f32,
+    /// None that is there: whoever shows the text follows its links ([`Texts::link`]).
+    pub(super) view: WeakEntity<ChatView>,
+    pub(super) texts: Rc<RefCell<Texts>>,
+    pub(super) row: (u8, u64),
+    pub(super) index: usize,
+    pub(super) span: Option<Span>,
+    /// The words looked for, lower case, and how they show.
+    pub(super) find: Option<(SharedString, FoundLook)>,
     /// The pieces of text so far.
-    pub part: Cell<usize>,
+    pub(super) part: Cell<usize>,
     /// Nothing may lie beside what shows: long lines of code wrap.
-    pub whole: bool,
+    pub(super) whole: bool,
     /// The pictures its text names, by how it names them.
-    pub pictures: HashMap<String, Tile>,
+    pub(super) pictures: HashMap<String, Tile>,
     /// Its pages, by where they stand among its blocks.
-    pub stills: HashMap<usize, super::stills::Still>,
+    pub(super) stills: HashMap<usize, super::stills::Still>,
     /// How wide it is.
-    pub room: f32,
+    pub(super) room: f32,
     /// What an open menu speaks of.
-    pub about: Option<super::menus::About>,
+    pub(super) about: Option<super::menus::About>,
+    /// It is a file's: its links say where they lead from there.
+    pub(super) of_file: bool,
+    /// How far a wide table or a long line of code is moved aside, where a search leads to it.
+    pub(super) moved: Option<ScrollHandle>,
+    /// Its table is a part of a longer one.
+    pub(super) stretch: Option<Stretch>,
+}
+
+/// How wide the columns of a table want to be, by all that stands in them, and how wide they are at
+/// least.
+pub(crate) struct Columns {
+    wide: Vec<f32>,
+    least: Vec<f32>,
+}
+
+/// A part of a table whose rows are drawn a few at a time.
+pub(crate) struct Stretch {
+    /// Of all of it.
+    pub(crate) columns: Rc<Columns>,
+    pub(crate) first: bool,
+    pub(crate) last: bool,
+}
+
+impl Columns {
+    /// Of the `count` columns of `rows`, written in `size`. `whole`: nothing may lie beside what
+    /// shows.
+    pub(crate) fn of<'a>(
+        count: usize,
+        rows: impl Iterator<Item = &'a [Rich]>,
+        size: f32,
+        whole: bool,
+    ) -> Columns {
+        // A word that is not long stays whole: a table of many columns is wider than its room then,
+        // and moves sideways in it.
+        let many = count > 5;
+        let most = if many { 12 } else { 24 / count.max(1) };
+        let (mut texts, mut words) = (vec![0; count], vec![0; count]);
+        for row in rows {
+            for (i, cell) in row.iter().take(count).enumerate() {
+                texts[i] = cell.text.chars().count().max(texts[i]);
+                let longest = cell.text.split_whitespace().map(|word| word.chars().count()).max();
+                words[i] = longest.unwrap_or(0).min(most).max(words[i]);
+            }
+        }
+        // As wide as the longest text in it, within reason: a column of numbers stays narrow.
+        let wide: Vec<f32> = texts.into_iter().map(|long| long.clamp(4, 40) as f32).collect();
+        let least = |(wide, word): (&f32, usize)| match many {
+            true if whole => 0.0,
+            true => (word as f32 * size * 0.7 + 20.0).max(wide * 5.0),
+            false => word as f32 * size * 0.7 + 20.0,
+        };
+        let least = wide.iter().zip(words).map(least).collect();
+        Columns { wide, least }
+    }
 }
 
 /// How far what stands `depth` deep in a list is moved in.
@@ -151,12 +221,57 @@ pub(super) fn inset(depth: u8) -> f32 {
 
 /// Where a click on a stretch of text leads.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum To {
+pub(crate) enum To {
     Url(String),
     File(String, Option<u32>),
 }
 
+impl<'a> Paper<'a> {
+    /// For block `index` of a file, not of a conversation.
+    pub(crate) fn of_file(
+        t: &'a ChromeTheme,
+        size: f32,
+        texts: Rc<RefCell<Texts>>,
+        index: usize,
+        span: Option<Span>,
+        find: Option<(SharedString, FoundLook)>,
+        moved: Option<ScrollHandle>,
+    ) -> Paper<'a> {
+        Paper {
+            t,
+            size,
+            view: WeakEntity::new_invalid(),
+            texts,
+            row: (0, index as u64),
+            index,
+            span,
+            find,
+            part: Cell::new(0),
+            whole: false,
+            pictures: HashMap::new(),
+            stills: HashMap::new(),
+            room: 0.0,
+            about: None,
+            of_file: true,
+            moved,
+            stretch: None,
+        }
+    }
+}
+
 impl Paper<'_> {
+    /// Long lines of code and wide tables stay within its width.
+    pub(crate) fn wraps(mut self) -> Self {
+        self.whole = true;
+        self
+    }
+
+    /// Its table is `stretch` of a longer one.
+    pub(crate) fn with_stretch(mut self, stretch: Option<Stretch>) -> Self {
+        self.stretch = stretch;
+        self
+    }
+
     pub(super) fn run(&self, len: usize, colour: gpui::Hsla) -> TextRun {
         TextRun {
             len,
@@ -193,17 +308,15 @@ impl Paper<'_> {
         let part = self.part.get();
         self.part.set(part + 1);
         let at: At = (self.row, part);
-        let mut marks: Vec<(Range<usize>, gpui::Hsla)> = Vec::new();
-        if let Some(find) = &self.find {
-            let tint = hsla(self.t.warning.with_alpha(0.35));
+        let mut found: Vec<Range<usize>> = Vec::new();
+        if let Some((find, _)) = &self.find {
             // Only where lower case keeps the bytes in place.
             let lower = text.to_lowercase();
             if lower.len() == text.len() {
-                marks.extend(
-                    lower.match_indices(find.as_ref()).map(|(i, m)| (i..i + m.len(), tint)),
-                );
+                found.extend(lower.match_indices(find.as_ref()).map(|(i, m)| i..i + m.len()));
             }
         }
+        let mut chosen = None;
         if let Some((from, to)) = self.span {
             let here = (self.index, part);
             let start = if (from.0, from.1) < here { Some(0) } else { None };
@@ -212,12 +325,26 @@ impl Paper<'_> {
             let end = end.or(((to.0, to.1) == here).then_some(to.2.min(text.len())));
             if let Some((start, end)) = start.zip(end) {
                 self.texts.borrow_mut().passed.insert(at, text.clone());
-                if start < end {
-                    marks.push((start..end, hsla(self.t.selection())));
-                }
+                chosen = Some(start..end).filter(|part| !part.is_empty());
             }
         }
-        let runs = marks.into_iter().fold(runs, |runs, (range, tint)| paint(runs, &range, tint));
+        let look = self.find.as_ref().map(|(_, look)| *look);
+        let runs = found.iter().zip(look.iter().cycle()).fold(runs, |runs, (part, look)| {
+            let here = chosen.as_ref() == Some(part);
+            paint(runs, part, |run| {
+                let (ground, ink) = look.on(here, run.color);
+                (run.color, run.background_color) = (ink, Some(ground));
+            })
+        });
+        // The one stepped to is chosen too, and has its own look.
+        let chosen = chosen.filter(|part| !found.contains(part));
+        let runs = match (chosen, hsla(self.t.selection())) {
+            (None, _) => runs,
+            (Some(part), ground) => paint(runs, &part, |run| {
+                let under = run.background_color;
+                run.background_color = Some(under.map_or(ground, |under| layered(under, ground)));
+            }),
+        };
         let styled = StyledText::new(text).with_runs(runs);
         let layout = styled.layout().clone();
         let (texts, here) = (self.texts.clone(), links.clone());
@@ -233,6 +360,7 @@ impl Paper<'_> {
         } else {
             let tip = |to: &To| match to {
                 To::Url(url) => LinkTip::Text(url.trim().to_owned().into()),
+                To::File(path, _) if self.of_file => LinkTip::Text(path.clone().into()),
                 To::File(path, _) => super::look::tip_of(path, &self.view),
             };
             let ranges = links.iter().map(|(range, to, _)| (range.clone(), tip(to))).collect();
@@ -268,7 +396,7 @@ impl Paper<'_> {
         self.text(text, vec![run], Vec::new())
     }
 
-    pub(super) fn rich(
+    pub(crate) fn rich(
         &self,
         r: &Rich,
         bold: bool,
@@ -279,11 +407,18 @@ impl Paper<'_> {
         let runs = r.runs.iter().map(|run| {
             let words = &r.text[run.range.clone()];
             let to = match &run.link {
+                Some(Link::Url(url)) if self.of_file => match lead("", url) {
+                    Lead::Web => Some(To::Url(url.clone())),
+                    Lead::Nowhere if !url.starts_with("..") => None,
+                    _ => Some(To::File(url.clone(), None)),
+                },
                 Some(Link::Url(url)) if url.contains("://") => Some(To::Url(url.clone())),
                 // A file of the project, `[name](src/a.rs)`.
                 Some(Link::Url(url)) => parse_terminal_path(url).map(|p| To::File(p.path, p.line)),
                 Some(Link::Note(_)) => None,
-                None if run.code => parse_terminal_path(words).map(|p| To::File(p.path, p.line)),
+                None if run.code && !self.of_file => {
+                    parse_terminal_path(words).map(|p| To::File(p.path, p.line))
+                }
                 None => None,
             };
             let mut out = match run.code {
@@ -301,7 +436,8 @@ impl Paper<'_> {
             }
             if let Some(to) = to {
                 let web = matches!(to, To::Url(_));
-                out.underline = web.then(|| gpui::UnderlineStyle {
+                // A file's links are its writer's words, not paths one knows as such.
+                out.underline = (web || self.of_file).then(|| gpui::UnderlineStyle {
                     thickness: px(1.0),
                     color: Some(hsla(t.link().1)),
                     wavy: false,
@@ -318,7 +454,7 @@ impl Paper<'_> {
     }
 
     /// `blocks` one under the other.
-    pub(super) fn blocks(&self, blocks: &[Block], cx: &App) -> Div {
+    pub(crate) fn blocks(&self, blocks: &[Block], cx: &App) -> Div {
         let t = self.t;
         let inset = |depth: u8| px(inset(depth));
         div().w_full().flex().flex_col().children(blocks.iter().enumerate().map(|(i, b)| {
@@ -377,7 +513,17 @@ impl Paper<'_> {
                     let room = self.room - f32::from(inset(*depth));
                     let quiet = |words: String| div().text_color(hsla(t.text_dim)).child(words);
                     let page = match (self.stills.get(&i), what) {
-                        (Some(still), _) => super::stills::sheet(i, title, still, room, self),
+                        (Some(still), _) => super::page_foot::sheet(i, title, still, room, self),
+                        // Only named, as in a tile of the overview.
+                        (None, Source::Html(html)) if html.is_empty() => div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                icons::icon(icons::PAGES, self.size).text_color(hsla(t.text_faint)),
+                            )
+                            .child(quiet(title.clone()).min_w(px(0.0)))
+                            .into_any_element(),
                         // Where it is not drawn it is what it is made of: a yes to a plan is one to
                         // all that stands there.
                         (None, Source::Html(html)) => div()
@@ -398,22 +544,26 @@ impl Paper<'_> {
 
     fn table(&self, align: &[Align], head: &[Rich], rows: &[Vec<Rich>]) -> Div {
         let t = self.t;
-        // As wide as the longest text in it, within reason: a column of numbers stays narrow.
-        let wide = |i: usize| {
-            let cells = rows.iter().filter_map(|r| r.get(i)).chain(head.get(i));
-            cells.map(|c| c.text.chars().count()).max().unwrap_or(0).clamp(4, 40) as f32
+        let own = || {
+            let all = std::iter::once(head).chain(rows.iter().map(Vec::as_slice));
+            let columns = Columns::of(align.len().max(1), all, self.size, self.whole);
+            (Rc::new(columns), true, true)
         };
+        let of_long = |part: &Stretch| (part.columns.clone(), part.first, part.last);
+        let (columns, first, last) = self.stretch.as_ref().map_or_else(own, of_long);
+        let Columns { wide, least } = &*columns;
+        let moves = ("table", self.part.get());
         let line = |cells: &[Rich], bold: bool, last: bool| {
             div()
                 .flex()
                 .when(!last, |d| d.border_b_1().border_color(hsla(t.border)))
                 .when(bold, |d| d.bg(hsla(t.bg_elev)))
-                .children(cells.iter().enumerate().map(|(i, cell)| {
+                .children(cells.iter().take(wide.len()).enumerate().map(|(i, cell)| {
                     let cell = div()
-                        .flex_grow(wide(i))
+                        .flex_grow(wide[i])
                         .flex_shrink(1.0)
-                        .flex_basis(px(wide(i) * 4.0))
-                        .min_w(px(0.0))
+                        .flex_basis(px(wide[i] * 4.0))
+                        .min_w(px(least[i]))
                         .px(px(10.0))
                         .py(px(5.0))
                         .child(self.rich(cell, bold, t.text));
@@ -424,14 +574,27 @@ impl Paper<'_> {
                     }
                 }))
         };
+        let corner = trunkr_ui::rpx(tokens::RADIUS_XS);
+        let head = (!head.is_empty()).then(|| line(head, true, last && rows.is_empty()));
+        let ends = |i: usize| last && i + 1 == rows.len();
+        let rows = rows.iter().enumerate().map(|(i, row)| line(row, false, ends(i)));
         div()
             .w_full()
-            .border_1()
+            .border_l_1()
+            .border_r_1()
+            .when(first, |d| d.border_t_1().rounded_t(corner))
+            .when(last, |d| d.border_b_1().rounded_b(corner))
             .border_color(hsla(t.border))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
             .overflow_hidden()
-            .child(line(head, true, rows.is_empty()))
-            .children(rows.iter().enumerate().map(|(i, r)| line(r, false, i + 1 == rows.len())))
+            .child(
+                div()
+                    .id(moves)
+                    .when(!self.whole, |d| d.overflow_x_scroll().restrict_scroll_to_axis())
+                    .when_some(self.moved.as_ref(), |d, moved| d.track_scroll(moved))
+                    .child(
+                        div().w_full().min_w(px(least.iter().sum())).children(head).children(rows),
+                    ),
+            )
     }
 
     fn code_block(&self, lang: &str, text: &str, cx: &App) -> Div {
@@ -458,7 +621,10 @@ impl Paper<'_> {
             .child(
                 div()
                     .id(("code", part))
-                    .when(!self.whole, |d| d.overflow_x_scroll().whitespace_nowrap())
+                    .when(!self.whole, |d| {
+                        d.overflow_x_scroll().restrict_scroll_to_axis().whitespace_nowrap()
+                    })
+                    .when_some(self.moved.as_ref(), |d, moved| d.track_scroll(moved))
                     .px(px(tokens::SPACE_MD))
                     .py(px(10.0))
                     .text_size(px(self.size - 1.0))
@@ -568,18 +734,21 @@ impl Paper<'_> {
     }
 }
 
-/// `runs` with `tint` behind `range`.
-fn paint(runs: Vec<TextRun>, range: &Range<usize>, tint: gpui::Hsla) -> Vec<TextRun> {
+/// `runs` with what is in `range` drawn as `look` makes it.
+fn paint(runs: Vec<TextRun>, range: &Range<usize>, look: impl Fn(&mut TextRun)) -> Vec<TextRun> {
     let mut out = Vec::with_capacity(runs.len() + 2);
     let mut at = 0;
     for run in runs {
         let (from, to) = (at, at + run.len);
         at = to;
         let (a, b) = (range.start.clamp(from, to), range.end.clamp(from, to));
-        for (len, tinted) in [(a - from, false), (b - a, true), (to - b, false)] {
+        for (len, looks) in [(a - from, false), (b - a, true), (to - b, false)] {
             if len > 0 {
-                let background = if tinted { Some(tint) } else { run.background_color };
-                out.push(TextRun { len, background_color: background, ..run.clone() });
+                let mut run = TextRun { len, ..run.clone() };
+                if looks {
+                    look(&mut run);
+                }
+                out.push(run);
             }
         }
     }
@@ -618,7 +787,8 @@ mod tests {
             underline: None,
             strikethrough: None,
         };
-        let out = paint(vec![run(4), run(4)], &(2..6), gpui::red());
+        let red = |run: &mut TextRun| run.background_color = Some(gpui::red());
+        let out = paint(vec![run(4), run(4)], &(2..6), red);
         let got: Vec<_> = out.iter().map(|r| (r.len, r.background_color.is_some())).collect();
         assert_eq!(got, [(2, false), (2, true), (2, true), (2, false)]);
     }

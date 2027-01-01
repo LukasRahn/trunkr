@@ -1,8 +1,10 @@
 //! Home: a page right of the sidebar, over the strip, the panes and the panel, and what a start with
 //! nothing to come back to shows. Actions on the left; on the right the search, the activity
 //! calendar (`calendar`, #677: a picked day narrows both lists), and Projects | Recent folders, side
-//! by side or in a narrow page under each other; without a recent folder the projects alone. Before
-//! the first project it is one step: `Just start`, the other ways small under it.
+//! by side or in a narrow page under each other; without a recent folder the projects alone. Over
+//! the calendar stand what goes on now (`now`) and today as lanes, under it the picked day (`day`).
+//! All of it scrolls as one under the search, which stays.
+//! Before the first project it is one step: `Just start`, the other ways small under it.
 //!
 //! The projects are the window's own (`Workspace::projects`), read as the page is drawn. The lists,
 //! the search and the keys are `trunkr_core::home`; this file draws them and does what a row asks.
@@ -28,25 +30,30 @@ use trunkr_core::home::{self as lists, Column, ColumnKeys, NavKey, Selection, Si
 use trunkr_core::layout::PaneId;
 use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path};
 use trunkr_core::picker::label_from_cwd;
-use trunkr_core::projects::Trouble;
+use trunkr_core::projects::{Place, Trouble};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_ui::text_input_actions::{Down, Left, Paste, Right, Up};
 use trunkr_ui::{
-    Align, Button, ButtonVariant, HoverLook, MenuFamily, MenuItem, Pressed, ScrollArea,
+    Align, Button, ButtonVariant, HoverLook, Hovering, MenuFamily, MenuItem, Pressed, ScrollArea,
     TextFieldEvent, TextInput, Tip, chrome, cut_text, focus_visible, go_into, hovering, hsla,
-    menu_anchor, open_dropdown, open_menu, pressable, row_ring, tabbing_in, ui_font, walk,
+    menu_anchor, open_dropdown, open_menu, picked_row, pressable, row_ring, tabbing_in, ui_font,
+    walk,
 };
 
+use super::pane_agent::NewAgent;
 use super::projects::{JustStart, Picture, what_starts};
 use super::sidebar::{BUTTON, ROW, row_button, swap};
 use super::{AddProject, AddServerProject, CloneRepository, OpenFolder, OpenHome, Workspace};
+use crate::agents::none_here;
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
 use trunkr_core::clock::epoch_now_ms;
 
 mod calendar;
-mod came_back;
+mod day;
+mod glides;
+pub(super) mod now;
 
 pub(super) use calendar::worked_folders;
 
@@ -76,6 +83,8 @@ const HEADING: f32 = 28.0;
 const LIST_END: f32 = 16.0;
 /// A list's scroll bar.
 const BAR: f32 = 8.0;
+/// What tells the rows of the second list from those of the first.
+const OTHER_COLUMN: usize = 1 << 20;
 /// Between the two lists while they stand side by side.
 const COLUMNS_GAP: f32 = 20.0;
 /// The tile of an action's icon, and the room of a row's.
@@ -84,6 +93,8 @@ const TILE: f32 = 32.0;
 const ON_BUTTON: usize = 28;
 const NO_PICTURE: Picture = Picture::Letter { hides: false };
 const CLEAR: Rgba = Rgba::hexa(0, 0.0);
+/// The way to the first agent.
+const GET_AGENT: &str = "Get an agent";
 /// Said for a saved tab that went meanwhile.
 pub(super) const GONE: &str = "That saved tab is gone";
 
@@ -150,17 +161,30 @@ pub(super) struct Home {
     missing: HashSet<String>,
     /// The activity calendar's day the lists are narrowed to (#677): its projects and folders.
     picked: Option<NaiveDate>,
+    /// The list of what goes on now, and the question that stands open in it.
+    now: FocusHandle,
+    question: FocusHandle,
+    opened: now::Opened,
+    /// Every row of that list shows.
+    all_now: bool,
+    /// The day over the calendar, and the keyboard in it.
+    shows: day::Shows,
+    day_keys: FocusHandle,
+    past_keys: FocusHandle,
+    /// The calendar.
+    year: FocusHandle,
+    /// What of the page is on its way to another place.
+    glides: glides::Glides,
     /// How wide the page is beside the sidebar, as the window lays it out (`render_page_body`).
     pub(super) width: f32,
     home_dir: String,
-    project_scroll: ScrollHandle,
-    folder_scroll: ScrollHandle,
+    /// All that is under the search.
+    pub(super) page_scroll: ScrollHandle,
     actions_scroll: ScrollHandle,
-    back_scroll: ScrollHandle,
     /// The running probe; a newer one replaces (and so cancels) it.
     _probe: Task<()>,
     _search: Subscription,
-    _activity: Subscription,
+    _activity: [Subscription; 2],
     _to_parts: [Subscription; 2],
 }
 
@@ -183,6 +207,8 @@ impl Home {
         });
         // A read of the calendar's days ended (#677).
         let activity = cx.observe_global::<calendar::Activity>(|_, cx| cx.notify());
+        // The first agent came, or the look for them is over.
+        let agents = cx.observe_global::<crate::agents::Agents>(|_, cx| cx.notify());
         let [focus, list] = [cx.focus_handle(), cx.focus_handle().tab_stop(true)];
         // What had the keyboard in the page is gone: on in its search.
         let to_search = cx.on_focus(&focus, window, |this, window, cx| {
@@ -210,16 +236,23 @@ impl Home {
             folder_keys: Vec::new(),
             missing: HashSet::new(),
             picked: None,
+            now: cx.focus_handle(),
+            question: cx.focus_handle(),
+            opened: now::Opened::First,
+            all_now: false,
+            shows: day::Shows::default(),
+            day_keys: cx.focus_handle(),
+            past_keys: cx.focus_handle(),
+            year: cx.focus_handle().tab_stop(true).tab_index(4),
+            glides: glides::Glides::default(),
             width: f32::from(window.viewport_size().width),
             home_dir: trunkr_config::paths::home_dir()
                 .map_or(String::new(), |h| h.to_string_lossy().into_owned()),
-            project_scroll: ScrollHandle::new(),
-            folder_scroll: ScrollHandle::new(),
+            page_scroll: ScrollHandle::new(),
             actions_scroll: ScrollHandle::new(),
-            back_scroll: ScrollHandle::new(),
             _probe: Task::ready(()),
             _search: events,
-            _activity: activity,
+            _activity: [activity, agents],
             _to_parts: [to_search, to_list],
         }
     }
@@ -232,8 +265,14 @@ impl Home {
         self.sel = None;
         self.navigated = false;
         self.picked = None;
+        (self.opened, self.all_now) = (now::Opened::First, false);
+        self.glides.begin_anew();
+        self.page_scroll.set_offset(Point::default());
         self.probe(cx);
         calendar::refresh(cx);
+        crate::agents::look_for_one(cx);
+        self.away_is_known(cx);
+        self.day_begins(cx);
         window.focus(&self.keys(starting, cx), cx);
         cx.notify();
     }
@@ -254,7 +293,7 @@ impl Home {
         let ws = workspace.as_ref().map(|ws| ws.read(cx));
         let built = ws.map_or(&[][..], |ws| &ws.projects.built);
         let open = ws.map(open_projects).unwrap_or_default();
-        // A picked day lists every project Claude Code worked in, hidden ones too.
+        // A picked day lists every project an agent worked in, hidden ones too.
         let day = self.picked.and_then(|date| calendar::day(cx, date));
         let mut found =
             lists::listed_projects(config, built, &query, |at| day.is_some() || open.contains(&at));
@@ -334,8 +373,7 @@ impl Home {
         }
         let shown = self.lists(cx);
         self.sync(&shown, true);
-        self.project_scroll.set_offset(Point::default());
-        self.folder_scroll.set_offset(Point::default());
+        self.page_scroll.set_offset(Point::default());
         cx.notify();
     }
 
@@ -364,12 +402,6 @@ impl Home {
         self.navigated = true;
         let sizes = Sizes { projects: self.project_keys.len(), folders: self.folder_keys.len() };
         self.sel = lists::move_selection(self.sel, key, &sizes);
-        if let Some(sel) = self.sel {
-            match sel.column {
-                Column::Projects => self.project_scroll.scroll_to_item(sel.index),
-                Column::Folders => self.folder_scroll.scroll_to_item(sel.index),
-            }
-        }
         cx.notify();
     }
 
@@ -378,6 +410,18 @@ impl Home {
     fn arrow(&mut self, key: NavKey, window: &mut Window, cx: &mut Context<Self>) {
         let first = self.sel.is_none_or(|sel| sel.column == Column::Projects);
         let empty = self.project_keys.is_empty() && self.folder_keys.is_empty();
+        if self.year.is_focused(window) {
+            return self.next_day(matches!(key, NavKey::Right | NavKey::Down), cx);
+        }
+        for part in [&self.now, &self.day_keys, &self.past_keys].map(FocusHandle::clone) {
+            if part.contains_focused(window, cx) {
+                return match key {
+                    NavKey::Up | NavKey::Down => walk(&part, key == NavKey::Up, window, cx),
+                    NavKey::Left => go_into(&self.actions, window, cx),
+                    NavKey::Right => {}
+                };
+            }
+        }
         match key {
             NavKey::Up | NavKey::Down if self.actions.contains_focused(window, cx) => {
                 walk(&self.actions, key == NavKey::Up, window, cx)
@@ -454,6 +498,14 @@ impl Home {
         let in_search = self.search.read(cx).is_focused(window);
         let k = &e.keystroke;
         let plain = !k.modifiers.modified();
+        // What is typed into an answer stays there; Esc leaves it.
+        if self.question.contains_focused(window, cx) {
+            if plain && k.key == "escape" {
+                cx.stop_propagation();
+                window.focus(&self.search.focus_handle(cx), cx);
+            }
+            return;
+        }
         if plain && k.key == "escape" {
             cx.stop_propagation();
             return self.escape(window, cx);
@@ -500,8 +552,12 @@ impl Home {
         }
     }
 
-    /// Home owns paste even before its search is focused; a hidden terminal never receives it.
+    /// Home owns paste even before its search is focused; a hidden terminal never receives it. What
+    /// is pasted into an answer goes there.
     fn paste_search(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.question.contains_focused(window, cx) {
+            return;
+        }
         cx.stop_propagation();
         if self.starting(cx) {
             return;
@@ -735,11 +791,33 @@ impl Render for Home {
         let short = f32::from(window.viewport_size().height) < CALENDAR_MIN_HEIGHT;
         let width = self.width.min(PAGE_MAX);
         let main_width = width - self.actions_width() - MAIN_LEFT - MAIN_RIGHT;
-        let came_back = if shown.searching { None } else { self.render_came_back(&t, cx) };
-        // The calendar steps aside for a search's results.
+        self.glides.begin(shown.searching, &self.page_scroll, cx);
+        let away = if shown.searching { None } else { self.render_away(main_width, &t, cx) };
+        let now = if shown.searching { None } else { self.render_now(main_width, &t, cx) };
+        // The days and the calendar step aside for a search's results.
+        let [today, past] =
+            if shown.searching { [None, None] } else { self.render_days(main_width, &t, cx) };
         let calendar = (!shown.searching && !short)
-            .then(|| self.render_calendar(main_width, &t, cx))
+            .then(|| self.render_calendar(main_width, window, &t, cx))
             .flatten();
+        let columns = self.render_columns(&shown, main_width, window, &t, cx);
+        let under = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(self.glides.top())
+            .children(away.map(|away| self.glides.part("away", away)))
+            .children(now)
+            .children(today.map(|day| self.glides.part("today", day)))
+            .children(calendar.map(|calendar| self.glides.part("calendar", calendar)))
+            .children(past.map(|day| self.glides.part("past", day)))
+            .child(self.glides.part("lists", columns))
+            .child(self.glides.end());
+        // Its bar beside the rows, which end where the search does.
+        let under = ScrollArea::new("home-page", &self.page_scroll)
+            .bar_in_margin()
+            .padding(BAR, LIST_END)
+            .child(under);
         let main = div()
             .flex_1()
             .min_w(px(0.0))
@@ -750,9 +828,7 @@ impl Render for Home {
             .pr(px(MAIN_RIGHT))
             .pl(px(MAIN_LEFT))
             .child(self.render_search(window, &t, cx))
-            .children(came_back)
-            .children(calendar)
-            .child(self.render_columns(&shown, main_width, window, &t, cx));
+            .child(div().flex_1().min_h(px(0.0)).mr(px(-BAR)).child(under));
         let columns = div().flex().w_full().max_w(px(PAGE_MAX)).min_h(px(0.0));
         page.child(columns.child(self.render_actions(&t, cx)).child(main))
     }
@@ -773,6 +849,66 @@ impl Home {
         let ws = self.workspace.upgrade()?;
         let drafts = ws.read(cx).resting_drafts();
         drafts.first().map(|draft| (draft.folder.clone(), visible_name(&draft.name())))
+    }
+
+    /// Where a new agent starts: the project the user is in, or was in last. With its name.
+    fn place_of_new(&self, cx: &App) -> Option<(Place, String)> {
+        let ws = self.workspace.upgrade()?;
+        let ws = ws.read(cx);
+        let built = &ws.projects.built;
+        let there = |at: &usize| ws.trouble((*at, 0)).is_none();
+        let last = || {
+            let config = config_of(cx)?;
+            let last = |at: &usize| lists::last_opened(config, &built[*at]);
+            let shown = (0..built.len()).filter(|&at| !built[at].hidden).filter(there);
+            Some((shown.max_by_key(last)?, 0))
+        };
+        let spot = ws.chosen_spot().filter(|spot| ws.trouble(*spot).is_none()).or_else(last)?;
+        Some((ws.place_at(spot)?, trunkr_core::projects::label(built, spot)))
+    }
+
+    /// Where the links to the agents are, for who has none here yet.
+    fn get_agent(&self, window: &mut Window, cx: &mut App) {
+        self.in_window(|ws, window, cx| ws.open_settings_page("Agents", window, cx), window, cx);
+    }
+
+    /// Starts an agent in the project the user works in; the right button has every agent there is.
+    /// Where none is there, the way to the first.
+    fn new_agent_row(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let at = self.place_of_new(cx);
+        // A server has agents of its own.
+        let on_server = at.as_ref().is_some_and(|(place, _)| place.server().is_some());
+        if none_here(cx) && !on_server {
+            let row = action_row("get-agent", icons::AGENT, GET_AGENT, "No agents found", false, t);
+            let row = hovering("get-agent", row, action_look(t, cx)).on_press(
+                tokens::RADIUS_MD,
+                cx.listener(|this, _, window, cx| this.get_agent(window, cx)),
+            );
+            return Some(div().id("get-agent-row").child(row));
+        }
+        let (place, name) = at?;
+        let row =
+            action_row("new-agent", icons::AGENT, "New agent", format!("In {name}"), false, t);
+        let (ws, at) = (self.workspace.clone(), place.clone());
+        let row = hovering("new-agent", row, action_look(t, cx)).on_press(
+            tokens::RADIUS_MD,
+            cx.listener(move |this, _, window, cx| {
+                let place = Some(place.clone());
+                let start = move |ws: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+                    ws.new_agent_in(&NewAgent { id: None, account: None }, place, window, cx)
+                };
+                this.in_window(start, window, cx);
+            }),
+        );
+        let menu = div().id("new-agent-menu").on_mouse_down(
+            MouseButton::Right,
+            move |e: &MouseDownEvent, window, cx| {
+                if let Ok(items) = ws.update(cx, |ws, cx| ws.agent_items(Some(&at), cx)) {
+                    open_menu(window, cx, MenuFamily::Context, e.position, items);
+                }
+            },
+        );
+        Some(menu.child(row))
     }
 
     /// Goes on with the draft on `folder`.
@@ -804,8 +940,14 @@ impl Home {
         );
         let clone = Button::new("home-start-clone", "Clone a repository")
             .on_press(|_, window, cx| window.dispatch_action(Box::new(CloneRepository), cx));
-        let terminal = Button::new("home-start-terminal", "Terminal")
-            .on_press(|_, window, cx| window.dispatch_action(Box::new(JustStart::terminal()), cx));
+        // Without an agent "Just start" opens the terminal: what is missing stands in its place.
+        let terminal = match none_here(cx) {
+            true => Button::new("home-start-get-agent", GET_AGENT)
+                .on_press(cx.listener(|this, _, window, cx| this.get_agent(window, cx))),
+            false => Button::new("home-start-terminal", "Terminal").on_press(|_, window, cx| {
+                window.dispatch_action(Box::new(JustStart::terminal()), cx)
+            }),
+        };
         let server = Button::new("home-start-ssh", "Folder on a server")
             .on_press(|_, window, cx| window.dispatch_action(Box::new(AddServerProject), cx));
         let others = div()
@@ -882,6 +1024,7 @@ impl Home {
                 cx.listener(|this, _, window, cx| this.in_window(Workspace::resume, window, cx)),
             ));
         }
+        let new = self.new_agent_row(t, cx);
         let row = |id, glyph, label, sub| {
             hovering(id, action_row(id, glyph, label, sub, false, t), action_look(t, cx))
         };
@@ -896,6 +1039,7 @@ impl Home {
         let just =
             action_row("just-start", icons::BOLT, "Just start", "Without a project", false, t);
         let actions = actions
+            .children(new)
             .child(
                 hovering("just-start", just, action_look(t, cx))
                     .on_press(round, press(JustStart::default())),
@@ -989,7 +1133,7 @@ impl Home {
             )
     }
 
-    /// Projects | Recent folders, each scrolling on its own.
+    /// Projects | Recent folders.
     fn render_columns(
         &self,
         shown: &Lists,
@@ -1031,47 +1175,23 @@ impl Home {
                 if shown.picked { "No other folder that day." } else { "No folder matches." };
             folders.push(empty_note(note, t));
         }
-        let column = |title: &'static str,
-                      count: usize,
-                      id: &'static str,
-                      scroll: &ScrollHandle,
-                      rows: Vec<AnyElement>| {
-            // One above the other, neither is taller than its rows need: what the short one leaves
-            // of its half goes to the other.
-            let needs = HEADING + rows.len() as f32 * (ROW_HEIGHT + ROW_GAP) + LIST_END;
-            let list = ScrollArea::new(id, scroll).bar_in_margin().padding(BAR, LIST_END);
-            div()
-                .flex_1()
-                .flex_basis(px(0.0))
-                .min_w(px(0.0))
-                .min_h(px(0.0))
-                .when(stacked, |d| d.max_h(px(needs)))
-                .flex()
-                .flex_col()
-                .child(section_title(title, Some(count), t))
-                // Its bar beside the rows, which end where the search does.
-                .child(div().flex_1().min_h(px(0.0)).mr(px(-BAR)).child(list.children(rows)))
-        };
-        let projects = column(
-            "Projects",
-            shown.projects.len(),
-            "home-projects",
-            &self.project_scroll,
-            projects,
-        );
-        let folders = column(
-            "Recent folders",
-            shown.folders.len(),
-            "home-folders",
-            &self.folder_scroll,
-            folders,
-        );
+        let column =
+            |title: &'static str, count: usize, id: &'static str, rows: Vec<AnyElement>| {
+                div()
+                    .debug_selector(move || id.into())
+                    .when(!stacked, |d| d.flex_1().flex_basis(px(0.0)))
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .child(section_title(title, Some(count), t))
+                    .children(rows)
+            };
+        let projects = column("Projects", shown.projects.len(), "home-projects", projects);
+        let folders = column("Recent folders", shown.folders.len(), "home-folders", folders);
         div()
-            .track_focus(&self.list.clone().tab_index(2))
-            .flex_1()
-            .min_h(px(0.0))
+            .track_focus(&self.list.clone().tab_index(6))
             .flex()
-            .when(stacked, |d| d.flex_col())
+            .when(stacked, |d| d.flex_col().gap(px(LIST_END)))
             .when(!stacked, |d| d.gap(px(COLUMNS_GAP)))
             .child(projects)
             .children(beside.then_some(folders))
@@ -1114,6 +1234,7 @@ impl Home {
             .children(find.map(|trouble| self.find_chip(ix, &r.id, trouble, t, cx)))
             .child(swap(BUTTON, rest, more));
         let row = item(("home-project", ix), selected, keys, r.trouble.is_some(), t)
+            .when(selected, |d| d.child(picked_row(ix)))
             .debug_selector(move || format!("home-project-{ix}"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_project(id.clone(), window, cx)
@@ -1150,6 +1271,7 @@ impl Home {
         let first = line(("home-folder-name", ix), f.label.clone(), tokens::UI_FONT_MD, t.text);
         let first = div().flex().items_center().h(px(BUTTON)).child(first);
         let row = item(("home-folder", ix), selected, keys, f.missing, t)
+            .when(selected, |d| d.child(picked_row(OTHER_COLUMN + ix)))
             .on_click(ask(OpenFolder { path: f.path.clone() }))
             .child(row_tile(icon(icons::FOLDER, tokens::ICON).text_color(hsla(t.text_faint))))
             .child(body(first, ("home-folder-line", ix), f.short.clone(), t));
@@ -1283,7 +1405,7 @@ fn small(text: impl Into<SharedString>, colour: Rgba) -> Div {
 }
 
 /// A section's heading, `HEADING` tall, with the count of what its column shows.
-fn section_title(title: &'static str, count: Option<usize>, t: &ChromeTheme) -> Div {
+fn section_title(title: impl Into<SharedString>, count: Option<usize>, t: &ChromeTheme) -> Div {
     div()
         .flex()
         .flex_none()
@@ -1294,8 +1416,34 @@ fn section_title(title: &'static str, count: Option<usize>, t: &ChromeTheme) -> 
         .text_size(px(tokens::UI_FONT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(t.text_faint))
-        .child(title)
+        .child(title.into())
         .children(count.map(|n| div().ml(px(8.0)).opacity(0.8).child(n.to_string())))
+}
+
+/// The line that stands for the rows of a part that do not show, and folds them up again (`open`).
+fn fold_line(
+    id: &'static str,
+    says: String,
+    open: bool,
+    height: f32,
+    t: &ChromeTheme,
+    cx: &App,
+) -> Hovering {
+    let chevron = icon(icons::CHEVRON, tokens::ICON).text_color(hsla(t.text_faint));
+    let line = div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_SM))
+        .h(px(height))
+        .px(px(tokens::SPACE_SM))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text_dim))
+        .child(trunkr_ui::turn((id, 1usize), chevron, open, std::f32::consts::PI))
+        .child(says);
+    hovering(id, line, action_look(t, cx))
 }
 
 fn empty_note(text: &'static str, t: &ChromeTheme) -> AnyElement {
@@ -1464,6 +1612,7 @@ mod tests {
     ) -> (Entity<Workspace>, Entity<Home>, &mut VisualTestContext) {
         let (view, cx) = window(entries, tabs, cx);
         cx.update(|_, cx| {
+            trunkr_ui::motion::set_os_reduced(cx, true);
             let config = &mut cx.global_mut::<AppConfig>().0.config;
             config.insert("recents".into(), json!(["/lately"]));
         });
@@ -1483,40 +1632,40 @@ mod tests {
         for (width, stacked) in [(1600.0, false), (900.0, true), (1600.0, false)] {
             cx.simulate_resize(size(px(width), px(700.0)));
             draw(cx);
+            let [projects, folders] =
+                ["home-projects", "home-folders"].map(|list| cx.debug_bounds(list).expect(list));
+            assert!(projects.size.height > px(0.0) && folders.size.height > px(0.0));
             cx.update(|_, cx| {
-                let home = home.read(cx);
-                let (projects, folders) =
-                    (home.project_scroll.bounds(), home.folder_scroll.bounds());
-                assert!(projects.size.height > px(0.0) && folders.size.height > px(0.0));
-                assert!(home.width < width, "the page does not stand beside the sidebar");
-                if stacked {
-                    assert_eq!(projects.origin.x, folders.origin.x, "not stacked at {width}");
-                    assert!(folders.origin.y >= projects.bottom());
-                } else {
-                    assert_eq!(projects.origin.y, folders.origin.y, "stacked at {width}");
-                    assert!(folders.origin.x >= projects.right());
-                }
+                assert!(home.read(cx).width < width, "the page does not stand beside the sidebar");
             });
+            if stacked {
+                assert_eq!(projects.origin.x, folders.origin.x, "not stacked at {width}");
+                assert!(folders.origin.y >= projects.bottom());
+            } else {
+                assert_eq!(projects.origin.y, folders.origin.y, "stacked at {width}");
+                assert!(folders.origin.x >= projects.right());
+            }
         }
     }
 
-    /// In a low window the long list has all the room the short one leaves: nothing stays free
-    /// below them.
+    /// The page scrolls as one under the search, and the row the arrows in the search pick comes into
+    /// view.
     #[gpui::test]
-    fn a_long_list_takes_the_room_a_short_one_leaves(cx: &mut TestAppContext) {
+    fn the_page_follows_the_row_the_search_picks(cx: &mut TestAppContext) {
         let entries: Vec<Value> =
             (1..=14).map(|n| entry(&format!("p{n}"), &format!("/p{n}"), n)).collect();
         let tabs = vec![tab(1, "Notes", "/elsewhere", None)];
         let (_, home, cx) = home_of(json!(entries), tabs, (900.0, 560.0), cx);
-        cx.update(|window, cx| {
-            let home = home.read(cx);
-            let (projects, folders) = (home.project_scroll.bounds(), home.folder_scroll.bounds());
-            let one_row = px(ROW_HEIGHT + ROW_GAP + LIST_END);
-            assert_eq!(folders.size.height, one_row, "the short list has more than it needs");
-            assert!(projects.size.height > one_row * 2.0, "{projects:?}");
-            let free = window.viewport_size().height - folders.bottom();
-            assert!(free < px(2.0 * tokens::SPACE_MD), "{free:?} stay free below the lists");
-        });
+        let row = |cx: &mut VisualTestContext| cx.debug_bounds("home-project-13").expect("drawn");
+        assert!(row(cx).top() > px(560.0), "the page is too short to scroll");
+        for _ in 0..14 {
+            cx.simulate_keystrokes("down");
+        }
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(cx.update(|window, cx| home.read(cx).search.read(cx).is_focused(window)));
+        assert!(row(cx).bottom() <= px(560.0), "the picked row is out of sight: {:?}", row(cx));
     }
 
     /// A project's row goes to where the user was in it last, in whichever of its worktrees; its
@@ -1632,6 +1781,63 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("home-start").is_none());
         assert!(cx.debug_bounds("home-project-0").is_some());
+    }
+
+    /// WHEN the look for agents found none THEN Home has the way to one in place of the second button
+    /// that starts a terminal, and beside projects in place of "New agent"; it leads to the agents'
+    /// page, and goes by itself once one is found.
+    #[gpui::test]
+    fn who_has_no_agent_finds_the_way_to_one(cx: &mut TestAppContext) {
+        let (view, cx) = window(json!([]), Vec::new(), cx);
+        let looked = |found: Vec<_>, looked_at, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.set_global(Agents { found, looked_at }));
+            cx.run_until_parked();
+            draw(cx);
+            let names = ["button:home-start-terminal", "button:home-start-get-agent"];
+            names.map(|name| cx.debug_bounds(name).is_some())
+        };
+        change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+        assert_eq!(looked(Vec::new(), None, cx), [true, false], "the look still runs");
+        assert_eq!(looked(Vec::new(), Some(0), cx), [false, true]);
+        let get = cx.debug_bounds("button:home-start-get-agent").unwrap().center();
+        cx.simulate_click(get, Modifiers::none());
+        cx.run_until_parked();
+        draw(cx);
+        assert!(
+            cx.debug_bounds("button:set-agents-look").is_some(),
+            "the agents' page is not there"
+        );
+        change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+        let claude = trunkr_core::agents::find("claude").unwrap();
+        assert_eq!(looked(vec![(claude, "claude")], Some(0), cx), [true, false]);
+
+        cx.update(|_, cx| {
+            config::update(cx, |c| {
+                let mut next = c.clone();
+                next.insert("workspaces".into(), json!([entry("shop", "/shop", 1)]));
+                next
+            })
+        });
+        looked(Vec::new(), Some(0), cx);
+        assert!(cx.debug_bounds("home-get-agent").is_some());
+        assert!(cx.debug_bounds("home-new-agent").is_none(), "a row that only flashes");
+        looked(vec![(claude, "claude")], Some(0), cx);
+        assert!(cx.debug_bounds("home-get-agent").is_none());
+
+        // A project on a server starts the agent there.
+        cx.update(|_, cx| {
+            config::update(cx, |c| {
+                let mut next = c.clone();
+                next.insert("sshProfiles".into(), json!([{"id": "p1", "name": "Lindenhof", "host": "lindenhof"}]));
+                let there = json!({"profile": "p1", "folder": "/srv/api"});
+                let api = json!({"id": "api", "name": "API", "rootCwd": "", "server": there, "lastOpenedAt": 2});
+                next.insert("workspaces".into(), json!([entry("shop", "/shop", 1), api]));
+                next
+            })
+        });
+        looked(Vec::new(), Some(0), cx);
+        assert!(cx.debug_bounds("home-get-agent").is_none());
+        assert!(cx.debug_bounds("home-new-agent").is_some());
     }
 
     /// The page under the boot screen shows as that fades: a click on it is one on the page.

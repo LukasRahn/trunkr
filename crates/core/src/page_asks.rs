@@ -88,19 +88,22 @@ impl Piece {
 impl Ask {
     /// The one line of its strip, or the title of its card.
     pub fn line(&self) -> String {
-        self.pieces().iter().map(Piece::text).collect()
+        self.pieces(None).iter().map(Piece::text).collect()
     }
 
-    /// [`Self::line`] in pieces.
-    pub fn pieces(&self) -> Vec<Piece> {
-        let host = |url: &str| Piece::Host(host_within(url, HOST_MAX));
+    /// [`Self::line`] in pieces. Who asks from `served`, where the app serves the page's own file,
+    /// is "The page": that address says nothing to the user.
+    pub fn pieces(&self, served: Option<&str>) -> Vec<Piece> {
         let words = |text: &str| Piece::Words(text.to_owned());
+        let host = |url: &str| Piece::Host(host_within(url, HOST_MAX));
+        let ours = |url: &str| served.is_some_and(|served| same_host(url, served));
+        let who = |url: &str| if ours(url) { words("The page") } else { host(url) };
         match self {
-            Ask::Inward { from, to } => vec![host(from), words(" wants to open "), host(to)],
+            Ask::Inward { from, to } => vec![who(from), words(" wants to open "), host(to)],
             Ask::External { from, url } => {
                 let scheme = url.split(':').next().unwrap_or_default();
                 let scheme: String = scheme.chars().take(SCHEME_MAX).collect();
-                vec![host(from), Piece::Words(format!(" wants to open an app ({scheme})"))]
+                vec![who(from), Piece::Words(format!(" wants to open an app ({scheme})"))]
             }
             Ask::Permission { origin, page, kind } => {
                 let what = match kind {
@@ -111,12 +114,13 @@ impl Ask {
                 };
                 let what = Piece::Words(format!(" wants {what}"));
                 match same_host(origin, page) {
-                    true => vec![host(origin), what],
+                    true => vec![who(origin), what],
+                    false if ours(page) => vec![host(origin), words(" in the page"), what],
                     false => vec![host(origin), words(" in "), host(page), what],
                 }
             }
             Ask::Login { origin, .. } => vec![words("Sign in to "), host(origin)],
-            Ask::Dialog { origin, .. } => vec![host(origin), words(" says")],
+            Ask::Dialog { origin, .. } => vec![who(origin), words(" says")],
         }
     }
 
@@ -361,6 +365,33 @@ mod tests {
         assert_eq!(realm_of("Basic"), "");
         assert_eq!(origin_of("https://a.example:8443/x?y"), "https://a.example:8443");
         assert_eq!(origin_of("about:blank"), "");
+    }
+
+    /// WHEN a page the app itself serves asks THEN it is "The page", and any other is still named.
+    #[test]
+    fn a_page_of_the_apps_own_is_not_named_by_its_address() {
+        let at = "http://127.0.0.1:16577".to_owned();
+        let asks = |ask: Ask| {
+            let pieces = ask.pieces(Some("http://127.0.0.1:16577/0f/"));
+            pieces.iter().map(Piece::text).collect::<String>()
+        };
+        let says = |origin: &str| {
+            asks(Ask::Dialog { origin: origin.into(), kind: DialogKind::Alert, text: "x".into() })
+        };
+        assert_eq!(says(&at), "The page says");
+        assert_eq!(says("http://127.0.0.1:3000"), "127.0.0.1:3000 says");
+        let may = |origin: &str| {
+            let kind = Permission::Camera;
+            asks(Ask::Permission { origin: origin.into(), page: at.clone(), kind })
+        };
+        assert_eq!(may(&at), "The page wants to use your camera");
+        assert_eq!(may("https://ads.example"), "ads.example in the page wants to use your camera");
+        let to = "http://localhost:3000/".to_owned();
+        let inward = asks(Ask::Inward { from: at.clone(), to });
+        assert_eq!(inward, "The page wants to open localhost:3000");
+        let to = "https://shop.example/".to_owned();
+        let away = asks(Ask::Inward { from: to, to: at.clone() });
+        assert_eq!(away, "shop.example wants to open 127.0.0.1:16577", "where it leads is said");
     }
 
     #[test]

@@ -127,6 +127,7 @@ pub(super) const ROW: Row = Row::Back(COMING);
 mod tests {
     use gpui::{Modifiers, TestAppContext};
     use serde_json::json;
+    use trunkr_chat::claude::Claude;
     use trunkr_chat::engine::Message;
     use trunkr_chat::model::Live;
 
@@ -138,6 +139,54 @@ mod tests {
     fn line(chat: &mut Standing) -> Option<gpui::Bounds<gpui::Pixels>> {
         chat.with(|_, window, _| window.refresh());
         chat.cx.debug_bounds("chat-back")
+    }
+
+    /// WHEN an agent ends before it heard what it was to hear first THEN its next start says that,
+    /// and the one after it does not say it once more.
+    #[gpui::test]
+    fn what_it_never_heard_is_said_by_the_next_start(cx: &mut TestAppContext) {
+        let mut chat = chat(cx);
+        let words = "You take over from another agent";
+        chat.with(|view, _, cx| {
+            view.hears_first(words.into());
+            view.meets(Box::new(Claude::new(None, false)));
+            view.talk.exited("It ended", epoch_now_ms());
+            view.changed(cx);
+            view.rest(cx);
+            view.starts(view.folder.clone(), None, cx);
+            assert_eq!(view.first_words().as_deref(), Some(words));
+            view.stands(cx);
+            let heard = |view: &ChatView| {
+                let all = view.chat().thread.entries().iter();
+                all.filter(|e| matches!(&e.kind, Kind::User { text, .. } if text == words)).count()
+            };
+            assert_eq!(heard(view), 1);
+            view.rest(cx);
+            assert_eq!(view.first_words(), None);
+        });
+    }
+
+    /// WHEN the agent starts again THEN its answers show as it gives them now, and not one from
+    /// before that had the same number.
+    #[gpui::test]
+    fn an_answer_of_before_does_not_show_again(cx: &mut TestAppContext) {
+        let mut chat = chat(cx);
+        let says = |chat: &mut Standing, text: &str| {
+            let content = json!([{"type": "text", "text": text}]);
+            chat.hears(&json!({"type": "assistant", "message": {"id": text, "content": content}}));
+            chat.with(|view, window, _| {
+                window.refresh();
+                let id = view.chat().thread.entries().last().unwrap().id;
+                let open = !view.folds().open.insert(id);
+                (id, format!("{:?}", view.page(id, text)), open)
+            })
+        };
+        let (first, page, _) = says(&mut chat, "one");
+        assert!(page.contains("one"), "{page}");
+        chat.with(|view, _, cx| view.stands(cx));
+        let (now, page, open) = says(&mut chat, "two");
+        assert_eq!(first, now, "another number: this shows nothing");
+        assert!(page.contains("two") && !open, "{page} {open}");
     }
 
     /// WHEN an agent is about to go on THEN one line at the end says so, the same line once it was

@@ -78,6 +78,8 @@ struct Go {
     /// Where the agent keeps its conversations under the pane's account.
     side: Option<Side>,
     trusted: bool,
+    /// Whether the agent hears that it can write pages.
+    pages: bool,
     turn: Turn,
 }
 
@@ -108,7 +110,8 @@ impl Go {
         let engine: Box<dyn Engine> = match start.protocol {
             Protocol::Claude => {
                 // The user's own rules on the line are worth more than the note.
-                let note = (!has_own_rules(&start.args)).then_some(page::NOTE);
+                let note = self.pages && !has_own_rules(&start.args);
+                let note = note.then_some(page::NOTE);
                 let mut claude = Claude::told(start.mode.as_deref(), resumed.is_some(), note);
                 let roots: Vec<PathBuf> = self.side.into_iter().map(|side| side.folder).collect();
                 // It does not say again what was said before: that is in its own file.
@@ -120,20 +123,23 @@ impl Go {
                 }
                 Box::new(claude)
             }
-            Protocol::Codex => Box::new(Codex::new(
-                &folder,
-                resumed,
-                start.model.as_deref(),
-                start.mode.as_deref(),
-            )),
-            Protocol::Acp => Box::new(Acp::new(&folder, resumed)),
+            Protocol::Codex => {
+                let (model, mode) = (start.model.as_deref(), start.mode.as_deref());
+                let codex = Codex::new(&folder, resumed, model, mode);
+                Box::new(if self.pages { codex } else { codex.without_pages() })
+            }
+            Protocol::Acp => {
+                let acp = Acp::new(&folder, resumed);
+                Box::new(if self.pages { acp } else { acp.without_pages() })
+            }
         };
+        let talk = start.resume.clone();
         let launch = trunkr_process::Launch { program, args: start.args };
         if !self.turn.is_mine() {
             return Up::Late;
         }
         match trunkr_process::spawn(&launch, &cwd, &env) {
-            Ok(running) => Up::Runs(Started { engine, running }),
+            Ok(running) => Up::Runs(Started { engine, running, talk }),
             Err(e) => {
                 log::error!("chat: {} did not start: {e}", def.id);
                 Up::Not("It could not be started".into())
@@ -237,7 +243,8 @@ impl Workspace {
         let side = self.launcher.side(agent, account.as_deref());
         let trusted = self.trusted.contains(&cwd);
         let turn = view.read(cx).next_start();
-        let go = Go { launch, chat, side, trusted, turn };
+        let pages = crate::page_store::are_on(cx);
+        let go = Go { launch, chat, side, trusted, pages, turn };
         let waits = self.waits_its_turn(id);
         let up = cx.background_spawn(async move {
             match waits {
@@ -342,7 +349,7 @@ impl Workspace {
             }
             ChatAsks::Earlier => {
                 let open = super::EarlierConversations { project: None, pane: Some(id) };
-                self.open_earlier(&open, window, cx)
+                self.in_main(window, cx, move |ws, window, cx| ws.open_earlier(&open, window, cx))
             }
             ChatAsks::Restart => self.restart_chat(id, window, cx),
             ChatAsks::Rest => self.stays_put(id, window, cx),
@@ -487,10 +494,8 @@ impl Workspace {
         if !chat {
             let def = self.agent_of(pane, cx)?;
             command::protocol(def)?;
-            let shell = self.launcher.shell_kind(&p.launch, &self.workspace_launch(pane, cx));
             let talk = p.agent.remembered.is_some() || p.agent.waits.is_some();
-            if shell == ShellKind::Wsl || !talk && self.agent_by_line(pane, &p.launch, cx).is_none()
-            {
+            if self.in_wsl(pane, cx) || !talk && self.agent_by_line(pane, &p.launch, cx).is_none() {
                 return None;
             }
         }

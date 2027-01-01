@@ -94,7 +94,7 @@ impl ChatView {
         match which {
             Which::Shot(id) => {
                 let shot = self.shots.iter().find(|shot| shot.id == *id)?;
-                Some(Data::Bytes(shot.small.bytes().into()))
+                Some(Data::Bytes(shot.read.as_ref()?.1.bytes().into()))
             }
             Which::File(path) => Some(Data::File(path.clone())),
             Which::Of { place, entry, n } => {
@@ -306,9 +306,9 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let path = self.file_of_picture(which);
-        self.with_bytes(which, window, cx, |this, bytes, window, cx| {
-            this.add_shot(move || Some(bytes.to_vec()), path, window, cx);
-        });
+        let Some(data) = self.data_of(which) else { return };
+        let (data, folder) = (self.data_by_now(&data), self.folder.clone());
+        self.add_shot(move || Some(bytes_of(&data, &folder)?.to_vec()), path, window, cx);
     }
 
     // ---- drawing -------------------------------------------------------------------------------
@@ -542,6 +542,7 @@ impl ChatView {
                 .flex()
                 .flex_col()
                 .bg(hsla(t.bg))
+                .rounded_b(trunkr_ui::inner_rpx(tokens::RADIUS_MD))
                 .child(
                     gpui::canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| {})
                         .absolute()

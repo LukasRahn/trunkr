@@ -1,5 +1,5 @@
 //! How the title bar and the tab strip fit the window. In the bar nothing folds: the free stretch
-//! gives way first, then Ctrl+K's button becomes an icon. In the strip each chip is as wide as its
+//! gives way first, then the overview's button loses its word, then Ctrl+K's button becomes an icon. In the strip each chip is as wide as its
 //! name; once they do not fit the longest names are cut first, and those chips that still do not fit
 //! go into one `+N` menu.
 
@@ -11,6 +11,16 @@ pub const GAP: f32 = 2.0;
 /// Ctrl+K's button (#986): the pill, or the icon where it does not fit.
 pub const SEARCH_PILL: f32 = 210.0;
 pub const SEARCH_ICON: f32 = 28.0;
+
+/// The overview's button beside it: with its word, or the icon alone.
+pub const OVERVIEW_WORD: f32 = 96.0;
+pub const OVERVIEW_ICON: f32 = 28.0;
+/// What keeps it off the pill.
+pub const OVERVIEW_LEFT: f32 = 4.0;
+
+/// The least a message takes as the one line in the bar, and its gap from the bell.
+pub const MESSAGE: f32 = 200.0;
+pub const MESSAGE_GAP: f32 = 6.0;
 
 /// The widest a tab's chip gets.
 pub const CHIP_MAX: f32 = 320.0;
@@ -30,6 +40,12 @@ pub fn space(items: &[f32], avail: f32) -> f32 {
 /// Whether Ctrl+K's button is the pill, with a free stretch `space` wide beside the icon.
 pub fn search_pill(space: f32) -> bool {
     space + SEARCH_ICON >= SEARCH_PILL + SPACE_MIN
+}
+
+/// Whether the overview's button has its word, with a free stretch `space` wide beside both icons: only
+/// where the pill of Ctrl+K and a message in the bar have their room too.
+pub fn overview_word(space: f32) -> bool {
+    search_pill(space + OVERVIEW_ICON - OVERVIEW_WORD - MESSAGE - MESSAGE_GAP)
 }
 
 /// The chips a strip `avail` wide shows, in their order, and how wide each is. `wants`: how wide each
@@ -92,6 +108,9 @@ mod tests {
         assert!(!search_pill(space(&items, 300.0)));
         let edge = SEARCH_PILL + SPACE_MIN - SEARCH_ICON;
         assert!(search_pill(edge) && !search_pill(edge - 1.0));
+        // The word goes first.
+        let word = edge + OVERVIEW_WORD - OVERVIEW_ICON + MESSAGE + MESSAGE_GAP;
+        assert!(overview_word(word) && !overview_word(word - 1.0) && search_pill(word - 1.0));
     }
 
     /// Whatever the width, the chips and the `+N` button stay inside it, down to one chip, the one in

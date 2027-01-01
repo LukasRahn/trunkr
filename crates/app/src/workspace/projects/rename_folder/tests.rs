@@ -17,6 +17,7 @@ use super::super::tests::{
 };
 use super::*;
 use crate::folder_move::{DRAFTS_FILE, NOTES_FILE};
+use crate::page_store::store;
 use crate::workspace::failover::tests::{SID, Start, claude_in, noted_starts, write};
 use crate::workspace::projects::drafts::JustStart;
 
@@ -268,8 +269,9 @@ fn a_folder_gets_its_name_with_all_that_hangs_on_it(cx: &mut TestAppContext) {
 }
 
 /// What the user wrote is of the same checkouts under their new names, and theirs still once git listed
-/// them anew: the name they gave the worktree, a commit message, a note on a line, a memory note, and a file
-/// that is not saved yet, which is saved where it is now.
+/// them anew: the name they gave the worktree, a commit message, a note on a line, a memory note, a page of
+/// an agent's, the files opened last, and a file that is not saved yet, which keeps its tab and is saved
+/// where it is now.
 #[gpui::test]
 fn what_the_user_wrote_goes_along(cx: &mut TestAppContext) {
     let (view, cx, shop) = open(cx);
@@ -296,6 +298,39 @@ fn what_the_user_wrote_goes_along(cx: &mut TestAppContext) {
         })
     };
     let unsaved = |cx: &mut Cx| cx.update(|_, cx| view.read(cx).unsaved_docs(cx));
+    let writer = trunkr_chat::pages::Writer {
+        agent: "claude".into(),
+        conversation: None,
+        folder: shop.at("shop"),
+    };
+    let html = "<h1>Sales</h1>".into();
+    let page =
+        trunkr_chat::pages::Written { block: 0, title: "Sales".into(), nth: 0, html, at: None };
+    cx.update(|_, cx| store(cx).read(cx).note(writer, vec![page], "a{}\n".into()));
+    let page_in = |folder: &str, cx: &mut Cx| {
+        let of = |cx: &mut App| store(cx).read(cx).pages().all().first().map(|p| p.folder.clone());
+        until(&view, cx, |_| true);
+        cx.update(|_, cx| of(cx)).as_deref() == Some(folder)
+    };
+    let waits_for_page = |folder: &str, cx: &mut Cx| {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !page_in(folder, cx) {
+            assert!(std::time::Instant::now() < end, "the page is not in {folder}");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+    };
+    waits_for_page(&shop.at("shop"), cx);
+    // Its tab in the row, and among the files opened last.
+    let listed = |cx: &mut Cx| {
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let docs = ws.side.docs_in(ws.chosen_place().as_ref()).len();
+            let folder = crate::file_lists::Folder::of(&ws.files_id(1).unwrap(), cx).unwrap();
+            (docs, crate::file_lists::lists(cx).read(cx).recent(&folder))
+        })
+    };
+    assert_eq!(listed(cx), (1, vec!["a.txt".to_owned()]));
     let named = names(cx);
     assert!(named.contains(&Some("Mine".to_owned())), "{named:?}");
     assert_eq!(unsaved(cx), ["a.txt"]);
@@ -322,6 +357,8 @@ fn what_the_user_wrote_goes_along(cx: &mut TestAppContext) {
         shop.texts_are_in(name);
         assert_eq!(names(cx), named);
         assert!(memory(name).is_file() && !memory(was).exists());
+        waits_for_page(&shop.at(name), cx);
+        assert_eq!(listed(cx), (1, vec!["a.txt".to_owned()]), "under {name}");
         assert_eq!(unsaved(cx), ["a.txt"]);
     }
     rename(&view, shop.wish("store"), cx);
@@ -334,6 +371,55 @@ fn what_the_user_wrote_goes_along(cx: &mut TestAppContext) {
     });
     assert_eq!(unsaved(cx), Vec::<String>::new());
     assert!(!Path::new(&shop.at("shop")).exists());
+}
+
+/// WHEN a worktree was removed and its project's folder got another name since THEN Undo brings it back
+/// beside the folder as it is called now, with its tab and what was written there, where its agent's
+/// conversation went too; over nothing that lies in that place by now, and once it is free with
+/// another try.
+#[gpui::test]
+fn a_removed_worktree_comes_back_to_a_folder_renamed_since(cx: &mut TestAppContext) {
+    let (view, cx, shop) = open(cx);
+    let fix = shop.at("shop.worktrees/fix");
+    change(&view, cx, |ws, window, cx| ws.ask_remove_worktree("shop", &fix, window, cx));
+    asks(&view, cx);
+    cx.simulate_keystrokes("tab enter");
+    until(&view, cx, |ws| !ws.messages().is_empty());
+    assert_eq!(said(&view, cx), ["Removed fix: The branch is deleted"]);
+    assert!(!Path::new(&shop.at("shop.worktrees")).exists(), "it was the last one in there");
+    shop.started();
+
+    rename(&view, shop.wish("store"), cx);
+    agree(&view, cx);
+    until(&view, cx, |ws| ws.messages().len() == 2 && ws.is_live(1) && !ws.moving(1));
+    assert!(shop.log("store.worktrees/fix").is_file(), "its conversation stayed behind");
+    let there = shop.at("store.worktrees/fix");
+    fs::create_dir_all(&there).unwrap();
+    fs::write(Path::new(&there).join("mine.txt"), "mine").unwrap();
+    // The one about the new name lies over it.
+    change(&view, cx, |ws, _, cx| ws.take_message(ws.last_message().unwrap(), cx));
+    press_message(&view, cx);
+    let taken = "fix: Not brought back. Something else is in its folder by now";
+    until(&view, cx, |ws| !ws.messages().is_empty());
+    assert_eq!(said(&view, cx), [taken]);
+    assert_eq!(fs::read(Path::new(&there).join("mine.txt")).unwrap(), b"mine");
+
+    fs::remove_dir_all(&there).unwrap();
+    press_message(&view, cx);
+    until(&view, cx, |ws| ws.projects.built[0].checkouts.len() == 2 && ws.tabs.count() == 2);
+    until(&view, cx, |ws| ws.is_live(ws.active));
+    is_linked(&shop, "store");
+    let all = vec![shop.at("store"), there.clone()];
+    assert_eq!(project(&view, cx), ("store".to_owned(), shop.at("store"), all));
+    let started = shop.started();
+    let own = started.iter().filter(|(folder, _)| *folder == Path::new(&there));
+    assert_eq!(own.count(), 1, "its tab came back elsewhere: {started:?}");
+    assert!(!Path::new(&shop.at("shop")).exists());
+    assert!(!Path::new(&shop.at("shop.worktrees")).exists());
+    cx.update(|_, cx| {
+        let git = view.read(cx).git_panel.clone().unwrap();
+        assert!(git.read(cx).has_draft(&there) && !git.read(cx).has_draft(&fix));
+    });
 }
 
 /// Cancel, Escape and a name that nothing can have leave everything alone.

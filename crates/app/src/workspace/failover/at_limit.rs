@@ -332,6 +332,7 @@ impl Workspace {
     /// The countdown's Cancel.
     fn cancel_switch(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_switch(pane, cx);
+        self.promise_queue(pane, cx);
         // The button had the keys, and is gone.
         if let Some(p) = self.panes.get(&pane) {
             window.focus(&p.view.read(cx).focus_handle().clone(), cx);
@@ -352,7 +353,8 @@ impl Workspace {
                 self.tell_waits(pane, window, cx);
             }
             Some(Phase::Counting(_) | Phase::Arriving { told: true, .. }) => {
-                self.leave_switch(pane, cx)
+                self.leave_switch(pane, cx);
+                self.promise_queue(pane, cx);
             }
             // What they answer there may be what the agent asked before it goes on.
             Some(Phase::Arriving { .. } | Phase::Moving { .. } | Phase::Resting { .. }) | None => {}

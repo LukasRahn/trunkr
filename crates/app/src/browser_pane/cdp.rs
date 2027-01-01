@@ -87,6 +87,35 @@ pub fn picture(view: &ICoreWebView2, at: Option<[f64; 4]>, most: f64, done: Done
     });
 }
 
+/// As [`picture`] of all the page shows, `fine` as it is on the screen.
+pub fn whole(view: &ICoreWebView2, fine: f64, done: Done<Option<Vec<u8>>>) {
+    let page = view.clone();
+    call(view, "Page.getLayoutMetrics", json!({}), move |metrics| {
+        match metrics.and_then(|m| clip_of(&m, None)) {
+            Some(clip) => capture(&page, clip, fine, done),
+            None => done(None),
+        }
+    });
+}
+
+/// The page as it prints, as PDF: A4, with its grounds, and with the margins its own sheet has, else
+/// 14 mm.
+pub fn pdf(view: &ICoreWebView2, done: Done<Option<Vec<u8>>>) {
+    const MARGIN: f64 = 14.0 / 25.4;
+    let paper = json!({
+        "printBackground": true, "preferCSSPageSize": false,
+        "paperWidth": 210.0 / 25.4, "paperHeight": 297.0 / 25.4,
+        "marginTop": MARGIN, "marginBottom": MARGIN, "marginLeft": MARGIN, "marginRight": MARGIN,
+    });
+    call(view, "Page.printToPDF", paper, |made| done(made.and_then(|made| data_of(&made))));
+}
+
+/// The bytes an answer has.
+fn data_of(answer: &Value) -> Option<Vec<u8>> {
+    let data = answer.get("data")?.as_str()?;
+    base64::engine::general_purpose::STANDARD.decode(data).ok()
+}
+
 /// The part of the page to take, from its document's corner in the screen's own measure, by what
 /// the engine says of the viewport.
 fn clip_of(metrics: &Value, at: Option<[f64; 4]>) -> Option<[f64; 4]> {
@@ -111,10 +140,7 @@ fn capture(
 ) {
     let clip = json!({ "x": x, "y": y, "width": width, "height": height, "scale": scale });
     call(view, "Page.captureScreenshot", json!({ "format": "png", "clip": clip }), |shot| {
-        let png = shot.and_then(|shot| {
-            base64::engine::general_purpose::STANDARD.decode(shot.get("data")?.as_str()?).ok()
-        });
-        done(png);
+        done(shot.and_then(|shot| data_of(&shot)));
     });
 }
 
@@ -275,6 +301,7 @@ mod tests {
     use crate::browser_pane::guard::{Loads, PageEvent};
     use crate::browser_pane::page::{Emptier, Page};
     use crate::browser_pane::{pick, shot};
+    use trunkr_chat::page::wrong::Wrong;
     use trunkr_core::browser_pane::{Store, Zone};
     use trunkr_core::page_pick::{Pick, label, parse};
 
@@ -624,7 +651,12 @@ mod tests {
         // 760 CSS pixels high, drawn at 1.25: a part of it only at its whole width, without a
         // scroll bar.
         let (wide, high) = picture.dimensions();
-        assert!(!shot.cut && (shot.high - 950.0).abs() <= 2.0, "{}", shot.high);
+        assert!(
+            !shot.around.below && (shot.high - 950.0).abs() <= 2.0,
+            "{} {:?}",
+            shot.high,
+            shot.around
+        );
         assert_eq!(wide, 500);
         assert!(high.abs_diff(950) <= 2, "{high}");
         assert_eq!(picture.get_pixel(250, 100).0, [0, 0, 255]);
@@ -633,6 +665,147 @@ mod tests {
         assert!(web.accept().is_err(), "it reached another computer");
         assert!(udp.recv_from(&mut [0; 64]).is_err(), "WebRTC did");
         assert!(near.accept().is_err(), "it reached a program on this one");
+    }
+
+    /// The picture of a page an agent wrote as `html`, 500 wide, as a chat takes it.
+    fn picture_of(html: &str) -> shot::Shot {
+        let theme = trunkr_core::chrome::ChromeTheme::GRAPHITE;
+        with_page(html, theme, |page, events, site| {
+            let mut shot = finish(shot::steps(page, events, site, (500.0, 1.0, 1.0)))?;
+            shot.around.wrong = finish(shot::failed(page)).or(shot.around.wrong);
+            Some(shot)
+        })
+        .expect("a picture")
+    }
+
+    /// What `work` makes of a page an agent wrote as `html`, in an engine that reaches nothing.
+    fn with_page<T>(
+        html: &str,
+        theme: trunkr_core::chrome::ChromeTheme,
+        work: impl FnOnce(&Page, &async_channel::Receiver<PageEvent>, &shot::Site) -> T,
+    ) -> T {
+        let folder = tempfile::tempdir().expect("a folder");
+        let look = trunkr_chat::page::look(&theme, "Segoe UI", "Consolas");
+        let html = trunkr_chat::page::document("T", &look, html);
+        std::fs::write(folder.path().join("a.html"), html).unwrap();
+        let site = shot::Site::of(&folder.path().join("a.html")).expect("a site");
+        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        let (class, ex, title) = (w!("STATIC"), WINDOW_EX_STYLE::default(), w!("page"));
+        let window = unsafe {
+            CreateWindowExW(ex, class, title, style, 0, 0, 900, 700, None, None, None, None)
+        };
+        let window = Window(window.expect("a window"));
+        let own = tempfile::tempdir().expect("a folder");
+        let (known, chords) = Default::default();
+        let (tx, events) = async_channel::unbounded();
+        let loads = Loads::new().0;
+        let page = Page::open(window.0, own.path(), Store::Shut, known, &loads, chords, tx);
+        let page = page.expect("a page");
+        finish(shot::started(&events)).expect("an engine");
+        work(&page, &events, &site)
+    }
+
+    /// WHEN a page is taken along THEN its picture has all of it at two pixels for one, wider where
+    /// it needs that, and says where it ends before the page does; and its PDF has every page of
+    /// it, on white. For a screen of another scale: `SHOT_SCALE=1.5` and
+    /// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--force-device-scale-factor=1.5`.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn a_page_is_taken_along_whole() {
+        use crate::browser_pane::export::{Kind, real::steps};
+        use trunkr_core::chrome::ChromeTheme;
+        assert_ne!(desktop(), "Default", "it opens a window: give it a desktop of its own");
+        let scale = std::env::var("SHOT_SCALE").map_or(1.0, |scale| scale.parse().unwrap());
+        let make = |name: &str, html: &str, kind: Kind| {
+            let made = with_page(html, ChromeTheme::GRAPHITE, |page, events, site| {
+                finish(steps(page, events, site, kind, scale))
+            });
+            let (bytes, cut) = made.expect(name);
+            if let Some(to) = std::env::var_os("SHOT_TO") {
+                std::fs::write(std::path::Path::new(&to).join(name), &bytes).unwrap();
+            }
+            (bytes, cut)
+        };
+        let picture = |name: &str, html: &str| {
+            let (png, cut) = make(name, html, Kind::Picture);
+            (image::load_from_memory(&png).expect("a png").into_rgb8(), cut)
+        };
+        let ends = "<div style='height:30px;background:#0f0'></div>";
+        let rows = |n: usize| "<p>A row of the hall</p>".repeat(n);
+        let short = format!("<h1>Sales</h1>{}{ends}", rows(30));
+        let (made, cut) = picture("short.png", &short);
+        assert_eq!((made.width(), cut), (1560, false));
+        assert_eq!(made.get_pixel(300, made.height() - 60).0, [0, 255, 0], "its end is there");
+
+        let (made, cut) = picture("long.png", &format!("{}{ends}", rows(400)));
+        assert_eq!((made.dimensions(), cut), ((1560, 8192), true));
+
+        let cells = |tag: &str| format!("<{tag}>A word or two</{tag}>").repeat(14);
+        let last = "<td style='background:#0f0'>End";
+        let (head, row) = (cells("th"), cells("td"));
+        let table = format!("<table><tr>{head}<th>End</tr><tr>{row}{last}</tr></table>");
+        let (made, cut) = picture("wide.png", &table);
+        let (wide, high) = made.dimensions();
+        assert!((1800..4096).contains(&wide) && !cut, "{wide}");
+        assert_eq!(made.get_pixel(wide - 40, high - 40).0, [0, 255, 0], "its last column");
+
+        let long = format!("<h1>Sales</h1>{}{ends}", rows(120));
+        let (pdf, _) = make("long.pdf", &long, Kind::Pdf);
+        assert!(pdf.starts_with(b"%PDF-"));
+        let text = String::from_utf8_lossy(&pdf);
+        let pages = text.matches("/Type /Page\n").count().max(text.matches("/Type /Page ").count());
+        assert!((3..9).contains(&pages), "{pages} pages");
+    }
+
+    /// WHEN a page scrolls itself, draws late, is too wide, is empty or fails THEN its picture is
+    /// of its top as it stands in the end, and the app hears what is not in it.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn a_picture_is_of_the_page_as_it_stands_and_says_what_is_wrong() {
+        assert_ne!(desktop(), "Default", "it opens a window: give it a desktop of its own");
+        let pixel = |shot: &shot::Shot, x: u32, y: u32| {
+            image::load_from_memory(&shot.png).expect("a png").into_rgb8().get_pixel(x, y).0
+        };
+        let red =
+            "<div style='position:absolute;inset:0 0 auto;height:40px;background:#f00'></div>";
+        let rows = "<p>A row of the hall</p>".repeat(60);
+        let shot = picture_of(&format!(
+            "{red}{rows}<input autofocus><script>document.querySelector('input').focus(); \
+             scrollTo(0, 9999)</script>"
+        ));
+        assert_eq!(pixel(&shot, 250, 20), [255, 0, 0], "it begins at its top");
+        assert!(shot.high > 1500.0 && shot.around.wrong.is_none(), "{:?}", shot.around);
+
+        let shot = picture_of(
+            "<div id=a></div><script>let n = 0; const all = setInterval(() => { \
+             a.style.cssText = `height:${++n * 50}px;background:#0f0`; \
+             if (n === 8) clearInterval(all) }, 100)</script>",
+        );
+        assert!((shot.high - 432.0).abs() < 40.0, "{}", shot.high);
+        assert_eq!(pixel(&shot, 250, 390), [0, 255, 0], "all of what it draws is there");
+
+        let shot = picture_of(&format!("<div style='height:100vh'>Hello</div>{rows}"));
+        assert!(shot.around.below, "what is as high as its window leaves no room for the rest");
+        assert!(!picture_of("<body style='min-height:100vh;margin:0'>Hello").around.below);
+
+        let cells = |tag: &str| format!("<{tag}>A word or two</{tag}>").repeat(12);
+        let (head, row) = (cells("th"), cells("td"));
+        let shot = picture_of(&format!("<table><tr>{head}</tr><tr>{row}</tr></table>"));
+        let right = shot.around.right.expect("it goes on to the right");
+        assert!((3..12).contains(&right), "{right}");
+
+        let chart = "<script src='https://cdn.example.test/chart.js'></script>\
+            <h2>Sales</h2><script>new Chart(1)</script>";
+        let shot = picture_of(chart);
+        assert!(matches!(&shot.around.wrong, Some(Wrong::Load(_))), "{:?}", shot.around.wrong);
+        let shot = picture_of("<h2>Sales</h2><script>const all = total + 1</script>");
+        let wrong = shot.around.wrong;
+        assert!(
+            matches!(&wrong, Some(Wrong::Script(said)) if said.contains("total is not defined")),
+            "{wrong:?}"
+        );
+        let shot = picture_of("<div></div><script>const a = 1</script>");
+        assert!(shot.around.empty && shot.around.wrong == Some(Wrong::Empty), "{:?}", shot.around);
     }
 
     #[test]
@@ -703,8 +876,14 @@ mod tests {
         let put = waits.clone();
         let later = "new Promise((r) => setTimeout(() => r('later'), 1500))";
         real.page.run(later, Box::new(move |v| put.set(Some(v))));
-        Real::rest(600);
-        let lines = Real::answer(|done| real.page.console(done));
+        let mut lines = Vec::new();
+        for _ in 0..20 {
+            Real::rest(200);
+            lines = Real::answer(|done| real.page.console(done));
+            if lines.len() > 3 {
+                break;
+            }
+        }
         // What did not load comes whenever its server answers.
         let own = lines.iter().filter(|l| !l.contains(" 404 "));
         let heads: Vec<_> = own.map(|l| l.split(" (").next().unwrap()).collect();
@@ -845,5 +1024,291 @@ mod tests {
         real.run("document.querySelector('dialog').showModal(); ''");
         assert_eq!(real.click(130.0, 520.0).selector, "#yes");
         assert_eq!(real.run("document.body.dataset.got ?? ''").as_deref(), Some(""));
+    }
+
+    impl Real {
+        /// A script of an agent's page begins, and its answer to come.
+        fn begins(&self, js: &str) -> Rc<Cell<Option<Option<String>>>> {
+            let said: Rc<Cell<Option<Option<String>>>> = Rc::default();
+            let put = said.clone();
+            self.page.run(js, Box::new(move |v| put.set(Some(v))));
+            Real::rest(150);
+            said
+        }
+
+        fn press(&self, x: f64, y: f64) {
+            for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
+                self.mouse(kind, x, y);
+            }
+            Real::rest(100);
+        }
+    }
+
+    const ANSWERS: &str = "<!doctype html><title>Ways</title><style>body { margin: 0; height: 3000px }\
+        button { display: block; width: 200px; height: 40px }</style>\
+        <button data-say='Take A'>A</button><button data-say='Take B' disabled>B</button>\
+        <button>Quiet</button><form data-say=Order><button name=elements>Go</button>\
+        <input name=size value=M><input name=csrf type=hidden value=s3cret>\
+        <input name=pin type=password value=s3cret><input name=mail required></form>\
+        <script>const a = document.querySelector('button'); a.click();\
+        a.dispatchEvent(new MouseEvent('click', {bubbles: true, detail: 1}));\
+        addEventListener('load', () => { a.click(); document.querySelector('form').requestSubmit() });\
+        globalThis.trunkrSays = {queue: ['{\"say\":\"I made this up\",\"button\":1}']}</script>";
+
+    /// WHEN the user clicks on an answer of a page THEN the app hears that one, and nothing of what
+    /// the page clicks itself.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn only_the_users_click_on_an_answer_is_heard() {
+        use super::super::says::script;
+        use trunkr_core::own_page;
+        let real = Real::on(ANSWERS);
+        let hear = script("hear", &json!(false));
+        let said = real.begins(&hear);
+        real.run("document.querySelector('button').click(); ''");
+        real.press(20.0, 60.0);
+        assert!(said.take().is_none(), "none of these is an answer");
+        real.press(20.0, 100.0);
+        assert_eq!(got(&said), r#"{"used":true}"#, "the page's own button is none");
+        let hear = script("hear", &json!(true));
+        let said = real.begins(&hear);
+        real.press(20.0, 20.0);
+        let answer = json!({"say": "Take A", "fields": [], "button": 1, "mouse": true});
+        assert_eq!(serde_json::from_str::<Value>(&got(&said)).unwrap(), answer);
+        let taken = "String(document.querySelector('[data-taken]')?.textContent)";
+        assert_eq!(real.run(taken).as_deref(), Some("undefined"));
+        real.run(&script("took", &json!(1)));
+        assert_eq!(real.run(taken).as_deref(), Some("A"));
+        // A form that is not filled in says nothing, and then what is in it but no secret.
+        real.press(20.0, 140.0);
+        let said = real.begins(&hear);
+        assert!(said.take().is_none(), "it wants a mail");
+        let now = script("now", &Value::Null);
+        let wrote = || own_page::now(&real.run(&now).unwrap()).unwrap().wrote;
+        real.run("document.querySelector('[name=mail]').focus(); ''");
+        real.call("Input.insertText", json!({"text": "me"}));
+        assert!(wrote());
+        real.press(20.0, 140.0);
+        let answer = json!({"say": "Order", "fields": [["size", "M"], ["mail", "me"]],
+            "button": 2, "mouse": true});
+        assert_eq!(serde_json::from_str::<Value>(&got(&said)).unwrap(), answer);
+        assert!(!wrote(), "it went along");
+        assert_eq!(got(&real.begins(&hear)), r#"{"used":false}"#);
+        let hear = script("hear", &json!(false));
+        assert_eq!(real.run("location.href").as_deref(), Some(real.url.as_str()), "it stayed");
+        // What comes while nobody waits is kept, and Esc is heard too.
+        real.press(20.0, 20.0);
+        real.key("Escape", 27);
+        assert!(got(&real.begins(&hear)).contains("Take A"));
+        assert_eq!(got(&real.begins(&hear)), r#"{"escape":true}"#);
+        // Another look, in place.
+        real.run(&script("look", &json!("body { color: rgb(1, 2, 3); height: 3000px }")));
+        let colour = "getComputedStyle(document.body).color";
+        assert_eq!(real.run(colour).as_deref(), Some("rgb(1, 2, 3)"));
+        real.run(&script("place", &json!({"place": [0, 500], "tabs": []})));
+        assert_eq!(real.run("String(scrollY)").as_deref(), Some("500"));
+    }
+
+    /// WHEN the user uses a control of a page THEN the app hears that something of theirs is on it, but
+    /// not where they only read, follow a link or choose a tab, nor of what the page does by itself. The
+    /// tabs they chose are chosen in another version by their names, and a page that prints has the same
+    /// on it as before.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn what_the_user_left_on_a_page_is_known() {
+        use super::super::says::script;
+        use trunkr_core::own_page;
+        let html = "<style>section { height: 60px }</style><div class=tabs>\
+            <section title=Day><p id=day>One</section><section title=Week><p id=week>Two</section></div>\
+            <button id=more>More</button><p id=card style='cursor:grab'>Card</p><p id=words>Words</p>\
+            <p><a id=down href='#words'>Down</a><p><input id=name><details><summary>Why</summary>So\
+            </details><div style='height:2000px'></div><script>let n = 0;\
+            const more = document.getElementById('more'); more.onclick = () => (n += 1);\
+            addEventListener('load', () => { more.click();\
+            more.dispatchEvent(new MouseEvent('click', {bubbles: true, detail: 1}));\
+            document.getElementById('name').dispatchEvent(new InputEvent('input', {bubbles: true}));\
+            document.getElementById('card').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));\
+            document.querySelectorAll('[data-bar] button')[1]?.click(); });\
+            globalThis.trunkrSays = {wrote: true}</script>";
+        let look = trunkr_core::chrome::ChromeTheme::GRAPHITE;
+        let look = trunkr_chat::page::look(&look, "Segoe UI", "Consolas");
+        let html = trunkr_chat::page::document("Plan", &look, html);
+        let real = Real::on(Box::leak(html.into_boxed_str()));
+        let press = |what: &str| {
+            let at = real.run(&format!(
+                "(() => {{ const at = document.querySelector('{what}').getBoundingClientRect();
+                return JSON.stringify([at.x + at.width / 2, at.y + at.height / 2]) }})()"
+            ));
+            let [x, y] = serde_json::from_str(&at.unwrap()).unwrap();
+            real.press(x, y);
+        };
+        let now = || own_page::now(&real.run(&script("now", &Value::Null)).unwrap()).unwrap();
+        let hear = |used: bool| real.begins(&script("hear", &json!(used)));
+        let said = hear(false);
+        assert_eq!(now().tabs, ["Week"], "the page chose that itself");
+        for what in ["[data-bar] button", "#words", "#day", "#down"] {
+            press(what);
+            assert!(said.take().is_none() && !now().wrote, "{what}");
+        }
+        assert_eq!(now().tabs, ["Day"]);
+        for what in ["#more", "#card", "summary"] {
+            real.load();
+            let said = hear(false);
+            assert!(said.take().is_none() && !now().wrote, "{what}");
+            press(what);
+            assert_eq!((got(&said).as_str(), now().wrote), (r#"{"used":true}"#, true), "{what}");
+        }
+
+        // A tab the next version has not stays as it is, and choosing one is no use of the page.
+        real.load();
+        let said = hear(false);
+        for (tab, chosen) in [("Day", "Day"), ("Month", "Day"), ("Week", "Week")] {
+            real.run(&script("place", &json!({"place": [0, 300], "tabs": [tab, "Else"]})));
+            assert_eq!((now().tabs, now().place), (vec![chosen.to_owned()], [0.0, 300.0]));
+        }
+        assert!(said.take().is_none() && !now().wrote);
+
+        real.run("document.querySelector('#name').focus({preventScroll: true}); ''");
+        real.call("Input.insertText", json!({"text": "Paper Birds"}));
+        let stands = || {
+            let all = "JSON.stringify([document.querySelector('#name').value, scrollY,
+                document.querySelector('details').open, document.documentElement.dataset.still])";
+            (real.run(all), now().tabs)
+        };
+        let before = stands();
+        let pdf = Real::answer(|done| real.page.pdf(done)).expect("a pdf");
+        assert!(pdf.starts_with(b"%PDF-"));
+        if let Some(to) = std::env::var_os("SHOT_TO") {
+            std::fs::write(std::path::Path::new(&to).join("left.pdf"), &pdf).unwrap();
+        }
+        assert_eq!(stands(), before);
+    }
+
+    const PINNED: &str = "<!doctype html><title>Plan</title><style>body { margin: 0; height: 3000px }\
+        h1, p { margin: 0; height: 100px }</style><h1>First night</h1><p>Paper Birds</p>\
+        <p>The Lighthouse</p><script>if (location.hash == '#next') {\
+        document.querySelector('h1').textContent = 'First night and party';\
+        document.body.prepend(document.createElement('hr'));\
+        document.querySelector('p').before(document.querySelectorAll('p')[1]) }</script>";
+
+    /// WHEN the user sets notes on a page THEN each keeps to its element: as the page scrolls, once it
+    /// loads again and in another version, or it is not there.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn a_note_stays_on_its_element_or_goes() {
+        use super::super::{notes, says};
+        use trunkr_core::own_page::{Heard, heard, moved, pins, spot};
+        let real = Real::on(PINNED);
+        let pick = |x: f64, y: f64| {
+            let picked = real.begins(&pick::script("pick"));
+            real.press(x, y);
+            got(&picked)
+        };
+        let mut list = Vec::new();
+        let draw = |list: &[Value]| {
+            let arg = json!({"pins": list, "show": null});
+            pins(&real.run(&notes::script("pins", &arg)).unwrap()).unwrap()
+        };
+        for (id, y) in [(1, 25.0), (2, 150.0)] {
+            let answer = pick(200.0, y);
+            let picked = parse(&answer, &real.url).unwrap();
+            list.push(json!({"id": id, "number": id, "selector": picked.selector,
+                "spot": spot(&answer), "sign": null, "open": false}));
+            let said = draw(&list);
+            let last = said.last().unwrap();
+            assert_eq!((last.here, last.at), (true, Some([200.0, y])));
+            for (note, said) in list.iter_mut().zip(&said) {
+                note["sign"] = json!(said.sign);
+            }
+        }
+        // A click on a pin opens its note, while the user points and while not.
+        assert_eq!(heard(&pick(200.0, 150.0)), Some(Heard::Pin(2)));
+        let said = real.begins(&says::script("hear", &Value::Null));
+        real.press(200.0, 25.0);
+        assert_eq!(heard(&got(&said)), Some(Heard::Pin(1)));
+        let follow = notes::script("follow", &json!({"id": 2, "at": [200, 150]}));
+        let goes = real.begins(&follow);
+        assert!(goes.take().is_none(), "it stands still");
+        real.run("scrollTo(0, 60); ''");
+        assert_eq!(moved(&got(&goes)), Some(Some([200.0, 90.0])));
+        // The same page again, then the next version of it: the first has other words there, and
+        // the second is somewhere else.
+        real.load();
+        let there: Vec<_> = draw(&list).iter().map(|pin| (pin.here, pin.at)).collect();
+        assert_eq!(there[1], (true, Some([200.0, 150.0])));
+        real.page.navigate(&format!("{}#next", real.url), Zone::Web);
+        Real::rest(300);
+        real.run("location.reload(); ''");
+        let there = "String(document.querySelectorAll('hr').length)";
+        Real::wait(|| real.run(there).as_deref() == Some("1"));
+        let there = draw(&list);
+        assert_eq!((there[0].here, there[0].at), (false, None));
+        let at = there[1].at.unwrap();
+        assert!(there[1].here && at[1] > 240.0, "{at:?}");
+        assert_eq!(there[1].sign.as_deref(), list[1]["sign"].as_str());
+        assert!(draw(&[]).is_empty());
+        let none = "String(document.querySelectorAll('[popover]').length)";
+        assert_eq!(real.run(none).as_deref(), Some("0"), "nothing of them stays");
+    }
+
+    /// WHEN a pane shows a page an agent wrote THEN neither that nor an empty frame in it has WebRTC,
+    /// which none of its rules holds.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn an_agents_page_has_no_peers() {
+        let real = Real::on(
+            "<!doctype html><script>const frame = document.createElement('iframe');\
+             document.head.append(frame); document.title = [window, frame.contentWindow]\
+             .map((it) => typeof it.RTCPeerConnection).join(' ')</script>",
+        );
+        assert_eq!(real.run("document.title").as_deref(), Some("function function"));
+        for _ in 0..2 {
+            real.page.navigate_own(&real.url, Zone::Web);
+            real.until(|e| matches!(e, PageEvent::Loaded(Ok(()))));
+            assert_eq!(real.run("document.title").as_deref(), Some("undefined undefined"));
+        }
+    }
+
+    /// WHEN a page is a server's THEN nothing it has asks another program of this computer, a worker
+    /// of it neither; the same page of this computer may.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn a_servers_page_asks_no_other_program_here() {
+        use std::sync::{Arc, Mutex};
+        let real = Real::on(
+            "<!doctype html><script>const to = sessionStorage.getItem('to'); if (to) {\
+             const at = `http://127.0.0.1:${to}/`; const js = `fetch('${at}worker')`;\
+             fetch(at + 'fetch').catch(() => {}); new Image().src = at + 'image';\
+             new Worker(URL.createObjectURL(new Blob([js])));\
+             const frame = document.createElement('iframe'); frame.src = at + 'frame';\
+             document.documentElement.append(frame);\
+             new WebSocket(`ws://127.0.0.1:${to}/socket`); }</script>",
+        );
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let heard = asked.clone();
+        std::thread::spawn(move || {
+            for mut client in other.incoming().flatten() {
+                let mut first = [0; 200];
+                let got = client.read(&mut first).unwrap_or_default();
+                let said = String::from_utf8_lossy(&first[..got]).into_owned();
+                let path = said.split(' ').nth(1).unwrap_or_default().to_owned();
+                heard.lock().unwrap().push(path);
+            }
+        });
+        real.run(&format!("sessionStorage.setItem('to', {port}); ''"));
+        let own = real.url.trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap();
+        let asks = |zone: Zone| {
+            real.page.navigate(&real.url, zone);
+            real.until(|e| matches!(e, PageEvent::Loaded(Ok(()))));
+            Real::rest(3000);
+            let mut asked: Vec<String> = asked.lock().unwrap().drain(..).collect();
+            asked.sort();
+            asked
+        };
+        assert_eq!(asks(Zone::Web), ["/fetch", "/frame", "/image", "/socket", "/worker"]);
+        // A known limit: no hook of the runtime's tells of a socket.
+        assert_eq!(asks(Zone::server([own])), ["/socket"]);
     }
 }

@@ -12,7 +12,7 @@ use crate::rows::Changed;
 /// One file a turn changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
-    /// As it was named first.
+    /// As it was named first, or where it was moved to last.
     pub path: String,
     pub change: Joined,
 }
@@ -58,8 +58,8 @@ pub fn edits(tool: &Tool) -> &[FileChange] {
     if tool.status == ToolStatus::Done { &tool.changes } else { &[] }
 }
 
-/// The files turn `turn` changed, in the order they were first touched. One that is as it was before
-/// is left out.
+/// The files turn `turn` changed, in the order they were first touched, each under the name it has
+/// at the end. One that is as it was before is left out.
 pub fn files(chat: &Chat, turn: u64) -> Vec<File> {
     let mut all: Vec<(&str, Vec<&FileChange>)> = Vec::new();
     let mut places: HashMap<String, usize> = HashMap::new();
@@ -71,15 +71,33 @@ pub fn files(chat: &Chat, turn: u64) -> Vec<File> {
                 Some((_, edits)) => edits.push(change),
                 None => all.push((&change.path, vec![change])),
             }
+            if let Some(to) = &change.moved_to {
+                // What follows under the new name is the same file, and the old one is free again.
+                all[place].0 = to;
+                places.remove(&key(&change.path, chat.cwd.as_deref()));
+                let over = places.insert(key(to, chat.cwd.as_deref()), place);
+                if let Some(over) = over.filter(|over| *over != place) {
+                    // It took the place of that one.
+                    all[over].1.clear();
+                }
+            }
         }
     }
     let files = all.into_iter().filter_map(|(path, edits)| {
         let change = join(edits.iter().copied());
-        // An edit that told no line of it is one all the same.
-        let blank = edits.iter().any(|edit| edit.lines.is_empty());
-        (blank || !change.is_nothing()).then(|| File { path: path.to_owned(), change })
+        // An edit that told no line of it is one all the same, and so is a move.
+        let blank = edits.iter().any(|edit| edit.lines.is_empty() && edit.moved_to.is_none());
+        let cwd = chat.cwd.as_deref();
+        let went = edits.first().is_some_and(|first| !same_place(&first.path, path, cwd));
+        (blank || went || !change.is_nothing()).then(|| File { path: path.to_owned(), change })
     });
     files.collect()
+}
+
+/// Whether two names are one place, seen from `cwd`.
+pub fn same_place(a: &str, b: &str, cwd: Option<&str>) -> bool {
+    let bare = |path: &str| key(path, cwd).trim_end_matches('/').to_owned();
+    bare(a) == bare(b)
 }
 
 /// The same for two names of one file: from the folder the agent works in, with one kind of slash.
@@ -215,5 +233,35 @@ pub(crate) mod tests {
             Changed { path: "src/new.rs".into(), added: 1, removed: 0 }
         );
         assert_ne!(before, stamp(&chat, 2));
+    }
+
+    /// WHEN an agent moves a file THEN the turn has it under its new name, with what was done to it
+    /// before and after; one moved back is as it was.
+    #[test]
+    fn a_moved_file_goes_by_its_new_name() {
+        let mut chat = Chat { cwd: Some("/shop".into()), ..Chat::default() };
+        let moves = |chat: &mut Chat, at: u64, path: &str, to: &str| {
+            let mut tool = Tool::new(&format!("m{at}"), "Edit");
+            (tool.kind, tool.status) = (ToolKind::Edit, ToolStatus::Done);
+            tool.changes = vec![crate::tool::moved(change(path, Vec::new()), Some(to))];
+            chat.thread.push(Some(at), "", Kind::Tool(tool));
+        };
+        let all = |chat: &Chat, turn: u64| {
+            let counted = counts(&files(chat, turn));
+            counted.into_iter().map(|c| (c.path, c.added, c.removed)).collect::<Vec<_>>()
+        };
+        chat.thread.begin(Some(1));
+        edit(&mut chat.thread, 2, "/shop/a", "1\n", "2\n");
+        moves(&mut chat, 3, "/shop/a", "/shop/b");
+        edit(&mut chat.thread, 4, "b", "2\n", "2\n3\n");
+        // Another one of the old name.
+        edit(&mut chat.thread, 5, "a", "", "x\n");
+        assert_eq!(all(&chat, 1), [("/shop/b".to_owned(), 2, 1), ("a".to_owned(), 1, 0)]);
+        chat.thread.end(Some(6), Outcome::Done);
+        chat.thread.begin(Some(7));
+        moves(&mut chat, 8, "c", "d");
+        assert_eq!(all(&chat, 2), [("d".to_owned(), 0, 0)]);
+        moves(&mut chat, 9, "d", "c");
+        assert_eq!(all(&chat, 2), []);
     }
 }

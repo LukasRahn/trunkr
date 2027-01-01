@@ -14,6 +14,9 @@
 //!   `http://127.0.0.1@evil.com` is evil.com (its "127.0.0.1" is a user name).
 //! - A user name or password in an address is refused: an address that carries one is exactly the
 //!   kind whose host a reader misjudges.
+//! - A server's page that comes through a port forward has an address of this computer and is none
+//!   of its pages ([`Zone::Server`]): it reaches inward as little as a public one, but for what
+//!   leads to that server.
 //! - A local HTML file (#691) is a zone of its own ([`Zone::File`]): typed as a path or a `file:`
 //!   address ([`file_input`]), it is served from its folder by Trunkr on loopback
 //!   ([`crate::page_files`]), and its top frame never leaves that folder's address. No `file:`
@@ -22,8 +25,10 @@
 //! Known limits: only names are judged here, so a public name that resolves to a private address
 //! passes, and on Windows a WebSocket, WebRTC and a host of one label (`http://nas/`) do not go
 //! through the filter for requests. There the engine's own rule for the local network holds them,
-//! which the page switches on. A click on a link with `download` still sends its one request
-//! inward; what it would fetch is not kept, and the page learns nothing of the answer.
+//! which the page switches on. It takes a server's page for one of this computer, as its address is:
+//! a WebSocket of such a page reaches another port here on Windows. A click on a link with `download`
+//! still sends its one request inward; what it would fetch is not kept, and the page learns nothing
+//! of the answer.
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -36,6 +41,8 @@ use url::{Host, Url};
 
 use crate::home::{path_key, same_path};
 use crate::layout::{PaneId, Rect};
+use crate::page_forward::{OnServer, port_of};
+use crate::ssh::SshRef;
 use crate::tree::Node;
 
 /// How many pages are loaded at once, across every tab. A pane beyond it still opens: the page
@@ -118,14 +125,38 @@ pub enum Zone {
     /// One local HTML file's folder, as Trunkr serves it on loopback `port` under `token`
     /// ([`crate::page_files`], #691): the top frame stays below `/<token>/`.
     File { port: u16, token: u128 },
+    /// The web for a page of a server's that comes through a port forward: what answers at these
+    /// ports of this computer is that server's, not this computer's ([`Zone::server`]).
+    Server { ports: [u16; SERVER_PORTS] },
 }
 
+/// How many forwards to one server a page may ask through.
+const SERVER_PORTS: usize = 8;
+
 impl Zone {
+    /// The zone of a page behind the first of `ports`; the others lead to the same server.
+    pub fn server(ports: impl IntoIterator<Item = u16>) -> Zone {
+        let mut all = [0; SERVER_PORTS];
+        all.iter_mut().zip(ports).for_each(|(place, port)| *place = port);
+        Zone::Server { ports: all }
+    }
+
+    /// The ports here that lead to its server; none in any other zone.
+    pub fn servers_ports(self) -> impl Iterator<Item = u16> {
+        let ports = if let Zone::Server { ports } = self { ports } else { [0; SERVER_PORTS] };
+        ports.into_iter().filter(|port| *port != 0)
+    }
+
+    /// Whether `url` is the server's whose page this zone is for.
+    fn is_servers(self, url: &str) -> bool {
+        port_of(url).is_some_and(|port| self.servers_ports().any(|own| own == port))
+    }
+
     /// Where a file zone's pages are: `http://127.0.0.1:<port>/<token>/`.
     pub fn file_base(self) -> Option<String> {
         match self {
             Zone::File { port, token } => Some(format!("http://127.0.0.1:{port}/{token:032x}/")),
-            Zone::Web => None,
+            Zone::Web | Zone::Server { .. } => None,
         }
     }
 }
@@ -138,6 +169,9 @@ pub enum Store {
     Shared,
     /// A project's own, by the project's folder ([`Store::project`]).
     Project(String),
+    /// That of a server's pages that come through a port forward, by the server ([`Store::server`]):
+    /// cookies do not tell the ports of this computer apart, so it would get those of every local app.
+    Server(String),
     /// A file page's, by the pane's slot: empty at every start, and nothing of it is kept.
     Private(usize),
     /// That of a page the app takes a picture of, which nobody clicked for: nothing of it is kept,
@@ -161,6 +195,11 @@ impl Store {
         Store::Project(path_key(folder, windows))
     }
 
+    /// The store of the pages of `server`.
+    pub fn server(server: &SshRef) -> Store {
+        Store::Server(server.to_json().to_string())
+    }
+
     /// Whether what a page leaves in it stays for the next start.
     pub fn is_kept(&self) -> bool {
         !matches!(self, Store::Private(_) | Store::Shut)
@@ -172,6 +211,7 @@ impl Store {
             // The name the feeds' logins were kept under, so nobody is signed out.
             Store::Shared => "browser-feeds".into(),
             Store::Project(folder) => project_name(folder),
+            Store::Server(server) => server_name(server),
             Store::Private(slot) => format!("browser-pane-{slot}"),
             Store::Shut => "pictures".into(),
         }
@@ -182,6 +222,7 @@ impl Store {
         match self {
             Store::Shared => Some("feed-store-id".into()),
             Store::Project(folder) => Some(format!("{}-id", project_name(folder))),
+            Store::Server(server) => Some(format!("{}-id", server_name(server))),
             Store::Private(_) | Store::Shut => None,
         }
     }
@@ -191,6 +232,7 @@ impl Store {
         match self {
             Store::Shared => Some("feeds".into()),
             Store::Project(folder) => Some(project_name(folder)),
+            Store::Server(server) => Some(server_name(server)),
             Store::Private(_) | Store::Shut => None,
         }
     }
@@ -198,8 +240,17 @@ impl Store {
 
 /// `project-<16 hex>`: the folder itself never becomes a file's or a profile's name.
 fn project_name(folder: &str) -> String {
-    let hash = Sha256::digest(folder.as_bytes());
-    hash[..8].iter().fold("project-".to_owned(), |name, b| format!("{name}{b:02x}"))
+    hashed("project-", folder)
+}
+
+/// `server-<16 hex>`, as [`project_name`].
+fn server_name(server: &str) -> String {
+    hashed("server-", server)
+}
+
+fn hashed(kind: &str, text: &str) -> String {
+    let hash = Sha256::digest(text.as_bytes());
+    hash[..8].iter().fold(kind.to_owned(), |name, b| format!("{name}{b:02x}"))
 }
 
 /// The folders of the projects whose pages keep their data apart, `["/work/shop"]`: this device's,
@@ -472,11 +523,13 @@ const NEVER_HANDED_OVER: [&str; 13] = [
 /// parser has taken out every `..` by then).
 pub fn top_move(zone: Zone, from: Option<&str>, to: &str, known: &HashSet<String>) -> Move {
     let Ok(u) = Url::parse(to) else { return Move::Refuse };
-    if zone.file_base().is_some_and(|base| u.as_str().starts_with(&base)) {
+    let base = zone.file_base();
+    let is_file = base.is_some();
+    if base.is_some_and(|base| u.as_str().starts_with(&base)) {
         return Move::Go;
     }
     if u.scheme() == "about" {
-        let first = zone == Zone::Web && from.is_none() && u.as_str() == "about:blank";
+        let first = !is_file && from.is_none() && u.as_str() == "about:blank";
         return if first { Move::Go } else { Move::Refuse };
     }
     match judge(&u) {
@@ -486,9 +539,9 @@ pub fn top_move(zone: Zone, from: Option<&str>, to: &str, known: &HashSet<String
             Move::External
         }
         Err(_) => Move::Refuse,
-        Ok(_) if zone != Zone::Web => Move::Leave,
+        Ok(_) if is_file => Move::Leave,
         Ok(_) => {
-            let inward = from.is_some_and(|from| reach(&u) > reach_of(from));
+            let inward = from.is_some_and(|from| !request_allowed(zone, from, to));
             let been = || near_origin(to).is_some_and(|origin| known.contains(&origin));
             if !inward || been() { Move::Go } else { Move::Ask }
         }
@@ -511,12 +564,15 @@ pub fn frame_allowed(zone: Zone, top: &str, to: &str) -> bool {
     }
     let Ok(u) = Url::parse(to) else { return false };
     let web = u.scheme() == "http" || u.scheme() == "https";
-    web && (zone != Zone::Web || reach(&u) <= reach_of(top))
+    web && (zone.file_base().is_some() || request_allowed(zone, top, to))
 }
 
 /// Whether the page at `top` may ask `to` for anything (a picture, a script, a fetch): never
-/// inward of itself.
-pub fn request_allowed(top: &str, to: &str) -> bool {
+/// inward of itself. A server's page is nowhere near this computer, whatever its address says.
+pub fn request_allowed(zone: Zone, top: &str, to: &str) -> bool {
+    if zone.is_servers(top) {
+        return zone.is_servers(to) || reach_of(to) == Reach::Public;
+    }
     reach_of(to) <= reach_of(top)
 }
 
@@ -572,7 +628,10 @@ fn is_sign_in(url: &str) -> bool {
 ///
 /// It is a little wider than [`reach`] in what it blocks (every IPv6 address that begins as one
 /// with an IPv4 address inside), never in what it lets through.
-pub fn webkit_rules(framed: bool) -> String {
+///
+/// For a server's page it is another list beside that of [`Zone::Web`], for the pages behind the
+/// ports of `zone` alone.
+pub fn webkit_rules(framed: bool, zone: Zone) -> String {
     const HERE: [&str; 3] = [
         "([^/:@]*\\.)?localhost",
         "127\\.[0-9]+\\.[0-9]+\\.[0-9]+",
@@ -614,6 +673,22 @@ pub fn webkit_rules(framed: bool) -> String {
     };
     let to_here = HERE.iter().chain(&INSIDE_V6).map(|host| block(asked(host), &here));
     let to_network = NETWORK.iter().map(|host| block(asked(host), &near));
+    let own: Vec<String> = zone.servers_ports().flat_map(|port| behind(port, &HERE)).collect();
+    let mut rules: Vec<Value> = match own.is_empty() {
+        true => to_here.chain(to_network).collect(),
+        false => {
+            let of_server = |url: &str, action: &str| {
+                json!({
+                    "trigger": {"url-filter": url, "if-top-url": own},
+                    "action": {"type": action},
+                })
+            };
+            let near = HERE.iter().chain(&INSIDE_V6).chain(&NETWORK).map(asked);
+            let blocked = near.map(|url| of_server(&url, "block"));
+            let servers = own.iter().map(|url| of_server(url, "ignore-previous-rules"));
+            blocked.chain(servers).collect()
+        }
+    };
     let mut documents = json!({
         "trigger": {"url-filter": ".*", "resource-type": ["document"]},
         "action": {"type": "ignore-previous-rules"},
@@ -621,7 +696,23 @@ pub fn webkit_rules(framed: bool) -> String {
     if framed {
         documents["trigger"]["load-context"] = json!(["top-frame"]);
     }
-    Value::Array(to_here.chain(to_network).chain([documents]).collect()).to_string()
+    rules.push(documents);
+    Value::Array(rules).to_string()
+}
+
+/// What matches the addresses behind `port` of a host in `hosts`, as WebKit writes them: without
+/// the port where the scheme says it.
+fn behind(port: u16, hosts: &[&str]) -> Vec<String> {
+    let schemes: &[&str] = match port {
+        80 => &["http", "ws"],
+        443 => &["https", "wss"],
+        _ => &[],
+    };
+    let all = |host: &&str| {
+        let bare = schemes.iter().map(|scheme| format!("^{scheme}://{host}\\.?/"));
+        bare.chain([format!("^[a-z]+://{host}\\.?:{port}/")]).collect::<Vec<_>>()
+    };
+    hosts.iter().chain(&["\\[::1\\]"]).flat_map(all).collect()
 }
 
 /// "Has its own scheme": a letter, then letters, digits, `+`, `.` or `-`, a colon, and then NOT a
@@ -1135,6 +1226,8 @@ pub struct LeafState {
     /// `None` for Fit.
     pub device: Option<Device>,
     pub rotated: bool,
+    /// The program on a server its page is of.
+    pub server: Option<OnServer>,
 }
 
 impl LeafState {
@@ -1151,10 +1244,11 @@ impl LeafState {
             url,
             device: device.filter(|d| *d != Device::Fit),
             rotated: r.get("rotated") == Some(&Value::Bool(true)),
+            server: r.get("server").and_then(OnServer::parse),
         })
     }
 
-    /// What the leaf stores: `url` ([`stored_url`]), then `device` and `rotated` only when set.
+    /// What the leaf stores: `url` ([`stored_url`]), then the rest only when set.
     pub fn to_json(&self) -> Value {
         let mut out = Map::new();
         out.insert("url".into(), stored_url(&self.url).into());
@@ -1163,6 +1257,9 @@ impl LeafState {
         }
         if self.rotated {
             out.insert("rotated".into(), true.into());
+        }
+        if let Some(server) = &self.server {
+            out.insert("server".into(), server.to_json());
         }
         Value::Object(out)
     }
@@ -1555,15 +1652,55 @@ mod tests {
                     let moved = if may { Move::Go } else { Move::Ask };
                     assert_eq!(top_move(Zone::Web, Some(&top), &url, &none), moved, "{top} {url}");
                     assert_eq!(frame_allowed(Zone::Web, &top, &url), may, "{top} {url}");
-                    assert_eq!(request_allowed(&top, &url), may, "{top} {url}");
+                    assert_eq!(request_allowed(Zone::Web, &top, &url), may, "{top} {url}");
                     // The user's own word goes anywhere.
                     assert_eq!(top_move(Zone::Web, None, &url, &none), Move::Go, "{url}");
                 }
             }
         }
         // A socket is judged by its host too, and a page without a host is nowhere near.
-        assert!(!request_allowed("https://example.com/", "ws://localhost:3000/"));
+        assert!(!request_allowed(Zone::Web, "https://example.com/", "ws://localhost:3000/"));
         assert_eq!(top_move(Zone::Web, Some("about:blank"), "http://localhost/", &none), Move::Ask);
+    }
+
+    /// What a page through a port forward may and may not ask for, and a site in it.
+    const OF_SERVER: [(&str, bool); 9] = [
+        ("http://localhost:3033/main.js", true),
+        ("ws://127.0.0.1:3033/", true),
+        ("http://[::1]:5174/a.js", true),
+        ("https://cdn.example/a.js", true),
+        ("http://localhost:5173/src/secret.ts", false),
+        ("http://localhost:30330/", false),
+        ("ws://127.0.0.1:9222/", false),
+        ("http://192.168.0.1/", false),
+        ("http://nas/", false),
+    ];
+
+    /// WHEN a page is a server's, behind a port forward, THEN it reaches what leads to that server
+    /// and nothing else here, whatever its own address says.
+    #[test]
+    fn a_servers_page_is_no_page_of_this_computer() {
+        let (zone, none) = (Zone::server([3033, 5174]), HashSet::new());
+        for page in ["http://localhost:3033/", "http://127.0.0.1:5174/x"] {
+            for (to, may) in OF_SERVER {
+                assert_eq!(request_allowed(zone, page, to), may, "{page} {to}");
+                if let Some(rest) = to.strip_prefix("http") {
+                    let (to, moved) =
+                        (format!("http{rest}"), if may { Move::Go } else { Move::Ask });
+                    assert_eq!(frame_allowed(zone, page, &to), may, "{page} {to}");
+                    assert_eq!(top_move(zone, Some(page), &to, &none), moved, "{page} {to}");
+                }
+            }
+        }
+        // The site it signs in with gets nothing here either, and leads back to where the pane was.
+        let (site, page) = ("https://login.example/", "http://localhost:3033/");
+        assert!(!request_allowed(zone, site, page) && !frame_allowed(zone, site, page));
+        assert_eq!(top_move(zone, Some(site), page, &none), Move::Ask);
+        let known = HashSet::from(["http://localhost:3033".to_owned()]);
+        assert_eq!(top_move(zone, Some(site), page, &known), Move::Go);
+        assert_eq!(top_move(zone, None, "about:blank", &none), Move::Go);
+        // A page of this computer may ask for the same port, as ever.
+        assert!(request_allowed(Zone::Web, "http://localhost:5173/", page));
     }
 
     #[test]
@@ -1790,7 +1927,7 @@ mod tests {
     /// kind and everything public.
     #[test]
     fn the_webkit_rules_agree_with_the_guard() {
-        let rules: Vec<Value> = serde_json::from_str(&webkit_rules(true)).unwrap();
+        let rules: Vec<Value> = serde_json::from_str(&webkit_rules(true, Zone::Web)).unwrap();
         let blocked = |top: &str, to: &str| {
             let text = |v: &Value| v.as_str().unwrap().to_owned();
             rules.iter().any(|rule| {
@@ -1809,7 +1946,7 @@ mod tests {
                 for (to, hosts) in HOSTS {
                     for url in hosts.iter().map(|h| at(h)) {
                         let blocks = blocked(&top, &url);
-                        if !request_allowed(&top, &url) {
+                        if !request_allowed(Zone::Web, &top, &url) {
                             assert!(blocks, "{top} gets {url}");
                         }
                         // Two addresses of one page in plain spelling: nothing is lost.
@@ -1834,8 +1971,46 @@ mod tests {
         assert_eq!(last["trigger"]["resource-type"], json!(["document"]));
         // The page itself may go back to where the pane has been; what it frames may not.
         assert_eq!(last["trigger"]["load-context"], json!(["top-frame"]));
-        assert!(!webkit_rules(false).contains("load-context"), "an older macOS takes no such list");
+        let older = webkit_rules(false, Zone::Web);
+        assert!(!older.contains("load-context"), "an older macOS takes no such list");
         assert!(matches(last["trigger"]["url-filter"].as_str().unwrap(), "http://nas/"));
+    }
+
+    /// The list for a server's page blocks what the guard refuses it, and says nothing of the pages
+    /// of this computer.
+    #[test]
+    fn the_webkit_rules_of_a_servers_page_agree_too() {
+        let rules = |ports: &[u16]| {
+            let zone = Zone::server(ports.iter().copied());
+            serde_json::from_str::<Vec<Value>>(&webkit_rules(false, zone)).unwrap()
+        };
+        // As WebKit reads it: a later rule to ignore those before undoes them.
+        let blocked = |rules: &[Value], top: &str, to: &str| {
+            let text = |v: &Value| v.as_str().unwrap().to_owned();
+            rules.iter().fold(false, |blocked, rule| {
+                let trigger = &rule["trigger"];
+                let for_top = trigger["if-top-url"]
+                    .as_array()
+                    .is_some_and(|tops| tops.iter().any(|p| matches(&text(p), top)));
+                match for_top && matches(&text(&trigger["url-filter"]), to) {
+                    true => rule["action"]["type"] == "block",
+                    false => blocked,
+                }
+            })
+        };
+        let own = rules(&[3033, 5174]);
+        for page in ["http://localhost:3033/", "http://127.0.0.1:5174/x"] {
+            for (to, may) in OF_SERVER {
+                assert_eq!(!blocked(&own, page, to), may, "{page} {to}");
+            }
+        }
+        assert!(!blocked(&own, "http://localhost:5173/", "http://localhost:3000/"));
+        // WebKit leaves out the port that the scheme says.
+        let plain = rules(&[80]);
+        assert!(!blocked(&plain, "http://localhost/", "ws://localhost/"));
+        assert!(blocked(&plain, "http://localhost/", "http://localhost:5173/"));
+        assert!(blocked(&plain, "http://localhost/", "https://localhost/"));
+        assert_eq!(own.last().unwrap()["trigger"]["resource-type"], json!(["document"]));
     }
 
     #[test]
@@ -1858,6 +2033,11 @@ mod tests {
         assert_eq!(project.linux_folder(), Some(name.clone()));
         assert_ne!(Store::project("/work/other", false).windows_profile(), name);
         let spelled = |folder| Store::project(folder, true);
+        let server = |id: &str| Store::server(&SshRef::Profile { id: id.into() });
+        let (ours, file) = (server("box"), server("box").mac_id_file().unwrap());
+        assert!(ours.is_kept() && ours.windows_profile().starts_with("server-"));
+        assert!(ours.linux_folder().is_some_and(|folder| file == format!("{folder}-id")));
+        assert_ne!(ours.windows_profile(), server("other").windows_profile());
         assert_eq!(spelled("C:\\Work\\Shop"), spelled("c:/work/shop/"), "one folder, one store");
         assert_ne!(Store::project("/work/Shop", false), Store::project("/work/shop", false));
         assert!(shared.is_kept() && project.is_kept() && !private.is_kept());
@@ -1961,11 +2141,25 @@ mod tests {
         let full = json!({"url": "http://localhost:5173/", "device": "phone", "rotated": true});
         let state = LeafState::parse(&full).unwrap();
         let url = "http://localhost:5173/".to_owned();
-        assert_eq!(state, LeafState { url, device: Some(Device::Phone), rotated: true });
+        let device = Some(Device::Phone);
+        assert_eq!(state, LeafState { url, device, rotated: true, server: None });
         assert_eq!(state.to_json(), full);
         let fit = json!({"url": "http://localhost/", "device": "fit", "rotated": false});
         assert_eq!(LeafState::parse(&fit).unwrap().to_json(), json!({"url": "http://localhost/"}));
         assert_eq!(LeafState::parse(&json!({"url": ""})).unwrap().to_json(), json!({"url": ""}));
+    }
+
+    /// WHEN a pane shows a server's page THEN its leaf keeps which server and where there.
+    #[test]
+    fn a_leaf_keeps_whose_program_its_page_is_of() {
+        let server = json!({"ssh": {"kind": "profile", "id": "box"}, "host": "localhost",
+            "port": 47972, "here": 3033});
+        let full = json!({"url": "http://localhost:3033/", "server": server});
+        let state = LeafState::parse(&full).unwrap();
+        assert!(state.server.as_ref().is_some_and(|server| server.place() == "localhost:47972"));
+        assert_eq!(state.to_json(), full);
+        let odd = json!({"url": "http://localhost:3033/", "server": "box"});
+        assert_eq!(LeafState::parse(&odd).unwrap().server, None);
     }
 
     #[test]
@@ -2002,7 +2196,7 @@ mod tests {
             assert!(!secret_name(name), "{name}");
         }
         let url = "https://example.com/cb?code=1".to_owned();
-        let state = LeafState { url, device: None, rotated: false };
+        let state = LeafState { url, device: None, rotated: false, server: None };
         assert_eq!(state.to_json(), json!({"url": "https://example.com/cb"}));
     }
 
