@@ -337,9 +337,10 @@ async function play() {
       'wait "TTL=" 60s', ...HELP, 'wait "Last check failed, will retry" 60s', 'picture refused',
       // The driver mends the feed meanwhile.
       'pause 10s', 'click "Check now"', 'wait "Update 0.0.2 is ready" 60s', 'picture ready',
-      // The message in the title bar, its card, and the question, up to the last click: "Restart & update"
+      // The message, the pill's card instead, and the question, up to the last click: "Restart & update"
       // starts the app through Explorer, on the real home.
-      'keys escape', 'click "Update ready"', 'wait "Update 0.0.2 is ready"', 'picture card',
+      'keys escape', 'wait "New update available"', 'picture told', 'click "New update available"',
+      'wait "Update 0.0.2 is ready"', 'gone "New update available"', 'picture card',
       'click "Restart & update"', 'wait "Restart & update?"', 'picture asked', 'click "Later"', ...QUIT,
     ])
     const mended = until('the tampered setup is refused', 120, () => /check failed: Verify/.test(updatesLog())).then(() => {

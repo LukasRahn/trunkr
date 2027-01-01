@@ -187,10 +187,12 @@ say "installed 0.0.1 in $apps"
 
 # --- N finds N+1, and the user's Restart & update ---------------------------------------------
 cat > "$work/restart.txt" <<'EOF'
-# The message in the title bar, once N+1 is downloaded, checked and staged; a click opens its card.
-wait "Update ready" 180s
-click "Update ready"
+# The message, once N+1 is downloaded, checked and staged; a click opens the pill's card instead.
+wait "New update available" 180s
+picture told
+click "New update available"
 wait "Update 0.0.2 is ready" 10s
+gone "New update available" 10s
 picture ready
 click "Restart & update"
 wait "Restart & update?" 10s

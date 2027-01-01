@@ -208,6 +208,8 @@ pub struct DialogView {
     close: Option<FocusHandle>,
     /// It has fields: a press beside it closes nothing.
     form: bool,
+    /// The content is all of the card, up to its edges ([`open_bare_card`]).
+    bare: bool,
     width: f32,
     pub(crate) chrome: Option<ChromeTheme>,
     on_close: Option<OnClose>,
@@ -460,7 +462,7 @@ impl Render for DialogView {
             .flex_col()
             .w(width)
             .max_h(max_height)
-            .p(px(tokens::SPACE_XL))
+            .when(!self.bare, |d| d.p(px(tokens::SPACE_XL)))
             .bg(hsla(t.bg_elev))
             .border(crate::line())
             .border_color(hsla(t.border))
@@ -471,7 +473,7 @@ impl Render for DialogView {
             .text_color(hsla(t.text))
             // A click on the card is not a click on the backdrop.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
+            .children((!self.bare).then(|| {
                 div()
                     .flex_none()
                     // Closer to its text than to a field's label.
@@ -481,8 +483,8 @@ impl Render for DialogView {
                     .text_size(px(tokens::UI_FONT_LG))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     // One line, cut with "…" and whole on hover (#1184): a long name in it.
-                    .child(crate::cut_text("dialog-title", self.title.clone())),
-            )
+                    .child(crate::cut_text("dialog-title", self.title.clone()))
+            }))
             .children(self.body.clone().map(|body| {
                 div()
                     .flex_none()
@@ -492,7 +494,8 @@ impl Render for DialogView {
                     .text_color(hsla(t.text_dim))
                     .child(body)
             }))
-            .children(self.content.clone().map(|content| {
+            .children(self.content.clone().filter(|_| self.bare))
+            .children(self.content.clone().filter(|_| !self.bare).map(|content| {
                 // The scroll area cuts at its edge: room there for the ring of a focused control.
                 let ring = px(1.0 + tokens::RING_GAP + tokens::RING_WIDTH);
                 let area = ScrollArea::new(("dialog-content", self.id as usize), &self.scroll);
@@ -690,6 +693,7 @@ fn open<T: Clone + 'static>(
         scroll: ScrollHandle::new(),
         close: opts.close_button.then(|| cx.focus_handle().tab_stop(true)),
         form,
+        bare: false,
         width: opts.width,
         chrome: opts.chrome,
         on_close: Some(Box::new(move |i, window, cx| on_close(values[i].clone(), window, cx))),
@@ -864,6 +868,27 @@ pub fn open_card(
     opts: CardOptions,
     on_dismiss: impl FnOnce(&mut Window, &mut App) + 'static,
 ) -> Option<CardHandle> {
+    put_card(window, cx, opts, false, on_dismiss)
+}
+
+/// As [`open_card`], for a content that is the whole card: it lies up to the edges, sets the height,
+/// scrolls by itself and has its own ✕. The title is not drawn.
+pub fn open_bare_card(
+    window: &mut Window,
+    cx: &mut App,
+    opts: CardOptions,
+    on_dismiss: impl FnOnce(&mut Window, &mut App) + 'static,
+) -> Option<CardHandle> {
+    put_card(window, cx, opts, true, on_dismiss)
+}
+
+fn put_card(
+    window: &mut Window,
+    cx: &mut App,
+    opts: CardOptions,
+    bare: bool,
+    on_dismiss: impl FnOnce(&mut Window, &mut App) + 'static,
+) -> Option<CardHandle> {
     let host = OverlayHost::for_window(window, cx)?;
     let restore = window.focused(cx).map(|h| h.downgrade());
     let id = host.update(cx, |h, _| h.next_dialog_id());
@@ -881,6 +906,7 @@ pub fn open_card(
         scroll: ScrollHandle::new(),
         close: opts.close_button.then(|| cx.focus_handle().tab_stop(true)),
         form: opts.form,
+        bare,
         width: opts.width,
         chrome: None,
         on_close: Some(Box::new(move |_, window, cx| on_dismiss(window, cx))),

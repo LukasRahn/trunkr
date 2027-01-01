@@ -261,12 +261,14 @@ fn restart_args(data_dir_arg: Option<&Path>) -> Vec<OsString> {
 /// An update staged as far as the views can tell, with no updater behind it.
 #[cfg(test)]
 pub(crate) fn staged_for_test(cx: &mut App, version: &str) {
+    phase_for_test(cx, trunkr_update::status::Phase::Downloaded, version);
+}
+
+/// The same for version `version` in another phase.
+#[cfg(test)]
+pub(crate) fn phase_for_test(cx: &mut App, phase: trunkr_update::status::Phase, version: &str) {
     let idle = UpdateStatus::idle(VERSION, None);
-    let status = UpdateStatus {
-        phase: trunkr_update::status::Phase::Downloaded,
-        new_version: Some(version.to_owned()),
-        ..idle
-    };
+    let status = UpdateStatus { phase, new_version: Some(version.to_owned()), ..idle };
     cx.set_global(Updates { updater: None, status, relaunch: false });
 }
 

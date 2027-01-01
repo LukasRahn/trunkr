@@ -90,6 +90,7 @@ mod titlebar;
 mod titles;
 pub(crate) mod tour;
 pub(crate) mod unsaved;
+mod whats_new;
 
 pub(crate) use git::{
     GitAllOfBranch, GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, SwitchBranch,
@@ -1148,7 +1149,7 @@ impl Workspace {
             this.begin_unsent(cx);
             this.start_autosave(cx);
             this.begin_first_steps(window, cx);
-            this.tell_whats_new(cx);
+            this.tell_whats_new(window, cx);
             this.tell_update(cx);
             if let Some((warning, holds)) = crate::config::load_warning(cx) {
                 let warning = Message::failed("Settings", warning);

@@ -48,7 +48,8 @@ pub(super) fn sftp_running(cx: &App) -> usize {
     engine.map_or(0, |e| e.0.snapshot().iter().filter(|s| !s.state.finished()).count())
 }
 
-/// The device's note (`ui`, never synced) of the version whose "Update ready" was said.
+/// The device's note (`ui`, never synced) of the version whose "New update available" the user has
+/// answered, and the key of that message.
 const UPDATE_TOLD: &str = "updateTold";
 
 /// The update card: its width, the room it keeps from the window's edges, and how far below the
@@ -64,7 +65,7 @@ const NOTICE_BODY: &str = "Trunkr ends every terminal, installs it and reopens."
 /// The same while terminals run in their holders (#765): an update leaves them running.
 const NOTICE_BODY_KEPT: &str = "Trunkr will install it and reopen. Terminals run on.";
 
-/// The card under the update pill (#685): it opens with the pill or the message "Update ready", and
+/// The card under the update pill (#685): it opens with the pill or the message that says so, and
 /// goes with the pill, its × or its button.
 #[derive(Default)]
 pub(super) struct UpdateNotice {
@@ -529,6 +530,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(body) = self.restart_question(cx) else { return };
+        self.update_answered(cx);
         let (this, named) = (cx.entity().downgrade(), self.unsaved_docs(cx));
         let answer = move |ok: bool, window: &mut Window, cx: &mut App| {
             if !ok {
@@ -611,9 +613,33 @@ impl Workspace {
 
     /// The card of the update that is ready, under its pill.
     pub(super) fn open_update_notice(&mut self, cx: &mut Context<Self>) {
+        let status = crate::updates::status(cx);
+        if status.phase != Phase::Downloaded {
+            // The bell's row of one that is no longer: the card would come up with the next one.
+            return;
+        }
         self.leave_settings(cx);
-        self.update_notice.open_for = Some(crate::updates::status(cx).new_version);
+        self.update_answered(cx);
+        self.update_notice.open_for = Some(status.new_version);
         cx.notify();
+    }
+
+    /// The user has dealt with the message of the update that is ready: it goes, and is not said
+    /// again for that version.
+    fn update_answered(&mut self, cx: &mut Context<Self>) {
+        self.unsay(UPDATE_TOLD, cx);
+        let status = crate::updates::status(cx);
+        let version = status.new_version.unwrap_or_default();
+        if status.phase == Phase::Downloaded && !noted_on_device(UPDATE_TOLD, version.clone(), cx) {
+            note_on_device(UPDATE_TOLD, version, cx);
+        }
+    }
+
+    /// The message `key` was closed.
+    pub(super) fn update_put_away(&mut self, key: &str, cx: &mut Context<Self>) {
+        if key == UPDATE_TOLD {
+            self.update_answered(cx);
+        }
     }
 
     fn close_update_notice(&mut self, cx: &mut Context<Self>) {
@@ -621,19 +647,31 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Says once per version that an update is ready.
+    /// Says that an update is ready until the user answers that, which goes for that version: one
+    /// that went unanswered, with the app for instance, is said again.
     pub(super) fn tell_update(&mut self, cx: &mut Context<Self>) {
         let status = crate::updates::status(cx);
         if status.phase != Phase::Downloaded {
-            return;
+            // A newer one is on its way: what was ready no longer is.
+            return self.unsay(UPDATE_TOLD, cx);
         }
         let version = status.new_version.unwrap_or_default();
-        if noted_on_device(UPDATE_TOLD, version.clone(), cx) {
+        let line = format!("Trunkr {version}").trim_end().to_owned() + " is ready";
+        let mut up = self.messages.stack.cards().iter();
+        let says = up.any(|card| card.key.as_deref() == Some(UPDATE_TOLD) && card.line == line);
+        if says || noted_on_device(UPDATE_TOLD, version, cx) {
             return;
         }
-        note_on_device(UPDATE_TOLD, version.clone(), cx);
-        let line = format!("Trunkr {version}");
-        self.say(Message::news("Update ready", line.trim_end()).at(Target::Update), cx);
+        let said = Message::news("New update available", line)
+            .sign(icons::BRAND)
+            .at(Target::Update)
+            .asks(UPDATE_TOLD)
+            .action("Restart & update", |ws, window, cx| {
+                ws.restart_to_update(&RestartToUpdate, window, cx)
+            })
+            // The title bar's pill stays.
+            .or("Later", |ws, _, cx| ws.update_answered(cx));
+        self.say(said, cx);
     }
 
     /// Where the card lay in the last frame while it is up, for the browser pages under it.
@@ -1372,28 +1410,109 @@ mod tests {
         assert!(cx.debug_bounds("update-notice").is_none(), "the next one opened by itself");
     }
 
-    /// WHEN an update is ready THEN one message says so, once per version on this device: a click
-    /// on it, or on its row in the bell, opens the card.
+    /// WHEN an update is ready THEN one message says so, once per version on this device, and stays
+    /// until it is answered: "Later" leaves the pill, a click on it or on its row in the bell opens
+    /// the card.
     #[gpui::test]
     fn an_update_is_told_once_per_version(cx: &mut TestAppContext) {
         let (view, cx) = notice_window(cx);
         let told = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.read(cx).messages.bell.news().len())
         };
+        let said = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let now = trunkr_ui::mono_ms() + 3_600_000;
+                view.update(cx, |ws, _| ws.messages.stack.expire(now));
+                view.read(cx).messages()
+            })
+        };
+        let ready = |version: &str| {
+            ("New update available".to_owned(), format!("Trunkr {version} is ready"))
+        };
         stage("0.63.0", cx);
-        cx.update(|_, cx| {
-            let said = view.read(cx).messages();
-            assert_eq!(said, [("Update ready".to_owned(), "Trunkr 0.63.0".to_owned())]);
-        });
-        press("message-0", cx);
-        assert!(cx.debug_bounds("update-notice").is_some(), "it leads nowhere");
+        assert_eq!(said(cx), [ready("0.63.0")], "it went by itself");
+        press(button("message-or", &view, cx), cx);
+        assert!(said(cx).is_empty() && cx.debug_bounds("update-btn").is_some());
+        assert!(cx.debug_bounds("update-notice").is_none());
         stage("0.63.0", cx);
-        assert_eq!(told(cx), 1, "told again");
+        assert_eq!((told(cx), said(cx).len()), (1, 0), "told again");
         // As the next start does with an update that still waits.
         cx.update(|_, cx| view.update(cx, |ws, cx| ws.tell_update(cx)));
         assert_eq!(told(cx), 1, "told again by the next start");
         stage("0.64.0", cx);
-        assert_eq!(told(cx), 2, "the next version is not told");
+        assert_eq!((told(cx), said(cx)), (2, vec![ready("0.64.0")]), "the next one is not told");
+        press("message-0", cx);
+        assert!(cx.debug_bounds("update-notice").is_some(), "it leads nowhere");
+        assert!(said(cx).is_empty(), "both are up");
+    }
+
+    /// The button `name` of the one message there is.
+    fn button(name: &str, view: &Entity<Workspace>, cx: &mut VisualTestContext) -> &'static str {
+        let id = cx.update(|_, cx| view.read(cx).messages.stack.visible()[0].id);
+        format!("button:{name}-{id}").leak()
+    }
+
+    /// WHEN the message of an update goes unanswered, with the app for instance, THEN the next start
+    /// says it again; once it was closed THEN not.
+    #[gpui::test]
+    fn an_unanswered_update_is_said_again(cx: &mut TestAppContext) {
+        let (view, cx) = notice_window(cx);
+        let tell = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |ws, cx| ws.tell_update(cx)));
+            draw_twice(cx);
+            cx.update(|_, cx| view.read(cx).messages().len())
+        };
+        stage("0.63.0", cx);
+        assert_eq!(tell(cx), 1, "every look says it again");
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.unsay(UPDATE_TOLD, cx)));
+        assert_eq!(tell(cx), 1, "it is not said again");
+        press("message-close-0", cx);
+        assert_eq!(tell(cx), 0, "the × is no answer");
+    }
+
+    /// WHEN that message was in the title bar for a while, as over the overview, THEN it is a card
+    /// with both its buttons again.
+    #[gpui::test]
+    fn the_updates_message_leaves_the_title_bar_again(cx: &mut TestAppContext) {
+        let (view, cx) = notice_window(cx);
+        stage("0.63.0", cx);
+        let later = button("message-or", &view, cx);
+        let bar = |barred: bool, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |ws, _| ws.messages.barred = barred));
+            draw_twice(cx);
+            cx.debug_bounds(later).is_some()
+        };
+        assert!(!bar(true, cx), "the line has room for one button");
+        assert!(bar(false, cx), "it stays a line for good");
+    }
+
+    /// WHEN the bell's row of an older update is pressed while the next one downloads THEN no card
+    /// comes up with that one later.
+    #[gpui::test]
+    fn an_old_updates_row_opens_no_card_later(cx: &mut TestAppContext) {
+        let (view, cx) = notice_window(cx);
+        cx.update(|_, cx| crate::updates::phase_for_test(cx, Phase::Downloading, "0.64.0"));
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.open_update_notice(cx)));
+        stage("0.64.0", cx);
+        assert!(cx.debug_bounds("update-notice").is_none(), "it opened by itself");
+        assert_eq!(cx.update(|_, cx| view.read(cx).messages().len()), 1);
+    }
+
+    /// WHEN the message's "Restart & update" is pressed, or the pill's card opens, THEN the message
+    /// goes: the question, or the card, has the same button.
+    #[gpui::test]
+    fn the_updates_message_asks_to_restart(cx: &mut TestAppContext) {
+        let (view, cx) = notice_window(cx);
+        let said = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).messages().len());
+        stage("0.63.0", cx);
+        press("update-btn", cx);
+        assert_eq!(said(cx), 0, "the message beside the card");
+        stage("0.64.0", cx);
+        assert_eq!(said(cx), 1);
+        press(button("message-action", &view, cx), cx);
+        let asks = cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_title(cx));
+        assert_eq!(asks.as_deref(), Some("Restart & update?"));
+        assert_eq!(said(cx), 0);
     }
 
     /// #685: the card's "Restart & update" closes it and asks to restart.

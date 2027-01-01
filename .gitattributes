@@ -2,6 +2,7 @@
 **/tests/fixtures/** -text
 # Binary, byte for byte: never a line-ending conversion.
 *.ico binary
+*.webp binary
 # Linux packaging also runs from Windows worktrees through WSL.
 ci/linux/** text eol=lf
 ci/macos/*.sh text eol=lf

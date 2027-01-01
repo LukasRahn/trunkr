@@ -501,6 +501,13 @@ const MARK: [(&[u8], u32); 3] = [
     (mark_layer!("M632 192L632 832L392 832L392 304Z"), 0xd92a12),
 ];
 
+/// The brand mark as an icon of one colour: the sign of a message about the app itself, whose card
+/// draws it as [`mark`].
+pub const BRAND: &[u8] =
+    mark_layer!("M160 192L864 192L864 400L632 400L632 832L392 832L392 400L160 400Z");
+/// Its main colour.
+pub const BRAND_COLOUR: Rgba = Rgba::hex(0xff5a36);
+
 /// The brand mark, `size` px wide, in its own colours, the same in every theme. gpui paints an SVG
 /// in one colour, so each part is a layer.
 pub fn mark(size: f32) -> Div {

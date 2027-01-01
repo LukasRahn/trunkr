@@ -1,23 +1,20 @@
-//! What a start tells the user on its own: news of an update, and that the account has Premium, each
-//! a message once. A first start tells nothing: the introduction comes up ([`super::first_steps`]). The
+//! What a start tells the user on its own, each once: what is new after an update (its pages,
+//! [`super::whats_new`], or a message where nothing big is), and in a message that the account has
+//! Premium. A first start tells nothing: the introduction comes up ([`super::first_steps`]). The
 //! one flag is the config's `ui.lastSeenVersion`, which the session autosave keeps as it finds it.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
-use gpui::{
-    AnyElement, App, Bounds, Canvas, Context, FontWeight, Pixels, Window, actions, canvas, div,
-    prelude::*, px, relative,
-};
+use gpui::{App, Bounds, Canvas, Context, Pixels, Window, actions, canvas, prelude::*};
 use serde_json::{Value, json};
 use trunkr_config::store::Fallback;
-use trunkr_core::chrome::tokens;
-use trunkr_core::onboarding::{CHANGELOG, NoteKind, Release, UiFlags, whats_new_on_launch};
+use trunkr_core::onboarding::{CHANGELOG, Release, UiFlags, whats_new_on_launch};
 use trunkr_pulse::bell::Target;
-use trunkr_ui::{Choice, ChoiceKind, DialogOptions, chrome, hsla, open_dialog};
 
-use super::Workspace;
 use super::messages::Message;
+use super::{Boot, Workspace};
 use crate::config::{self, AppConfig};
 use crate::icons;
 
@@ -28,6 +25,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What a build has that is no release: nobody knows its number.
 const NO_NUMBER: &str = "0.0.0";
+/// How often a start that has pages to show looks whether its start screen is gone.
+const BOOT_LOOK: Duration = Duration::from_millis(100);
 
 /// Records where its parent is drawn. The parent must be `relative`. Pinned to the parent's corner:
 /// an absolute child without insets sits at its static position, inside the parent's padding or
@@ -60,16 +59,17 @@ fn record_version(cx: &mut App, version: &str) {
 }
 
 impl Workspace {
-    /// On every start: records the running version, and says what landed since this device last
-    /// ran.
-    pub(super) fn tell_whats_new(&mut self, cx: &mut Context<Self>) {
-        self.tell_news_of(VERSION, CHANGELOG, cx);
+    /// On every start: records the running version, and shows what landed since this device last
+    /// ran: its pages where there is a big thing among it, else a message that leads to the list.
+    pub(super) fn tell_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell_news_of(VERSION, CHANGELOG, window, cx);
     }
 
     fn tell_news_of(
         &mut self,
         version: &'static str,
         changelog: &'static [Release],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let from = ui_flags(cx);
@@ -79,16 +79,31 @@ impl Workspace {
         if launch.record && changelog.iter().any(|r| r.version == version) {
             record_version(cx, version);
         }
-        if launch.show.is_empty() {
+        // A run on a config it cannot read or write knows nothing of the last one.
+        let unsaved = cx.try_global::<AppConfig>().is_some_and(|c| c.0.fallback.keeps_file());
+        if launch.show.is_empty() || unsaved {
             return;
         }
-        let news = Message::news(format!("Trunkr {version}"), "Updated");
-        self.say(
-            news.action("What's new", move |_, window, cx| {
-                show_whats_new(launch.show.clone(), from.last_seen_version.clone(), window, cx)
-            }),
-            cx,
-        );
+        // The introduction is one thing at a time by itself: no dialog over it.
+        if super::whats_new::is_big(&launch.show) && !self.on_first_steps() {
+            // Over the window, not over the start screen, which ends by itself.
+            let boots = |ws: &mut Workspace, _: &mut Context<Workspace>| ws.boot != Boot::Gone;
+            return cx
+                .spawn_in(window, async move |this, cx| {
+                    while this.update(cx, boots).unwrap_or(false) {
+                        cx.background_executor().timer(BOOT_LOOK).await;
+                    }
+                    let _ = this.update_in(cx, |_, window, cx| {
+                        show_whats_new(&launch.show, true, window, cx);
+                    });
+                })
+                .detach();
+        }
+        let news = Message::news(format!("Trunkr {version}"), "Updated").sign(icons::BRAND);
+        let open = move |_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            show_whats_new(&launch.show, false, window, cx)
+        };
+        self.say(news.action("What's new", open), cx);
     }
 
     /// Help's "What's new".
@@ -113,109 +128,20 @@ impl Workspace {
     }
 }
 
-/// "What's new" as Help and Settings open it: every bundled release, no "Updated from".
+/// "What's new" as Help and Settings open it: of every bundled release.
 pub(super) fn show_all_news(window: &mut Window, cx: &mut App) {
-    show_whats_new(CHANGELOG.iter().collect(), None, window, cx);
+    show_whats_new(&CHANGELOG.iter().collect::<Vec<_>>(), false, window, cx);
 }
 
-/// "What's new in Trunkr X", from `from` when it is an update. Nothing to show puts up nothing,
-/// never an empty card.
+/// "What's new" of `releases`; `unbidden`: it comes up by itself.
 fn show_whats_new(
-    releases: Vec<&'static Release>,
-    from: Option<String>,
+    releases: &[&'static Release],
+    unbidden: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if releases.is_empty() {
-        return;
-    }
-    let notes = cx.new(|_| WhatsNew { releases, from });
     let number = Some(VERSION).filter(|number| *number != NO_NUMBER);
-    let title =
-        number.map_or("What's new in Trunkr".into(), |n| format!("What's new in Trunkr {n}"));
-    let got_it = Choice::new("Got it", ChoiceKind::Primary, ());
-    let mut opts = DialogOptions::new(title, vec![got_it]);
-    opts.content = Some(notes.into());
-    opts.close_button = true;
-    opts.width = 560.0;
-    open_dialog(window, cx, opts, |_, _, _| {});
-}
-
-/// The release notes in "What's new".
-struct WhatsNew {
-    releases: Vec<&'static Release>,
-    from: Option<String>,
-}
-
-impl Render for WhatsNew {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for (i, release) in self.releases.iter().enumerate() {
-            rows.push(
-                div()
-                    .mt(px(if i == 0 { 0.0 } else { tokens::SPACE_LG }))
-                    .mb(px(tokens::SPACE_SM))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hsla(t.text_faint))
-                    .child(release.version)
-                    .into_any_element(),
-            );
-            for note in release.notes {
-                let glyph = match note.kind {
-                    NoteKind::Feature => icons::AGENT,
-                    NoteKind::Improvement => icons::BOLT,
-                    NoteKind::Fix => icons::WRENCH,
-                    NoteKind::Security => icons::LOCK,
-                };
-                let text = div()
-                    .min_w(px(0.0))
-                    .line_height(relative(1.45))
-                    .child(
-                        div()
-                            .text_size(px(tokens::UI_FONT_MD))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(hsla(t.text))
-                            .child(note.title),
-                    )
-                    .children(note.body.map(|body| {
-                        div()
-                            .mt(px(1.0))
-                            .text_size(px(tokens::UI_FONT_SM))
-                            .text_color(hsla(t.text_dim))
-                            .child(body)
-                    }));
-                rows.push(
-                    div()
-                        .flex()
-                        .gap(px(12.0))
-                        .py(px(4.0))
-                        // One text line high, so the icon sits on the title's line.
-                        .child(
-                            div()
-                                .flex_none()
-                                .h(px(20.0))
-                                .flex()
-                                .items_center()
-                                .child(icons::icon(glyph, 16.0).text_color(hsla(t.text_dim))),
-                        )
-                        .child(text)
-                        .into_any_element(),
-                );
-            }
-        }
-        div()
-            .mb(px(tokens::SPACE_LG))
-            .children(self.from.as_ref().map(|from| {
-                div()
-                    .mb(px(tokens::SPACE_LG))
-                    .text_size(px(tokens::UI_FONT_MD))
-                    .text_color(hsla(t.text_dim))
-                    .child(format!("Updated from {from}"))
-            }))
-            .children(rows)
-    }
+    super::whats_new::open(releases, number, unbidden, window, cx);
 }
 
 /// A window with a workspace of one pane that has no terminal (nothing is spawned), drawn and
@@ -330,29 +256,48 @@ mod tests {
         });
     }
 
-    const NOTE: &[ReleaseNote] =
-        &[ReleaseNote { kind: NoteKind::Feature, title: "A new thing", body: None }];
+    const fn note(title: &'static str) -> ReleaseNote {
+        ReleaseNote { kind: trunkr_core::onboarding::NoteKind::Feature, title, body: None }
+    }
+    const SMALL: &[ReleaseNote] = &[note("A small thing")];
+    const BIG: &[ReleaseNote] = &[note("Home says who needs you"), note("A small thing")];
     const LOG: &[Release] =
-        &[Release { version: "0.9.0", notes: NOTE }, Release { version: "0.8.0", notes: NOTE }];
+        &[Release { version: "0.9.0", notes: SMALL }, Release { version: "0.8.0", notes: SMALL }];
+    const BIG_LOG: &[Release] =
+        &[Release { version: "0.9.0", notes: BIG }, Release { version: "0.8.0", notes: SMALL }];
 
-    /// After an update there is one message, no dialog; its button opens the notes of what landed
-    /// since. The next start says nothing.
-    #[gpui::test]
-    fn an_update_is_a_message_that_opens_the_notes(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = bare_window(cx);
+    /// A start of 0.9.0 where 0.8.0 ran last: what it says, and how many dialogs it puts up.
+    fn updated(
+        log: &'static [Release],
+        view: &gpui::Entity<Workspace>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (Vec<(String, String)>, usize) {
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.tell_news_of("0.9.0", log, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            (ws.messages(), ws.overlay.read(cx).dialog_count())
+        })
+    }
+
+    fn ran_before(cx: &mut gpui::VisualTestContext) {
         cx.update(|_, cx| {
             cx.global_mut::<AppConfig>().0.fallback = Fallback::None;
             record_version(cx, "0.8.0");
         });
-        let start = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| view.update(cx, |ws, cx| ws.tell_news_of("0.9.0", LOG, cx)));
-            cx.run_until_parked();
-            cx.update(|_, cx| view.read(cx).messages())
-        };
-        let said = start(cx);
-        assert_eq!(said, [("Trunkr 0.9.0".to_owned(), "Updated".to_owned())]);
+    }
+
+    /// WHEN an update brings nothing big THEN there is one message, no dialog; its button opens the
+    /// notes of what landed since. The next start says nothing.
+    #[gpui::test]
+    fn a_small_update_is_a_message_that_opens_the_notes(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = bare_window(cx);
+        ran_before(cx);
+        let said = ("Trunkr 0.9.0".to_owned(), "Updated".to_owned());
+        assert_eq!(updated(LOG, &view, cx), (vec![said], 0));
         assert_eq!(cx.update(|_, cx| ui_flags(cx).last_seen_version).as_deref(), Some("0.9.0"));
-        assert_eq!(cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count()), 0);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 let (_, run) = ws.messages.stack.visible()[0].action.clone().expect("its button");
@@ -361,7 +306,53 @@ mod tests {
         });
         let title = cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_title(cx));
         assert!(title.is_some_and(|t| t.starts_with("What's new in Trunkr")));
-        assert_eq!(start(cx).len(), 1, "said again");
+        let (said, dialogs) = updated(LOG, &view, cx);
+        assert_eq!((said.len(), dialogs), (1, 1), "said again");
+    }
+
+    /// WHEN an update brings a big thing THEN its pages come up by themselves, once, and no message
+    /// says the same.
+    #[gpui::test]
+    fn a_big_update_shows_its_pages_once(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = bare_window(cx);
+        ran_before(cx);
+        assert_eq!(updated(BIG_LOG, &view, cx), (Vec::new(), 1));
+        let title = cx.update(|_, cx| view.read(cx).overlay.read(cx).top_dialog_title(cx));
+        assert!(title.is_some_and(|t| t.starts_with("What's new in Trunkr")));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(updated(BIG_LOG, &view, cx), (Vec::new(), 0), "shown again");
+    }
+
+    /// WHEN the introduction is open at that start THEN nothing lies over it: a message leads there.
+    #[gpui::test]
+    fn the_pages_do_not_cover_the_introduction(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = bare_window(cx);
+        ran_before(cx);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_first_steps(window, cx)));
+        let (said, dialogs) = updated(BIG_LOG, &view, cx);
+        assert_eq!((said.len(), dialogs), (1, 0));
+    }
+
+    /// WHEN the start screen still shows THEN the pages wait for its end.
+    #[gpui::test]
+    fn the_pages_wait_for_the_start_screen(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = bare_window(cx);
+        ran_before(cx);
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.boot = Boot::Showing));
+        assert_eq!(updated(BIG_LOG, &view, cx).1, 0, "over the start screen");
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.boot = Boot::Gone));
+        cx.executor().advance_clock(BOOT_LOOK * 2);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count()), 1);
+    }
+
+    /// WHEN the settings could not be read THEN nothing says that there was an update: nobody knows.
+    #[gpui::test]
+    fn a_start_without_its_settings_tells_no_news(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = bare_window(cx);
+        cx.update(|_, cx| cx.global_mut::<AppConfig>().0.fallback = Fallback::Unreadable);
+        assert_eq!(updated(BIG_LOG, &view, cx), (Vec::new(), 0));
     }
 
     /// Premium is a message, once per account on this device; a scripted run gets none.

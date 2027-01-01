@@ -78,7 +78,8 @@ pub struct Release {
     pub notes: &'static [ReleaseNote],
 }
 
-/// The bundled release notes, newest first; the release bump adds the new entry here. Notes are
+/// The bundled release notes, newest first; the release bump adds the new entry here. A note with a
+/// picture in the app's `whats_new` has a page of its own there: the big things, and only those. Notes are
 /// about what the app does for the user, 2-5 per release (0.70.0 has more, as the first one under
 /// the app's name), English like the rest of the UI. Plain texts only: `ci/installer/changelog.mjs`
 /// reads them from this source for the release page, so a key that is another on a Mac is named twice.
@@ -87,28 +88,26 @@ pub struct Release {
 /// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
     Release {
-        version: "0.75.1",
+        version: "0.75.2",
         notes: &[
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "One click shows every agent and every terminal at once",
+                title: "Every agent and every terminal at a glance",
                 body: Some(
-                    "Overview, beside the search, or Ctrl+Shift+O (Mac: Shift+Cmd+O). Type to find one, Enter goes there.",
+                    "Overview, beside the search. Or press Ctrl+Shift+O, on a Mac Shift+Cmd+O.",
                 ),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "Home says who needs you and what they ask",
+                title: "Home says who needs you",
                 body: Some(
-                    "Answer a chat right there. Below it is your day: when Claude Code and Codex worked, and when they waited for you.",
+                    "Answer a chat right there. Below it is your day: who worked when, and what waited for you.",
                 ),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "Pages your agents make stand beside the chat and keep their versions",
-                body: Some(
-                    "Point at a part to leave a note, or click what the page offers. The search finds them again under Pages…",
-                ),
+                title: "Pages your agents make stay beside the chat",
+                body: Some("They keep their versions. Point at a part to leave the agent a note."),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
@@ -534,6 +533,38 @@ pub fn whats_new_to_show<'a>(
     picked.into_iter().map(|(_, r)| r).collect()
 }
 
+/// The most pages "What's new" has.
+pub const MOST_PAGES: usize = 6;
+
+/// What "What's new" shows of some releases.
+#[derive(Debug, PartialEq, Eq)]
+pub struct News<'a> {
+    /// A page each.
+    pub pages: Vec<&'a ReleaseNote>,
+    /// The others, by version: one list, after the pages.
+    pub rest: Vec<(&'a str, Vec<&'a ReleaseNote>)>,
+}
+
+/// The notes of `releases`, which are the newest first: those `pictured` names have a page, as far
+/// as there are any left, and nothing is said twice.
+pub fn news<'a>(releases: &[&'a Release], pictured: impl Fn(&ReleaseNote) -> bool) -> News<'a> {
+    let (mut pages, mut rest) = (Vec::new(), Vec::new());
+    for release in releases {
+        let mut others = Vec::new();
+        for note in release.notes {
+            if pages.len() < MOST_PAGES && pictured(note) {
+                pages.push(note);
+            } else {
+                others.push(note);
+            }
+        }
+        if !others.is_empty() {
+            rest.push((release.version, others));
+        }
+    }
+    News { pages, rest }
+}
+
 /// What this launch does about "What's new".
 #[derive(Debug, PartialEq, Eq)]
 pub struct WhatsNewLaunch<'a> {
@@ -766,5 +797,25 @@ mod tests {
             assert_eq!(action.contains("start Trunkr again"), asks);
         }
         assert_eq!(secure_storage_notice(false, "freebsd").unwrap().action, "");
+    }
+
+    /// WHEN notes have pictures THEN they are the pages, the newest first and no more than there are
+    /// pages for; every other note is in the list, under its version, and nothing is lost or twice.
+    #[test]
+    fn big_notes_are_pages_and_the_rest_is_a_list() {
+        const fn note(title: &'static str) -> ReleaseNote {
+            ReleaseNote { kind: NoteKind::Feature, title, body: None }
+        }
+        const MANY: &[ReleaseNote] = &[note("big"); MOST_PAGES];
+        const TWO: &[ReleaseNote] = &[note("small"), note("big")];
+        let new = Release { version: "0.9.0", notes: TWO };
+        let quiet = Release { version: "0.8.0", notes: &MANY[..1] };
+        let old = Release { version: "0.7.0", notes: MANY };
+        let shown = news(&[&new, &quiet, &old], |note| note.title == "big");
+        assert_eq!(shown.pages.len(), MOST_PAGES);
+        assert_eq!(shown.pages[0], &new.notes[1]);
+        let rest: Vec<_> = shown.rest.iter().map(|(v, notes)| (*v, notes.len())).collect();
+        assert_eq!(rest, [("0.9.0", 1), ("0.7.0", 2)]);
+        assert_eq!(news(&[&quiet], |_| false).pages.len(), 0);
     }
 }

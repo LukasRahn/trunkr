@@ -282,7 +282,7 @@ pub(super) struct Messages {
     list: Option<usize>,
     /// Every message is the title bar's, for a test of what one does there.
     #[cfg(test)]
-    barred: bool,
+    pub(super) barred: bool,
 }
 
 impl Messages {
@@ -403,6 +403,7 @@ fn sign_of(kind: Kind, own: Option<&'static [u8]>, t: &ChromeTheme) -> (&'static
         Kind::News => own.unwrap_or(icons::BELL),
     };
     let colour = match kind {
+        Kind::News if icon == icons::BRAND => icons::BRAND_COLOUR,
         Kind::News => t.text_dim,
         _ => mark_of(kind, t).1,
     };
@@ -421,7 +422,13 @@ fn tile(kind: Kind, own: Option<&'static [u8]>, t: &ChromeTheme) -> Div {
         .size(px(TILE))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .bg(hsla(ground))
-        .child(icons::icon(icon, SIGN).text_color(hsla(colour.visible_on(ground))))
+        .child(match icon == icons::BRAND {
+            // In its own colours, as in the title bar.
+            true => icons::mark(SIGN + 1.0),
+            false => {
+                div().child(icons::icon(icon, SIGN).text_color(hsla(colour.visible_on(ground))))
+            }
+        })
 }
 
 /// Where the messages stand: what is in it has its place from its top left.
@@ -883,7 +890,8 @@ impl Workspace {
         }
         let front = self.page.is_some() || self.open.settings.is_some() || self.veils(cx);
         let lined = self.messages.lined.get();
-        let stays = |c: &&Card<Run>| lined == Some((c.id, c.at));
+        // One that waits for the user's word would stay a line for good.
+        let stays = |c: &&Card<Run>| !c.asks && lined == Some((c.id, c.at));
         self.on_overview()
             || (front && self.notice_counts())
             || self.messages.stack.visible().last().is_some_and(stays)
@@ -1265,7 +1273,12 @@ impl Workspace {
             Some(_) => "message-or-too",
         };
         let button = Button::new((key, id), label.clone()).size(Size::Compact).on_press(press);
-        Some(if or.is_some() { button.variant(ButtonVariant::Ghost) } else { button })
+        Some(match or {
+            Some(_) => button.variant(ButtonVariant::Ghost),
+            // What the app itself asks for is its main thing to do.
+            None if card.target == Target::Update => button.variant(ButtonVariant::Primary),
+            None => button,
+        })
     }
 
     /// The × of message `card`.
@@ -1365,6 +1378,7 @@ impl Workspace {
             self.close_question(key, window, cx);
             self.names_put_away(key, cx);
             self.offer_put_away(key, cx);
+            self.update_put_away(key, cx);
         }
     }
 
