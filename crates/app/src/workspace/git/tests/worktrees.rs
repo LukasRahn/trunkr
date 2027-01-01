@@ -424,6 +424,35 @@ fn the_worktrees_follow_main(cx: &mut TestAppContext) {
     assert_eq!([cart, pay].map(|folder| git(folder, &["status", "--porcelain"])), ["", ""]);
 }
 
+/// WHEN a worktree whose agent worked has by then a file that git ignores where `main` brings one THEN
+/// the message names it, and the file is as it was.
+#[gpui::test]
+fn a_late_update_says_what_is_in_the_way(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (at, view, cx) = with_worktrees(&dir, &["cart", "pay"], cx);
+    let [_, pay] = at.beside.as_slice() else { unreachable!() };
+    until(&view, cx, |ws, _| ws.updates_from((0, 1)).is_some());
+    commit(&at.shop, "a.txt", "theirs\n", "Theirs");
+    std::fs::create_dir(Path::new(&at.shop).join("target")).unwrap();
+    std::fs::write(Path::new(&at.shop).join("target/keys.txt"), "main's\n").unwrap();
+    git(&at.shop, &["add", "-f", "target/keys.txt"]);
+    git(&at.shop, &["commit", "-qm", "Keys"]);
+    until_says(&view, &[say("main moved on", "2 worktrees can follow")], cx);
+    set_status(&view, 3, Status::Working, cx);
+    press_on(&view, true, cx);
+    until_says(&view, &[say("1 of 2 follow main", "1 waits for its agent")], cx);
+    // Its agent makes one of its own.
+    let keys = Path::new(pay).join("target/keys.txt");
+    std::fs::create_dir(keys.parent().unwrap()).unwrap();
+    std::fs::write(&keys, "my own\n").unwrap();
+    let before = head(pay);
+    set_status(&view, 3, Status::Idle, cx);
+    let line = "Not updated. target/keys.txt is in the way";
+    until_says(&view, &[say("pay", line)], cx);
+    assert_eq!(std::fs::read_to_string(&keys).unwrap(), "my own\n");
+    assert_eq!(head(pay), before);
+}
+
 /// One worktree is updated from its menu; the one that would clash can be merged there and resolved,
 /// by an agent that starts for it where none runs.
 #[gpui::test]
