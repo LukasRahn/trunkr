@@ -284,6 +284,11 @@ pub(crate) fn none_for_test(cx: &mut App) {
     cx.default_global::<Ways>().0.clear();
 }
 
+/// The app quits: every ssh of a page ends, as nothing else ends it on a Mac.
+pub(super) fn stop_all(cx: &mut App) {
+    cx.default_global::<Ways>().0.iter().for_each(|way| stop_cell(&way.run));
+}
+
 fn way_of<'a>(run: &RunCell, cx: &'a mut App) -> Option<&'a mut Way> {
     cx.default_global::<Ways>().0.iter_mut().find(|way| Arc::ptr_eq(&way.run, run))
 }
@@ -383,9 +388,39 @@ fn port_here(wanted: u16) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use gpui::TestAppContext;
 
     use super::*;
+
+    /// WHEN the app quits THEN the ssh of a page's way ends with it.
+    #[gpui::test]
+    fn the_ways_of_pages_end_with_the_app(cx: &mut TestAppContext) {
+        let (_, cx) = crate::workspace::onboarding::bare_window(cx);
+        let main = cx.windows()[0].downcast().expect("the workspace's window");
+        let ssh = SshRef::ConfigHost { host: "lindenhof".into() };
+        let on = OnServer { ssh, to: ("localhost".into(), 5173), here: 5173 };
+        // A program that would run a minute, in ssh's place.
+        let (program, args) = match cfg!(windows) {
+            true => ("ping", vec!["-n", "61", "127.0.0.1"]),
+            false => ("sleep", vec!["60"]),
+        };
+        let args: Vec<String> = args.into_iter().map(Into::into).collect();
+        let run = Arc::new(Run::start(program.as_ref(), &args, &[]).unwrap());
+        cx.update(|_, cx| {
+            PortForwards::install(main, cx);
+            up_for_test(&on, cx);
+            *lock(&cx.global::<Ways>().0[0].run) = Some(run.clone());
+        });
+        assert_eq!(run.poll(), RunState::Starting);
+        cx.quit();
+        let begun = Instant::now();
+        while !matches!(run.poll(), RunState::Ended { .. }) {
+            assert!(begun.elapsed() < Duration::from_secs(20), "it runs on without the app");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 
     /// WHEN a way is up THEN what answers at its port here is the server's program, however this
     /// computer is called in the address; a way to the same program at another port is known as one.
