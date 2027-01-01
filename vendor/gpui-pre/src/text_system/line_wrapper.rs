@@ -502,11 +502,11 @@ impl LineWrapper {
         (text, Cow::Borrowed(runs))
     }
 
-    /// Trunkr: whether `c` is part of the word before it: a word character, or a `?` that ends the
-    /// word, with nothing or a blank as the `next` character. One inside an address (`foo?b=2`)
-    /// stays a break opportunity.
+    /// Trunkr: whether `c` is part of the word before it: a word character, the `+` between the keys
+    /// of a shortcut (`Ctrl+Shift+F`), or a `?` that ends the word, with nothing or a blank as the
+    /// `next` character. One inside an address (`foo?b=2`) stays a break opportunity.
     pub(crate) fn joins_word(c: char, next: Option<char>) -> bool {
-        Self::is_word_char(c) || c == '?' && next.is_none_or(char::is_whitespace)
+        Self::is_word_char(c) || c == '+' || c == '?' && next.is_none_or(char::is_whitespace)
     }
 
     /// Any character in this list should be treated as a word character,
@@ -1221,6 +1221,7 @@ mod tests {
         assert_eq!(wrap("aa bbbb?", 72.), [3], "the word goes along");
         assert_eq!(wrap("aa bbbb? cc", 72.), [3, 9]);
         assert_eq!(wrap("aa bbbb?c=1", 72.), [7], "an address breaks before it");
+        assert_eq!(wrap("aa b+c+dd", 72.), [3], "a shortcut goes along whole");
     }
 
     #[test]
