@@ -1,8 +1,8 @@
-//! The title bar: the toggle of the sidebar, the brand (Home), Ctrl+K's button, the free stretch
-//! that moves the window, the bell ([`super::messages`]), the update pill (#34), the tools and the
+//! The title bar: the toggle of the sidebar, the brand (Home), Ctrl+K's button, the overview's, the
+//! free stretch that moves the window, the bell ([`super::messages`]), the update pill (#34), the tools and the
 //! toggle of the side panel (#437); on Windows the window's own buttons, drawn here because the
-//! window has no frame. Nothing folds: the free stretch gives way first, then Ctrl+K's button is an
-//! icon. Being offline is the account button's line. The update pill opens and closes the
+//! window has no frame. Nothing folds: the free stretch gives way first, then the overview's button and
+//! Ctrl+K's are icons. Being offline is the account button's line. The update pill opens and closes the
 //! card under it, which installs the update (#685). The window's own title is told from here too.
 
 use std::cell::Cell;
@@ -89,7 +89,7 @@ enum BarItem {
     Bell,
 }
 
-/// The items on each side of Ctrl+K's button and the free stretch, from the left.
+/// The items on each side of Ctrl+K's button, the overview's and the free stretch, from the left.
 const LEFT: [BarItem; 2] = [BarItem::Sidebar, BarItem::Brand];
 /// The bell first: a message is a line in the free stretch right beside it.
 const RIGHT: [BarItem; 4] = [BarItem::Bell, BarItem::Update, BarItem::Tools, BarItem::Panel];
@@ -120,14 +120,21 @@ impl Workspace {
         // Ctrl+K's button (#986) is the pill where the free stretch has room for that.
         let items = LEFT.into_iter().chain(RIGHT);
         let widths = items.map(|item| item_width(item, cx)).filter(|width| *width > 0.0);
-        let widths: Vec<f32> = widths.chain([header_fit::SEARCH_ICON]).collect();
+        let overview = header_fit::OVERVIEW_LEFT + header_fit::OVERVIEW_ICON;
+        let middle = [header_fit::SEARCH_ICON, overview];
+        let widths: Vec<f32> = widths.chain(middle).collect();
         let avail = f32::from(window.viewport_size().width) - left - right;
-        let pill = header_fit::search_pill(header_fit::space(&widths, avail));
+        let space = header_fit::space(&widths, avail);
+        let pill = header_fit::search_pill(space);
         let mut items: Vec<AnyElement> = Vec::new();
         for item in LEFT {
             items.extend(self.bar_item(item, t, &bindings, cx));
         }
         items.push(self.search_button(pill, t, &bindings, cx));
+        // The introduction has the whole window, with nothing to step back from.
+        if !self.on_first_steps() {
+            items.push(self.overview_button(header_fit::overview_word(space), t, &bindings, cx));
+        }
         items.push(self.cat_room_element());
         for item in RIGHT {
             items.extend(self.bar_item(item, t, &bindings, cx));
@@ -211,6 +218,56 @@ impl Workspace {
         let button = hovering(id, button, look);
         let tip = bindings.labeled("Search", KeyAction::Launcher);
         Tip::new("search-pill-tip", tip, button).flex_none().into_any_element()
+    }
+
+    /// The button of the overview: to all panes at once, and lit while they show, back from them.
+    /// `word`: there is room for its name.
+    fn overview_button(
+        &self,
+        word: bool,
+        t: &ChromeTheme,
+        bindings: &ResolvedBindings,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = "overview-btn";
+        let on = self.overview_lists();
+        let text = if on { t.text } else { t.text_dim };
+        let glyph = icons::icon(icons::OVERVIEW, 16.0)
+            .text_color(hsla(text))
+            .group_hover(id, |s| s.text_color(hsla(t.text)));
+        let button = div()
+            .id(id)
+            .group(id)
+            .debug_selector(|| id.into())
+            // A button in the drag area must not move the window.
+            .occlude()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .h(px(28.0))
+            .rounded(trunkr_ui::rpx(7.0))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.toggle_overview(&super::ShowOverview, window, cx)
+            }))
+            .child(glyph);
+        let button = if word {
+            let name = div()
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(text))
+                .group_hover(id, |s| s.text_color(hsla(t.text)))
+                .child("Overview");
+            button.w(px(header_fit::OVERVIEW_WORD)).gap(px(7.0)).whitespace_nowrap().child(name)
+        } else {
+            button.w(px(header_fit::OVERVIEW_ICON))
+        };
+        let rest = if on { t.hover } else { Rgba::hexa(0, 0.0) };
+        let button = hovering(id, button, HoverLook::bg(rest, t.hover));
+        let what = if on { "Back to where you were" } else { "All agents and terminals at once" };
+        let tip = bindings.labeled(what, KeyAction::Overview);
+        let left = px(header_fit::OVERVIEW_LEFT);
+        Tip::new("overview-btn-tip", tip, button).flex_none().ml(left).into_any_element()
     }
 
     /// The free middle of the bar: the cat's room (#748), which moves the window.
@@ -316,13 +373,6 @@ impl Workspace {
         )
         .icon(icons::PROMPT);
         rows.push(says(prompts, bindings.chord(KeyAction::Prompts).map(str::to_owned)));
-        let overview = item(
-            "Overview",
-            Box::new(|ws, window, cx| ws.toggle_overview(&super::ShowOverview, window, cx)),
-            cx,
-        )
-        .icon(icons::OVERVIEW);
-        rows.push(says(overview, bindings.chord(KeyAction::Overview).map(str::to_owned)));
         rows
     }
 
@@ -958,6 +1008,24 @@ mod tests {
         assert_eq!(widths, [header_fit::SEARCH_PILL, header_fit::SEARCH_ICON]);
     }
 
+    /// WHEN the overview's button is clicked THEN all panes show at once, and a second click leads back;
+    /// in a narrower window it is its icon and does the same, before the search is one.
+    #[gpui::test]
+    fn the_overviews_button_leads_there_and_back(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let mut widths = Vec::new();
+        for width in [1400.0, 640.0] {
+            cx.simulate_resize(gpui::size(px(width), px(600.0)));
+            draw(cx);
+            widths.push(f32::from(cx.debug_bounds("overview-btn").expect("no button").size.width));
+            click("overview-btn", cx);
+            cx.update(|_, cx| assert!(view.read(cx).on_overview(), "no overview at {width}"));
+            click("overview-btn", cx);
+            cx.update(|_, cx| assert!(!view.read(cx).on_overview(), "it stays at {width}"));
+        }
+        assert_eq!(widths, [header_fit::OVERVIEW_WORD, header_fit::OVERVIEW_ICON]);
+    }
+
     /// The bar folds nothing: at the window's least width every button is there, the search is the
     /// icon, and the free stretch keeps its least, so the window still moves by its bar.
     #[gpui::test]
@@ -995,7 +1063,7 @@ mod tests {
             rows.into_iter().filter_map(label).collect()
         });
         let forwards = Flags::this_build().port_forwards;
-        let want = [trunkr_core::sftp::OPEN, "Port forwards", "Prompts", "Overview"].into_iter();
+        let want = [trunkr_core::sftp::OPEN, "Port forwards", "Prompts"].into_iter();
         let want: Vec<&str> = want.filter(|row| forwards || *row != "Port forwards").collect();
         assert_eq!(labels, want);
         // The library is a folder beside the config.
@@ -1032,8 +1100,15 @@ mod tests {
         assert_eq!(title(cx), "Trunkr");
     }
 
-    const ORDER: [&str; 6] =
-        ["sidebar-btn", "brand", "search-pill", "tool-bell", "tools-btn", "side-panel-btn"];
+    const ORDER: [&str; 7] = [
+        "sidebar-btn",
+        "brand",
+        "search-pill",
+        "overview-btn",
+        "tool-bell",
+        "tools-btn",
+        "side-panel-btn",
+    ];
 
     /// The bar's buttons, in their order.
     #[gpui::test]

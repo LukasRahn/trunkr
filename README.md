@@ -27,7 +27,7 @@ of the work and the testing happens on Windows.
   who works, who needs you and who is done. An agent can show as a chat instead, where you see what
   a turn changed and write to it on a line.
 - **Home and overview.** Home lists who needs you, who works and what got done. A chat's question you
-  answer right there, a terminal's one click away. One key shows every pane of every project at once,
+  answer right there, a terminal's one click away. One click shows every pane of every project at once,
   with agents and terminals live.
 - **Pages.** An agent can make a page, such as a chart, a table or a mockup. It opens beside its
   chat and keeps its versions, which you can lay over each other on Windows. Your notes on it and

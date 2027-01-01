@@ -2329,8 +2329,8 @@ pub(super) mod tests {
     fn in_bar(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
         draw(cx);
         let line = at("message-line", cx)?;
-        let (bell, search) = (at("tool-bell", cx).unwrap(), at("search-pill", cx).unwrap());
-        assert!(line.right() <= bell.left() && line.left() > search.right(), "{line:?} {bell:?}");
+        let (bell, beside) = (at("tool-bell", cx).unwrap(), at("overview-btn", cx).unwrap());
+        assert!(line.right() <= bell.left() && line.left() > beside.right(), "{line:?} {bell:?}");
         assert!(line.top() >= bell.top() && line.bottom() <= bell.bottom(), "{line:?} {bell:?}");
         assert!(at("message-0", cx).is_none(), "it is there twice");
         Some(line)

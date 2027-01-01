@@ -91,9 +91,9 @@ pub const CHANGELOG: &[Release] = &[
         notes: &[
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "One key shows every agent and every terminal at once",
+                title: "One click shows every agent and every terminal at once",
                 body: Some(
-                    "Ctrl+Shift+O, on a Mac Shift+Cmd+O. Type to find one, Enter goes there.",
+                    "Overview, beside the search, or Ctrl+Shift+O (Mac: Shift+Cmd+O). Type to find one, Enter goes there.",
                 ),
             },
             ReleaseNote {
