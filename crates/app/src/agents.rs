@@ -75,6 +75,19 @@ pub fn look_if_old(cx: &mut App) {
     }
 }
 
+/// The look for them is over and found none here.
+pub fn none_here(cx: &App) -> bool {
+    to_start(cx).is_some_and(|all| all.is_empty())
+}
+
+/// While none is here one may have been installed meanwhile, in a browser or in a terminal: looks
+/// again, which costs nobody who has one anything. A test has the agents it names.
+pub fn look_for_one(cx: &mut App) {
+    if !cfg!(test) && none_here(cx) {
+        look(cx);
+    }
+}
+
 /// The agent a new pane gets when none is named: `settings.defaultAgent` while it is installed,
 /// else the first one that is.
 pub fn default_agent(cx: &App) -> Option<&'static AgentDef> {

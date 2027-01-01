@@ -6,7 +6,8 @@ click "Skip the rest"
 wait "Where to begin" 10s
 pause 1s
 picture home
-click "Terminal"
+# No agent is there: it starts a terminal.
+click "Just start"
 wait "Other tabs" 10s
 pause 3s
 type "echo {} > package.json"

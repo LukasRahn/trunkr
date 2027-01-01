@@ -45,6 +45,7 @@ use super::pane_agent::NewAgent;
 use super::projects::{JustStart, Picture, what_starts};
 use super::sidebar::{BUTTON, ROW, row_button, swap};
 use super::{AddProject, AddServerProject, CloneRepository, OpenFolder, OpenHome, Workspace};
+use crate::agents::none_here;
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
 use trunkr_core::clock::epoch_now_ms;
@@ -92,6 +93,8 @@ const TILE: f32 = 32.0;
 const ON_BUTTON: usize = 28;
 const NO_PICTURE: Picture = Picture::Letter { hides: false };
 const CLEAR: Rgba = Rgba::hexa(0, 0.0);
+/// The way to the first agent.
+const GET_AGENT: &str = "Get an agent";
 /// Said for a saved tab that went meanwhile.
 pub(super) const GONE: &str = "That saved tab is gone";
 
@@ -181,7 +184,7 @@ pub(super) struct Home {
     /// The running probe; a newer one replaces (and so cancels) it.
     _probe: Task<()>,
     _search: Subscription,
-    _activity: Subscription,
+    _activity: [Subscription; 2],
     _to_parts: [Subscription; 2],
 }
 
@@ -204,6 +207,8 @@ impl Home {
         });
         // A read of the calendar's days ended (#677).
         let activity = cx.observe_global::<calendar::Activity>(|_, cx| cx.notify());
+        // The first agent came, or the look for them is over.
+        let agents = cx.observe_global::<crate::agents::Agents>(|_, cx| cx.notify());
         let [focus, list] = [cx.focus_handle(), cx.focus_handle().tab_stop(true)];
         // What had the keyboard in the page is gone: on in its search.
         let to_search = cx.on_focus(&focus, window, |this, window, cx| {
@@ -247,7 +252,7 @@ impl Home {
             actions_scroll: ScrollHandle::new(),
             _probe: Task::ready(()),
             _search: events,
-            _activity: activity,
+            _activity: [activity, agents],
             _to_parts: [to_search, to_list],
         }
     }
@@ -265,6 +270,7 @@ impl Home {
         self.page_scroll.set_offset(Point::default());
         self.probe(cx);
         calendar::refresh(cx);
+        crate::agents::look_for_one(cx);
         self.away_is_known(cx);
         self.day_begins(cx);
         window.focus(&self.keys(starting, cx), cx);
@@ -861,8 +867,22 @@ impl Home {
         Some((ws.place_at(spot)?, trunkr_core::projects::label(built, spot)))
     }
 
+    /// Where the links to the agents are, for who has none here yet.
+    fn get_agent(&self, window: &mut Window, cx: &mut App) {
+        self.in_window(|ws, window, cx| ws.open_settings_page("Agents", window, cx), window, cx);
+    }
+
     /// Starts an agent in the project the user works in; the right button has every agent there is.
+    /// Where none is there, the way to the first.
     fn new_agent_row(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if none_here(cx) {
+            let row = action_row("get-agent", icons::AGENT, GET_AGENT, "No agents found", false, t);
+            let row = hovering("get-agent", row, action_look(t, cx)).on_press(
+                tokens::RADIUS_MD,
+                cx.listener(|this, _, window, cx| this.get_agent(window, cx)),
+            );
+            return Some(div().id("get-agent-row").child(row));
+        }
         let (place, name) = self.place_of_new(cx)?;
         let row =
             action_row("new-agent", icons::AGENT, "New agent", format!("In {name}"), false, t);
@@ -917,8 +937,14 @@ impl Home {
         );
         let clone = Button::new("home-start-clone", "Clone a repository")
             .on_press(|_, window, cx| window.dispatch_action(Box::new(CloneRepository), cx));
-        let terminal = Button::new("home-start-terminal", "Terminal")
-            .on_press(|_, window, cx| window.dispatch_action(Box::new(JustStart::terminal()), cx));
+        // Without an agent "Just start" opens the terminal: what is missing stands in its place.
+        let terminal = match none_here(cx) {
+            true => Button::new("home-start-get-agent", GET_AGENT)
+                .on_press(cx.listener(|this, _, window, cx| this.get_agent(window, cx))),
+            false => Button::new("home-start-terminal", "Terminal").on_press(|_, window, cx| {
+                window.dispatch_action(Box::new(JustStart::terminal()), cx)
+            }),
+        };
         let server = Button::new("home-start-ssh", "Folder on a server")
             .on_press(|_, window, cx| window.dispatch_action(Box::new(AddServerProject), cx));
         let others = div()
@@ -1752,6 +1778,48 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("home-start").is_none());
         assert!(cx.debug_bounds("home-project-0").is_some());
+    }
+
+    /// WHEN the look for agents found none THEN Home has the way to one in place of the second button
+    /// that starts a terminal, and beside projects in place of "New agent"; it leads to the agents'
+    /// page, and goes by itself once one is found.
+    #[gpui::test]
+    fn who_has_no_agent_finds_the_way_to_one(cx: &mut TestAppContext) {
+        let (view, cx) = window(json!([]), Vec::new(), cx);
+        let looked = |found: Vec<_>, looked_at, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.set_global(Agents { found, looked_at }));
+            cx.run_until_parked();
+            draw(cx);
+            let names = ["button:home-start-terminal", "button:home-start-get-agent"];
+            names.map(|name| cx.debug_bounds(name).is_some())
+        };
+        change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+        assert_eq!(looked(Vec::new(), None, cx), [true, false], "the look still runs");
+        assert_eq!(looked(Vec::new(), Some(0), cx), [false, true]);
+        let get = cx.debug_bounds("button:home-start-get-agent").unwrap().center();
+        cx.simulate_click(get, Modifiers::none());
+        cx.run_until_parked();
+        draw(cx);
+        assert!(
+            cx.debug_bounds("button:set-agents-look").is_some(),
+            "the agents' page is not there"
+        );
+        change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+        let claude = trunkr_core::agents::find("claude").unwrap();
+        assert_eq!(looked(vec![(claude, "claude")], Some(0), cx), [true, false]);
+
+        cx.update(|_, cx| {
+            config::update(cx, |c| {
+                let mut next = c.clone();
+                next.insert("workspaces".into(), json!([entry("shop", "/shop", 1)]));
+                next
+            })
+        });
+        looked(Vec::new(), Some(0), cx);
+        assert!(cx.debug_bounds("home-get-agent").is_some());
+        assert!(cx.debug_bounds("home-new-agent").is_none(), "a row that only flashes");
+        looked(vec![(claude, "claude")], Some(0), cx);
+        assert!(cx.debug_bounds("home-get-agent").is_none());
     }
 
     /// The page under the boot screen shows as that fades: a click on it is one on the page.

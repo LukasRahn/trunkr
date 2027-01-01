@@ -1259,6 +1259,7 @@ impl Workspace {
                 crate::account::window_focused(cx);
                 crate::sync::window_focused(cx);
                 crate::updates::window_focused(cx);
+                crate::agents::look_for_one(cx);
                 crate::helpers::tell(cx);
                 // The OS's reduced motion may have changed meanwhile; a blink that stood still
                 // starts again.
