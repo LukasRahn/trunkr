@@ -2,6 +2,7 @@
 //! made, the form for a new one, and the one there is with its checks.
 
 use super::*;
+use crate::workspace::projects::shown_folder_on;
 
 /// A line in the middle, and the button that helps.
 struct Say {
@@ -72,7 +73,7 @@ fn say_no_github(here: &Here, no_gh: bool) -> Say {
     let main = common.parent().filter(|_| common.ends_with(".git"));
     let folder = main.map_or(at.root.as_str().into(), |main| main.to_string_lossy());
     let on = here.server.as_ref().map(|on| format!("On {on}, in ")).unwrap_or("In ".into());
-    let tip = Some(format!("{on}{}: {CREATE}", visible_name(&folder)));
+    let tip = Some(format!("{on}{}: {CREATE}", shown_folder_on(&at.disk, &folder)));
     Say { tip, ..say(line, Some(Help::Copy(CREATE.into()))) }
 }
 
@@ -767,10 +768,11 @@ mod tests {
         };
         let command = "gh repo create --source=. --private --push";
         let copy = Some(Help::Copy(command.into()));
-        let way = format!("In /code/shop: {command}");
+        let way = format!("In {}: {command}", shown_folder_on(&Disk::Here, "/code/shop"));
         assert_eq!(said(&here("/code/shop", None, &[]), false), (way.clone(), copy.clone()));
         assert_eq!(said(&here("/code/pay", None, &[]), false), (way, copy.clone()));
-        let there = format!("On box, in /code/shop: {command}");
+        let there = shown_folder_on(&Disk::Server("box".into()), "/code/shop");
+        let there = format!("On box, in {there}: {command}");
         assert_eq!(said(&here("/code/shop", Some("box"), &[]), false), (there, copy));
         assert_eq!(said(&here("/code/shop", None, &[]), true).1, Some(Help::GetGh));
         assert_eq!(said(&here("/code/shop", None, &["lab"]), false).1, None);
