@@ -328,7 +328,11 @@ impl ChatView {
             area.set_placeholder(format!("Message {}", agent.name).into(), cx);
             area.grows(12)
         });
-        let typed = cx.subscribe(&composer, |this, _, _: &TextFieldEvent, cx| this.typed(cx));
+        let typed = cx.subscribe(&composer, |this, _, _: &TextFieldEvent, cx| {
+            // There is more to say: what Enter was to send waits for another one.
+            this.sends = None;
+            this.typed(cx)
+        });
         cx.on_release(|this, cx| this.stills.clear(cx)).detach();
         crate::git_panel::follow_notes(cx, |this: &mut ChatView, cx| {
             this.count_notes(cx);

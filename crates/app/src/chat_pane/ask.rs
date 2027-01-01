@@ -469,6 +469,15 @@ impl ChatView {
 
     /// Whether a yes may be pressed by now, or why not.
     fn read(&self) -> Result<(), &'static str> {
+        let here = match self.chat().asks.first().map(|ask| &ask.kind) {
+            Some(AskKind::SignIn { .. }) => false,
+            // The plan is the message right above.
+            Some(AskKind::Plan { text, .. }) => !text.is_empty(),
+            _ => true,
+        };
+        if !here {
+            return Ok(());
+        }
         if self.ask.beyond.is_none() {
             return Err(LOOKING);
         }
@@ -883,6 +892,29 @@ mod tests {
         });
         press(&mut chat, "chat-choice-0");
         chat.with(|view, _, _| assert!(view.chat().asks.is_empty(), "the yes does not count"));
+    }
+
+    /// WHEN a card has nothing to read, as a sign-in and a plan that is the message above it, THEN its
+    /// yes counts at once.
+    #[gpui::test]
+    fn a_card_without_a_text_takes_a_yes(cx: &mut TestAppContext) {
+        let choices =
+            || vec![Choice { id: "go".into(), label: "Go on".into(), about: None, allows: true }];
+        for ask in [
+            AskKind::SignIn { choices: choices() },
+            AskKind::Plan { text: String::new(), choices: choices() },
+        ] {
+            let mut chat = chat(cx);
+            chat.with(|view, _, cx| view.asks_in_a_test(ask, cx));
+            press(&mut chat, "chat-choice-0");
+            chat.with(|view, _, _| assert!(view.chat().asks.is_empty(), "the yes does not count"));
+        }
+        let mut chat = chat(cx);
+        let long = "- one more step\n".repeat(200);
+        let plan = AskKind::Plan { text: long, choices: choices() };
+        chat.with(|view, _, cx| view.asks_in_a_test(plan, cx));
+        press(&mut chat, "chat-choice-0");
+        chat.with(|view, _, _| assert!(!view.chat().asks.is_empty(), "agreed to unread"));
     }
 
     /// WHEN a question has one answer THEN the last one given counts: an option clicked after words
