@@ -26,7 +26,7 @@ const MAX_PLACES: usize = 256;
 const SIGN_IN: i64 = -32000;
 /// The no of a question that offers none: it is taken as not answered.
 const NOT_NOW: &str = "trunkr:cancel";
-const AGAIN: &str = "Not asked again for what the agent takes for the same";
+const AGAIN: &str = "Not asked again for what the agent counts as the same";
 const SAYS_NOTHING: &str = "It did not say what it wants to do";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,9 +102,12 @@ impl Said {
         let here = |at: &str| at == "." || same(at, folder);
         let changes = &about.changes;
         let named = |at: &str| {
-            changes.iter().any(|c| same(at, &c.path) || c.moved_to.as_ref().is_some_and(|to| same(at, to)))
+            changes
+                .iter()
+                .any(|c| same(at, &c.path) || c.moved_to.as_ref().is_some_and(|to| same(at, to)))
         };
-        let (mut lines, mut rest) = (Vec::new(), self.input.as_object().cloned().unwrap_or_default());
+        let (mut lines, mut rest) =
+            (Vec::new(), self.input.as_object().cloned().unwrap_or_default());
         // Every place it speaks of that nothing else here names, and that is no usual one.
         let spoken = |at: &str| rest.values().filter_map(Value::as_str).any(|said| same(at, said));
         let usual = |at: &str| here(at) || about.kind != ToolKind::Edit && is_under(at, folder);

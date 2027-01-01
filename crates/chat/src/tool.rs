@@ -216,8 +216,7 @@ pub fn unified(path: &str, diff: &str) -> FileChange {
     // What stands above the lines and only names the file says nothing more.
     let names = ["diff --git ", "index ", "Index: ", "====", "--- ", "+++ "];
     let head = diff.lines().take_while(|l| !l.starts_with("@@"));
-    let mut says =
-        head.filter(|l| !l.trim().is_empty() && !names.iter().any(|n| l.starts_with(n)));
+    let mut says = head.filter(|l| !l.trim().is_empty() && !names.iter().any(|n| l.starts_with(n)));
     change.beside = says.by_ref().take(16).map(line).collect();
     change.cut |= says.next().is_some();
     // Another file in the same diff would show as lines of this one.
@@ -430,6 +429,20 @@ mod tests {
     fn a_huge_change_is_cut_and_still_counted() {
         let c = change("f", added_lines(&"x\n".repeat(MAX_DIFF + 5)));
         assert_eq!((c.lines.len(), c.added, c.cut), (MAX_DIFF, MAX_DIFF + 5, true));
+    }
+
+    /// WHEN a diff does more than change lines, or is about more than one file, THEN that is not
+    /// lost: it stands beside the lines, or the change counts as cut.
+    #[test]
+    fn a_diff_says_all_it_does() {
+        let hunk = "@@ -1 +1 @@\n-a\n+b\n";
+        let of = |head: &str| unified("run", &format!("{head}{hunk}"));
+        let plain = of("diff --git a/run b/run\nindex 1..2 100644\n--- a/run\n+++ b/run\n");
+        assert!(plain.beside.is_empty() && !plain.cut, "{plain:?}");
+        let mode = of("diff --git a/run b/run\nold mode 100644\nnew mode 100755\n");
+        assert_eq!(places(&[mode]), ["run", "old mode 100644", "new mode 100755"]);
+        assert!(unified("run", &format!("Index: run\n{hunk}Index: other\n{hunk}")).cut);
+        assert!(change(&"x".repeat(5000), Vec::new()).cut, "a name that does not show whole");
     }
 
     #[test]

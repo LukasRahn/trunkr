@@ -388,40 +388,41 @@ impl ChatView {
         let lasting: Vec<String> = lasting.collect();
         let paper = self.card_paper(t, cx);
         // All that a yes allows, in one box: it counts as read once all of it was in view.
-        let all = div()
-            .relative()
-            .w_full()
-            .child(self.probe())
-            .when(!what.is_empty(), |d| {
-                d.child(div().font_family(mono_font()).child(plain_lines(what)))
-            })
-            .children(self.ask.beyond.iter().flatten().map(|line| {
-                div().mt(px(6.0)).text_color(hsla(t.warning)).child(plain_lines(line))
-            }))
-            .when_some(reason, |d, why| {
-                d.child(div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(why)))
-            })
-            .children(lasting.into_iter().map(|line| {
-                div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(&line))
-            }))
-            .children(changes.iter().enumerate().map(|(i, change)| {
-                div()
-                    .mt(px(tokens::SPACE_SM))
-                    .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-                    .border_1()
-                    .border_color(hsla(t.border))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(tokens::SPACE_SM))
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .text_size(px(tokens::UI_FONT_XS))
-                            .child(trunkr_ui::cut_text(("ask-file", i), self.short_way(change)))
-                            .child(entry::counts(change.added, change.removed, t)),
-                    )
-                    .child(paper.diff(change, usize::MAX, cx))
-            }));
+        let all =
+            div()
+                .relative()
+                .w_full()
+                .child(self.probe())
+                .when(!what.is_empty(), |d| {
+                    d.child(div().font_family(mono_font()).child(plain_lines(what)))
+                })
+                .children(self.ask.beyond.iter().flatten().map(|line| {
+                    div().mt(px(6.0)).text_color(hsla(t.warning)).child(plain_lines(line))
+                }))
+                .when_some(reason, |d, why| {
+                    d.child(div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(why)))
+                })
+                .children(lasting.into_iter().map(|line| {
+                    div().mt(px(6.0)).text_color(hsla(t.text_dim)).child(plain_lines(&line))
+                }))
+                .children(changes.iter().enumerate().map(|(i, change)| {
+                    div()
+                        .mt(px(tokens::SPACE_SM))
+                        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+                        .border_1()
+                        .border_color(hsla(t.border))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(tokens::SPACE_SM))
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .text_size(px(tokens::UI_FONT_XS))
+                                .child(trunkr_ui::cut_text(("ask-file", i), self.short_way(change)))
+                                .child(entry::counts(change.added, change.removed, t)),
+                        )
+                        .child(paper.diff(change, usize::MAX, cx))
+                }));
         let yes = match changes.iter().any(|c| c.cut) {
             true => Err(TOO_LONG),
             false => self.read(),
@@ -836,4 +837,93 @@ fn plain_lines(text: &str) -> SharedString {
 
 fn in_front(window: &Window) -> bool {
     window.is_window_active() && crate::global_key::app_in_front() || crate::script::plays()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext};
+    use serde_json::{Value, json};
+    use trunkr_chat::model::Kind;
+
+    use super::super::standing::{Standing, chat};
+    use super::*;
+
+    fn asks(name: &str, input: Value) -> Value {
+        json!({"type": "control_request", "request_id": "r1",
+            "request": {"subtype": "can_use_tool", "tool_name": name, "input": input}})
+    }
+
+    fn press(chat: &mut Standing, what: &'static str) {
+        // It counts once the card was in sight for a moment.
+        chat.with(|_, window, _| window.activate_window());
+        chat.with(|_, window, _| window.refresh());
+        std::thread::sleep(GUARD);
+        chat.with(|_, window, _| window.refresh());
+        let at = chat.cx.debug_bounds(what).expect(what).center();
+        chat.cx.simulate_click(at, Modifiers::none());
+        chat.cx.run_until_parked();
+    }
+
+    /// WHEN an agent wants to write a file THEN there is no yes before the disk was asked what stands
+    /// there, and the card says it.
+    #[gpui::test]
+    fn a_file_in_the_way_is_told_before_a_yes(cx: &mut TestAppContext) {
+        let mut chat = chat(cx);
+        std::fs::write(chat.folder.path().join("a.txt"), "kept").unwrap();
+        let line = asks("Write", json!({"file_path": "a.txt", "content": "new"})).to_string();
+        let view = chat.view.clone();
+        chat.cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.talk.receive(&line, trunkr_core::clock::epoch_now_ms());
+                view.changed(cx);
+                assert_eq!(view.read(), Err(LOOKING));
+            })
+        });
+        chat.cx.run_until_parked();
+        chat.with(|view, _, _| {
+            assert_eq!(view.ask.beyond.as_deref().unwrap(), ["Replaces what is in a.txt now"]);
+        });
+        press(&mut chat, "chat-choice-0");
+        chat.with(|view, _, _| assert!(view.chat().asks.is_empty(), "the yes does not count"));
+    }
+
+    /// WHEN a question has one answer THEN the last one given counts: an option clicked after words
+    /// were typed, and words typed after an option was clicked.
+    #[gpui::test]
+    fn the_last_answer_given_counts(cx: &mut TestAppContext) {
+        let mut chat = chat(cx);
+        let options = json!([{"label": "Blue", "description": ""},
+            {"label": "Red", "description": ""}]);
+        let question = |n: &str| {
+            json!({"question": format!("Which {n}?"), "header": n, "multiSelect": false,
+                "options": options})
+        };
+        let ask = asks("AskUserQuestion", json!({"questions": [question("A"), question("B")]}));
+        chat.hears(&ask);
+        let typed = |chat: &mut Standing, words: &str| {
+            press(chat, "chat-own-words");
+            chat.cx.simulate_input(words);
+        };
+        typed(&mut chat, "Green");
+        press(&mut chat, "chat-option-1");
+        chat.with(|view, _, cx| {
+            assert_eq!(view.ask.fields[0].read(cx).text(cx).as_ref(), "", "the words stand there");
+            assert_eq!(view.ask.picks[0], [1]);
+            view.ask.page = 1;
+            cx.notify();
+        });
+        press(&mut chat, "chat-option-0");
+        typed(&mut chat, "Grey");
+        chat.with(|view, window, cx| {
+            assert!(view.ask.picks[1].is_empty(), "the click still stands");
+            let number = view.ask.number.unwrap();
+            view.next_question(number, window, cx);
+        });
+        let said = chat.with(|view, _, _| {
+            let last = view.chat().thread.entries().last().cloned();
+            last.map(|e| e.kind)
+        });
+        let Some(Kind::Notice { text, .. }) = said else { panic!("{said:?}") };
+        assert_eq!(text, "A: Red \u{b7} B: Grey");
+    }
 }

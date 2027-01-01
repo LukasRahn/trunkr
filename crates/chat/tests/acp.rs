@@ -165,6 +165,95 @@ fn a_permission_goes_back_as_picked_or_as_cancelled() {
     assert!(c.chat().asks.is_empty());
 }
 
+/// The question about `call`, of which `before` was said before: its number, its title, what it
+/// shows, and how many ways there are to say yes.
+fn asks_about(c: &mut Acp, before: Option<Value>, call: Value) -> (u64, String, String, usize) {
+    c.send(Message::says("go"));
+    if let Some(mut before) = before {
+        before["sessionUpdate"] = json!("tool_call");
+        update(c, before);
+    }
+    let options = json!([
+        {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+        {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+        {"optionId": "no", "name": "Reject", "kind": "reject_once"}]);
+    let p = json!({"sessionId": "s", "toolCall": call, "options": options});
+    c.receive(&json!({"id": 5, "method": "session/request_permission", "params": p}).to_string());
+    asked(c)
+}
+
+fn asked(c: &Acp) -> (u64, String, String, usize) {
+    let ask = c.chat().asks.last().unwrap();
+    let AskKind::Permission { title, what, choices, .. } = &ask.kind else { panic!() };
+    let yes = choices.iter().filter(|choice| choice.allows).count();
+    (ask.number, title.clone(), what.clone(), yes)
+}
+
+fn update(c: &mut Acp, u: Value) {
+    let p = json!({"sessionId": "s", "update": u});
+    c.receive(&json!({"method": "session/update", "params": p}).to_string());
+}
+
+/// WHEN a patch moves a file and takes another away THEN the question says both, though the lines
+/// beside it name only the new place.
+#[test]
+fn a_patch_says_what_moves_and_what_goes() {
+    let mut c = ready();
+    let patch = |path: &str| format!("Index: {path}\n====\n--- {path}\n+++ {path}\n");
+    let files = json!([
+        {"filePath": "/w/a", "movePath": "/w/b", "type": "move", "patch": patch("/w/a")},
+        {"filePath": "/w/c", "type": "delete", "patch": patch("/w/c") + "@@ -1 +0,0 @@\n-c"}]);
+    let diff = json!({"type": "diff", "path": "/w/b", "oldText": "a", "newText": "a"});
+    let call = json!({"toolCallId": "t", "kind": "edit", "content": [diff],
+        "rawInput": {"filepath": "b, c", "diff": "", "files": files}});
+    let (_, title, what, yes) = asks_about(&mut c, None, call);
+    assert_eq!(title, "Change these files?");
+    assert_eq!((what.as_str(), yes), ("/w/a \u{2192} /w/b\n/w/c (deleted)", 2));
+}
+
+/// WHEN a call goes beyond the folder THEN the question names the places.
+#[test]
+fn a_question_names_the_places_outside() {
+    let mut c = ready();
+    let call = json!({"toolCallId": "t", "kind": "other", "title": "external_directory",
+        "rawInput": {"command": "ls", "directories": ["/etc"], "patterns": ["/etc/*"]}});
+    let (_, _, what, _) = asks_about(&mut c, None, call);
+    assert!(what.contains("ls") && what.contains("/etc/*"), "{what}");
+    let call = json!({"toolCallId": "u", "kind": "execute",
+        "rawInput": {"command": "ls", "workdir": "/etc"}});
+    assert_eq!(asks_about(&mut c, None, call).2, "ls\nIn: /etc");
+}
+
+/// WHEN a question says nothing of its call THEN it shows what was said of that before, and anew
+/// where more is said of it later: an answer to the question of before is none to this one.
+#[test]
+fn a_question_shows_what_its_call_said() {
+    let mut c = ready();
+    let before = json!({"toolCallId": "t", "kind": "read", "title": "read",
+        "rawInput": {"filePath": "/etc/passwd"}});
+    let bare = json!({"toolCallId": "t", "kind": "read", "title": "read", "rawInput": {}});
+    let (_, _, what, yes) = asks_about(&mut c, Some(before), bare);
+    assert!(what.contains("/etc/passwd") && yes == 2, "{what}");
+
+    let mut c = ready();
+    let silent = json!({"toolCallId": "t", "kind": "other"});
+    let (first, _, what, yes) = asks_about(&mut c, None, silent);
+    assert_eq!((what.as_str(), yes), ("It did not say what it wants to do", 0));
+    c.take_out();
+    update(
+        &mut c,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t",
+        "rawInput": {"url": "https://example.com"}}),
+    );
+    let (now, _, what, yes) = asked(&c);
+    assert!(now > first && what.contains("example.com") && yes == 2, "{what}");
+    let once = || Answer::Choice { id: "once".into(), words: String::new() };
+    c.answer(first, once());
+    assert!(c.take_out().is_empty(), "the one of before is gone");
+    c.answer(now, once());
+    assert!(c.take_out()[0].contains(r#""optionId":"once""#));
+}
+
 #[test]
 fn a_sign_in_is_offered_and_goes_on() {
     let mut c = greeted();
