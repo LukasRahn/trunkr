@@ -164,6 +164,11 @@ struct UsernameLater;
 
 impl gpui::Global for UsernameLater {}
 
+/// The name is put off for now: the sign-up's own field was left empty.
+pub(crate) fn put_off_username(cx: &mut App) {
+    cx.set_global(UsernameLater);
+}
+
 /// Asks for the leaderboard name. `change`: Settings' Change…; else the start prompt of an account
 /// without one, which a sign-out takes away and Later puts off.
 pub fn username(change: bool, initial: &str, window: &mut Window, cx: &mut App) {

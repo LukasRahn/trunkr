@@ -321,6 +321,10 @@ pub fn field_of(code: &Code) -> Option<Typed> {
     }
 }
 
+/// Under the sign-up's username, which may stay empty: the account has none then, and is asked for
+/// one later ([`username_body`]).
+pub const USERNAME_PUBLIC: &str = "Public on the leaderboard, with your active time";
+
 /// The local checks before a sign-in or register goes out. They only sharpen the message; the
 /// server checks everything again.
 pub fn precheck(
@@ -330,6 +334,7 @@ pub fn precheck(
     username: &str,
 ) -> Result<(), (Typed, String)> {
     if mode == Mode::Register
+        && !username.trim().is_empty()
         && let Some(problem) = username_problem(username)
     {
         return Err((Typed::Username, problem));
@@ -385,7 +390,7 @@ pub fn totp_value(typed: &str, backup: bool) -> Result<String, &'static str> {
 /// The username dialog's text: why, and what a name may hold.
 pub fn username_body() -> String {
     format!(
-        "Your public name on the Trunkr leaderboard, which no page shows yet. \
+        "Your public name on the Trunkr leaderboard, with your active time. No page shows it yet. \
          {USERNAME_MIN}–{USERNAME_MAX} characters: letters, digits, - and _. You can hide yourself \
          from the leaderboard any time in Settings."
     )
@@ -1038,6 +1043,7 @@ mod tests {
         // As the fields stand, from the top.
         assert_eq!(check(Mode::Register, "nope", "short", "x").unwrap().0, Typed::Username);
         assert_eq!(check(Mode::Register, "a@b.de", ok_pw, "anna_1"), None);
+        assert_eq!(check(Mode::Register, "a@b.de", ok_pw, " "), None, "a name can wait");
     }
 
     #[test]
