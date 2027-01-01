@@ -74,8 +74,8 @@ Uninstalling keeps user configuration. Stored secrets (SSH passwords, the accoun
 need a running Secret Service such as GNOME Keyring, which the package recommends, or KWallet. Do
 not run the GUI as root.
 
-`apt remove` does not end the terminals that Trunkr keeps running after it is quit, nor the agents
-in them, and Codex and Gemini CLI would go on naming Trunkr's servers. Quit Trunkr and run this
+`apt remove` does not end the agents and terminals that Trunkr keeps running after it is quit, and
+Codex and Gemini CLI would go on naming Trunkr's servers. Quit Trunkr and run this
 first, as yourself (not with `sudo`); it does both:
 
 ```sh
@@ -86,7 +86,7 @@ trunkr --end-kept-terminals
 
 `apt` cannot ask, and a package script does not touch home folders, so `apt remove` keeps your
 data. To delete it as well, quit Trunkr and run this first, as yourself (not with `sudo`); it ends
-the kept terminals too:
+what is kept running too:
 
 ```sh
 trunkr --delete-user-data

@@ -14,6 +14,10 @@ use crate::chat_pane::{ChatEvent, ChatView};
 #[derive(Default)]
 pub(crate) struct Face {
     pub runs: Cell<bool>,
+    /// Its agent runs on when the app ends.
+    pub outlives: Cell<bool>,
+    /// Its agent runs and is at nothing.
+    pub rests: Cell<bool>,
     /// Words of the user's wait in its field.
     pub draft: Cell<bool>,
     /// The same, or messages wait in its queue.
@@ -140,6 +144,11 @@ impl TerminalView {
     /// Whether the chat's agent runs; `None`: the pane is a terminal.
     pub(super) fn chat_runs(&self) -> Option<bool> {
         self.chat.as_ref().map(|shown| shown.face.runs.get())
+    }
+
+    /// Whether the pane shows a chat whose agent runs and is at nothing.
+    pub(crate) fn chat_rests(&self) -> bool {
+        self.chat.as_ref().is_some_and(|shown| shown.face.rests.get())
     }
 
     /// What of the pane goes to its chat, if it shows one.

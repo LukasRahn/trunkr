@@ -1,5 +1,5 @@
-//! Whether a quit keeps the terminals running (#765, flag `KEEP_TERMINALS`): the device-local
-//! `settings.keepTerminals`. `"never"` ends them with the app; `"ask"` asks "Keep terminals
+//! Whether a quit keeps the agents and terminals running (#765, flag `KEEP_TERMINALS`): the device-local
+//! `settings.keepTerminals`. `"never"` ends them with the app; `"ask"` asks "Keep them
 //! running?" at each quit, where Remember sets one of the other two; anything else, `"always"` and
 //! nothing among it, keeps them without a question.
 
@@ -37,7 +37,7 @@ impl KeepTerminals {
     }
 }
 
-/// The body of "Keep terminals running?": what is `kept`, agents and terminals, then what the quit
+/// The body of "Keep them running?": what is `kept`, agents and terminals, then what the quit
 /// ends anyway (`others`: panes that run in no holder) and loses (`unsaved`), as "Quit Trunkr?"
 /// says it.
 pub fn keep_question(kept: Running, others: usize, unsaved: &[String]) -> String {

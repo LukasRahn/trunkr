@@ -71,7 +71,7 @@ fn short_days(text: &str, now: &str) -> String {
 /// Where a pane is that the agent started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Now {
-    /// Its terminal ran on.
+    /// It ran on.
     RunsOn,
     GoesOn,
     /// For the user: a question, or their go.

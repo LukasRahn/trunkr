@@ -24,6 +24,9 @@ const PICTURES: usize = 64_000_000;
 pub struct Unsent {
     pub draft: Message,
     pub queue: Vec<Message>,
+    /// So many of the queue, its first, went out by themselves: with an agent that ran on they still
+    /// do.
+    pub flows: usize,
     /// Sent then, and not read as far as anybody knows.
     pub out: Vec<(u64, Message)>,
 }
@@ -121,6 +124,7 @@ pub fn to_json(kept: &[Kept]) -> String {
             "pane": k.pane, "agent": k.agent, "talk": k.talk, "at": k.at,
             "draft": write(&k.what.draft),
             "queue": k.what.queue.iter().map(write).collect::<Vec<_>>(),
+            "flows": k.what.flows,
             "out": out.collect::<Vec<_>>(),
         })
     };
@@ -154,6 +158,7 @@ pub fn read(text: &str, mut picture: impl FnMut(&str) -> Option<Arc<str>>) -> Op
         let queue = list(v, "queue");
         let queue =
             queue.iter().take(WAITING).map(&mut message).filter(|m| !m.is_empty()).collect();
+        let flows = v.get("flows").and_then(Value::as_u64).unwrap_or(0) as usize;
         let out = list(v, "out");
         let out = out.iter().take(WAITING).filter_map(|o| {
             let what = message(o.get("message")?);
@@ -166,7 +171,7 @@ pub fn read(text: &str, mut picture: impl FnMut(&str) -> Option<Arc<str>>) -> Op
             agent: text(v, "agent")?,
             talk: text(v, "talk"),
             at: v.get("at")?.as_u64()?,
-            what: Unsent { draft, queue, out },
+            what: Unsent { draft, queue, flows, out },
         })
     };
     Some(list(&all, "chats").iter().filter_map(&mut chat).collect())
@@ -199,7 +204,7 @@ mod tests {
         let mut all = kept("leaf-1", Some("t-1"), 5);
         let pasted = vec!["long\ntext".to_owned()];
         all.what.draft = Message { text: "see".into(), pasted, images: vec![one.clone(), two] };
-        all.what.queue = vec![Message::says("next")];
+        (all.what.queue, all.what.flows) = (vec![Message::says("next")], 1);
         all.what.out = vec![(3, Message { images: vec![one.clone()], ..Message::default() })];
         let text = to_json(std::slice::from_ref(&all));
         assert!(!text.contains("AAAA"), "a picture is in the text");

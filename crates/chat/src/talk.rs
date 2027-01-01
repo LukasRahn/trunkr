@@ -7,6 +7,7 @@ use trunkr_pulse::come_back::words;
 use crate::engine::{Edit, Engine, Message, Starting};
 use crate::model::{Answer, Ask, AskKind, Chat, Kind, Outcome, Phase, Sent, cut};
 use crate::offer::Choice;
+use crate::unsent::Unsent;
 
 /// How long an agent that is up may take to name its models, in milliseconds.
 const NAMES: u64 = 5000;
@@ -128,6 +129,59 @@ impl Talk {
         }
     }
 
+    /// The agent ran on while no app was there, and `engine` stands where it does
+    /// ([`crate::record::replay`]), `at` being when it said something last. What came of its last
+    /// turn is heard here first.
+    pub fn ran_on(engine: Box<dyn Engine>, at: u64) -> Talk {
+        let mut talk = Talk::new(engine);
+        talk.now = at;
+        if talk.chat().phase != Phase::Working {
+            talk.ended = talk.ended.saturating_sub(1);
+        }
+        talk.asked = (!talk.chat().asks.is_empty()).then_some(at);
+        talk.look();
+        talk
+    }
+
+    /// The messages of `left`, kept at `at`, for an agent that ran on: what went out by itself does
+    /// so again. What the agent was sent since is not sent once more, and what it never got waits
+    /// for the user's word.
+    pub fn go_on_with(&mut self, left: Unsent, at: u64, time: u64) {
+        let chat = self.engine.chat();
+        let (flows, mut queue) = (left.flows, Vec::new());
+        for (i, message) in left.queue.into_iter().enumerate() {
+            if !shown(chat, &message, at) {
+                self.next += 1;
+                queue.push(Queued { id: self.next, message, kept: i >= flows });
+            }
+        }
+        let mut lost = Vec::new();
+        for (at, message) in left.out {
+            let out = Out { message, at, kept: false };
+            if out.read_in(chat) {
+                continue;
+            }
+            if shown(chat, &out.message, at.saturating_sub(NEAR)) {
+                self.out.push(out);
+            } else if !words::is_told(&out.message.text) {
+                self.next += 1;
+                lost.push(Queued { id: self.next, message: out.message, kept: false });
+            }
+        }
+        self.last = self.out.last().map(|out| out.message.clone());
+        if !lost.is_empty() {
+            self.held = Some(Hold::Failed);
+        }
+        self.queue = lost.into_iter().chain(queue).chain(self.queue.drain(..)).collect();
+        // As it would have been held then.
+        if self.flowing() > 0 {
+            self.held = self.held.or(self.halt.map(Hold::from));
+        }
+        self.now = time;
+        self.engine.set_now(time);
+        self.look();
+    }
+
     /// The agent is up: `engine` talks to it from now on, and the queue stays. A message the last
     /// one never read waits in it again, for the user's word.
     pub fn adopt(&mut self, engine: Box<dyn Engine>) {
@@ -197,7 +251,7 @@ impl Talk {
     }
 
     /// How many go out by themselves. They stand in front.
-    fn flowing(&self) -> usize {
+    pub fn flowing(&self) -> usize {
         self.queue.iter().take_while(|q| !q.kept).count()
     }
 
@@ -585,6 +639,15 @@ impl Talk {
     fn jumps(&self) -> bool {
         !self.engine.steers() && self.queue.first().is_some_and(|q| q.id == self.next)
     }
+}
+
+/// Whether `chat` has `message` as one of the user's since `at`, read or not.
+fn shown(chat: &Chat, message: &Message, at: u64) -> bool {
+    let text = cut(message.whole().trim());
+    chat.thread.entries().iter().rev().take(LATE).any(|e| {
+        matches!(&e.kind, Kind::User { text: said, .. } if *said == text)
+            && e.at.is_some_and(|said| said >= at)
+    })
 }
 
 fn last_end(chat: &Chat) -> Option<(u64, Outcome)> {
@@ -1025,6 +1088,67 @@ mod tests {
             let told = talk.engine.take_out();
             assert_eq!(told.len(), usize::from(!rests), "{told:?}");
         }
+    }
+
+    /// An agent that ran on: it has read "go", and its turn ended as `end` says, or runs.
+    fn alone(end: Option<&str>) -> Box<Fake> {
+        let mut agent = up();
+        agent.send(says("go"));
+        end.into_iter().for_each(|end| agent.receive(end));
+        agent.take_out();
+        agent
+    }
+
+    fn left(queue: &[&str], flows: usize, out: &[(u64, &str)]) -> Unsent {
+        let queue = queue.iter().map(|text| says(text)).collect();
+        let out = out.iter().map(|&(at, text)| (at, says(text))).collect();
+        Unsent { queue, flows, out, ..Unsent::default() }
+    }
+
+    /// WHEN the app closed while an agent worked and a message waited THEN that goes out once the turn
+    /// is over, whether it ended meanwhile or after the next start; one from before that waits for the
+    /// user still does.
+    #[test]
+    fn what_waited_goes_out_behind_a_turn_that_ran_on() {
+        let mut talk = Talk::ran_on(alone(Some("done")), 50);
+        talk.go_on_with(left(&["next", "old"], 1, &[]), 40, 60);
+        assert_eq!(talk.engine.take_out(), ["next"]);
+        assert_eq!((waits(&talk), talk.held()), (vec!["old"], Some(Hold::Kept)));
+
+        let mut talk = Talk::ran_on(alone(None), 50);
+        talk.go_on_with(left(&["next"], 1, &[]), 40, 60);
+        assert!(talk.engine.take_out().is_empty(), "its turn still runs");
+        talk.receive("done", 70);
+        assert_eq!(talk.engine.take_out(), ["next"]);
+    }
+
+    /// WHEN that turn failed, or had been stopped THEN what waited stays for the user.
+    #[test]
+    fn what_waited_stays_behind_a_turn_that_failed_alone() {
+        for (end, held) in [("failed", Hold::Failed), ("stopped", Hold::Stopped)] {
+            let mut talk = Talk::ran_on(alone(Some(end)), 50);
+            talk.go_on_with(left(&["next"], 1, &[]), 40, 60);
+            assert!(talk.engine.take_out().is_empty(), "{end}");
+            assert_eq!(talk.held(), Some(held));
+        }
+    }
+
+    /// WHEN the app went so suddenly that what it kept is older than what it sent THEN nothing goes
+    /// out twice, and what the agent never got waits for the user.
+    #[test]
+    fn nothing_goes_out_twice_to_an_agent_that_ran_on() {
+        // "go" was in the queue as that was kept, and went out just after.
+        let mut agent = alone(None);
+        agent.chat.thread.push(
+            Some(45),
+            "",
+            Kind::User { text: "sent since".into(), images: Vec::new(), sent: Sent::Waiting },
+        );
+        let mut talk = Talk::ran_on(agent, 50);
+        talk.go_on_with(left(&["sent since", "next"], 2, &[(1, "go"), (30, "never came")]), 40, 60);
+        assert_eq!(waits(&talk), ["never came", "next"]);
+        assert_eq!(talk.held(), Some(Hold::Failed));
+        assert_eq!(talk.unread().map(|(_, m)| m.text.as_str()).collect::<Vec<_>>(), ["go"]);
     }
 
     #[test]

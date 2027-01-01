@@ -40,18 +40,29 @@ pub struct CameBack {
 
 impl CameBack {
     /// For the run that owns the data folder `dir`. What that run left is weighed under `config`.
-    pub fn begin(dir: &Path, config: &Config) -> CameBack {
+    /// `cut`: the panes whose agent ran on and had to end now.
+    pub fn begin(dir: &Path, config: &Config, cut: &HashSet<PaneId>) -> CameBack {
         let boot = epoch_now_ms().saturating_sub(crate::holders::since_boot().as_millis() as u64);
         let settings = config.get("settings");
         // Without their conversations nobody goes on, or has a question.
         let go_on = resume_sessions_on(settings).then(|| GoOn::of(settings));
-        Self::at(dir, &homes(config), go_on, boot, epoch_now_ms())
+        Self::at(dir, &homes(config), go_on, boot, epoch_now_ms(), cut)
     }
 
-    fn at(dir: &Path, homes: &Homes, go_on: Option<GoOn>, boot: u64, now: u64) -> CameBack {
+    fn at(
+        dir: &Path,
+        homes: &Homes,
+        go_on: Option<GoOn>,
+        boot: u64,
+        now: u64,
+        cut: &HashSet<PaneId>,
+    ) -> CameBack {
         let file = dir.join(FILE);
         let (mut hard, mut who) = (Vec::new(), HashMap::new());
-        if let Some(last) = read(&file) {
+        if let Some(mut last) = read(&file) {
+            for entry in &mut last.agents {
+                entry.kept &= !pane_of(&entry.pane).is_some_and(|pane| cut.contains(&pane));
+            }
             let look = |entry: &Entry| homes.look(&entry.thread, entry.since);
             let looks: Vec<(Record, u64)> = last.agents.iter().map(look).collect();
             // A terminal's agent can have lived longer than the app, but not than the computer.
@@ -177,7 +188,7 @@ mod tests {
 
     fn start(dir: &Path, now: u64) -> CameBack {
         let homes = Homes { claude: vec![dir.join("claude")], codex: Vec::new() };
-        CameBack::at(dir, &homes, Some(GoOn::Itself), NOW - 1_000 * MIN, now)
+        CameBack::at(dir, &homes, Some(GoOn::Itself), NOW - 1_000 * MIN, now, &HashSet::new())
     }
 
     fn fates(came: &CameBack) -> Vec<(PaneId, Fate)> {
@@ -228,7 +239,8 @@ mod tests {
         let homes = Homes { claude: vec![dir.path().join("claude")], codex: Vec::new() };
         // The transcript was written just now, and the computer started after that.
         let later = now + 5 * MIN;
-        let came = CameBack::at(dir.path(), &homes, Some(GoOn::Itself), now + 2 * MIN, later);
+        let (go_on, boot) = (Some(GoOn::Itself), now + 2 * MIN);
+        let came = CameBack::at(dir.path(), &homes, go_on, boot, later, &HashSet::new());
         assert_eq!(came.who[&1].ended.how, How::PowerCut);
         assert!(came.who[&1].ended.at >= now - MIN);
         assert_eq!(fates(&came), [(1, Fate::GoesOn)]);

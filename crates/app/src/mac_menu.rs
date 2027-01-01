@@ -49,7 +49,7 @@ pub fn menus() -> Vec<Menu> {
     ];
     // #765: with terminals kept, a quit that ends them whatever the setting says.
     if Flags::this_build().keep_terminals {
-        app.push(MenuItem::action("Quit and End Terminals", QuitAndEnd));
+        app.push(MenuItem::action("Quit and End Everything", QuitAndEnd));
     }
     vec![
         Menu::new("Trunkr").items(app),

@@ -14,7 +14,8 @@ mod outline;
 use outline::outline;
 
 fn begin(protocol: Protocol) -> Begin {
-    Begin::new(protocol, None, None, None, "C:/demo/work", true)
+    let folder = "C:/demo/work".into();
+    Begin { protocol, mode: None, model: None, resume: None, folder, pages: true, past: None }
 }
 
 fn lines(file: &str) -> Vec<String> {

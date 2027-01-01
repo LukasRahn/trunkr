@@ -961,7 +961,7 @@ impl Workspace {
     /// Pane `id` among [`Self::at_work`].
     pub(super) fn work_of(&self, id: PaneId, cx: &App) -> Option<Entry> {
         let pane = self.panes.get(&id)?;
-        let kept = pane.view.read(cx).on_holder() && !self.chats.contains_key(&id);
+        let kept = pane.view.read(cx).on_holder();
         let now = self.at(id, cx);
         let says = |c: &&Comes| c.step != Step::Goes || now.is_none();
         if let Some(comes) = self.comes_back.who.get(&id).filter(says) {

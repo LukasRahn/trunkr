@@ -81,7 +81,7 @@ pub fn tell(cx: &mut App) {
     let (title, why, page) = match gone {
         [false, false] => return,
         [true, false] => ("Agent tools do not work", missing(service::HELPER), "Agent tools"),
-        [false, true] => ("Terminals are not kept", missing(holders::BINARY), "Terminal"),
+        [false, true] => ("Agents and terminals are not kept", missing(holders::BINARY), "Terminal"),
         [true, true] => {
             let both = format!("{} and {} are missing", service::HELPER, holders::BINARY);
             ("Agent tools do not work", both, "Agent tools")

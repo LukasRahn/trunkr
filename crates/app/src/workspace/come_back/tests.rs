@@ -285,7 +285,7 @@ fn the_pane_the_user_looks_at_does_not_wait_for_its_turn(cx: &mut TestAppContext
 fn one_that_never_stopped_is_told_nothing(cx: &mut TestAppContext) {
     let (view, cx, world) = window(2, cx);
     change(&view, cx, |ws, _, cx| {
-        ws.panes[&1].view.update(cx, |view, _| view.pretend_ran_on());
+        ws.panes[&1].view.update(cx, |view, _| view.has_run_on());
     });
     let mut kept = world.back(1, Fate::GoesOn);
     kept.1.entry.kept = true;
@@ -310,7 +310,7 @@ fn who_waits_still_does_after_a_quit(cx: &mut TestAppContext) {
     (who[0].1.entry.waits, who[1].1.entry.waits) = (Some(Why::Twice), Some(Why::Asked));
     change(&view, cx, |ws, _, cx| {
         for id in [1, 2] {
-            ws.panes[&id].view.update(cx, |view, _| view.pretend_ran_on());
+            ws.panes[&id].view.update(cx, |view, _| view.has_run_on());
         }
     });
     comes_back(&view, who, &world, cx);

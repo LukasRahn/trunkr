@@ -24,6 +24,7 @@ use trunkr_config::atomic::write_atomic;
 use trunkr_config::paths::instance_key;
 use trunkr_core::agent_tools::{SOCK_VAR, TOKEN_VAR};
 use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::dialog::Running;
 use trunkr_core::palette::{Theme, ThemeId};
 use trunkr_core::ssh_guard::SshGuards;
 use trunkr_holder::{Spec, client, launch, token_ok};
@@ -32,6 +33,8 @@ use trunkr_term::{Before, Remote, SpawnSpec, Terminal, WindowSize};
 use zeroize::Zeroizing;
 
 use crate::pane_start::GUESS;
+
+pub(crate) mod chat;
 
 /// The registry, in the data folder.
 const REGISTRY: &str = "holders.json";
@@ -103,9 +106,21 @@ struct Entry {
     program: PathBuf,
     cwd: PathBuf,
     started: u64,
+    /// It is a chat's agent, without a terminal ([`chat`]).
+    #[serde(default)]
+    chat: bool,
 }
 
 impl Entry {
+    /// Its holder ends, and its program with it.
+    fn end(&self) {
+        if self.chat {
+            launch::end_chat(self.holder);
+        } else {
+            end_process(self.holder);
+        }
+    }
+
     /// Whether its holder still runs.
     fn runs(&self) -> bool {
         self.boot.as_deref().is_none_or(|boot| this_boot() == Some(boot))
@@ -207,7 +222,7 @@ fn tools_identity(entry: &Entry, root: (u32, u64), tools_address: &str) -> Strin
     format!("{holder} {} {} {tools_address}", root.0, root.1)
 }
 
-/// The app's holders, for what is not the workspace's (Settings' "End all terminals"); `None`
+/// The app's holders, for what is not the workspace's (Settings' "End all agents and terminals"); `None`
 /// while terminals run in the app.
 pub struct AppHolders(pub Option<Arc<Holders>>);
 
@@ -365,19 +380,21 @@ impl Holders {
     /// How many holders the registry names that still run.
     #[cfg(test)]
     pub fn running(&self) -> usize {
-        self.running_except(&[])
+        self.running_except(&[]).count()
     }
 
-    /// How many holders still run that none of `leaves` names (#837): those no pane shows, when
+    /// The chats' agents and the terminals that still run and that none of `leaves` names (#837): those no pane shows, when
     /// `leaves` are the open panes', or those whose program still runs, when they are the panes
     /// that show their program's end. Not one whose program ended (#869): it waits only to show
     /// that end.
-    pub fn running_except(&self, leaves: &[String]) -> usize {
-        let Ok(all) = self.read() else { return 0 };
+    pub fn running_except(&self, leaves: &[String]) -> Running {
+        let Ok(all) = self.read() else { return Running::default() };
         let counts = |(key, entry): &(&String, &Entry)| {
             !leaves.contains(key) && entry.runs() && entry.program_runs()
         };
-        all.iter().filter(counts).count()
+        let all: Vec<bool> = all.iter().filter(counts).map(|(_, entry)| entry.chat).collect();
+        let agents = all.iter().filter(|chat| **chat).count();
+        Running { agents, terminals: all.len() - agents }
     }
 
     /// Ends every holder the registry names, those no pane names too (the quit's End): each one
@@ -386,9 +403,7 @@ impl Holders {
     /// ends. One unreadable registry ends nothing.
     pub fn end_all(&self) {
         let Ok(all) = self.read() else { return };
-        for entry in all.values().filter(|entry| entry.runs()) {
-            end_process(entry.holder);
-        }
+        all.values().filter(|entry| entry.runs()).for_each(Entry::end);
         let _ = self.change(BTreeMap::clear);
     }
 
@@ -404,6 +419,11 @@ impl Holders {
             for key in unnamed {
                 let Some(entry) = all.remove(&key) else { continue };
                 if !entry.runs() {
+                    continue;
+                }
+                // Its conversation is among the earlier ones, and nobody sees what it does.
+                if entry.chat {
+                    entry.end();
                     continue;
                 }
                 let key = if key.contains('@') { key } else { format!("{key}@{}", entry.holder) };
@@ -517,34 +537,60 @@ impl Holders {
         size: impl FnOnce() -> Option<WindowSize>,
         theme: ThemeId,
     ) -> io::Result<Hold> {
+        let mut its_size = GUESS;
+        let sized = |its: Spec| {
+            its_size = size()?;
+            Some(Spec {
+                cols: its_size.num_cols,
+                rows: its_size.num_lines,
+                cell_width: its_size.cell_width,
+                cell_height: its_size.cell_height,
+                theme: theme.id().into(),
+                ..its
+            })
+        };
+        let hold = self.start((leaf, account, spec), false, sized, |entry, token| {
+            self.connect(leaf, entry, token)
+        })?;
+        Ok(Hold { size: its_size, ..hold })
+    }
+
+    /// Starts a holder for `spec`, as `fits` completes that (`None`: it is not wanted any more), and
+    /// attaches to it with `connect`. One that cannot be attached to or named is ended again.
+    fn start<T>(
+        self: &Arc<Self>,
+        (leaf, account, spec): (&str, Option<Result<&str, &str>>, &SpawnSpec),
+        chat: bool,
+        fits: impl FnOnce(Spec) -> Option<Spec>,
+        connect: impl FnOnce(&Entry, &str) -> io::Result<T>,
+    ) -> io::Result<T> {
         let binary = self.binary().ok_or_else(|| io::Error::other("no holder to start"))?;
         // One that could not be named would only start and end again.
         self.read()?;
         let token = Zeroizing::new(launch::new_token()?);
         let address = launch::new_address(&socket_folders(&self.dir, self.short.as_deref()))?;
-        let mut its_size = GUESS;
         let started = launch::start(&binary, || {
-            its_size = size()?;
-            Some(Spec {
+            fits(Spec {
                 address: address.clone(),
                 token: String::clone(&token),
                 program: spec.program.clone(),
                 args: spec.args.clone(),
                 cwd: spec.cwd.clone(),
                 env: spec.env.clone(),
-                cols: its_size.num_cols,
-                rows: its_size.num_lines,
-                cell_width: its_size.cell_width,
-                cell_height: its_size.cell_height,
-                theme: theme.id().into(),
+                cols: 0,
+                rows: 0,
+                cell_width: 0,
+                cell_height: 0,
+                theme: String::new(),
                 chat: None,
             })
         })?;
         let processes = (started.holder, started.program);
-        match self.register(leaf, account, spec, &token, &address, processes) {
-            Ok(hold) => {
+        let about = (leaf, account, spec);
+        match self.register(about, chat, &token, &address, processes, connect) {
+            Ok(held) => {
                 started.keep();
-                Ok(Hold { size: its_size, ..hold })
+                Ok(held)
             }
             Err(e) => {
                 started.end();
@@ -555,15 +601,15 @@ impl Holders {
 
     /// The holder that just started for `leaf` at `address`, attached to and named in the
     /// registry.
-    fn register(
+    fn register<T>(
         self: &Arc<Self>,
-        leaf: &str,
-        account: Option<Result<&str, &str>>,
-        spec: &SpawnSpec,
+        (leaf, account, spec): (&str, Option<Result<&str, &str>>, &SpawnSpec),
+        chat: bool,
         token: &str,
         address: &str,
         (holder, program): (u32, u32),
-    ) -> io::Result<Hold> {
+        connect: impl FnOnce(&Entry, &str) -> io::Result<T>,
+    ) -> io::Result<T> {
         let root = trunkr_askpass::peer::root(holder);
         let start = root.ok_or_else(|| io::Error::other("the holder ended at its start"))?.1;
         let sealed = sealed_text(SEAL_TAG, token, &identity(holder, start, address));
@@ -585,6 +631,7 @@ impl Holders {
             program: spec.program.clone(),
             cwd: spec.cwd.clone(),
             started: epoch_now_ms(),
+            chat,
         };
         // Its agent tools, as the launcher gave them: bound to its program, as `bind_pane` binds.
         let var = |key: &str| spec.env.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.clone());
@@ -602,7 +649,7 @@ impl Holders {
             make_room(all, leaf);
             all.insert(leaf.to_owned(), entry.clone());
         })?;
-        self.connect(leaf, &entry, token).inspect_err(|_| self.forget(leaf, &entry.address))
+        connect(&entry, token).inspect_err(|_| self.forget(leaf, &entry.address))
     }
 
     /// Leaf `leaf`'s holder, attached to, while it runs: its pane after a restart. One that runs
@@ -615,7 +662,7 @@ impl Holders {
     /// [`Holders::attach`]; with `address` only to the holder there, and `None` where that does
     /// not answer: its pane, attaching again, tries later (#809).
     fn attach_at(self: &Arc<Self>, leaf: &str, address: Option<&str>) -> Option<Kept> {
-        let entry = self.read().ok()?.remove(leaf)?;
+        let entry = self.read().ok()?.remove(leaf).filter(|entry| !entry.chat)?;
         if address.is_some_and(|address| address != entry.address) {
             return None;
         }
@@ -741,8 +788,11 @@ impl Holders {
         let entry = self.read()?.remove(leaf).filter(|entry| entry.address == address);
         let Some(entry) = entry else { return Ok(()) };
         if entry.runs() {
-            end_process(entry.holder);
-            trunkr_holder::transport::remove(&entry.address);
+            entry.end();
+            // A chat's holder ends by itself, and takes its socket along.
+            if !entry.chat {
+                trunkr_holder::transport::remove(&entry.address);
+            }
         }
         self.forget(leaf, address);
         Ok(())
@@ -1003,7 +1053,7 @@ fn end_and_sweep(dir: &Path, short: Option<&Path>) {
         Ok(all) => {
             let bins = dir.join(FOLDER).join("bin");
             for entry in all.values().filter(|entry| entry.runs()) {
-                end_holder(entry.holder, &bins);
+                end_holder(entry, &bins);
             }
         }
         Err(e) => log::error!("the kept terminals could not be read: {e}"),
@@ -1038,12 +1088,12 @@ fn remove_sockets(folder: &Path) {
 #[cfg(windows)]
 fn remove_sockets(_folder: &Path) {}
 
-/// Ends process `pid` if it is a holder copied to `bins` (#806). A per-machine uninstall runs
+/// Ends the holder of `entry` if it is one copied to `bins` (#806). A per-machine uninstall runs
 /// "Delete my data" elevated, and the registry naming the pid is the user's to write: no other
 /// process ends. Its image is read and the process ended through one handle, so a pid taken
 /// over in between is not ended.
 #[cfg(windows)]
-fn end_holder(pid: u32, bins: &Path) {
+fn end_holder(entry: &Entry, bins: &Path) {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
@@ -1053,7 +1103,7 @@ fn end_holder(pid: u32, bins: &Path) {
     let Ok(bins) = std::fs::canonicalize(bins) else { return };
     // SAFETY: plain calls on a handle opened and closed here; `name` is valid for `len`.
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, pid);
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, entry.holder);
         if handle.is_null() {
             return;
         }
@@ -1072,8 +1122,8 @@ fn end_holder(pid: u32, bins: &Path) {
 // shortcut: off Windows the uninstall runs as the user, who may end these processes anyway; read
 // `/proc/<pid>/exe` there if it ever runs with more rights.
 #[cfg(unix)]
-fn end_holder(pid: u32, _bins: &Path) {
-    end_process(pid);
+fn end_holder(entry: &Entry, _bins: &Path) {
+    entry.end();
 }
 
 /// Whether `image` is a holder in a folder of `bins` (canonical): both as the file system has
@@ -1363,7 +1413,7 @@ pub(crate) mod tests {
     }
 
     /// The holder the workspace's build put beside the test's folder.
-    fn built_holder() -> PathBuf {
+    pub(crate) fn built_holder() -> PathBuf {
         let exe = std::env::current_exe().unwrap();
         let holder = exe.parent().and_then(Path::parent).unwrap().join(BINARY);
         assert!(holder.is_file(), "{} is built with the workspace", holder.display());
@@ -1963,6 +2013,7 @@ pub(crate) mod tests {
             program: PathBuf::new(),
             cwd: PathBuf::new(),
             started: 0,
+            chat: false,
         }
     }
 
@@ -2010,7 +2061,9 @@ pub(crate) mod tests {
             env: Vec::new(),
         };
         let token = "0".repeat(64);
-        assert!(holders.register("pane-1", None, &spec, &token, "nowhere", (me, me)).is_err());
+        let connect = |entry: &Entry, token: &str| holders.connect("pane-1", entry, token);
+        let about = ("pane-1", None, &spec);
+        assert!(holders.register(about, false, &token, "nowhere", (me, me), connect).is_err());
         let keys: Vec<String> = holders.read().unwrap().into_keys().collect();
         assert_eq!(keys, [format!("pane-1@{me}")]);
     }

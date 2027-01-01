@@ -51,8 +51,8 @@ of the work and the testing happens on Windows.
   them.
 - **Tools for the agents.** An agent can open a pane, a file or a page, run a command on one of
   your servers, or hand work to another agent. Trunkr asks you first.
-- **Terminals keep running** when you quit Trunkr or it updates. After a restart or a crash the
-  agents go on by themselves, each in its own conversation.
+- **Agents and terminals keep running** when you quit Trunkr or it updates. After a restart of the
+  computer the agents go on by themselves, each in its own conversation.
 - **Themes.** Twelve pairs of day and night that can change with your system, and some older ones.
   A theme file makes your own.
 - **Settings Sync** through an optional account, end-to-end encrypted.
@@ -114,7 +114,7 @@ The feature `webkit` is the browser panes. On Linux they also need X11 and a wor
 sandbox, which a new Ubuntu may not allow: see [Browser panes](ci/linux/README.md#browser-panes).
 
 The app looks for its helpers next to its own executable: `trunkr-askpass` (stored SSH
-passwords) and `trunkr-holder` (terminals that outlive the app). A release build takes a while
+passwords) and `trunkr-holder` (agents and terminals that outlive the app). A release build takes a while
 and about 5 GB of memory. Tests, the UI gallery, the data folder and measuring:
 [docs/development.md](docs/development.md).
 

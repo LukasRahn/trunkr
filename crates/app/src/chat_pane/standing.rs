@@ -76,7 +76,8 @@ impl ChatView {
         };
         let args = args.into_iter().map(str::to_owned).collect();
         let launch = trunkr_process::Launch { program: program.into(), args };
-        self.running = Some(trunkr_process::spawn(&launch, &std::env::temp_dir(), &[]).unwrap());
+        let running = trunkr_process::spawn(&launch, &std::env::temp_dir(), &[]).unwrap();
+        self.running = Some(running.into());
     }
 
     /// Its agent says `lines`, one after the other.

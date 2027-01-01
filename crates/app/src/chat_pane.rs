@@ -36,6 +36,7 @@ mod picks;
 pub(crate) mod pictures;
 mod pins;
 mod popup;
+mod program;
 mod rail;
 mod reach;
 mod reel;
@@ -86,7 +87,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::folder_move::Moves;
 use trunkr_core::zoom::ZoomIntent;
-use trunkr_process::{Io, Running};
+use trunkr_holder::journal::Entry as Said;
 use trunkr_pulse::{Agent, PulseInfo};
 use trunkr_ui::text_input_actions as text;
 
@@ -95,6 +96,7 @@ use crate::found::FoundLook;
 use crate::pane::{ChatAsks, Face};
 use trunkr_ui::{MenuItem, TextArea, TextFieldEvent, chrome, hsla, ui_font};
 
+pub(crate) use program::Program;
 pub(crate) use review::bindings;
 use rich::{At, Paper, Span, Texts};
 
@@ -131,7 +133,7 @@ pub(crate) enum ChatEvent {
 /// program.
 pub(crate) struct Started {
     pub engine: Box<dyn Engine>,
-    pub running: Running,
+    pub running: Program,
     /// The conversation it goes on with.
     pub talk: Option<String>,
 }
@@ -194,13 +196,16 @@ pub(crate) struct ChatView {
     agent: &'static AgentDef,
     kind: Agent,
     talk: Talk,
-    running: Option<Running>,
+    running: Option<Program>,
     /// Its last program, which may not have ended yet.
     leaves: Option<trunkr_process::Gone>,
     /// How often it was started: only the last one counts.
     starts: Arc<AtomicU64>,
     /// What it is told first.
     first: Option<String>,
+    /// Its agent ran on without the app, and said something last then: what waited in the chat goes
+    /// on with it.
+    stood: Option<u64>,
     /// What was chosen for it before it starts.
     choice: Option<Choice>,
     picks: picks::Picks,
@@ -359,6 +364,7 @@ impl ChatView {
             leaves: None,
             starts: Arc::default(),
             first,
+            stood: None,
             choice: None,
             picks: picks::Picks::default(),
             offered: None,
@@ -546,6 +552,8 @@ impl ChatView {
     fn note_face(&mut self, cx: &mut Context<Self>) {
         let draft = !self.has_no_draft(cx);
         self.face.runs.set(self.runs());
+        self.face.outlives.set(self.outlives());
+        self.face.rests.set(self.running.is_some() && !self.at_work());
         self.face.draft.set(draft);
         let unsent = draft || !self.talk.queue().is_empty();
         self.face.unsent.set(unsent);
@@ -559,14 +567,8 @@ impl ChatView {
     /// before all that waits.
     fn meets(&mut self, engine: Box<dyn Engine>) {
         self.talk.adopt(engine);
-        // It counts its questions and its entries anew.
-        self.asked = None;
-        self.rail.down.anew();
-        self.picks.anew();
-        self.turns_anew();
-        self.pages.borrow_mut().clear();
-        self.folds.clear();
-        self.pick = None;
+        self.stood = None;
+        self.anew();
         if let Some(choice) = self.choice.take() {
             self.talk.begin_with(choice);
         }
@@ -575,31 +577,71 @@ impl ChatView {
         }
     }
 
+    /// Its questions and its entries are counted anew.
+    fn anew(&mut self) {
+        self.asked = None;
+        self.rail.down.anew();
+        self.picks.anew();
+        self.turns_anew();
+        self.pages.borrow_mut().clear();
+        self.folds.clear();
+        self.pick = None;
+    }
+
     /// The agent is up.
     pub(crate) fn started(&mut self, started: Started, cx: &mut Context<Self>) {
-        let events = started.running.events.clone();
-        self.running = Some(started.running);
+        let Started { engine, running, talk } = started;
+        let engine = running.with(engine);
+        self.listens(running, talk, cx);
+        self.meets(engine);
+        self.read_said();
+        self.changed(cx);
+    }
+
+    /// The agent ran on while the app was closed, and `engine` stands where it does: nothing that it
+    /// heard then is said again. `at`: when it said something last.
+    pub(crate) fn ran_on(
+        &mut self,
+        engine: Box<dyn Engine>,
+        running: Program,
+        talk: Option<String>,
+        at: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let ended = matches!(engine.chat().phase, Phase::Ended(_));
+        self.listens(running, talk, cx);
+        self.talk = Talk::ran_on(engine, at);
+        self.stood = Some(at);
+        self.anew();
+        self.read_said();
+        if ended {
+            (self.running, self.pump) = (None, None);
+        }
+        self.changed(cx);
+    }
+
+    /// `running` is its program from now on, in the conversation `talk` if it goes on with one.
+    fn listens(&mut self, mut running: Program, talk: Option<String>, cx: &mut Context<Self>) {
+        let mut says = running.says();
+        self.running = Some(running);
         self.shelf.clear();
         self.stills.clear(cx);
-        self.made = made::Made::new(started.talk);
-        self.meets(started.engine);
-        self.read_said();
+        self.made = made::Made::new(talk);
         self.pump = Some(cx.spawn(async move |this, cx| {
-            while let Ok(first) = events.recv().await {
+            while let Some(first) = says.next().await {
                 let mut batch = vec![first];
                 while batch.len() < BATCH
-                    && let Ok(next) = events.try_recv()
+                    && let Some(next) = says.waiting()
                 {
                     batch.push(next);
                 }
-                let over = batch.iter().any(|io| matches!(io, Io::Exited(_)));
+                let over = batch.iter().any(|said| matches!(said, Said::Ended { .. }));
                 if this.update(cx, |this, cx| this.hears(batch, cx)).is_err() || over {
                     return;
                 }
                 cx.background_executor().timer(BEAT).await;
             }
         }));
-        self.changed(cx);
     }
 
     /// It did not start: why.
@@ -608,18 +650,50 @@ impl ChatView {
         self.changed(cx);
     }
 
-    fn hears(&mut self, batch: Vec<Io>, cx: &mut Context<Self>) {
-        let now = epoch_now_ms();
-        for io in batch {
-            match io {
-                Io::Line(line) => self.talk.receive(&line, now),
-                Io::Exited(why) => {
-                    self.talk.exited(&why, now);
+    fn hears(&mut self, batch: Vec<Said>, cx: &mut Context<Self>) {
+        for said in batch {
+            match said {
+                Said::Line { n, at, text } => {
+                    self.talk.engine.hears(n);
+                    self.talk.receive(&text, at);
+                }
+                Said::Ended { at, why } => {
+                    self.talk.exited(&why, at);
                     self.running = None;
                 }
+                Said::Did(_) => {}
             }
         }
         self.changed(cx);
+    }
+
+    /// Whether its agent is at something that the app's end would cut off.
+    fn at_work(&self) -> bool {
+        let chat = self.chat();
+        let up = !matches!(chat.phase, Phase::Starting | Phase::Ended(_));
+        up && !self.talk.begins()
+            && (chat.phase == Phase::Working
+                || !chat.asks.is_empty() && !self.talk.asks_at_start()
+                || chat.tasks.iter().any(|task| task.status.runs())
+                || self.talk.goes_on())
+    }
+
+    /// Whether it runs on when the app ends. One that rests does not: the next start brings it back
+    /// as it is.
+    pub(crate) fn outlives(&self) -> bool {
+        self.at_work() && self.running.as_ref().is_some_and(Program::outlives)
+    }
+
+    /// The app ends: its agent runs on without it, or ends too.
+    pub(crate) fn quits(&mut self, cx: &mut Context<Self>) {
+        if !self.outlives() {
+            return self.rest(cx);
+        }
+        self.keep_open_note(cx);
+        self.pump = None;
+        if let Some(Program::Held(held)) = self.running.take() {
+            held.let_go();
+        }
     }
 
     /// Whether its program runs.
@@ -632,9 +706,9 @@ impl ChatView {
     /// Something of the conversation changed: what there is to write goes out, the rows follow, and
     /// whoever shows the pane's state hears it.
     fn changed(&mut self, cx: &mut Context<Self>) {
-        let out = self.talk.engine.take_out();
-        if let Some(running) = &self.running {
-            out.into_iter().for_each(|line| running.send(line));
+        let done = self.talk.engine.take_done();
+        if let Some((running, done)) = self.running.as_ref().zip(done) {
+            running.does(done);
         }
         if self.place.as_deref().is_some_and(|id| self.chat().task(id).is_none()) {
             self.place = None;
@@ -1045,7 +1119,7 @@ impl ChatView {
 
     /// The process of its agent, while that runs.
     pub(crate) fn process(&self) -> Option<u32> {
-        self.running.as_ref().map(Running::pid)
+        self.running.as_ref().map(Program::pid)
     }
 
     /// The whole command its agent runs right now.

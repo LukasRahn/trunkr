@@ -57,13 +57,18 @@ pub struct Running {
 
 /// Tells whoever starts the next program when one is gone.
 #[derive(Clone)]
-pub struct Gone(Arc<AtomicBool>);
+pub struct Gone(Arc<dyn Fn() -> bool + Send + Sync>);
 
 impl Gone {
+    /// For a program that another process started: `is` says whether it has ended.
+    pub fn when(is: impl Fn() -> bool + Send + Sync + 'static) -> Gone {
+        Gone(Arc::new(is))
+    }
+
     /// Waits until the program has ended, `most` at most. Never on the UI's thread.
     pub fn wait(&self, most: Duration) -> bool {
         let since = Instant::now();
-        while !self.0.load(Ordering::SeqCst) {
+        while !(self.0)() {
             if since.elapsed() >= most {
                 return false;
             }
@@ -75,7 +80,8 @@ impl Gone {
 
 impl Running {
     pub fn gone(&self) -> Gone {
-        Gone(self.exited.clone())
+        let exited = self.exited.clone();
+        Gone::when(move || exited.load(Ordering::SeqCst))
     }
 
     /// The program's process, for whoever has to know it again.

@@ -1498,9 +1498,10 @@ impl TerminalView {
         self.terminal.exit_code()
     }
 
-    /// Whether its program runs in a holder of its own (#765).
+    /// Whether its program runs on when the app ends (#765): a terminal's in a holder of its own, a
+    /// chat's while it is at something.
     pub fn on_holder(&self) -> bool {
-        self.on_holder
+        self.chat.as_ref().map_or(self.on_holder, |chat| chat.face.outlives.get())
     }
 
     /// The shell its program is, if it is one of those there are to pick.
@@ -1521,9 +1522,8 @@ impl TerminalView {
         self.leaves
     }
 
-    /// As if its program had run on while the app was closed.
-    #[cfg(test)]
-    pub(crate) fn pretend_ran_on(&mut self) {
+    /// Its program ran on while the app was closed.
+    pub(crate) fn has_run_on(&mut self) {
         self.ran_on = true;
     }
 
@@ -1531,6 +1531,7 @@ impl TerminalView {
     #[cfg(test)]
     pub(crate) fn pretend_on_holder(&mut self) {
         self.on_holder = true;
+        self.chat.iter().for_each(|chat| chat.face.outlives.set(true));
     }
 
     /// The end of an SSH pane's output, where ssh prints why it ended (#108). Not the screen's: tmux

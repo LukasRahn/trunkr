@@ -58,7 +58,7 @@ impl Workspace {
         self.quit.keep_asked = true;
         let remember = cx.new(|_| Remember(false));
         let mut opts = DialogOptions::new(
-            "Keep terminals running?",
+            "Keep them running?",
             vec![
                 Choice::new("Cancel", ChoiceKind::Normal, Answer::Cancel),
                 Choice::new("End", ChoiceKind::Danger, Answer::End),
@@ -576,7 +576,7 @@ pub(super) mod tests {
             assert_eq!(of(&ws.panes[&8]), (None, Some("Its key is gone".into())));
             [8, 9].map(trunkr_core::layout::leaf_id)
         });
-        assert_eq!(holders.running_except(&back), 0, "each holder is its pane's now");
+        assert_eq!(holders.running_except(&back).count(), 0, "each holder is its pane's now");
         holders.keep();
         reap(stand_ins);
     }
@@ -601,13 +601,13 @@ pub(super) mod tests {
         let (holders, stand_ins) = with_holders(&view, cx, dir.path(), &keys);
         let ended = cx.update(|_, cx| view.read(cx).ended_leaves());
         assert!(ended.is_empty());
-        assert_eq!(holders.running_except(&ended), 2, "as before");
+        assert_eq!(holders.running_except(&ended).count(), 2, "as before");
         cx.update(|_, cx| {
             view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().refusal = Some(String::new()))
         });
         let ended = cx.update(|_, cx| view.read(cx).ended_leaves());
         assert_eq!(ended, ["pane-2"]);
-        assert_eq!(holders.running_except(&ended), 1, "only pane 1's program ends");
+        assert_eq!(holders.running_except(&ended).count(), 1, "only pane 1's program ends");
         reap(stand_ins);
     }
 
@@ -649,9 +649,9 @@ pub(super) mod tests {
         let (holders, stand_ins) = with_holders(&view, cx, dir.path(), &keys);
         let program = program_of(&holders, "pane-9@1");
         let ended = cx.update(|_, cx| view.read(cx).ended_leaves());
-        assert_eq!(holders.running_except(&ended), 3, "its program runs: as before");
+        assert_eq!(holders.running_except(&ended).count(), 3, "its program runs: as before");
         end(program);
-        assert_eq!(holders.running_except(&ended), 2, "the panes' two");
+        assert_eq!(holders.running_except(&ended).count(), 2, "the panes' two");
         reap(stand_ins);
     }
 

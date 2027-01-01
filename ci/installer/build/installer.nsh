@@ -378,7 +378,7 @@
       MessageBox MB_OK|MB_ICONEXCLAMATION "${DELETE_DATA_FAILED}" /SD IDOK
     ${EndIf}
   ${ElseIfNot} ${isUpdated}
-    DetailPrint "Ending the terminals that still run"
+    DetailPrint "Ending the agents and terminals that still run"
     ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --end-kept-terminals'
     ClearErrors
   ${EndIf}

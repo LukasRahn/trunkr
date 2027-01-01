@@ -40,24 +40,11 @@ pub struct Begin {
     pub folder: String,
     /// The agent hears that it can write pages.
     pub pages: bool,
-    /// What was said before it began, in the agent's own file.
-    past: Option<Mark>,
+    /// What was said before it began, in the agent's own file ([`Begin::first`] finds out).
+    pub past: Option<Mark>,
 }
 
 impl Begin {
-    pub fn new(
-        protocol: Protocol,
-        mode: Option<&str>,
-        model: Option<&str>,
-        resume: Option<&str>,
-        folder: &str,
-        pages: bool,
-    ) -> Begin {
-        let own = |text: Option<&str>| text.map(str::to_owned);
-        let (mode, model, resume) = (own(mode), own(model), own(resume));
-        Begin { protocol, mode, model, resume, folder: folder.to_owned(), pages, past: None }
-    }
-
     /// The engine, and why it does not show what was said before, which is in `file`: the agent
     /// itself does not say it again.
     pub fn first(&mut self, file: Option<&Path>) -> (Box<dyn Engine>, std::io::Result<()>) {

@@ -24,7 +24,7 @@ use crate::workspace::Workspace;
 const SCROLLBACK: [(&str, u64); 4] =
     [("1k", 1_000), ("5k", 5_000), ("10k", 10_000), ("25k", 25_000)];
 
-/// #765: "Keep terminals running" when Trunkr quits (the device-local `settings.keepTerminals`).
+/// #765: "Keep agents and terminals running" when Trunkr quits (the device-local `settings.keepTerminals`).
 /// Without the program that keeps them the row says so.
 pub(in crate::workspace) fn keep_row(t: &ChromeTheme, cx: &App) -> AnyElement {
     use trunkr_core::keep_terminals::{self, KeepTerminals};
@@ -62,7 +62,7 @@ fn keep_terminals_rows(
     rows
 }
 
-/// Whether the page has "Keep terminals running".
+/// Whether the page has "Keep agents and terminals running".
 pub(in crate::workspace) fn keeps_terminals(cx: &App) -> bool {
     crate::holders::of(cx).is_some() || Program::Terminals.is_gone(cx)
 }
@@ -74,22 +74,23 @@ pub(in crate::workspace) fn font_row(t: &ChromeTheme, cx: &App) -> AnyElement {
     irow("set-font-size", stepper(font, t), t)
 }
 
-/// "End all terminals?": every kept terminal ends, those no tab shows too, after one confirm. A
+/// "End all agents and terminals?": each that is kept ends, those no tab shows too, after one confirm. A
 /// pane whose program already ended is not among them (#837).
 fn ask_end_terminals(workspace: &WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
     let Some(holders) = crate::holders::of(cx) else { return };
     let ended = workspace.read_with(cx, |ws, _| ws.ended_leaves()).unwrap_or_default();
-    let body = match holders.running_except(&ended) {
-        0 => "No terminal is kept running.".to_owned(),
-        1 => "1 terminal ends, with what runs in it.".to_owned(),
-        n => format!("{n} terminals end, with what runs in them."),
+    let running = holders.running_except(&ended);
+    let body = match running.said() {
+        None => "Nothing is kept running.".to_owned(),
+        Some(one) if running.count() == 1 => format!("{one} ends, with what runs in it."),
+        Some(all) => format!("{all} end, with what runs in them."),
     };
     let end = move |yes: bool, _: &mut Window, _: &mut App| {
         if yes {
             holders.end_all();
         }
     };
-    trunkr_ui::confirm(window, cx, "End all terminals?", body, "End all", "Cancel", end);
+    trunkr_ui::confirm(window, cx, "End all agents and terminals?", body, "End all", "Cancel", end);
 }
 
 impl SettingsPanel {

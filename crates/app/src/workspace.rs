@@ -152,7 +152,9 @@ use trunkr_core::tree::{self, Node};
 use trunkr_core::window_place::WindowPlace;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
 use trunkr_discord::View;
-use trunkr_pulse::agent_session::{Thread, with_agent_sessions, with_left_states};
+use trunkr_pulse::agent_session::{
+    Thread, resume_sessions_on, with_agent_sessions, with_left_states,
+};
 use trunkr_pulse::bell::Target;
 use trunkr_pulse::failover::Promise;
 use trunkr_pulse::state::AgentState;
@@ -771,9 +773,9 @@ struct Autosave {
 /// Quitting the app from this window.
 #[derive(Default)]
 struct Quit {
-    /// "Quit Trunkr?" is up, or "Keep terminals running?".
+    /// "Quit Trunkr?" is up, or "Keep them running?".
     asking: bool,
-    /// The question up is "Keep terminals running?" (#765).
+    /// The question up is "Keep them running?" (#765).
     keep_asked: bool,
     /// A quit it confirmed is under way.
     under_way: bool,
@@ -1392,7 +1394,7 @@ impl Workspace {
     }
 
     /// [`Self::should_close`], with `choice` in place of `settings.keepTerminals` for this quit
-    /// (#765: macOS's "Quit and End Terminals" ends them whatever the setting).
+    /// (#765: macOS's "Quit and End Everything" ends them whatever the setting).
     pub(crate) fn close_as(
         &mut self,
         choice: Option<KeepTerminals>,
@@ -1457,8 +1459,18 @@ impl Workspace {
         // them): a question too many ends nothing.
         let Some(p) = self.panes.get(&pane) else { return false };
         let tells = p.launch.ssh.is_none() && !self.in_wsl(pane, cx);
+        if self.rests_through(pane, cx) {
+            return false;
+        }
         // A pane whose shell is still starting has none that could run something.
         !tells || p.view.read(cx).runs_program(since) == Some(true)
+    }
+
+    /// Whether the app's end is nothing to the chat in pane `pane`: its agent rests, and the next
+    /// start brings its conversation back.
+    fn rests_through(&self, pane: PaneId, cx: &gpui::App) -> bool {
+        let rests = self.panes.get(&pane).is_some_and(|p| p.view.read(cx).chat_rests());
+        rests && resume_sessions_on(crate::config::settings(cx))
     }
 
     /// What a quit counts of `panes` (#765): the terminals in their holders, which run on unless
@@ -1467,8 +1479,8 @@ impl Workspace {
     pub(crate) fn quit_counts(&self, live: &[PaneId], cx: &gpui::App) -> (Running, Running) {
         let leaves: Vec<String> =
             self.panes.keys().map(|id| trunkr_core::layout::leaf_id(*id)).collect();
-        let untabbed = self.launcher.holders().map_or(0, |h| h.running_except(&leaves));
-        let untabbed = Running { terminals: untabbed, ..Running::default() };
+        let untabbed = self.launcher.holders().map(|h| h.running_except(&leaves));
+        let untabbed = untabbed.unwrap_or_default();
         let (kept, others): (Vec<PaneId>, Vec<PaneId>) =
             live.iter().partition(|p| self.on_holder(**p, cx));
         let kept = self.running_in(&kept, cx) + untabbed;

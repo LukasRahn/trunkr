@@ -61,9 +61,9 @@ const NOTICE_GAP: f32 = 8.0;
 const ARROW_HALF: f32 = 9.0;
 const ARROW_H: f32 = 9.0;
 /// What the restart does, under the card's title.
-const NOTICE_BODY: &str = "Trunkr ends every terminal, installs it and reopens.";
+const NOTICE_BODY: &str = "Trunkr ends every agent and terminal, installs it and reopens.";
 /// The same while terminals run in their holders (#765): an update leaves them running.
-const NOTICE_BODY_KEPT: &str = "Trunkr will install it and reopen. Terminals run on.";
+const NOTICE_BODY_KEPT: &str = "Trunkr will install it and reopen. Agents and terminals run on.";
 
 /// The card under the update pill (#685): it opens with the pill or the message that says so, and
 /// goes with the pill, its × or its button.
@@ -568,7 +568,8 @@ impl Workspace {
         !runs_on || !self.unsaved_docs(cx).is_empty() || self.with_pending(None, cx).is_some()
     }
 
-    /// What an update's restart does to the running sessions: with holders, terminals run on.
+    /// What an update's restart does to the running sessions: with holders, agents and terminals run
+    /// on.
     fn notice_body(&self) -> &'static str {
         if self.launcher.holders().is_some() { NOTICE_BODY_KEPT } else { NOTICE_BODY }
     }
@@ -599,7 +600,9 @@ impl Workspace {
 
     /// What runs that ends with the app: in no holder (#765).
     pub(super) fn live_outside_holders(&self, cx: &App) -> Running {
-        let ends = |(id, p): &(&PaneId, &Pane)| self.is_live(**id) && !p.view.read(cx).on_holder();
+        let ends = |(id, p): &(&PaneId, &Pane)| {
+            self.is_live(**id) && !p.view.read(cx).on_holder() && !self.rests_through(**id, cx)
+        };
         let panes: Vec<PaneId> = self.panes.iter().filter(ends).map(|(id, _)| *id).collect();
         self.running_in(&panes, cx)
     }
@@ -924,7 +927,7 @@ mod tests {
     use super::*;
     use crate::pane::Shell;
 
-    /// #765: the update's restart says terminals run on only in a run with holders.
+    /// #765: the update's restart says agents and terminals run on only in a run with holders.
     #[gpui::test]
     fn an_update_says_terminals_run_on_only_with_holders(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);

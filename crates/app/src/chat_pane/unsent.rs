@@ -7,6 +7,7 @@ use base64::Engine as _;
 use gpui::{Context, Image as Picture, ImageFormat};
 use trunkr_chat::engine::{Image, Message};
 use trunkr_chat::unsent::Unsent;
+use trunkr_core::clock::epoch_now_ms;
 
 use super::ChatView;
 use super::composer::Shot;
@@ -29,15 +30,21 @@ impl ChatView {
         Unsent {
             draft: self.in_field(cx),
             queue: self.talk.queue().iter().map(|queued| queued.message.clone()).collect(),
+            flows: self.talk.flowing(),
             out: self.talk.unread().map(|(at, message)| (at, message.clone())).collect(),
         }
     }
 
-    /// What an earlier run, or a pane that closed, left: the draft stands in the field again, and
-    /// the messages wait for the user.
-    pub(crate) fn takes_back(&mut self, left: Unsent, cx: &mut Context<Self>) {
-        if !left.draft.is_empty() {
-            self.put_in_field(left.draft, cx);
+    /// What an earlier run, or a pane that closed, left at `at`: the draft stands in the field again,
+    /// and the messages wait for the user, unless the agent ran on.
+    pub(crate) fn takes_back(&mut self, mut left: Unsent, at: u64, cx: &mut Context<Self>) {
+        let draft = std::mem::take(&mut left.draft);
+        if !draft.is_empty() {
+            self.put_in_field(draft, cx);
+        }
+        if self.stood.take().is_some() {
+            self.talk.go_on_with(left, at, epoch_now_ms());
+            return self.changed(cx);
         }
         self.talk.restore(left.queue, left.out);
         self.note_face(cx);

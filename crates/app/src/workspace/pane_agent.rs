@@ -495,7 +495,7 @@ mod tests {
         // What a kept terminal says as the app is back is from before: nothing runs there now. What
         // it says from then on is news.
         let kept = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
-        cx.update(|_, cx| kept.update(cx, |pane, _| pane.pretend_ran_on()));
+        cx.update(|_, cx| kept.update(cx, |pane, _| pane.has_run_on()));
         asks::some_looks(cx);
         assert_eq!(shows(2, cx), (None, None), "it ended while the app was closed");
         says(Key::Input, cx);

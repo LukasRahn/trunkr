@@ -5,13 +5,10 @@
 use std::path::PathBuf;
 
 use gpui::{App, AppContext as _, Context, Entity, EntityId, Focusable as _, Window};
-use trunkr_chat::acp::Acp;
-use trunkr_chat::claude::{Claude, has_own_rules};
-use trunkr_chat::codex::Codex;
+use trunkr_chat::claude::has_own_rules;
 use trunkr_chat::command::{self, Protocol, Start};
-use trunkr_chat::engine::Engine;
 use trunkr_chat::history::Past;
-use trunkr_chat::page;
+use trunkr_chat::record::Begin;
 use trunkr_core::agents::{AgentDef, of_line};
 use trunkr_core::layout::{self, PaneId};
 use trunkr_core::shell::{PaneLaunch, ShellKind};
@@ -25,7 +22,8 @@ use trunkr_ui::{MenuItem, flash_result};
 use super::Workspace;
 use super::continue_with::Goes;
 use crate::agent_sign_in::{self, AgentSignIn, Who};
-use crate::chat_pane::{ChatView, Started, Turn};
+use crate::chat_pane::{ChatView, Program, Started, Turn};
+use crate::holders::chat::{ChatSpec, KeptChat};
 use crate::icons;
 use crate::launch::{Gone, Launch, NOT_HERE};
 use crate::pane::ChatAsks;
@@ -106,40 +104,49 @@ impl Go {
         let Some((program, env)) = crate::agents::for_chat(&start, self.launch.spec.env) else {
             return Up::Not(format!("{} is not installed here", def.name));
         };
-        let (folder, resumed) = (cwd.to_string_lossy(), start.resume.as_deref());
-        let engine: Box<dyn Engine> = match start.protocol {
-            Protocol::Claude => {
-                // The user's own rules on the line are worth more than the note.
-                let note = self.pages && !has_own_rules(&start.args);
-                let note = note.then_some(page::NOTE);
-                let mut claude = Claude::told(start.mode.as_deref(), resumed.is_some(), note);
-                let roots: Vec<PathBuf> = self.side.into_iter().map(|side| side.folder).collect();
-                // It does not say again what was said before: that is in its own file.
-                if let Some(file) = resumed.and_then(|sid| context::find_transcript(&roots, sid)) {
-                    match Past::read(&file) {
-                        Ok(past) => claude.remember(&past),
-                        Err(e) => log::warn!("chat: what was said before cannot be read: {e}"),
-                    }
-                }
-                Box::new(claude)
-            }
-            Protocol::Codex => {
-                let (model, mode) = (start.model.as_deref(), start.mode.as_deref());
-                let codex = Codex::new(&folder, resumed, model, mode);
-                Box::new(if self.pages { codex } else { codex.without_pages() })
-            }
-            Protocol::Acp => {
-                let acp = Acp::new(&folder, resumed);
-                Box::new(if self.pages { acp } else { acp.without_pages() })
-            }
+        let claude = start.protocol == Protocol::Claude;
+        // The user's own rules on the line are worth more than the note.
+        let pages = self.pages && !(claude && has_own_rules(&start.args));
+        let mut begin = Begin {
+            protocol: start.protocol,
+            mode: start.mode,
+            model: start.model,
+            resume: start.resume.clone(),
+            folder: cwd.to_string_lossy().into_owned(),
+            pages,
+            past: None,
         };
-        let talk = start.resume.clone();
+        // Claude Code does not say again what was said before: that is in its own file.
+        let roots: Vec<PathBuf> = self.side.into_iter().map(|side| side.folder).collect();
+        let file = begin.resume.as_ref().filter(|_| claude);
+        let file = file.and_then(|sid| context::find_transcript(&roots, sid));
+        let (engine, past) = begin.first(file.as_deref());
+        if let Err(e) = past {
+            log::warn!("chat: what was said before cannot be read: {e}");
+        }
         let launch = trunkr_process::Launch { program, args: start.args };
         if !self.turn.is_mine() {
             return Up::Late;
         }
-        match trunkr_process::spawn(&launch, &cwd, &env) {
-            Ok(running) => Up::Runs(Started { engine, running, talk }),
+        let held = self.launch.keep.and_then(|keep| {
+            let chat = ChatSpec {
+                leaf: &keep.leaf,
+                account: keep.account.as_deref(),
+                begins: begin.text(def.id),
+                launch: &launch,
+                cwd: &cwd,
+                env: &env,
+            };
+            let held = keep.holders.spawn_chat(chat);
+            held.inspect_err(|e| log::error!("{}: no holder, it ends with the app: {e}", keep.leaf))
+                .ok()
+        });
+        let running = match held {
+            Some(held) => Ok(Program::Held(held)),
+            None => trunkr_process::spawn(&launch, &cwd, &env).map(Program::Own),
+        };
+        match running {
+            Ok(running) => Up::Runs(Started { engine, running, talk: start.resume }),
             Err(e) => {
                 log::error!("chat: {} did not start: {e}", def.id);
                 Up::Not("It could not be started".into())
@@ -174,11 +181,45 @@ impl Workspace {
         self.chats.get(&pane)?.update(cx, |chat, _| chat.leaves())
     }
 
-    /// The app ends, and the chats' programs with it.
+    /// The app ends: an agent in a chat runs on while it is at something, and ends with the app if
+    /// not.
     pub(super) fn end_chats(&mut self, cx: &mut Context<Self>) {
         for chat in self.chats.values() {
-            chat.update(cx, |chat, cx| chat.rest(cx));
+            chat.update(cx, |chat, cx| chat.quits(cx));
         }
+    }
+
+    /// The chats whose agents ran on while the app was closed.
+    pub(crate) fn rejoin_chats(
+        &mut self,
+        chats: Vec<(PaneId, KeptChat)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (id, kept) in chats {
+            let Some(def) = trunkr_core::agents::find(&kept.agent) else { continue };
+            let Some(pane) = self.panes.get(&id) else { continue };
+            let keys = self.has_keys(id, window, cx);
+            let (terminal, size) = (pane.view.clone(), pane.view.read(cx).font_size());
+            let KeptChat { engine, talk, at, program, cwd, .. } = kept;
+            let view = cx.new(|cx| ChatView::new(def, cwd, None, size, cx));
+            self.heeds_unsent(&view, cx);
+            self.heeds_picks(&view, cx);
+            self.chats.insert(id, view.clone());
+            self.tell_ground(id, cx);
+            self.tell_accounts(id, cx);
+            terminal.update(cx, |pane, cx| {
+                pane.show_chat(view.clone(), cx);
+                pane.has_run_on();
+            });
+            let running = Program::Held(program);
+            view.update(cx, |view, cx| view.ran_on(Box::new(engine), running, talk.clone(), at, cx));
+            self.give_back(id, talk.as_deref(), cx);
+            if keys {
+                window.focus(&view.focus_handle(cx), cx);
+            }
+        }
+        self.end_boot(cx);
     }
 
     /// The panes the app starts with that show a chat.

@@ -94,16 +94,27 @@ pub struct Chat {
 
 /// The app's way to a chat's holder. Dropped, all that was sent still goes out, and then the
 /// connection closes; the agent runs on.
-pub struct Act(Arc<mpsc::Sender<Vec<u8>>>);
+pub struct Act {
+    out: Arc<mpsc::Sender<Vec<u8>>>,
+    /// Closed once all is out.
+    written: mpsc::Receiver<()>,
+}
 
 impl Act {
     pub fn does(&self, done: &Done) {
-        wire::pieces(wire::DO, &done.bytes()).for_each(|frame| _ = self.0.send(frame));
+        wire::pieces(wire::DO, &done.bytes()).for_each(|frame| _ = self.out.send(frame));
     }
 
     /// Ends the agent and its holder.
     pub fn kill(&self) {
-        let _ = send(&self.0, wire::KILL, &[]);
+        let _ = send(&self.out, wire::KILL, &[]);
+    }
+
+    /// Lets go, and waits until all that was sent is out, `most` at most.
+    pub fn finish(self, most: Duration) {
+        let Act { out, written } = self;
+        drop(out);
+        let _ = written.recv_timeout(most);
     }
 }
 
@@ -126,7 +137,9 @@ pub fn attach_chat(address: &str, holder: u32, token: &str) -> io::Result<Chat> 
     drop(in_time);
     let (out, queued) = mpsc::channel::<Vec<u8>>();
     let out = Arc::new(out);
+    let (writes, written) = mpsc::channel::<()>();
     thread::Builder::new().name("holder-send".into()).spawn(move || {
+        let _writes = writes;
         for frame in queued {
             if writer.write_all(&frame).is_err() {
                 break;
@@ -163,7 +176,7 @@ pub fn attach_chat(address: &str, holder: u32, token: &str) -> io::Result<Chat> 
             }
         }
     })?;
-    Ok(Chat { pid: hello.pid, began, before, says, full, act: Act(out) })
+    Ok(Chat { pid: hello.pid, began, before, says, full, act: Act { out, written } })
 }
 
 /// Attaches to the holder at `address` whose process is `holder`, with its spec's `token`.

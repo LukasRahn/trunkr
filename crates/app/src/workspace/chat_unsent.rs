@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Task};
-use trunkr_chat::unsent::{Kept, Unsent, name, read, tidy, to_json};
+use trunkr_chat::unsent::{Kept, name, read, tidy, to_json};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::{PaneId, leaf_id};
@@ -80,9 +80,9 @@ impl Unsents {
     }
 
     /// Takes out what belongs to the chat of `agent` in `pane`, or to conversation `talk`.
-    fn take(&mut self, pane: &str, agent: &str, talk: Option<&str>) -> Option<Unsent> {
+    fn take(&mut self, pane: &str, agent: &str, talk: Option<&str>) -> Option<Kept> {
         let at = self.loose.iter().position(|kept| kept.is_of(pane, agent, talk))?;
-        Some(self.loose.remove(at).what)
+        Some(self.loose.remove(at))
     }
 
     /// Pane `now` stands where `was` stood: what was written there is its.
@@ -265,8 +265,8 @@ impl Workspace {
         let Some(chat) = self.chats.get(&pane).cloned() else { return };
         let talk = talk.map(str::to_owned).or_else(|| self.talk_of(pane, cx));
         let agent = chat.read(cx).agent().id;
-        let Some(what) = self.unsent.take(&leaf_id(pane), agent, talk.as_deref()) else { return };
-        chat.update(cx, |chat, cx| chat.takes_back(what, cx));
+        let Some(kept) = self.unsent.take(&leaf_id(pane), agent, talk.as_deref()) else { return };
+        chat.update(cx, |chat, cx| chat.takes_back(kept.what, kept.at, cx));
     }
 
     /// What changes in `chat` from now on is written soon after.
@@ -342,6 +342,7 @@ pub(super) mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
     use trunkr_chat::engine::{Image, Message};
+    use trunkr_chat::unsent::Unsent;
     use trunkr_core::shell::PaneLaunch;
 
     use super::*;
@@ -401,7 +402,7 @@ pub(super) mod tests {
         first.update(|_, cx| {
             shown.update(cx, |chat, cx| {
                 let draft = Message { images: vec![picture.clone()], ..Message::says("half a") };
-                chat.takes_back(Unsent { draft, ..Unsent::default() }, cx);
+                chat.takes_back(Unsent { draft, ..Unsent::default() }, 0, cx);
                 chat.insert("sentence", cx);
                 assert!(chat.tell("the next one", cx) && chat.tell("and another", cx));
             });
@@ -479,7 +480,7 @@ pub(super) mod tests {
             ws.unwritten_chats(cx).expect("nothing to write").save();
             assert_eq!(ws.unsent.take(&leaf_id(7), "claude", None), None);
             let back = ws.unsent.take(&leaf_id(7), "claude", Some("t-7"));
-            assert_eq!(back.expect("it is gone").draft.text, "not yet sent");
+            assert_eq!(back.expect("it is gone").what.draft.text, "not yet sent");
         });
     }
 

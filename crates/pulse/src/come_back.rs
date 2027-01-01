@@ -116,7 +116,7 @@ pub struct Entry {
     /// Its subagents and its commands in the background, as far as the app sees them.
     pub agents: usize,
     pub commands: usize,
-    /// Its terminal runs on without the app.
+    /// It runs on without the app.
     pub kept: bool,
     /// An earlier end cut it off, and since then it waits for the user.
     pub waits: Option<Why>,
@@ -146,7 +146,7 @@ pub enum Why {
     Offline,
     /// It was told to go on and does nothing.
     Silent,
-    /// Its terminal ran on after the app was gone and has ended since: it may have got done.
+    /// It ran on after the app was gone and has ended since: it may have got done.
     Unseen,
     /// It waited for the user as an earlier run ended, and its question is on a card since.
     Asked,
@@ -195,7 +195,7 @@ impl Why {
             Why::Limit => "It has not gone on since",
             Why::Offline => "Its service could not be reached",
             Why::Silent => "It was told what happened and has done nothing since",
-            Why::Unseen => "Its terminal ran on without Trunkr and has ended since",
+            Why::Unseen => "It ran on without Trunkr and has ended since",
             _ => return None,
         })
     }
