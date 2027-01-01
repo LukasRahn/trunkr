@@ -59,6 +59,7 @@ pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
         .unwrap_or_default();
     trunkr_ui::init_fonts(cx.text_system());
     trunkr_ui::set_style(&style, shown_font(&style, trunkr_ui::installed_font));
+    trunkr_ui::ask_in_own_font(is_shipped(file.as_deref(), &palette, &style));
     let image = style.background.as_ref().and_then(image_of);
     let before = cx.try_global::<ActiveTheme>().and_then(|t| t.image.clone());
     if let Some(before) = before.filter(|b| image.as_ref().is_none_or(|i| i.id() != b.id())) {
@@ -233,10 +234,22 @@ fn tile(size: Option<(u32, u32)>, area: gpui::Size<gpui::Pixels>) -> (f32, f32, 
     (w, h, cols, rows)
 }
 
-/// What a card that asks for a yes draws in (#815): the base theme's colours, under a theme file
-/// too, so no theme file makes a question unreadable or its buttons look like something else.
+/// Whether the theme file `file` is one the app ships, as it ships it.
+fn is_shipped(file: Option<&str>, palette: &Palette, style: &Style) -> bool {
+    file.is_some_and(|id| trunkr_core::theme_file::is_shipped(id, palette, style))
+}
+
+/// What a card that asks for a yes draws in (#815): the theme's own colours where the app ships it,
+/// as its tests hold them, and the base theme's under any other theme file, so none of those makes a
+/// question unreadable or its buttons look like something else. Its font goes by the same
+/// ([`trunkr_ui::ask_in_own_font`]).
 pub fn asking_chrome(cx: &App) -> ChromeTheme {
-    *palette(cx).base.chrome()
+    let palette = palette(cx);
+    let theme = cx.try_global::<ActiveTheme>();
+    match theme.is_some_and(|t| is_shipped(t.file.as_deref(), &t.palette, &t.style)) {
+        true => palette.chrome,
+        false => *palette.base.chrome(),
+    }
 }
 
 /// The pane frame's size, `settings.frameSize` at startup, switched live by
@@ -337,6 +350,55 @@ mod tests {
             assert_eq!(asking_chrome(cx), *ThemeId::Nord.chrome());
             assert_ne!(asking_chrome(cx), own.chrome);
         });
+    }
+
+    /// WHEN the theme is one the app ships THEN a question is drawn in its colours and its font; a
+    /// theme of the user's or an agent's gets neither, also under a shipped one's name or with one
+    /// colour changed.
+    #[gpui::test]
+    fn a_question_is_in_the_shipped_themes_own_look_and_in_no_other(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let fonts = || (trunkr_ui::ui_font(), trunkr_ui::in_plain_font(trunkr_ui::ui_font));
+        cx.update(|cx| {
+            cx.set_global(crate::theme_files::open(Some(folder.path().to_path_buf())));
+            let good =
+                |cx: &gpui::App| cx.global::<crate::theme_files::ThemeFiles>().look.good.clone();
+            for (id, theme) in good(cx) {
+                activate(theme.palette, Some(id.clone()), cx);
+                assert_eq!(asking_chrome(cx), theme.palette.chrome, "{id}");
+                let (own, asks) = fonts();
+                assert_eq!(own, asks, "{id}");
+            }
+            let shipped = good(cx)[":kerb-night"].clone();
+            let base = *shipped.palette.base.chrome();
+            // All of it, as a file of the user's.
+            let as_file = trunkr_core::theme_style::Style { font: vec![], ..shipped.style.clone() };
+            cx.global_mut::<crate::theme_files::ThemeFiles>().look.good.insert(
+                "mine".into(),
+                trunkr_core::theme_file::ThemeFile { style: as_file, ..shipped.clone() },
+            );
+            activate(shipped.palette, Some("mine".into()), cx);
+            assert_eq!(asking_chrome(cx), base, "a copy of a shipped one");
+            // Under a shipped one's id, with a main button that looks like the other one.
+            let mut forged = shipped.palette;
+            forged.chrome.accent_contrast = forged.chrome.accent;
+            activate(forged, Some(":kerb-night".into()), cx);
+            assert_eq!(asking_chrome(cx), base, "one that says it is a shipped one");
+            activate(shipped.palette, Some(":kerb-nights".into()), cx);
+            assert_eq!(asking_chrome(cx), base, "an id that no shipped one has");
+            activate(shipped.palette, None, cx);
+            assert_eq!(asking_chrome(cx), base);
+        });
+        // A file of such a name in the folder is none of its themes.
+        std::fs::write(
+            folder.path().join(":kerb-night.json"),
+            r##"{"chrome":{"accent":"#1c1210"}}"##,
+        )
+        .ok();
+        let look = crate::theme_files::open(Some(folder.path().to_path_buf())).look;
+        let shipped = trunkr_core::theme_file::bundled().iter().find(|(id, _)| id == ":kerb-night");
+        assert_eq!(look.good[":kerb-night"], shipped.unwrap().1);
+        trunkr_ui::set_style(&Style::default(), None);
     }
 
     #[test]
