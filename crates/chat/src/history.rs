@@ -5,9 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use trunkr_pulse::context::SYNTHETIC_MODEL;
 pub(crate) use trunkr_pulse::earlier::said_by_user;
 
@@ -34,13 +34,50 @@ pub struct Past {
     pub(crate) cut: bool,
 }
 
+/// How far the transcripts went when they were read: the agent writes on in them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    file: PathBuf,
+    len: u64,
+    agents: Vec<(String, u64)>,
+}
+
+impl Mark {
+    pub(crate) fn json(&self) -> Value {
+        json!({ "file": self.file.to_string_lossy(), "len": self.len, "agents": self.agents })
+    }
+
+    pub(crate) fn of_json(v: &Value) -> Option<Mark> {
+        let agent = |v: &Value| {
+            let id = v.get(0)?.as_str().filter(|id| id_ok(id))?;
+            Some((id.to_owned(), v.get(1)?.as_u64()?))
+        };
+        Some(Mark {
+            file: v.get("file")?.as_str()?.into(),
+            len: v.get("len")?.as_u64()?,
+            agents: v.get("agents")?.as_array()?.iter().map(agent).collect::<Option<_>>()?,
+        })
+    }
+}
+
+/// Where the transcripts of the subagents lie of the conversation at `file`.
+fn beside(file: &Path) -> PathBuf {
+    file.with_extension("").join("subagents")
+}
+
 impl Past {
     /// Reads the transcript at `file` and those of its subagents beside it.
     pub fn read(file: &Path) -> io::Result<Past> {
-        let (text, cut) = tail(file, MAX_FILE)?;
+        Past::read_marked(file).map(|(past, _)| past)
+    }
+
+    /// The same, and how far it read.
+    pub fn read_marked(file: &Path) -> io::Result<(Past, Mark)> {
+        let (text, cut, len) = tail(file, MAX_FILE, u64::MAX)?;
         let mut past = Past { rows: rows_of(&text), agents: Vec::new(), cut };
-        let Ok(dir) = std::fs::read_dir(file.with_extension("").join("subagents")) else {
-            return Ok(past);
+        let mut mark = Mark { file: file.to_owned(), len, agents: Vec::new() };
+        let Ok(dir) = std::fs::read_dir(beside(file)) else {
+            return Ok((past, mark));
         };
         let mut files: Vec<_> = dir
             .flatten()
@@ -53,11 +90,25 @@ impl Past {
             .collect();
         files.sort_by_key(|f| std::cmp::Reverse(f.0));
         for (_, id, path) in files.into_iter().take(MAX_AGENTS) {
-            if let Ok((text, _)) = tail(&path, MAX_AGENT_FILE) {
-                past.agents.push((id, rows_of(&text)));
+            if let Ok((text, _, len)) = tail(&path, MAX_AGENT_FILE, u64::MAX) {
+                past.agents.push((id.clone(), rows_of(&text)));
+                mark.agents.push((id, len));
             }
         }
-        Ok(past)
+        Ok((past, mark))
+    }
+
+    /// Once more what was read up to `mark`, and nothing of what was written since.
+    pub fn read_to(mark: &Mark) -> io::Result<Past> {
+        let (text, cut, _) = tail(&mark.file, MAX_FILE, mark.len)?;
+        let dir = beside(&mark.file);
+        let agent = |(id, len): &(String, u64)| {
+            let (text, ..) =
+                tail(&dir.join(format!("agent-{id}.jsonl")), MAX_AGENT_FILE, *len).ok()?;
+            Some((id.clone(), rows_of(&text)))
+        };
+        let agents = mark.agents.iter().filter_map(agent).collect();
+        Ok(Past { rows: rows_of(&text), agents, cut })
     }
 
     /// What agent `id` of a workflow did, one that the conversation at `file` started.
@@ -70,7 +121,7 @@ impl Past {
         for run in std::fs::read_dir(runs)?.flatten().take(MAX_RUNS) {
             let at = run.path().join(&name);
             if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file()) {
-                let (text, cut) = tail(&at, MAX_AGENT_FILE)?;
+                let (text, cut, _) = tail(&at, MAX_AGENT_FILE, u64::MAX)?;
                 return Ok(Past { rows: rows_of(&text), agents: Vec::new(), cut });
             }
         }
@@ -126,21 +177,26 @@ fn open_question(rows: &[Value]) -> Option<&Value> {
     blocks.find(asks)?.get("input")
 }
 
-/// The last `max` bytes of `file` from the start of a line, and whether that is not all.
-fn tail(file: &Path, max: u64) -> io::Result<(String, bool)> {
+/// The last `max` bytes of the first `to` of `file` from the start of a line, whether that is not
+/// all, and how many those first ones were.
+fn tail(file: &Path, max: u64, to: u64) -> io::Result<(String, bool, u64)> {
     let mut f = File::open(file)?;
     let len = f.metadata()?.len();
+    if to != u64::MAX && len < to {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "it is another one by now"));
+    }
+    let len = len.min(to);
     let cut = len > max;
     if cut {
         f.seek(SeekFrom::Start(len - max))?;
     }
     let mut bytes = Vec::new();
-    f.take(max).read_to_end(&mut bytes)?;
+    f.take(len.min(max)).read_to_end(&mut bytes)?;
     if cut {
         let at = bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| i + 1);
         bytes.drain(..at);
     }
-    Ok((String::from_utf8_lossy(&bytes).into_owned(), cut))
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), cut, len))
 }
 
 fn rows_of(text: &str) -> Vec<Value> {

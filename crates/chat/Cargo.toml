@@ -17,3 +17,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 uuid = { version = "1", features = ["v4"] }
 # The name of a page's file, by what is in it.
 sha2 = "0.10"
+
+[dev-dependencies]
+# What keeps what was said while the app is closed: the next app is tried on the real one.
+trunkr_holder = { path = "../holder" }

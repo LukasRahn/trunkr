@@ -10,6 +10,10 @@
 //! [`wire::KILL`], ending the program, or once the program ended and an app said it has its code
 //! ([`wire::SEEN`]; or none came for [`KEEP_ENDED`]), or when no app proved the token within
 //! [`FIRST_ATTACH`] of its start.
+//!
+//! A chat's agent runs without a pty ([`chat`]); the rest is the same for both.
+
+mod chat;
 
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -21,11 +25,13 @@ use trunkr_askpass::peer::ChildWatch;
 use trunkr_core::palette::ThemeId;
 use trunkr_core::shell::Clear;
 use trunkr_holder::transport::{self, Closer, Conn, Listener, Reader, Writer};
-use trunkr_holder::wire::{self, AppHello, HolderHello, MAX_FRAME, MAX_HELLO, State};
+use trunkr_holder::wire::{self, AppHello, HolderHello, MAX_FRAME, MAX_HELLO, State, Whole};
 use trunkr_holder::{Spec, same, token_ok};
 use trunkr_term::foreground::became_agent;
 use trunkr_term::{SpawnSpec, Tap, Terminal, WindowSize};
 use zeroize::Zeroizing;
+
+use crate::chat::Chat;
 
 /// How long a connection has to say hello.
 const HELLO_WAIT: Duration = Duration::from_secs(5);
@@ -39,6 +45,8 @@ const KEEP_ENDED: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// gets a fresh paint, which holds everything it missed. The paint itself does not count: the
 /// grid bounds it.
 const MAX_BACKLOG: usize = 16 << 20;
+/// The same for what a chat's agent says, where one line alone may be as long as that.
+const MAX_BEHIND: usize = 64 << 20;
 /// A spec's bytes at most.
 const MAX_SPEC: u64 = 1 << 20;
 /// How long the program's terminal has to close once the holder ends.
@@ -85,28 +93,44 @@ fn run() -> io::Result<()> {
         cell_width,
         cell_height,
         theme,
+        chat,
     } = spec;
     let token = Zeroizing::new(token);
     if !token_ok(&token) {
         return Err(invalid("not a token"));
     }
-    if cols == 0 || rows == 0 {
+    if chat.is_none() && (cols == 0 || rows == 0) {
         return Err(invalid("a size without cells"));
     }
     let listener = Listener::bind(&address)?;
     let size = WindowSize { num_cols: cols, num_lines: rows, cell_width, cell_height };
     let theme = ThemeId::from_id(&theme).unwrap_or_default();
     let (wake, woken) = async_channel::bounded(1);
-    let spawn = SpawnSpec { program, args, cwd, env };
-    let term = Terminal::spawn(size, &spawn, *theme.terminal(), wake, None).map_err(|e| {
-        transport::remove(&address);
-        io::Error::other(e.to_string())
-    })?;
-    let pid = term.pid().unwrap_or(0);
-    #[cfg(windows)]
-    end_with_holder(pid);
+    // Before the agent runs: one whose holder went without a word would run on unseen.
+    #[cfg(unix)]
+    let asked = chat.is_some().then(end_when_asked).transpose()?;
+    let program = match chat {
+        Some(began) => {
+            let launch = trunkr_process::Launch { program, args };
+            Chat::start(began, &launch, &cwd, &env).map(|chat| (None, chat.pid(), Some(chat)))
+        }
+        None => {
+            let spawn = SpawnSpec { program, args, cwd, env };
+            let term = Terminal::spawn(size, &spawn, *theme.terminal(), wake, None);
+            term.map(|term| {
+                let pid = term.pid().unwrap_or(0);
+                #[cfg(windows)]
+                end_with_holder(pid);
+                (Some(term), pid, None)
+            })
+            .map_err(|e| io::Error::other(e.to_string()))
+        }
+    };
+    let (term, pid, chat) = program.inspect_err(|_| transport::remove(&address))?;
+    let talks = chat.is_some();
     let holder = Arc::new(Holder {
-        term: Mutex::new(Some(term)),
+        term: Mutex::new(term),
+        chat,
         token,
         pid,
         current: Mutex::new(None),
@@ -115,6 +139,15 @@ fn run() -> io::Result<()> {
         done: Mutex::new(false),
         ended: Condvar::new(),
     });
+    #[cfg(unix)]
+    if let Some(mut asked) = asked {
+        let holder = holder.clone();
+        let _ = thread::Builder::new().name("holder-asked".into()).spawn(move || {
+            if asked.read_exact(&mut [0]).is_ok() {
+                holder.finish();
+            }
+        });
+    }
     let started = [
         thread::Builder::new().name("holder-accept".into()).spawn({
             let holder = holder.clone();
@@ -122,12 +155,15 @@ fn run() -> io::Result<()> {
         }),
         thread::Builder::new().name("holder-exit".into()).spawn({
             let holder = holder.clone();
-            move || watch_exit(&holder, &woken)
+            move || match &holder.chat {
+                Some(chat) => chat.listen(&holder),
+                None => watch_exit(&holder, &woken),
+            }
         }),
     ];
     if started.iter().all(Result::is_ok) {
         // Best effort: without it, a status the program never cleared shows after an attach.
-        if pid != 0 {
+        if pid != 0 && !talks {
             let watched = holder.clone();
             let _ = thread::Builder::new()
                 .name("holder-program".into())
@@ -153,8 +189,12 @@ fn run() -> io::Result<()> {
     // ends anyway after CLOSE_WAIT, and the system closes what is left.
     let term = lock(&holder.term).take();
     let (closed, done) = mpsc::channel::<()>();
+    let ends = holder.clone();
     let closing = thread::Builder::new().name("holder-close".into()).spawn(move || {
         drop(term);
+        if let Some(chat) = &ends.chat {
+            chat.end();
+        }
         let _ = closed.send(());
     });
     if closing.is_ok() {
@@ -164,6 +204,29 @@ fn run() -> io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// A chat's holder that is to end (`launch::end_chat`) ends its agent first. What comes out of this
+/// has a byte once it is asked to. The agent does not take it over: a new program starts with none of
+/// these.
+#[cfg(unix)]
+fn end_when_asked() -> io::Result<io::PipeReader> {
+    use std::os::fd::IntoRawFd;
+    use std::sync::atomic::AtomicI32;
+    static TELL: AtomicI32 = AtomicI32::new(-1);
+    extern "C" fn asked(_: libc::c_int) {
+        // SAFETY: a plain write of one byte, which a signal's handler may do, to a pipe that stays
+        // open for the holder's life.
+        unsafe { libc::write(TELL.load(Ordering::SeqCst), [1u8].as_ptr().cast(), 1) };
+    }
+    let (heard, tell) = io::pipe()?;
+    TELL.store(tell.into_raw_fd(), Ordering::SeqCst);
+    let handler = asked as extern "C" fn(libc::c_int);
+    // SAFETY: `asked` only writes that byte.
+    if unsafe { libc::signal(libc::SIGTERM, handler as libc::sighandler_t) } == libc::SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(heard)
 }
 
 /// Windows (#831): program `pid` joins a job that ends it once the holder ends, however it ends. A
@@ -228,8 +291,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 struct Holder {
-    /// `None` once it ended the program.
+    /// `None` once it ended the program, and for a chat.
     term: Mutex<Option<Terminal>>,
+    chat: Option<Chat>,
     token: Zeroizing<String>,
     pid: u32,
     /// The app being served.
@@ -284,7 +348,7 @@ impl Queue {
         // sent before it went (a KILL), then the end.
         thread::Builder::new().name("holder-writer".into()).spawn(move || {
             for frame in queued {
-                if frame[0] == wire::OUTPUT {
+                if matches!(frame[0], wire::OUTPUT | wire::SAYS) {
                     left.fetch_sub(frame.len(), Ordering::SeqCst);
                 }
                 if writer.write_all(&frame).is_err() {
@@ -297,9 +361,21 @@ impl Queue {
 
     /// Queues a frame; `false` once the app is gone or too far behind, which closes it.
     fn push(&self, kind: u8, payload: &[u8]) -> bool {
-        let frame = wire::frame(kind, payload);
-        let len = if kind == wire::OUTPUT { frame.len() } else { 0 };
-        if self.backlog.fetch_add(len, Ordering::SeqCst) + len > MAX_BACKLOG {
+        self.send(wire::frame(kind, payload))
+    }
+
+    /// The same for what may be longer than a frame.
+    fn pieces(&self, kind: u8, bytes: &[u8]) -> bool {
+        wire::pieces(kind, bytes).all(|frame| self.send(frame))
+    }
+
+    fn send(&self, frame: Vec<u8>) -> bool {
+        let (len, most) = match frame[0] {
+            wire::OUTPUT => (frame.len(), MAX_BACKLOG),
+            wire::SAYS => (frame.len(), MAX_BEHIND),
+            _ => (0, MAX_BACKLOG),
+        };
+        if self.backlog.fetch_add(len, Ordering::SeqCst) + len > most {
             self.closer.close();
             return false;
         }
@@ -340,6 +416,7 @@ fn serve(holder: &Holder, conn: Conn, id: u64) {
     let hello = HolderHello { version: wire::VERSION, pid: holder.pid, clears };
     queue.push(wire::HELLO, &serde_json::to_vec(&hello).unwrap_or_default());
     attach(holder, id, queue);
+    let mut does = Whole::default();
     loop {
         match wire::read_frame(&mut reader, MAX_FRAME) {
             Ok((wire::INPUT, bytes)) => {
@@ -370,6 +447,17 @@ fn serve(holder: &Holder, conn: Conn, id: u64) {
                 holder.finish();
                 return;
             }
+            Ok((wire::DO, piece)) => match (does.take(&piece), &holder.chat) {
+                (Ok(Some(done)), Some(chat)) => {
+                    // Only the app that is served: one before it may still have been writing.
+                    let current = lock(&holder.current);
+                    if current.as_ref().is_some_and(|app| app.id == id) {
+                        chat.does(&done);
+                    }
+                }
+                (Ok(_), _) => {}
+                (Err(_), _) => break,
+            },
             Ok((wire::SEEN, _)) => {
                 if let Some(app) = lock(&holder.current).as_mut().filter(|app| app.id == id) {
                     app.told_exit = true;
@@ -412,6 +500,11 @@ fn attach(holder: &Holder, id: u64, queue: Queue) {
     if let Some(before) = current.take() {
         before.queue.closer.close();
     }
+    if let Some(chat) = &holder.chat {
+        chat.attach(queue.clone());
+        *current = Some(Attached { id, queue, told_exit: false });
+        return;
+    }
     let term = lock(&holder.term);
     let Some(term) = term.as_ref() else {
         queue.closer.close();
@@ -453,6 +546,9 @@ fn detach(holder: &Holder, id: u64) {
     gone.queue.closer.close();
     if let Some(term) = lock(&holder.term).as_ref() {
         term.detach();
+    }
+    if let Some(chat) = &holder.chat {
+        chat.detach();
     }
     if gone.told_exit {
         holder.finish();

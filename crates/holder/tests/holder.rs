@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use trunkr_core::names;
 
 use trunkr_core::palette::ThemeId;
+use trunkr_holder::journal::Entry;
 use trunkr_holder::transport::{self, Closer, Conn, Writer};
 use trunkr_holder::wire::{self, AppHello, HolderHello, State};
 use trunkr_holder::{Spec, client, launch};
@@ -80,6 +81,15 @@ impl Holder {
 
     /// [`Holder::start`], waiting `first_attach_ms` for its first app instead of its own 30 s.
     fn start_with(program: PathBuf, args: &[&str], first_attach_ms: Option<u64>) -> Holder {
+        Holder::start_as(program, args, first_attach_ms, None)
+    }
+
+    fn start_as(
+        program: PathBuf,
+        args: &[&str],
+        first_attach_ms: Option<u64>,
+        chat: Option<String>,
+    ) -> Holder {
         let folder = tempfile::tempdir().unwrap();
         #[cfg(unix)]
         {
@@ -105,6 +115,7 @@ impl Holder {
             cell_width: 8,
             cell_height: 16,
             theme: "graphite".into(),
+            chat,
         };
         let mut command = Command::new(env!("CARGO_BIN_EXE_trunkr-holder"));
         if let Some(ms) = first_attach_ms {
@@ -573,6 +584,7 @@ fn a_holder_refuses_a_spec_it_cannot_serve() {
         cell_width: 8,
         cell_height: 16,
         theme: "graphite".into(),
+        chat: None,
     };
     let mut child = Command::new(env!("CARGO_BIN_EXE_trunkr-holder"))
         .stdin(Stdio::piped())
@@ -636,6 +648,7 @@ fn spec_in(folder: &Path) -> Spec {
         cell_width: 8,
         cell_height: 16,
         theme: "graphite".into(),
+        chat: None,
     }
 }
 
@@ -799,4 +812,168 @@ fn only_a_holder_answers_the_probe() {
         assert!(launch::probe(&silent).is_err(), "a silent program answered");
         assert!(asked.elapsed() < Duration::from_secs(5), "the probe waited {:?}", asked.elapsed());
     }
+}
+
+// ---- a chat's agent ---------------------------------------------------------------------------
+
+/// A made-up agent: it says each line it hears back, in the background too, and keeps a child.
+fn talker() -> (PathBuf, Vec<String>) {
+    let script = "const r = require('readline').createInterface({ input: process.stdin });\n\
+        const say = (o) => process.stdout.write(JSON.stringify(o) + '\\n');\n\
+        const child = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);\n\
+        say({ up: true, child: child.pid });\n\
+        r.on('line', (l) => {\n\
+          if (l === 'bye') { child.kill(); process.exit(3); }\n\
+          if (l.startsWith('later ')) setTimeout(() => say({ later: l.slice(6) }), 300);\n\
+          else say({ got: l.length > 99 ? l.length : l });\n\
+        });";
+    (node(), vec!["-e".into(), script.into()])
+}
+
+fn node() -> PathBuf {
+    let name = if cfg!(windows) { "node.exe" } else { "node" };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| p.is_file());
+    found.expect("node is on the PATH")
+}
+
+/// The holder of a [`talker`], and what an app attached to it hears.
+fn talking() -> Holder {
+    let (program, args) = talker();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Holder::start_as(program, &args, None, Some("{\"v\":1}".into()))
+}
+
+impl Holder {
+    fn chat(&self) -> client::Chat {
+        client::attach_chat(&self.address, self.child.id(), &self.token).unwrap()
+    }
+}
+
+/// The next entry, bounded.
+fn says(chat: &client::Chat) -> Option<Entry> {
+    let says = chat.says.clone();
+    within(WAIT, move || says.recv_blocking().ok()).expect("in time")
+}
+
+fn text(entry: &Entry) -> String {
+    match entry {
+        Entry::Line { text, .. } | Entry::Did(text) | Entry::Ended { why: text, .. } => {
+            text.clone()
+        }
+    }
+}
+
+fn tells(chat: &client::Chat, note: &str, line: &str) {
+    chat.act.does(&wire::Done {
+        note: note.into(),
+        lines: vec![line.to_owned()],
+        ..wire::Done::default()
+    });
+}
+
+/// What a chat of a new holder says first, whether it came before the app did or after.
+fn first(chat: &client::Chat) -> Entry {
+    chat.before.first().cloned().or_else(|| says(chat)).expect("it is up")
+}
+
+fn child_of(entry: &Entry) -> u32 {
+    let line: serde_json::Value = serde_json::from_str(&text(entry)).unwrap();
+    line["child"].as_u64().unwrap() as u32
+}
+
+fn runs(pid: u32) -> bool {
+    trunkr_askpass::peer::root(pid).is_some()
+}
+
+fn ends(pid: u32) -> bool {
+    let until = Instant::now() + WAIT;
+    while runs(pid) && Instant::now() < until {
+        thread::sleep(Duration::from_millis(50));
+    }
+    !runs(pid)
+}
+
+#[test]
+fn a_chats_agent_works_on_without_an_app_and_the_next_one_hears_all_of_it() {
+    let holder = talking();
+    let one = holder.chat();
+    assert_eq!((one.began.chat.as_str(), one.began.whole), ("{\"v\":1}", true));
+    first(&one);
+    tells(&one, "asked", "one");
+    assert_eq!(says(&one).map(|e| text(&e)).as_deref(), Some("{\"got\":\"one\"}"));
+    // The app goes in the middle of it.
+    tells(&one, "asked again", "later two");
+    drop(one);
+    thread::sleep(Duration::from_millis(900));
+    let next = holder.chat();
+    let before: Vec<String> = next.before.iter().skip(1).map(text).collect();
+    assert_eq!(before, ["asked", "{\"got\":\"one\"}", "asked again", "{\"later\":\"two\"}"]);
+    let numbers: Vec<u64> = next
+        .before
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Line { n, at, .. } if *at > 0 => Some(*n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(numbers, [1, 2, 3]);
+    tells(&next, "on", "three");
+    let Some(Entry::Line { n: 4, text, .. }) = says(&next) else { panic!("the fourth line") };
+    assert_eq!(text, "{\"got\":\"three\"}");
+}
+
+#[test]
+fn a_message_longer_than_a_frame_arrives_whole() {
+    let holder = talking();
+    let one = holder.chat();
+    first(&one);
+    tells(&one, "big", &"x".repeat(5 << 20));
+    assert_eq!(says(&one).map(|e| text(&e)), Some(format!("{{\"got\":{}}}", 5 << 20)));
+}
+
+#[test]
+fn an_agent_that_ended_alone_says_so_once_and_its_holder_goes() {
+    let mut holder = talking();
+    let one = holder.chat();
+    first(&one);
+    tells(&one, "", "bye");
+    drop(one);
+    thread::sleep(Duration::from_millis(600));
+    assert!(holder.child.try_wait().unwrap().is_none(), "it waits for an app");
+    let next = holder.chat();
+    let Some(Entry::Ended { why, .. }) = next.before.last() else { panic!("no end") };
+    assert!(why.contains("code 3"), "{why}");
+    drop(next);
+    let until = Instant::now() + WAIT;
+    while holder.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < until, "the holder stays");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn the_agent_ends_with_its_holder_and_so_does_what_it_started() {
+    // Told to.
+    let holder = talking();
+    let one = holder.chat();
+    let child = child_of(&first(&one));
+    assert!(runs(one.pid) && runs(child));
+    one.act.kill();
+    assert!(ends(one.pid) && ends(child), "told to end");
+    // Ended from outside, as the app does it.
+    let mut holder = talking();
+    let one = holder.chat();
+    let child = child_of(&first(&one));
+    launch::end_chat(holder.child.id());
+    let _ = holder.child.wait();
+    assert!(ends(one.pid) && ends(child), "the holder was ended");
+}
+
+#[test]
+fn a_terminals_app_gets_no_chat_and_a_chats_no_terminal() {
+    let holder = talking();
+    assert!(client::attach(&holder.address, holder.child.id(), &holder.token).is_err());
+    let holder = Holder::start(shell(), &[]);
+    assert!(client::attach_chat(&holder.address, holder.child.id(), &holder.token).is_err());
 }

@@ -28,6 +28,8 @@ pub struct Started {
     pub holder: u32,
     pub program: u32,
     child: Child,
+    /// It holds a chat.
+    chat: bool,
 }
 
 impl Started {
@@ -43,6 +45,10 @@ impl Started {
 
     /// Ends it (no app could attach): its program ends with it.
     pub fn end(self) {
+        if self.chat {
+            end_chat(self.holder);
+            return self.keep();
+        }
         end(self.child);
     }
 }
@@ -50,6 +56,43 @@ impl Started {
 fn end(mut child: Child) {
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Ends process `pid`, a holder.
+pub fn end_holder(pid: u32) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+        };
+        // SAFETY: plain calls on a handle opened and closed here.
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !handle.is_null() {
+                TerminateProcess(handle, 1);
+                CloseHandle(handle);
+            }
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(pid) {
+        // SAFETY: a plain signal to one process.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+/// Ends the holder of a chat, and with it the agent and all that it started. On Windows they are in
+/// one job with the holder. Elsewhere nothing but their group holds them together, as no terminal
+/// closes with the holder: it is asked, and ends them first.
+pub fn end_chat(holder: u32) {
+    #[cfg(windows)]
+    end_holder(holder);
+    #[cfg(unix)]
+    if let Ok(holder) = libc::pid_t::try_from(holder) {
+        // SAFETY: a plain signal to one process.
+        unsafe { libc::kill(holder, libc::SIGTERM) };
+    }
 }
 
 /// The one line a holder answers its spec with.
@@ -65,8 +108,10 @@ struct Report {
 pub fn start(binary: &Path, spec: impl FnOnce() -> Option<Spec>) -> io::Result<Started> {
     let mut child = spawn(binary)?;
     let holder = child.id();
+    let mut chat = false;
     let text = match spec() {
         Some(mut spec) => {
+            chat = spec.chat.is_some();
             let text = serde_json::to_vec(&spec).map(Zeroizing::new).map_err(io::Error::other);
             spec.token.zeroize();
             text
@@ -81,7 +126,7 @@ pub fn start(binary: &Path, spec: impl FnOnce() -> Option<Spec>) -> io::Result<S
         }
     };
     match serde_json::from_str::<Report>(&line) {
-        Ok(Report { pid: Some(program), .. }) => Ok(Started { holder, program, child }),
+        Ok(Report { pid: Some(program), .. }) => Ok(Started { holder, program, child, chat }),
         Ok(Report { error: Some(error), .. }) => {
             end(child);
             Err(io::Error::other(error))

@@ -3,6 +3,10 @@
 //! holder answers with its own hello, its [`State`], the first paint in [`PAINT`] pieces, [`LIVE`],
 //! then the program's output as it comes. Append-only: a kind a side does not know it skips, and
 //! the app reads the holder's version from its hello.
+//!
+//! A chat's holder ([`crate::Spec::chat`]) has no terminal: behind its hello come [`BEGAN`], what
+//! was said so far ([`SAID`]), [`LIVE`], then each line as it comes ([`SAYS`]). An entry and what an
+//! app does ([`DO`]) may be longer than a frame: they go in [`pieces`].
 
 use std::io::{self, Read};
 
@@ -43,6 +47,17 @@ pub const SCROLLBACK: u8 = 11;
 /// App → holder: the user cleared the screen (`Terminal::clears`), with one byte: 0 its rows, where
 /// the holder's hello said it can, 1 by the command `cls`, which is typed next.
 pub const CLEAR: u8 = 12;
+/// Chat, holder → app: [`Began`].
+pub const BEGAN: u8 = 13;
+/// Chat, holder → app: a piece of an entry from before ([`crate::journal::Entry`]).
+pub const SAID: u8 = 14;
+/// Chat, holder → app: a piece of a new entry.
+pub const SAYS: u8 = 15;
+/// Chat, app → holder: a piece of what the app did ([`Done`]). It counts once it is whole.
+pub const DO: u8 = 16;
+/// The bytes of all pieces of one thing at most: the longest line an agent may say, or a message
+/// with its pictures, and room for what is around it.
+pub const MAX_WHOLE: usize = 64 << 20;
 
 #[derive(Serialize, Deserialize)]
 pub struct AppHello {
@@ -58,6 +73,81 @@ pub struct HolderHello {
     /// It takes a [`CLEAR`] of the rows.
     #[serde(default)]
     pub clears: bool,
+}
+
+/// What a chat's holder says of it first.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Began {
+    /// [`crate::Spec::chat`].
+    pub chat: String,
+    /// Whether all that was said follows; else there was too much of it, and nothing does.
+    pub whole: bool,
+}
+
+/// What an app did: its own note of it, and the lines its agent gets.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Done {
+    /// Empty where there is nothing to know of it.
+    pub note: String,
+    pub lines: Vec<String>,
+    /// The agent's lines, by number, that no app will want again.
+    pub forget: Vec<u64>,
+}
+
+impl Done {
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let forget: Vec<String> = self.forget.iter().map(u64::to_string).collect();
+        for text in [&self.note, &forget.join(" ")].into_iter().chain(&self.lines) {
+            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            out.extend_from_slice(text.as_bytes());
+        }
+        out
+    }
+
+    pub fn read(mut bytes: &[u8]) -> Option<Done> {
+        let mut all = Vec::new();
+        while !bytes.is_empty() {
+            let (len, rest) = bytes.split_first_chunk::<4>()?;
+            let (text, rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
+            all.push(std::str::from_utf8(text).ok()?.to_owned());
+            bytes = rest;
+        }
+        let mut all = all.into_iter();
+        let (note, forget) = (all.next()?, all.next()?);
+        let forget = forget.split_whitespace().map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        Some(Done { note, lines: all.collect(), forget })
+    }
+}
+
+/// `bytes` as the frames of `kind` that carry them: each begins with whether it is the last.
+pub fn pieces(kind: u8, bytes: &[u8]) -> impl Iterator<Item = Vec<u8>> {
+    let count = bytes.len().div_ceil(MAX_FRAME - 1).max(1);
+    (0..count).map(move |i| {
+        let from = i * (MAX_FRAME - 1);
+        let to = bytes.len().min(from + MAX_FRAME - 1);
+        let mut payload = Vec::with_capacity(1 + to - from);
+        payload.push(u8::from(i + 1 == count));
+        payload.extend_from_slice(&bytes[from..to]);
+        frame(kind, &payload)
+    })
+}
+
+/// Puts [`pieces`] together again.
+#[derive(Default)]
+pub struct Whole(Vec<u8>);
+
+impl Whole {
+    /// The next piece's payload: all of it, once that was the last. An error past [`MAX_WHOLE`].
+    pub fn take(&mut self, payload: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        let wrong = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_owned());
+        let (last, bytes) = payload.split_first().ok_or_else(|| wrong("an empty piece"))?;
+        if self.0.len() + bytes.len() > MAX_WHOLE {
+            return Err(wrong("too long"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok((*last == 1).then(|| std::mem::take(&mut self.0)))
+    }
 }
 
 /// What the first paint does not carry. The paint is for a terminal of this size: the app sizes
@@ -144,6 +234,31 @@ mod tests {
         let mut head = vec![HELLO];
         head.extend_from_slice(&u32::MAX.to_le_bytes());
         assert!(read_frame(&mut &head[..], MAX_FRAME).is_err(), "no 4 GiB buffer for a header");
+    }
+
+    #[test]
+    fn what_is_longer_than_a_frame_goes_in_pieces() {
+        for len in [0, 5, MAX_FRAME - 1, MAX_FRAME, 3 * MAX_FRAME] {
+            let bytes: Vec<u8> = (0..len).map(|i| i as u8).collect();
+            let (mut whole, mut got) = (Whole::default(), None);
+            for sent in pieces(SAYS, &bytes) {
+                assert!(got.is_none(), "one came after the last");
+                let (kind, payload) = read_frame(&mut &sent[..], MAX_FRAME).unwrap();
+                assert_eq!(kind, SAYS);
+                got = whole.take(&payload).unwrap();
+            }
+            assert!(got == Some(bytes), "{len}");
+        }
+        assert!(Whole::default().take(&[]).is_err());
+    }
+
+    #[test]
+    fn what_an_app_did_reads_back() {
+        let lines = vec!["a".into(), String::new()];
+        let done = Done { note: "{\"ä\":1}".into(), lines, forget: vec![3, 41] };
+        assert_eq!(Done::read(&done.bytes()), Some(done));
+        assert_eq!(Done::read(&[9, 0, 0, 0, 1]), None, "cut off");
+        assert_eq!(Done::read(&[]), None);
     }
 
     /// #1185: an app that attaches to a holder of an older version still reads its state.

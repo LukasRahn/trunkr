@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub mod client;
+pub mod journal;
 pub mod launch;
 #[cfg(windows)]
 #[path = "pipe.rs"]
@@ -38,6 +39,11 @@ pub struct Spec {
     pub cell_height: u16,
     /// The theme's id (`ThemeId::id`): what colour queries and `COLORFGBG` answer.
     pub theme: String,
+    /// A chat's agent: it runs on pipes, without a terminal, and what is said is kept
+    /// ([`journal`]). The text is what the next app needs to go on with it, in the app's own
+    /// words; the holder only keeps it.
+    #[serde(default)]
+    pub chat: Option<String>,
 }
 
 /// Whether `token` is what a [`Spec`] carries: 32 random bytes as 64 lowercase hex digits.

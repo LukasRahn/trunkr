@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -17,11 +18,16 @@ use trunkr_core::shell::Clear;
 use trunkr_term::{Before, Remote, WindowSize};
 use zeroize::Zeroizing;
 
-use crate::transport::{self, Conn, Reader};
-use crate::wire::{self, HolderHello, MAX_FRAME, State};
+use crate::journal::Entry;
+use crate::transport::{self, Closer, Conn, Reader, Writer};
+use crate::wire::{self, Began, Done, HolderHello, MAX_FRAME, State, Whole};
 
 /// How long a holder has to answer an attach.
 const ATTACH_WAIT: Duration = Duration::from_secs(5);
+/// How long a chat's has to tell all that was said, once it answered.
+const TELL_WAIT: Duration = Duration::from_secs(10);
+/// What a chat's agent says that waits for the app, at most: then the holder waits, and keeps it.
+const WAITING: usize = 64;
 
 /// A holder an app is attached to: its hello and state, and the end a terminal starts on
 /// (`trunkr_term::Terminal::remote`, sized as `state` says, then to the pane).
@@ -38,22 +44,134 @@ struct Hello<'a> {
     token: &'a str,
 }
 
-/// Attaches to the holder at `address` whose process is `holder`, with its spec's `token`.
-pub fn attach(address: &str, holder: u32, token: &str) -> io::Result<Attached> {
+/// A holder that answered: what it says next, and what the app sends it.
+struct Met {
+    reader: Reader,
+    writer: Writer,
+    closer: Closer,
+    hello: HolderHello,
+    /// It answered in time, and has as long again for what is sent here next.
+    in_time: mpsc::Sender<Duration>,
+}
+
+/// Connects to the holder at `address` whose process is `holder`, and both say hello.
+fn meet(address: &str, holder: u32, token: &str) -> io::Result<Met> {
     let Conn { mut reader, mut writer, closer } = transport::connect(address, holder)?;
     // A holder that does not answer in time is left: the attach fails instead of waiting.
-    let (_answered, wait) = mpsc::channel::<()>();
+    let (in_time, wait) = mpsc::channel::<Duration>();
     let closing = closer.clone();
     thread::Builder::new().name("holder-attach".into()).spawn(move || {
-        if wait.recv_timeout(ATTACH_WAIT) == Err(mpsc::RecvTimeoutError::Timeout) {
-            closing.close();
+        let mut most = ATTACH_WAIT;
+        loop {
+            match wait.recv_timeout(most) {
+                Ok(more) => most = more,
+                Err(mpsc::RecvTimeoutError::Timeout) => return closing.close(),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
         }
     })?;
     let hello = Hello { version: wire::VERSION, token };
     let hello = Zeroizing::new(serde_json::to_vec(&hello).map_err(io::Error::other)?);
     writer.write_all(&Zeroizing::new(wire::frame(wire::HELLO, &hello)))?;
-    let theirs: HolderHello = expect(&mut reader, wire::HELLO)?;
+    let hello: HolderHello = expect(&mut reader, wire::HELLO)?;
+    Ok(Met { reader, writer, closer, hello, in_time })
+}
+
+/// A chat's holder an app is attached to.
+pub struct Chat {
+    /// The agent's process.
+    pub pid: u32,
+    pub began: Began,
+    /// What happened before, in order.
+    pub before: Vec<Entry>,
+    /// What the agent says from now on. It closes when the holder goes, which says nothing of the
+    /// agent: how that ended is an entry.
+    pub says: async_channel::Receiver<Entry>,
+    /// The journal is gone: the next app cannot go on with this agent.
+    pub full: Arc<AtomicBool>,
+    pub act: Act,
+}
+
+/// The app's way to a chat's holder. Dropped, all that was sent still goes out, and then the
+/// connection closes; the agent runs on.
+pub struct Act(Arc<mpsc::Sender<Vec<u8>>>);
+
+impl Act {
+    pub fn does(&self, done: &Done) {
+        wire::pieces(wire::DO, &done.bytes()).for_each(|frame| _ = self.0.send(frame));
+    }
+
+    /// Ends the agent and its holder.
+    pub fn kill(&self) {
+        let _ = send(&self.0, wire::KILL, &[]);
+    }
+}
+
+/// Attaches to the holder of a chat at `address` whose process is `holder`.
+pub fn attach_chat(address: &str, holder: u32, token: &str) -> io::Result<Chat> {
+    let Met { mut reader, mut writer, closer, hello, in_time } = meet(address, holder, token)?;
+    let began: Began = expect(&mut reader, wire::BEGAN)?;
+    let _ = in_time.send(TELL_WAIT);
+    let (mut before, mut whole) = (Vec::new(), Whole::default());
+    loop {
+        match wire::read_frame(&mut reader, MAX_FRAME)? {
+            (wire::SAID, piece) => {
+                // One of a kind only a newer holder knows is passed over, as its frames are.
+                before.extend(whole.take(&piece)?.and_then(Entry::read));
+            }
+            (wire::LIVE, _) => break,
+            _ => {}
+        }
+    }
+    drop(in_time);
+    let (out, queued) = mpsc::channel::<Vec<u8>>();
+    let out = Arc::new(out);
+    thread::Builder::new().name("holder-send".into()).spawn(move || {
+        for frame in queued {
+            if writer.write_all(&frame).is_err() {
+                break;
+            }
+        }
+        closer.close();
+    })?;
+    if matches!(before.last(), Some(Entry::Ended { .. })) {
+        let _ = send(&out, wire::SEEN, &[]);
+    }
+    let (tell, says) = async_channel::bounded(WAITING);
+    // It holds the way back only while the app does, or the connection would never close.
+    let back = Arc::downgrade(&out);
+    let full = Arc::new(AtomicBool::new(!began.whole));
+    let fills = full.clone();
+    thread::Builder::new().name("holder-read".into()).spawn(move || {
+        let mut whole = Whole::default();
+        while let Ok((kind, piece)) = wire::read_frame(&mut reader, MAX_FRAME) {
+            if kind == wire::BEGAN {
+                let whole = serde_json::from_slice::<Began>(&piece).is_ok_and(|began| began.whole);
+                fills.store(!whole, Ordering::SeqCst);
+            }
+            if kind != wire::SAYS {
+                continue;
+            }
+            let Ok(entry) = whole.take(&piece) else { return };
+            let Some(entry) = entry.and_then(Entry::read) else { continue };
+            let over = matches!(entry, Entry::Ended { .. });
+            if tell.send_blocking(entry).is_err() {
+                return;
+            }
+            if over && let Some(out) = back.upgrade() {
+                let _ = send(&out, wire::SEEN, &[]);
+            }
+        }
+    })?;
+    Ok(Chat { pid: hello.pid, began, before, says, full, act: Act(out) })
+}
+
+/// Attaches to the holder at `address` whose process is `holder`, with its spec's `token`.
+pub fn attach(address: &str, holder: u32, token: &str) -> io::Result<Attached> {
+    let met = meet(address, holder, token)?;
+    let Met { mut reader, mut writer, closer, hello: theirs, in_time } = met;
     let state: State = expect(&mut reader, wire::STATE)?;
+    drop(in_time);
     let (out, queued) = mpsc::channel::<Vec<u8>>();
     thread::Builder::new().name("holder-send".into()).spawn(move || {
         for frame in queued {

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::model::{Answer, AskKind, Chat, Choice, Phase, ToolKind};
+use crate::model::{Answer, AskKind, Chat, Choice, Level, Phase, ToolKind};
 
 /// A picture, as the agents take it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,17 +142,99 @@ impl Engine for Starting {
     }
 }
 
+/// What the app changes in a conversation without the agent hearing of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    /// The question from before the start was answered: it goes ([`Engine::asked_before`]).
+    Answered(u64),
+    /// The turn stood still for the user, for so many ms.
+    Waited(u64),
+    /// A line that warns.
+    Warns(String),
+    /// The plan's limit is over.
+    PastLimit,
+    /// The user says that they are signed in again.
+    SignedIn,
+}
+
+impl Edit {
+    fn apply(self, chat: &mut Chat, at: Option<u64>) {
+        match self {
+            Edit::Answered(number) => {
+                chat.asks.retain(|ask| ask.number != number);
+                chat.revision += 1;
+            }
+            Edit::Waited(ms) => chat.thread.waited(ms),
+            Edit::Warns(text) => {
+                chat.notice(at, &text, Level::Warning);
+                chat.revision += 1;
+            }
+            Edit::PastLimit => {
+                if chat.limit.take().is_some() {
+                    chat.revision += 1;
+                }
+            }
+            Edit::SignedIn => chat.signed_out = false,
+        }
+    }
+}
+
+/// All that changes an engine but the agent's own lines, for who writes it down
+/// ([`crate::record`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Did {
+    Send {
+        message: Message,
+        id: String,
+    },
+    Interrupt,
+    Answer(u64, Answer),
+    Model(String),
+    Effort(String),
+    Mode(String),
+    StopTask(String),
+    Refresh,
+    /// What, and when, where that shows.
+    Edit(Edit, Option<u64>),
+}
+
+/// What there is to write to the agent, and what the next app has to know of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Done {
+    /// Empty where nobody goes on with the program.
+    pub note: String,
+    pub lines: Vec<String>,
+    /// The agent's lines, by number, that need not be kept.
+    pub forget: Vec<u64>,
+}
+
+/// A name for a message, which the agent says back once it read it.
+pub(crate) fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 pub trait Engine: Send {
     fn chat(&self) -> &Chat;
     fn chat_mut(&mut self) -> &mut Chat;
     /// The time (Unix ms) of what comes next.
     fn set_now(&mut self, now: u64);
+    /// The next line is the `n`th the agent said.
+    fn hears(&mut self, _n: u64) {}
     /// One line from the agent.
     fn receive(&mut self, line: &str);
     /// The lines to write to it, in order.
     fn take_out(&mut self) -> Vec<String>;
+    /// The same with what there is to know of them. `None`: nothing was done.
+    fn take_done(&mut self) -> Option<Done> {
+        let lines = self.take_out();
+        (!lines.is_empty()).then(|| Done { lines, ..Done::default() })
+    }
     /// Sends `message` now: as a new turn, or into the one that runs.
     fn send(&mut self, message: Message);
+    /// The same under a name of the caller's, where the agent says back which it read.
+    fn send_as(&mut self, message: Message, _id: String) {
+        self.send(message);
+    }
     /// Whether a message can go into a turn that runs.
     fn steers(&self) -> bool {
         true
@@ -178,6 +260,10 @@ pub trait Engine: Send {
     fn read_step(&mut self, _flow: &str, _id: &str, _past: &crate::history::Past) {}
     /// Looks again at what only shows when asked for (the context's fill, the plan's use).
     fn refresh(&mut self) {}
+    /// Changes what shows at `at`, and the agent hears nothing of it.
+    fn edit(&mut self, edit: Edit, at: Option<u64>) {
+        edit.apply(self.chat_mut(), at);
+    }
     /// The user just agreed to what was asked before the start ([`Starting::ask_trust`]).
     fn agreed(&mut self) -> bool {
         false

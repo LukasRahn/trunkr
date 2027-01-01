@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::changes::same_place;
 use crate::claude::{choice, set_sent, visible};
-use crate::engine::{Engine, Message};
+use crate::engine::{Engine, Message, new_id};
 use crate::model::*;
 use crate::page;
 use crate::picture::{self, Picture};
@@ -1145,12 +1145,11 @@ impl Codex {
             "reasoning_effort": self.chat.effort, "developer_instructions": null}})
     }
 
-    fn talk(&mut self, text: &str, input: Vec<Value>, images: Vec<Picture>) {
+    fn talk(&mut self, text: &str, input: Vec<Value>, images: Vec<Picture>, id: String) {
         let at = self.at();
         self.turn_runs();
         let kind = Kind::User { text: cut(text), images, sent: Sent::Waiting };
         let entry = self.chat.thread.push(at, "", kind);
-        let id = uuid::Uuid::new_v4().to_string();
         self.sent.insert(id.clone(), entry);
         if self.chat.title.is_none() && !text.is_empty() {
             self.chat.title = Some(title_of(text));
@@ -1198,6 +1197,10 @@ impl Engine for Codex {
     }
 
     fn send(&mut self, message: Message) {
+        self.send_as(message, new_id());
+    }
+
+    fn send_as(&mut self, message: Message, id: String) {
         if matches!(self.chat.phase, Phase::Ended(_) | Phase::Starting) {
             return;
         }
@@ -1243,7 +1246,7 @@ impl Engine for Codex {
         if let Some((name, path)) = skill {
             input.push(json!({"type": "skill", "name": name, "path": path}));
         }
-        self.talk(&text, input, message.images.iter().map(Picture::from).collect());
+        self.talk(&text, input, message.images.iter().map(Picture::from).collect(), id);
     }
 
     fn interrupt(&mut self) {

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 use trunkr_core::sftp::visible_name;
 
-use crate::engine::{Engine, Message};
+use crate::engine::{Engine, Message, new_id};
 use crate::flow::{Flow, StepState};
 use crate::history::Past;
 use crate::model::*;
@@ -51,6 +51,8 @@ pub struct Claude {
     now: u64,
     out: Vec<String>,
     next: u64,
+    /// How often a command's output was asked for.
+    looks: u64,
     calls: HashMap<String, Call>,
     open: Vec<Open>,
     /// The question that stood open when the last program in this conversation ended.
@@ -131,6 +133,7 @@ impl Claude {
             now: 0,
             out: Vec::new(),
             next: 0,
+            looks: 0,
             calls: HashMap::new(),
             open: Vec::new(),
             before: None,
@@ -156,7 +159,10 @@ impl Claude {
 
     fn request(&mut self, call: Call, request: Value) {
         self.next += 1;
-        let id = format!("t{}", self.next);
+        self.request_as(format!("t{}", self.next), call, request);
+    }
+
+    fn request_as(&mut self, id: String, call: Call, request: Value) {
         self.out.push(
             json!({"type": "control_request", "request_id": id, "request": request}).to_string(),
         );
@@ -1295,10 +1301,13 @@ impl Engine for Claude {
     }
 
     fn send(&mut self, message: Message) {
+        self.send_as(message, new_id());
+    }
+
+    fn send_as(&mut self, message: Message, uuid: String) {
         if matches!(self.chat.phase, Phase::Ended(_)) {
             return;
         }
-        let uuid = uuid::Uuid::new_v4().to_string();
         let mut content: Vec<Value> = message
             .images
             .iter()
@@ -1489,7 +1498,10 @@ impl Engine for Claude {
         let asked = Call::Output(id.to_owned());
         let command = self.chat.task(id).is_some_and(|t| t.kind == TaskKind::Command);
         if command && !self.calls.values().any(|c| *c == asked) {
-            self.request(asked, json!({"subtype": "get_task_output", "task_id": id}));
+            // Counted apart: a next app's engine does not ask it again ([`crate::record`]).
+            self.looks += 1;
+            let name = format!("o{}-{}", self.now, self.looks);
+            self.request_as(name, asked, json!({"subtype": "get_task_output", "task_id": id}));
         }
     }
 

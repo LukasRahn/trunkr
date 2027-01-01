@@ -537,6 +537,7 @@ impl Holders {
                 cell_width: its_size.cell_width,
                 cell_height: its_size.cell_height,
                 theme: theme.id().into(),
+                chat: None,
             })
         })?;
         let processes = (started.holder, started.program);

@@ -6551,6 +6551,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "trunkr_core",
+ "trunkr_holder",
  "trunkr_pulse",
  "uuid",
 ]
@@ -6626,6 +6627,7 @@ dependencies = [
  "tempfile",
  "trunkr_askpass",
  "trunkr_core",
+ "trunkr_process",
  "trunkr_term",
  "windows-sys 0.59.0",
  "zeroize",

@@ -4,8 +4,8 @@
 
 use trunkr_pulse::come_back::words;
 
-use crate::engine::{Engine, Message, Starting};
-use crate::model::{Answer, Ask, AskKind, Chat, Kind, Level, Outcome, Phase, Sent, cut};
+use crate::engine::{Edit, Engine, Message, Starting};
+use crate::model::{Answer, Ask, AskKind, Chat, Kind, Outcome, Phase, Sent, cut};
 use crate::offer::Choice;
 
 /// How long an agent that is up may take to name its models, in milliseconds.
@@ -364,11 +364,9 @@ impl Talk {
     /// The answer to a question of before the restart goes out as a message; dismissed, the agent
     /// rests.
     fn answer_from_before(&mut self, number: u64, answer: Answer, time: u64) {
-        let chat = self.engine.chat_mut();
-        let Some(at) = chat.asks.iter().position(|ask| ask.number == number) else { return };
+        let Some(ask) = self.chat().asks.iter().find(|ask| ask.number == number) else { return };
         let mut says = Vec::new();
-        if let (AskKind::Questions(all), Answer::Questions(given)) = (&chat.asks[at].kind, &answer)
-        {
+        if let (AskKind::Questions(all), Answer::Questions(given)) = (&ask.kind, &answer) {
             if given.len() != all.len() || given.iter().all(Vec::is_empty) {
                 return;
             }
@@ -377,8 +375,7 @@ impl Talk {
         }
         let text = words::answers(&says);
         let answers = !says.is_empty();
-        chat.asks.remove(at);
-        chat.revision += 1;
+        self.engine.edit(Edit::Answered(number), None);
         self.note_wait(time);
         match answers {
             true => self.submit(Message::says(text), false, time),
@@ -393,7 +390,7 @@ impl Talk {
             (true, None) => self.asked = Some(now),
             (false, Some(from)) => {
                 self.asked = None;
-                self.engine.chat_mut().thread.waited(now.saturating_sub(from));
+                self.engine.edit(Edit::Waited(now.saturating_sub(from)), None);
             }
             _ => {}
         }
@@ -425,9 +422,7 @@ impl Talk {
                 self.send(message);
             }
             let at = (self.now > 0).then_some(self.now);
-            let chat = self.engine.chat_mut();
-            chat.notice(at, NO_PICTURES, Level::Warning);
-            chat.revision += 1;
+            self.engine.edit(Edit::Warns(NO_PICTURES.into()), at);
             // Nothing of it went out: the next one may.
             return self.look();
         }
@@ -449,9 +444,8 @@ impl Talk {
     }
 
     fn go_past_limit(&mut self, now: u64) {
-        let chat = self.engine.chat_mut();
-        if chat.limit.take().is_some() {
-            chat.revision += 1;
+        if self.chat().limit.is_some() {
+            self.engine.edit(Edit::PastLimit, None);
         }
         if self.halt == Some(Outcome::Failed) {
             self.halt = None;
@@ -485,7 +479,9 @@ impl Talk {
 
     /// Lets the queue go on after a stop or a failure, or tries again at a limit or signed out.
     pub fn go_on(&mut self, time: u64) {
-        self.engine.chat_mut().signed_out = false;
+        if self.chat().signed_out {
+            self.engine.edit(Edit::SignedIn, None);
+        }
         (self.held, self.halt) = (None, None);
         self.queue.iter_mut().for_each(|q| q.kept = false);
         self.go_past_limit(time);
