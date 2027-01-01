@@ -7,6 +7,7 @@ use std::fs;
 use common::{Checkout, filter, path, plain, repo, service, spelled, trap};
 use trunkr_core::text_find::{Found, Needle};
 use trunkr_git::run::Watch;
+use trunkr_git::search::IGNORED;
 
 fn files(main: &Checkout, folder: &str) -> Vec<String> {
     let mut of = main.git.files(&main.at, folder, &Watch::default()).unwrap().paths;
@@ -56,6 +57,32 @@ fn the_files_are_what_git_keeps_and_what_is_new() {
     let src = spelled(&main.dir.join("src"));
     assert_eq!(files(&main, &src), ["Größe.ts", "new.ts", "seats/hold.ts"]);
     assert_eq!(search(&main, &src, "HOLD", false), ["seats/hold.ts:1:hold(seats)"]);
+}
+
+/// Whoever asks for a folder git ignores gets no empty list for an answer.
+#[test]
+fn a_folder_that_is_ignored_is_not_git_s_to_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main = Checkout::new(tmp.path());
+    main.write(".gitignore", "scratch/\n");
+    main.write("scratch/deep/draft.md", "zebra\n");
+    main.write("scratch/kept.md", "zebra\n");
+    main.write("src/a.ts", "a\n");
+    main.commit("one");
+    let needle = Needle::new("zebra", false).unwrap();
+    let asked = |folder: &str| {
+        let folder = spelled(&main.dir.join(folder));
+        let files = main.git.files(&main.at, &folder, &Watch::default()).map(|of| of.paths);
+        let found = main.git.search(&main.at, &folder, &needle, &Watch::default());
+        (files, found.map(|found| found.files.len()))
+    };
+    let ignored = (Err(IGNORED.into()), Err(IGNORED.into()));
+    assert_eq!((asked("scratch"), asked("scratch/deep")), (ignored.clone(), ignored.clone()));
+    assert_eq!(asked("src"), (Ok(vec!["a.ts".into()]), Ok(0)));
+    // Also where git keeps a file of it.
+    plain(&main.dir, &["add", "-f", "scratch/kept.md"]);
+    main.commit("kept");
+    assert_eq!(asked("scratch"), ignored);
 }
 
 #[test]

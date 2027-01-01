@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 
 use trunkr_core::sftp::visible_name;
 
-use crate::run::{Call, SCAN};
-use crate::service::{Git, RepoAt, not_run};
+use crate::in_the_way::Differs;
+use crate::service::{Git, RepoAt};
 
 /// The links out of a worktree, in a folder of their own beside it. Dropped, each goes back to its
 /// place: git refused.
@@ -72,28 +72,12 @@ impl Drop for Aside {
 }
 
 impl Git {
-    /// Refuses a step that would write or delete in another folder, through a link: it changes the files
-    /// that are in each difference `between` names, as `git diff` reads them. Commits git cannot compare
-    /// are for the step itself to say.
-    pub(crate) fn past_no_link(&self, at: &RepoAt, between: &[&str]) -> Result<(), String> {
+    /// Refuses a step that would write or delete in another folder, through a link: these files change.
+    pub(crate) fn past_no_link(&self, at: &RepoAt, changes: &[Differs]) -> Result<(), String> {
         if !cfg!(windows) || !self.is_here() {
             return Ok(());
         }
-        let mut changed: Option<Vec<String>> = None;
-        for between in between {
-            let args = ["diff", "--name-only", "--no-renames", "-z", between, "--"];
-            let out = self.run(&Call::new(&args, &at.root, &SCAN)).map_err(not_run)?;
-            if out.code != 0 {
-                return Ok(());
-            }
-            let paths: HashSet<&str> = out.stdout.split('\0').collect();
-            match &mut changed {
-                Some(changed) => changed.retain(|path| paths.contains(&**path)),
-                None => changed = Some(out.stdout.split('\0').map(str::to_owned).collect()),
-            }
-        }
-        let changed = changed.unwrap_or_default();
-        match link_on_the_way(Path::new(&at.root), changed.iter().map(String::as_str)) {
+        match link_on_the_way(Path::new(&at.root), changes.iter().map(|it| it.path.as_str())) {
             Some(link) => Err(format!(
                 "{} leads to another folder, where files would change. Use a terminal",
                 visible_name(link)

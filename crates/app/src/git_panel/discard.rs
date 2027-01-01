@@ -152,7 +152,7 @@ fn undone_line(first: &str, undone: &Undone) -> Result<String, (String, String)>
 }
 
 /// A discard's row in "Discarded files".
-fn kept_label(kept: &Kept) -> String {
+pub(super) fn kept_label(kept: &Kept) -> String {
     match kept.files {
         1 => name(&kept.first),
         n => format!("{} and {} more", name(&kept.first), n - 1),

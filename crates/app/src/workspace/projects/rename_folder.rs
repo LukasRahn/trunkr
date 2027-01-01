@@ -263,10 +263,14 @@ impl Look {
         if let Some((_, new)) = moves.folders().find(taken) {
             return Err(format!("{} is there already", visible_name(last_name(&new))));
         }
+        // Of a plain folder those of the repositories in it.
+        let within = git.within(&moves, &projects);
+        git.can_move_within(&within)?;
         let linked: Vec<String> = linked_worktrees(path)
             .into_iter()
             .map(|it| it.folder)
             .filter(|it| Path::new(it).is_dir())
+            .chain(within.into_iter().flat_map(|it| it.linked))
             .collect();
         let old = || std::iter::once(&folder).chain(&linked);
         if old().filter_map(|it| moves.to(it)).any(|it| too_long_to_start_in(&it)) {

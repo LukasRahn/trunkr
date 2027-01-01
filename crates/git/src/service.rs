@@ -2106,9 +2106,9 @@ mod tests {
         assert!(only(&calls, "update-ref").is_empty());
     }
 
-    /// `lines` without the look for links a step would go through, which only Windows needs.
+    /// `lines` without the look for links a step would go through, and for what is in its way.
     fn but_the_look(mut lines: Vec<String>) -> Vec<String> {
-        lines.retain(|line| !line.starts_with("diff --name-only "));
+        lines.retain(|line| !line.starts_with("diff --raw "));
         lines
     }
 
@@ -2387,7 +2387,7 @@ mod tests {
             let long = is(&["worktree remove", "checkout"]);
             let want = if is(&["branch -d"]) { WRITE } else { LOCAL };
             // What the switch would change, which takes a look at both commits.
-            let want = if is(&["diff --name-only"]) { SCAN } else { want };
+            let want = if is(&["diff --raw"]) { crate::in_the_way::FAR } else { want };
             assert_eq!(c.opts, if long { HOOKS } else { want }, "{line}");
         }
         assert!(HOOKS.timeout > WRITE.timeout && WRITE.timeout > LOCAL.timeout);

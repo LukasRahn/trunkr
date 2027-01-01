@@ -92,7 +92,7 @@ impl Git {
     }
 
     /// Switches the checkout to a branch. One of a remote gets a local one of its name, which
-    /// follows it. git refuses when that would write over something that is not committed.
+    /// follows it. Refused when that would write over something that is not committed.
     ///
     /// The `--` at the end means refs only: without it a name that is also a file's would be that
     /// file, and `git checkout README.md` silently reverts it.
@@ -121,7 +121,7 @@ impl Git {
             return Err(invalid.into());
         }
         if let Some(to) = to {
-            self.past_no_link(at, &[&format!("HEAD..{to}")])?;
+            self.may_step(at, &[&format!("HEAD..{to}")])?;
         }
         let out = self.write(&Call::new(args, &at.root, &HOOKS)).map_err(not_run)?;
         if out.code != 0 {

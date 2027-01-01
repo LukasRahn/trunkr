@@ -298,6 +298,7 @@ impl Workspace {
             Some(match &it.fit {
                 Fit::Clash(files) => format!("{name} would clash in {}", files_short(files)),
                 Fit::Open(files) => format!("{name} has {} uncommitted", files_short(files)),
+                Fit::InTheWay(files) => format!("{name} has {} in the way", files_short(files)),
                 Fit::Fits => name,
             })
         }));
@@ -499,6 +500,10 @@ impl Workspace {
                     let has = if files.len() == 1 { "is" } else { "are" };
                     it.stays.push((goes, format!("{} {has} not committed", files_short(&files))));
                 }
+                Fit::InTheWay(files) => {
+                    let has = if files.len() == 1 { "is" } else { "are" };
+                    it.stays.push((goes, format!("{} {has} in the way", files_short(&files))));
+                }
             }
         }
         self.projects.following.push(it);
@@ -564,23 +569,27 @@ impl Workspace {
         let offers = !it.clash.is_empty();
         let (folder, name) = (goes.folder.clone(), goes.name.clone());
         let mut done = false;
-        match took {
+        let said = match took {
             Ok(Took::Done(moved)) => {
                 done = true;
                 it.went.borrow_mut().extend(moved.map(|moved| (goes, moved, renames)));
+                Message::news(name, format!("Up to date with {main}"))
             }
-            Ok(Took::Clash(files)) => it.clash.push((goes, files)),
-            Err(why) => it.stays.push((goes, why)),
-        }
+            Ok(Took::Clash(files)) => {
+                it.clash.push((goes, files));
+                Message::news(name, format!("Would clash with {main} by now"))
+            }
+            Err(why) => {
+                let said = Message::failed(name, format!("Not updated. {why}"));
+                it.stays.push((goes, why));
+                said
+            }
+        };
         if done {
             self.say_updated(&folder, cx);
         }
         self.checkout_moved(&project, &folder, cx);
         if let Some(late) = late {
-            let said = match done {
-                true => Message::news(name, format!("Up to date with {main}")),
-                false => Message::news(name, format!("Would clash with {main} by now")),
-            };
             if !offers {
                 self.take_message(late, cx);
             }

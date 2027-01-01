@@ -7,7 +7,7 @@ use crate::js::js_space;
 use crate::picker::{Fit, begins_a_word, has_letters};
 
 /// Every file of a folder, by its path from there with `/` between the parts.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Names {
     text: String,
     /// The same in small letters, which is not always as long.

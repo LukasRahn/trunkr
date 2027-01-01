@@ -242,6 +242,8 @@ impl Rename {
         if self.git.is_trusted(&new) && has_git(Path::new(&new)) {
             mend_worktrees(&self.git, &new, &self.past, &moves);
         }
+        let known: Vec<String> = self.known.iter().map(|folder| moves.now(folder)).collect();
+        mend_within(&self.git, &known, &self.past, &moves);
         let linked: Vec<String> =
             linked_worktrees(Path::new(&new)).into_iter().map(|it| moves.now(&it.folder)).collect();
         let known = [&self.known[..], &names_before(&linked, &moves)].concat();
@@ -297,12 +299,21 @@ impl Rename {
             return Err(Why::Taken);
         }
         let Some((old, new)) = moves.folders().next() else { return Err(Why::Taken) };
+        let within = self.git.within(moves, &self.known);
+        self.git.can_mend(&within).map_err(Why::Said)?;
         self.write(&self.journal)
             .map_err(|e| Why::Said(format!("Trunkr could not write to its folder: {e}")))?;
         self.git.follow_folders(moves);
         // One that git had lost already keeps nobody from it.
         let linked = linked_worktrees(Path::new(&old)).into_iter().filter(|it| it.whole);
         let linked: Vec<String> = linked.map(|it| it.folder).collect();
+        // As `linked` are to the folder's own.
+        let mends = |moves: &Moves| {
+            within.iter().filter(|it| !it.linked.is_empty()).try_for_each(|it| {
+                let linked: Vec<String> = it.linked.iter().map(|path| moves.now(path)).collect();
+                self.git.repair_worktrees(&moves.now(&it.main), &linked)
+            })
+        };
         let (own, others) = moves.apart();
         let mut moves = match journal::rename(moves, journal::PATIENCE) {
             Ok(()) => moves.clone(),
@@ -331,9 +342,13 @@ impl Rename {
             true => self.git.repair_worktrees(&new, &there),
             false => Ok(()),
         };
-        if let Err(why) = repaired {
+        if let Err(why) = repaired.and_then(|()| mends(&moves)) {
             if journal::rename(&moves.back(), journal::PATIENCE).is_ok() {
-                if let Err(e) = self.git.repair_worktrees(&old, &linked) {
+                let own = match has_git(Path::new(&old)) {
+                    true => self.git.repair_worktrees(&old, &linked),
+                    false => Ok(()),
+                };
+                for e in [own, mends(&Moves::default())].into_iter().filter_map(Result::err) {
                     log::error!("a worktree is not linked: {e}");
                 }
                 self.take_back();
@@ -352,7 +367,11 @@ impl Rename {
         if let Err(e) = discard::move_roots(&Path::new(&new).join(".git"), &moves) {
             log::error!("what was discarded in a renamed project cannot be brought back: {e}");
         }
-        let known: Vec<String> = self.known.iter().chain(&linked).cloned().collect();
+        for it in &within {
+            move_discards(&moves.now(&it.main), &moves);
+        }
+        let all = within.iter().flat_map(|it| &it.linked);
+        let known: Vec<String> = self.known.iter().chain(&linked).chain(all).cloned().collect();
         Ok(Done { carried: self.carry(&moves, &known, true), moves, unlinked, same: true })
     }
 }
@@ -391,6 +410,25 @@ pub fn mend_worktrees(git: &Git, main: &str, past: &Past, moves: &Moves) {
     }
     if let Err(e) = git.repair_worktrees(main, &there) {
         log::warn!("a worktree is not linked: {e}");
+    }
+}
+
+/// The same for the repositories in the folders `moves` gave their names, those on `known` and those the
+/// user vouched for, and what was discarded in them. Blocks.
+fn mend_within(git: &Git, known: &[String], past: &Past, moves: &Moves) {
+    for it in git.within(&moves.back(), known) {
+        if git.is_trusted(&it.main) {
+            mend_worktrees(git, &it.main, past, moves);
+        }
+        move_discards(&it.main, moves);
+    }
+}
+
+/// What was discarded in the folders of `moves` can be brought back under their new names: for a repository
+/// in one of them, now on `main`.
+fn move_discards(main: &str, moves: &Moves) {
+    if let Err(e) = discard::move_roots(&Path::new(main).join(".git"), moves) {
+        log::error!("what was discarded in a renamed folder cannot be brought back: {e}");
     }
 }
 
@@ -483,6 +521,8 @@ fn finish(
     let past = Past::load(&file.config, WINDOWS);
     let mut known = names_before(&linked, &moves);
     file.config.values().for_each(|value| names_in(value, &moves, &mut known));
+    let there: Vec<String> = known.iter().map(|folder| moves.now(folder)).collect();
+    mend_within(git, &there, &past, &moves);
     let left = kept(&file.config).follow(&moves, &known, &past, &[], !journal.picked).left;
     if !left.is_none() {
         log::warn!("something of a renamed project stayed behind: {left:?}");
@@ -755,6 +795,73 @@ mod tests {
         assert_eq!(past.now(&shop.at("shop/src"), 1), shop.at("store/src"));
         let log = fs::read_to_string(shop.log(&shop.at("store"))).unwrap();
         assert_eq!(extract_cwd(&log), Some(shop.at("shop")), "nobody writes in a conversation");
+    }
+
+    /// WHEN a plain folder gets another name that has a repository with worktrees in it THEN git finds
+    /// them there, and what was discarded in it can be brought back; as after a next start that finishes
+    /// it. Where git may not link them again nothing gets another name.
+    #[test]
+    fn the_repositories_in_a_plain_folder_go_along() {
+        use trunkr_git::run::Watch;
+
+        let shop = Shop::new();
+        let name = |folder: &str, path: &str| shop.at(&format!("{folder}/{path}"));
+        let site = name("clients", "site");
+        fs::create_dir_all(&site).unwrap();
+        plain(&site, &["-c", "init.defaultBranch=main", "init", "-q"]);
+        fs::write(Path::new(&site).join("a.txt"), "a").unwrap();
+        plain(&site, &["add", "."]);
+        plain(&site, &["commit", "-qm", "first"]);
+        let fix = name("clients", "site.worktrees/fix");
+        plain(&site, &["worktree", "add", "-q", "-b", "fix", &fix]);
+        let git = || {
+            let trust = TrustStore::open(Some(shop.trust()), Platform::current());
+            Git::new(Box::new(run_git), trust)
+        };
+        let rename = |from: &str, to: &str| {
+            let moves = Moves::rename(&shop.at(from), to, false, WINDOWS);
+            let (git, known) = (Arc::new(git()), vec![shop.at(from)]);
+            let addresses = Vec::new();
+            let journal = Journal { moves, addresses, called: None, ..shop.rename().journal };
+            Rename { git, known, journal, ..shop.rename() }
+        };
+        TrustStore::open(Some(shop.trust()), Platform::current()).trust(&site);
+        let discard = |site: &str| {
+            fs::write(Path::new(site).join("a.txt"), "a day of work").unwrap();
+            let git = git();
+            let at = git.repo_at(site).unwrap();
+            let changes = git.changes(&at, &Watch::default()).unwrap();
+            git.discard(&at, &changes.entries).unwrap().id
+        };
+        let is_whole = |folder: &str, id: &str| {
+            let [site, fix] = ["site", "site.worktrees/fix"].map(|path| name(folder, path));
+            assert_eq!(plain(&fix, &["rev-parse", "--abbrev-ref", "HEAD"]), "fix");
+            let listed = plain(&site, &["worktree", "list", "--porcelain"]);
+            assert!(!listed.contains("prunable"), "{listed}");
+            let git = git();
+            let at = git.repo_at(&site).unwrap();
+            git.undo_discard(&at, id).unwrap();
+            let text = fs::read_to_string(Path::new(&site).join("a.txt")).unwrap();
+            assert_eq!(text, "a day of work");
+        };
+        let id = discard(&site);
+        rename("clients", "kunden").run().ok().unwrap();
+        is_whole("kunden", &id);
+
+        // Cut off once the folder had its name.
+        shop.finish();
+        plain(&name("kunden", "site"), &["checkout", "-q", "a.txt"]);
+        let id = discard(&name("kunden", "site"));
+        rename("kunden", "clients").note().unwrap();
+        fs::rename(shop.at("kunden"), shop.at("clients")).unwrap();
+        shop.finish();
+        is_whole("clients", &id);
+
+        fs::remove_file(shop.trust()).unwrap();
+        let Err(Why::Said(why)) = rename("clients", "kunden").run() else { panic!("it went") };
+        assert_eq!(why, "site in it has worktrees and is not trusted");
+        assert!(Path::new(&fix).is_dir());
+        assert_eq!(journal::read(&shop.data(), WINDOWS), []);
     }
 
     /// Somebody made both folders, or gave the first its old name again: nothing is guessed.

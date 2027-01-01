@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use trunkr_core::folder_move::Moves;
 use trunkr_core::path_links::is_network_path;
+use trunkr_core::sftp::visible_name;
 
 use crate::diff::GIT_DIRS_ARGS;
 use crate::drafts::{Drafts, Pull};
@@ -72,6 +73,60 @@ pub fn linked_worktrees(main: &Path) -> Vec<Linked> {
         Some(Linked { folder: folder.to_string_lossy().into_owned(), whole })
     };
     all.filter_map(one).collect()
+}
+
+/// A repository in a folder that gets another name, or with a worktree there. It is not on that folder
+/// itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Within {
+    /// Its own checkout.
+    pub main: String,
+    /// Those of its worktrees that git finds, wherever they are.
+    pub linked: Vec<String>,
+}
+
+impl Within {
+    /// Of the folder `at`, or the next one up that is a checkout and in one of the folders of `moves`.
+    fn of(at: &Path, moves: &Moves) -> Option<Within> {
+        let inside = |at: &&Path| moves.to(&at.to_string_lossy()).is_some();
+        let own = |at: &&Path| at.join(".git").symlink_metadata().is_ok();
+        let (_, common) = preflight::dirs_at(at.ancestors().take_while(inside).find(own)?)?;
+        // A submodule goes with its repository, and a bare one has no folder that is a project's.
+        let main = common.parent().filter(|_| common.ends_with(".git"))?;
+        let linked = linked_worktrees(main).into_iter().filter(|it| it.whole);
+        let linked = linked.map(|it| it.folder).collect();
+        Some(Within { main: straight(main).to_string_lossy().into_owned(), linked })
+    }
+
+    fn name(&self) -> String {
+        visible_name(self.main.rsplit(['/', '\\']).next().unwrap_or(&self.main))
+    }
+}
+
+/// How many folders in one that is no repository are looked at for some.
+const LOOKED_AT: usize = 1_000;
+
+/// The checkouts in the plain folder `folder` and in the folders right below it.
+fn checkouts_below(folder: &Path) -> Vec<PathBuf> {
+    let (mut found, mut looked) = (Vec::new(), 0);
+    let mut below = |folder: &Path| -> Vec<PathBuf> {
+        let all = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let plain = all.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+        let named = plain.map(|entry| entry.path()).filter(|path| {
+            path.file_name().is_some_and(|name| name != "node_modules" && name != ".git")
+        });
+        let some: Vec<PathBuf> = named.take(LOOKED_AT.saturating_sub(looked)).collect();
+        looked += some.len();
+        let (own, plain) = some
+            .into_iter()
+            .partition::<Vec<_>, _>(|path| path.join(".git").symlink_metadata().is_ok());
+        found.extend(own);
+        plain
+    };
+    for folder in below(folder) {
+        below(&folder);
+    }
+    found
 }
 
 /// `path` without a `..`, going by its names alone.
@@ -155,6 +210,52 @@ impl Git {
             return Err("A worktree of it has submodules".into());
         }
         Ok(())
+    }
+
+    /// The repositories in the folders of `moves` and those with a worktree there, but for the one on the
+    /// first folder itself: what the user vouched for, what has a folder in `known`, and what lies close
+    /// below a plain folder. By their files alone.
+    pub fn within(&self, moves: &Moves, known: &[String]) -> Vec<Within> {
+        let Some((folder, _)) = moves.folders().next().filter(|_| self.is_here()) else {
+            return Vec::new();
+        };
+        let folder = Path::new(&folder);
+        let mut all: Vec<PathBuf> = known.iter().map(PathBuf::from).collect();
+        all.extend(self.store().list().into_iter().map(PathBuf::from));
+        if !folder.join(".git").exists() {
+            all.extend(checkouts_below(folder));
+        }
+        let mut found: Vec<Within> = Vec::new();
+        let real = |main: &str| preflight::real(Path::new(main)).to_string_lossy().into_owned();
+        let own = real(&folder.to_string_lossy());
+        let mut seen = vec![own];
+        for within in all.iter().filter_map(|at| Within::of(at, moves)) {
+            let main = real(&within.main);
+            if !seen.iter().any(|known| same_path(known, &main)) {
+                seen.push(main);
+                found.push(within);
+            }
+        }
+        found
+    }
+
+    /// Whether the repositories `within` folders that get another name let them: as [`Self::can_move`].
+    pub fn can_move_within(&self, within: &[Within]) -> Result<(), String> {
+        self.can_mend(within)?;
+        for it in within.iter().filter(|it| self.is_trusted(&it.main)) {
+            let Ok(at) = self.repo_at(&it.main) else { continue };
+            self.can_move(&at).map_err(|why| format!("{}: {why}", it.name()))?;
+        }
+        Ok(())
+    }
+
+    /// Whether their worktrees can be linked again: git runs only where the user vouched for it.
+    pub fn can_mend(&self, within: &[Within]) -> Result<(), String> {
+        let cannot = |it: &&Within| !it.linked.is_empty() && !self.is_trusted(&it.main);
+        match within.iter().find(cannot) {
+            Some(it) => Err(format!("{} in it has worktrees and is not trusted", it.name())),
+            None => Ok(()),
+        }
     }
 
     /// From now on git runs nowhere in the folders of `moves`, until what this returns is dropped: a
@@ -256,7 +357,7 @@ impl Git {
             None => Ok(()),
             Some(path) => {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-                let name = trunkr_core::sftp::visible_name(name);
+                let name = visible_name(name);
                 Err(failure(&said, &format!("git does not find the worktree {name}")))
             }
         }

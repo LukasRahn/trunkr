@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use crate::changes::Entry;
 use crate::finish::Was;
+use crate::in_the_way::new_in;
 use crate::operation::Go;
 use crate::remote::{DEFAULTS, Ended, Pulled};
 use crate::run::{Call, LOCAL, SCAN, WRITE, Watch};
@@ -30,6 +31,8 @@ pub enum Fit {
     Clash(Vec<String>),
     /// These files are not committed there, and would change.
     Open(Vec<String>),
+    /// These stand where new ones would come, and git does not know them.
+    InTheWay(Vec<String>),
 }
 
 /// A worktree that is behind.
@@ -60,6 +63,7 @@ pub enum Took {
 }
 
 const NOT_THERE: &str = "git could not look into this worktree";
+const NO_DIFF: &str = "git diff failed";
 
 impl Git {
     /// The branch everybody's work goes to in `root`'s repository, as the last fetch left it. `None`:
@@ -163,17 +167,23 @@ impl Git {
         if apart.behind == 0 || self.is_done(&at, branch, trunk, &was.tip, apart.ahead) {
             return Ok(None);
         }
-        let incoming = self.names(&at, &format!("HEAD...{}", trunk.tip))?;
+        let changes = self.differs(&at, &format!("HEAD...{}", trunk.tip))?.ok_or(NO_DIFF)?;
+        let incoming: HashSet<String> = changes.iter().map(|it| it.path.clone()).collect();
         let open: Vec<String> =
             self.changes(&at, watch)?.entries.into_iter().map(path_of).collect();
         let under: Vec<String> = open.into_iter().filter(|path| incoming.contains(path)).collect();
         let fit = if !under.is_empty() {
             Fit::Open(under)
         } else {
-            let own = (apart.ahead > 0).then(|| self.would_clash(&at, trunk, &incoming));
-            match own.transpose()?.unwrap_or_default() {
-                clash if clash.is_empty() => Fit::Fits,
-                clash => Fit::Clash(clash),
+            match self.unknown_at(&at, &new_in(&changes))? {
+                there if !there.is_empty() => Fit::InTheWay(there),
+                _ => {
+                    let own = (apart.ahead > 0).then(|| self.would_clash(&at, trunk, &incoming));
+                    match own.transpose()?.unwrap_or_default() {
+                        clash if clash.is_empty() => Fit::Fits,
+                        clash => Fit::Clash(clash),
+                    }
+                }
             }
         };
         let used = self.used(&at, &[]);
@@ -211,19 +221,11 @@ impl Git {
             // The tree it made comes first.
             1 => Ok(distinct(out.stdout.split('\0').skip(1).filter(|name| !name.is_empty()))),
             _ => {
-                let own = self.names(at, &format!("{}...HEAD", trunk.tip))?;
-                Ok(distinct(incoming.intersection(&own).map(String::as_str)))
+                let own = self.differs(at, &format!("{}...HEAD", trunk.tip))?.ok_or(NO_DIFF)?;
+                let own = own.iter().map(|it| it.path.as_str());
+                Ok(distinct(own.filter(|path| incoming.contains(*path))))
             }
         }
-    }
-
-    fn names(&self, at: &RepoAt, between: &str) -> Result<HashSet<String>, String> {
-        let args = ["diff", "--name-only", "--no-renames", "-z", between, "--"];
-        let out = self.run(&Call::new(&args, &at.root, &SCAN)).map_err(not_run)?;
-        if out.code != 0 {
-            return Err(failure(&out.stderr, "git diff failed"));
-        }
-        Ok(out.stdout.split_terminator('\0').map(str::to_owned).collect())
     }
 
     /// The checkout in `folder`, one of `root`'s repository, and what it is at.
@@ -266,7 +268,7 @@ impl Git {
         let files: Vec<String> = conflicts.map(path_of).collect();
         if !stays || files.is_empty() {
             let open = self.operation(at)?;
-            open.map(|open| self.go(at, &open, Go::Back)).transpose()?;
+            open.map(|open| self.step(at, &open, Go::Back)).transpose()?;
         }
         match why {
             Some(why) if files.is_empty() => Err(why),
@@ -284,7 +286,7 @@ impl Git {
         if was.tip != moved.now {
             return Err("There are new commits".into());
         }
-        self.past_no_link(&at, &[&format!("{}..{}", moved.now, moved.was)])?;
+        self.may_step(&at, &[&format!("{}..{}", moved.now, moved.was)])?;
         let args = ["reset", "-q", "--keep", &moved.was];
         let out = self.write(&Call::new(&args, &at.root, &WRITE)).map_err(not_run)?;
         match out.code {

@@ -2735,6 +2735,48 @@ mod tests {
         assert_eq!(git(shop, &["status", "--porcelain"]), "");
     }
 
+    /// WHEN a merge is aborted that other work was staged in THEN the question names that work, and it can
+    /// be brought back.
+    #[gpui::test]
+    fn what_is_no_part_of_a_merge_is_named_and_comes_back(cx: &mut TestAppContext) {
+        use crate::workspace::projects::tests::shown;
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n"), ("b.txt", "b\n")], cx);
+        git(shop, &["checkout", "-qb", "feat"]);
+        commit(shop, "a.txt", "theirs\n", "Theirs");
+        git(shop, &["checkout", "-q", "main"]);
+        commit(shop, "a.txt", "mine\n", "Mine");
+        let mut merge = std::process::Command::new("git");
+        let merge = merge.args(["merge", "feat"]).current_dir(shop).output().unwrap();
+        assert!(!merge.status.success());
+        let at = |name: &str| PathBuf::from(shop).join(name);
+        let (view, cx) = tabs_in(&[shop], cx);
+        // Nothing else is there: nothing more is said.
+        click("button:git-abort", cx);
+        let has = |text: &str, cx: &mut VisualTestContext| {
+            let all = shown(cx);
+            assert!(all.iter().any(|line| line.contains(text)), "{text}: {all:?}");
+        };
+        has("What you resolved so far is lost.", cx);
+        assert!(!shown(cx).iter().any(|line| line.contains("7 days")));
+        cx.simulate_keystrokes("escape");
+        std::fs::write(at("b.txt"), "a day of work\n").unwrap();
+        std::fs::write(at("new.txt"), "new\n").unwrap();
+        git(shop, &["add", "b.txt", "new.txt"]);
+        look_again(&view, cx);
+        click("button:git-abort", cx);
+        has("b.txt and 1 more are not part of the merge", cx);
+        cx.simulate_keystrokes("tab enter");
+        draw(cx);
+        assert_eq!(git(shop, &["status", "--porcelain"]), "");
+        has("Aborted. Kept b.txt and 1 more", cx);
+        click("git-offer", cx);
+        assert_eq!(std::fs::read_to_string(at("b.txt")).unwrap(), "a day of work\n");
+        assert_eq!(std::fs::read_to_string(at("new.txt")).unwrap(), "new\n");
+        assert_eq!(std::fs::read_to_string(at("a.txt")).unwrap(), "mine\n");
+    }
+
     /// Commits at the remote that were changed here are overwritten only after a question, whose first
     /// answer is no.
     #[gpui::test]

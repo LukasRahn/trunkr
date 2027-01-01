@@ -8,9 +8,10 @@
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use trunkr_core::folder_move::Moves;
+use trunkr_core::sftp::is_device_name;
 use trunkr_sftp::{ErrorKind, Fs as _, LocalFs};
 
 /// What the system calls its bin.
@@ -61,16 +62,32 @@ pub(crate) struct Gone {
 }
 
 /// Puts the file or folder at `path` into the bin, whole. A link is none of the bin's: what it
-/// leads to could be meant.
+/// leads to could be meant. Nor is a name Windows' shell would read as another.
 pub(crate) fn recycle(path: &Path) -> Result<Gone, Why> {
-    let path = crate::show_in_folder::as_the_system_writes(path);
-    match fs::symlink_metadata(&path) {
+    match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Why::Gone),
         Err(e) => return Err(Why::Failed(e.to_string())),
         Ok(meta) if !meta.is_dir() && !meta.is_file() => return Err(Why::NoBin),
         Ok(_) => {}
     }
+    let path = crate::show_in_folder::as_the_system_writes(path);
+    if cfg!(windows) && !is_read_as_written(&path) {
+        return Err(Why::NoBin);
+    }
     system(&path)
+}
+
+/// Whether Windows takes every name in `path` as it stands there. It leaves out a dot and a space at
+/// the end of one, so `notes.` would be `notes` beside it, and `nul` with any ending is a device.
+fn is_read_as_written(path: &Path) -> bool {
+    let is_plain = |name: &str| {
+        let base = name.split('.').next().unwrap_or(name);
+        !name.ends_with(['.', ' ']) && !is_device_name(base.trim_end_matches(' '))
+    };
+    path.components().all(|part| match part {
+        Component::Normal(name) => is_plain(&name.to_string_lossy()),
+        _ => true,
+    })
 }
 
 impl Gone {
@@ -500,6 +517,44 @@ mod tests {
         fs::write(&file, "one").unwrap();
         assert_eq!(recycle(&file).unwrap_err(), Why::NoBin);
         assert!(file.exists());
+    }
+
+    /// WHEN Windows' shell would read a name as another, THEN its bin is not asked: it would take the
+    /// file beside it.
+    #[test]
+    fn a_name_windows_reads_otherwise_is_none_for_its_bin() {
+        for name in
+            ["notes.", "notes ", "a./b.txt", "nul", "NUL.txt", "con .log", "com1", "x/aux.c/y"]
+        {
+            assert!(!is_read_as_written(Path::new(name)), "{name:?}");
+        }
+        for name in ["notes", ".env", "a.b/c d.txt", "null", "nul-1", "console.log", "com", "com10"]
+        {
+            assert!(is_read_as_written(Path::new(name)), "{name:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn of_two_names_windows_reads_as_one_neither_goes_to_the_bin_for_the_other() {
+        let (_bin, dir) = (bin(), tempfile::tempdir().unwrap());
+        let folder = dir.path().canonicalize().unwrap();
+        for name in ["notes", "notes.", "nul", "solo."] {
+            fs::write(folder.join(name), name).unwrap();
+        }
+        for name in ["notes.", "nul", "solo."] {
+            assert_eq!(recycle(&folder.join(name)), Err(Why::NoBin), "{name}");
+            assert_eq!(fs::read_to_string(folder.join(name)).unwrap(), name);
+        }
+        assert!(recycle(&folder.join("notes")).is_ok());
+        assert_eq!(fs::read_to_string(folder.join("notes.")).unwrap(), "notes.");
+        // For good, and only what was clicked.
+        let root = trunkr_core::workspace_files::entry_path(&folder, "nul");
+        assert_eq!(root.unwrap(), folder.join("nul"));
+        for name in ["notes.", "nul", "solo."] {
+            trunkr_core::workspace_files::delete(&folder, name).unwrap();
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
     }
 
     /// WHEN Windows' own bin takes a file or a whole folder, THEN it lies there and comes back
