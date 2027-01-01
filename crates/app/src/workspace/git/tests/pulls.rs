@@ -150,6 +150,38 @@ fn log(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Vec<Strin
     cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).pull_says(cx).1)
 }
 
+/// WHEN something is committed in a project that has no remote THEN the line that says so leads to
+/// GitHub: there stands the command that puts it there, to be copied. Trunkr asks GitHub nothing.
+#[gpui::test]
+fn a_commit_that_goes_nowhere_is_shown_the_way_to_github(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [shop] = &folders(&dir, ["shop"]);
+    real_repository(shop, &[("a.txt", "a\n")], cx);
+    let hub: Arc<Mutex<Hub>> = Arc::default();
+    let asks = hub.clone();
+    cx.update(|cx| use_gh(Box::new(move |call| Ok(asks.lock().unwrap().answer(call))), cx));
+    std::fs::write(PathBuf::from(shop).join("a.txt"), "b\n").unwrap();
+    let (view, cx) = in_front(shop, cx);
+    draw(cx);
+    click("git-message", cx);
+    cx.simulate_input("Mine");
+    click("git-next", cx);
+    assert_eq!(said(&view, cx).as_deref(), Some("Committed 1 file"));
+    click("git-offer", cx);
+    assert_eq!(seen(&view, cx), ["This project is not on GitHub", "Copy command"]);
+    click("button:pull-help", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("gh repo create --source=. --private --push"));
+    assert_eq!(asked(&hub), Vec::<String>::new());
+    // It is somewhere else by now: what is next there is a push.
+    let far = PathBuf::from(shop).with_file_name("far").to_string_lossy().into_owned();
+    git(shop, &["init", "-q", "--bare", &far]);
+    git(shop, &["remote", "add", "lab", &far]);
+    look_again(&view, cx);
+    click("git-fetch", cx);
+    assert_eq!(seen(&view, cx), ["This project is not on GitHub"]);
+}
+
 /// "Commit, push, pull request" on the branch everybody's work goes to asks for one of its own. That
 /// goes to GitHub, and the form of the pull request is there; nothing is pushed to the other.
 #[gpui::test]

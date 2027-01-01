@@ -16,17 +16,20 @@ struct Say {
 enum Help {
     TryAgain,
     GetGh,
-    /// The command that signs in, to be run by the user.
-    SignIn(String),
+    /// The command that signs in, or puts the project on GitHub: the user runs it.
+    Copy(String),
     Publish,
 }
+
+/// Makes a project's repository on GitHub, for nobody else to see, and pushes what is committed.
+const CREATE: &str = "gh repo create --source=. --private --push";
 
 impl Help {
     fn label(&self) -> &'static str {
         match self {
             Help::TryAgain => "Try again",
             Help::GetGh => "Get gh",
-            Help::SignIn(_) => "Copy command",
+            Help::Copy(_) => "Copy command",
             Help::Publish => "Publish branch",
         }
     }
@@ -47,7 +50,7 @@ fn say_trouble(trouble: &Trouble, server: Option<&str>) -> Say {
         Trouble::SignedOut(host) => {
             let command = format!("gh auth login --hostname {host}");
             let tip = server.map_or_else(|| command.clone(), |on| format!("On {on}: {command}"));
-            Say { tip: Some(tip), ..say(line, Some(Help::SignIn(command))) }
+            Say { tip: Some(tip), ..say(line, Some(Help::Copy(command))) }
         }
         Trouble::Limited(until) => say(limited(*until), None),
         Trouble::Offline | Trouble::Failed(_) | Trouble::Cancelled => {
@@ -55,6 +58,22 @@ fn say_trouble(trouble: &Trouble, server: Option<&str>) -> Say {
         }
         Trouble::NoAccess(_) => say(line, Some(Help::TryAgain)),
     }
+}
+
+/// Without any remote there is a way to GitHub. `no_gh`: it begins with getting gh.
+fn say_no_github(here: &Here, no_gh: bool) -> Say {
+    let line = "This project is not on GitHub";
+    if here.standing.has_remote() || no_gh {
+        let help = (!here.standing.has_remote()).then_some(Help::GetGh);
+        return Say { tip: Some("Pull requests show here once it is".into()), ..say(line, help) };
+    }
+    // In a worktree, or a folder of the project, gh finds no repository.
+    let (at, common) = (&here.at, &here.at.common_dir);
+    let main = common.parent().filter(|_| common.ends_with(".git"));
+    let folder = main.map_or(at.root.as_str().into(), |main| main.to_string_lossy());
+    let on = here.server.as_ref().map(|on| format!("On {on}, in ")).unwrap_or("In ".into());
+    let tip = Some(format!("{on}{}: {CREATE}", visible_name(&folder)));
+    Say { tip, ..say(line, Some(Help::Copy(CREATE.into()))) }
 }
 
 fn limited(until: u64) -> String {
@@ -76,10 +95,7 @@ impl PullRequests {
         match (self.found(), &kept.trouble) {
             (None, None) => None,
             (None, Some(trouble)) => Some(say_trouble(trouble, here.server.as_deref())),
-            (Some(Found::NoGitHub), _) => {
-                let tip = Some("Pull requests show here once it is".into());
-                Some(Say { tip, ..say("This project is not on GitHub", None) })
-            }
+            (Some(Found::NoGitHub), _) => Some(say_no_github(here, self.no_gh)),
             (Some(Found::Default), _) => Some(say("Pull requests start on another branch", None)),
             (Some(Found::Unpublished), _) if here.standing.fresh => {
                 Some(say("No commits on this branch yet", None))
@@ -94,7 +110,9 @@ impl PullRequests {
 
     fn render_say(&self, say: Say, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let alone = say.line.is_none();
-        let (on_line, on_button) = if alone { (None, say.tip) } else { (say.tip, None) };
+        let copies = matches!(say.help, Some(Help::Copy(_)));
+        let on_button = say.tip.clone().filter(|_| alone || copies);
+        let on_line = say.tip.filter(|_| !alone);
         let line = say.line.map(|line| match on_line {
             Some(tip) => Tip::new("pull-say", tip, line),
             None => cut_text("pull-say", line),
@@ -106,7 +124,7 @@ impl PullRequests {
             button.on_press(cx.listener(move |this, _: &Pressed, window, cx| match &help {
                 Help::TryAgain => this.refresh(cx),
                 Help::GetGh => open_link(GET_GH, cx),
-                Help::SignIn(command) => {
+                Help::Copy(command) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
                     flash(window, cx, "Copied");
                 }
@@ -715,5 +733,46 @@ impl PullRequests {
         };
         lines.extend(stale);
         lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WHEN a project has no remote THEN the command to copy makes a private repository and says where
+    /// it is to be run, also for a worktree, where gh refuses it. Without gh that comes first, and a
+    /// project that is somewhere else is offered nothing.
+    #[test]
+    fn a_project_that_is_nowhere_is_shown_the_way_to_github() {
+        let here = |root: &str, server: Option<&str>, remotes: &[&str]| Here {
+            at: RepoAt {
+                root: root.into(),
+                git_dir: "/code/shop/.git/worktrees/pay".into(),
+                common_dir: "/code/shop/.git".into(),
+                disk: server.map_or(Disk::Here, |id| Disk::Server(id.into())),
+            },
+            server: server.map(str::to_owned),
+            branch: Some("main".into()),
+            head: Some("a".repeat(40)),
+            standing: Standing {
+                remotes: remotes.iter().map(|name| name.to_string()).collect(),
+                ..Standing::default()
+            },
+        };
+        let said = |here: &Here, no_gh| {
+            let say = say_no_github(here, no_gh);
+            assert_eq!(say.line.as_deref(), Some("This project is not on GitHub"));
+            (say.tip.unwrap(), say.help)
+        };
+        let command = "gh repo create --source=. --private --push";
+        let copy = Some(Help::Copy(command.into()));
+        let way = format!("In /code/shop: {command}");
+        assert_eq!(said(&here("/code/shop", None, &[]), false), (way.clone(), copy.clone()));
+        assert_eq!(said(&here("/code/pay", None, &[]), false), (way, copy.clone()));
+        let there = format!("On box, in /code/shop: {command}");
+        assert_eq!(said(&here("/code/shop", Some("box"), &[]), false), (there, copy));
+        assert_eq!(said(&here("/code/shop", None, &[]), true).1, Some(Help::GetGh));
+        assert_eq!(said(&here("/code/shop", None, &["lab"]), false).1, None);
     }
 }

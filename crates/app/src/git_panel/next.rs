@@ -49,6 +49,8 @@ const PULL: Asked = Asked { title: "Pull now?", what: "It changes files.", yes: 
 const UPDATE: Asked = Asked { title: "Update now?", what: "It changes files.", yes: "Update" };
 
 const NO_MESSAGE: &str = "Write a message first";
+/// Shows the part that says how.
+const TO_GITHUB: &str = "Put on GitHub\u{2026}";
 const NEW_BRANCH: &str = "On a new branch, whose name you give it";
 
 /// What was pressed, to go on with after a question.
@@ -424,8 +426,15 @@ impl GitPanel {
         let (done, trouble) = (report.done(), report.trouble());
         let Some(Stopped { why, ahead, at: stage, conflicts }) = report.stopped else {
             let updated = press.updates.map(|base| format!("Up to date with {base}"));
-            if let Some(done) = updated.or(done) {
-                self.worked(what, done, here, window, cx);
+            // A commit in a project that is nowhere else: the next step is GitHub.
+            let nowhere = report.committed.is_some() && self.has_no_remote();
+            match updated.or(done) {
+                Some(done) if nowhere && here && self.in_panel => {
+                    let go = Offer::new(TO_GITHUB, |this, window, cx| this.show_pull(window, cx));
+                    self.say_done(done, Some(go), cx)
+                }
+                Some(done) => self.worked(what, done, here, window, cx),
+                None => {}
             }
             if press.pull_request && here && self.in_panel {
                 self.show_pull(window, cx);
@@ -485,6 +494,12 @@ impl GitPanel {
             })
         });
         self.offer(go, cx);
+    }
+
+    /// The branch on screen cannot be pushed: the repository has no remote at all.
+    fn has_no_remote(&self) -> bool {
+        let here = self.open().map(|open| (&open.standing, &open.changes.status.branch));
+        here.is_some_and(|(standing, branch)| branch.is_some() && !standing.has_remote())
     }
 
     /// Says what worked: at the button, or as a message where nobody sees the tab.

@@ -129,6 +129,11 @@ fn find_gh() -> Option<PathBuf> {
     gh_program(var("PATH"), var("ProgramFiles"))
 }
 
+/// Whether a command for gh is of use on this computer.
+fn has_gh() -> bool {
+    cfg!(test) || find_gh().is_some()
+}
+
 /// Where the panel looks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Here {
@@ -330,6 +335,8 @@ pub(super) struct PullRequests {
     by_hand: bool,
     /// "Reading…" is said by now.
     slow: bool,
+    /// This computer has no gh, as the last look at a project that is not on GitHub found.
+    no_gh: bool,
     /// The checks that passed are listed.
     all: bool,
     /// The part itself is on screen, and what is unfolded of the talk in it.
@@ -387,6 +394,7 @@ impl PullRequests {
             watch: Watch::default(),
             by_hand: false,
             slow: false,
+            no_gh: false,
             all: false,
             reads: false,
             unfolded: Unfolded::new(),
@@ -585,13 +593,16 @@ impl PullRequests {
         let (watch, epoch) = (self.watch.clone(), self.epoch);
         let found = cx.background_executor().spawn(async move {
             let found = gh.look(&git, &ask, last.as_ref(), &watch);
-            (found, gh.renamed(&git, &ask.at), ask.at)
+            let nowhere = found == Ok(Found::NoGitHub) && !ask.standing.has_remote();
+            let no_gh = nowhere && ask.at.disk == Disk::Here && !has_gh();
+            (found, no_gh, gh.renamed(&git, &ask.at), ask.at)
         });
         cx.spawn(async move |this, cx| {
-            let (found, names, at) = found.await;
+            let (found, no_gh, names, at) = found.await;
             let _ = this.update(cx, |this, cx| {
                 cx.emit(PullOut::Names(at, names));
                 if this.epoch == epoch {
+                    this.no_gh = no_gh;
                     this.take(key, found, cx);
                 }
             });
