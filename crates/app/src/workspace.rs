@@ -1785,8 +1785,13 @@ impl Workspace {
         if attached {
             agent.runs = programs::Runs::kept(shell_left.and_then(|left| left.version));
         }
-        // One that ran on is in its conversation, with its account or without.
-        if refusal.is_some() || held.is_some() || (account_error.is_some() && !attached) {
+        // One that ran on is in its conversation, with its account or without; so is one that
+        // started without its command, if the user started an agent there by hand.
+        let by_hand = attached && shell_left.is_some();
+        if refusal.is_some()
+            || (held.is_some() && !by_hand)
+            || (account_error.is_some() && !attached)
+        {
             agent.not_started();
         }
         let started = std::time::Instant::now();

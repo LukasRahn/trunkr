@@ -1839,6 +1839,18 @@ impl Workspace {
         held
     }
 
+    /// `panes` go on without the command they started without: after a restart too, if they run on.
+    fn hold_no_more(&self, panes: Vec<PaneId>, cx: &Context<Self>) {
+        let on = |id: &PaneId| self.on_holder(*id, cx);
+        let leaves: Vec<String> =
+            panes.iter().filter(|id| on(id)).map(|id| trunkr_core::layout::leaf_id(*id)).collect();
+        let Some(holders) = self.launcher.holders().filter(|_| !leaves.is_empty()).cloned() else {
+            return;
+        };
+        let note = async move { leaves.iter().for_each(|leaf| holders.note_held(leaf, None)) };
+        cx.background_spawn(note).detach();
+    }
+
     /// Pane `id` again as it was, which now types its confirmed command. An SSH pane on a session
     /// of its own: re-attached to the keep-alive one it started in, its init guard would stand
     /// down and type nothing.
@@ -2467,6 +2479,7 @@ impl Workspace {
                         pane.held = None;
                     }
                 }
+                self.hold_no_more(panes, cx);
             }
             return;
         }

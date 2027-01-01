@@ -202,6 +202,9 @@ impl Shell {
             })
             .ok()
         });
+        if let (Some(keep), Some(_), Some(command)) = (&launch.keep, &hold, &launch.held) {
+            keep.holders.note_held(&keep.leaf, Some(command));
+        }
         let (terminal, on_holder) = match hold {
             Some(hold) => {
                 let (terminal, on_holder) = hold.terminal(palette.terminal, wake, launch.guards)?;
@@ -235,7 +238,7 @@ impl Shell {
     /// the holder paints it. No line is typed and nothing is armed: it ran already.
     pub fn kept(kept: Kept, ssh_label: Option<String>, theme: Theme) -> anyhow::Result<Shell> {
         let (wake, woken) = async_channel::bounded(1);
-        let Kept { hold, account_error, program, cwd, started, .. } = kept;
+        let Kept { hold, account_error, held, program, cwd, started, .. } = kept;
         let (terminal, on_holder) = hold.terminal(theme, wake, None)?;
         Ok(Shell {
             terminal,
@@ -248,7 +251,7 @@ impl Shell {
             refusal: None,
             started,
             resumed: None,
-            held: None,
+            held,
             on_holder: Some(on_holder),
             attached: true,
             left: None,
