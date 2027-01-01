@@ -857,6 +857,15 @@ mod tests {
         shop.finish();
         is_whole("clients", &id);
 
+        // A worktree there whose repository lies elsewhere.
+        plain(&site, &["worktree", "add", "-q", "-b", "two", &shop.at("desk/two")]);
+        rename("desk", "table").run().ok().unwrap();
+        shop.finish();
+        let branch = plain(&shop.at("table/two"), &["rev-parse", "--abbrev-ref", "HEAD"]);
+        assert_eq!(branch, "two");
+        let listed = plain(&site, &["worktree", "list", "--porcelain"]);
+        assert!(!listed.contains("prunable"), "{listed}");
+
         fs::remove_file(shop.trust()).unwrap();
         let Err(Why::Said(why)) = rename("clients", "kunden").run() else { panic!("it went") };
         assert_eq!(why, "site in it has worktrees and is not trusted");

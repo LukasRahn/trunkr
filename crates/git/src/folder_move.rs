@@ -93,8 +93,10 @@ impl Within {
         let inside = |at: &&Path| moves.to(&at.to_string_lossy()).is_some();
         let own = |at: &&Path| at.join(".git").symlink_metadata().is_ok();
         let at = at.ancestors().take_while(inside).find(own)?;
+        // A worktree names the shared folder by the way from its own, `..` and all.
         let (dir, common) = preflight::dirs_at(at)?;
-        let name = |at: &Path| straight(at).to_string_lossy().into_owned();
+        let (dir, common) = (straight(&dir), straight(&common));
+        let name = |at: &Path| at.to_string_lossy().into_owned();
         let Some(main) = common.parent().filter(|_| common.ends_with(".git")) else {
             // A submodule goes with its repository.
             return (dir != common).then(|| Within { main: name(at), linked: vec![], bare: true });
