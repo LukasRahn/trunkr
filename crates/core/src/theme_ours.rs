@@ -223,7 +223,8 @@ mod tests {
 
     /// Every theme of ours can be read and told apart everywhere: its main text at 7 to one on all
     /// it stands on (the lights and the pattern of the ground under Home and Settings too), dim
-    /// text at 4.5, faint text and lines that mean something at 3, the terminal's colours at 4.5;
+    /// text at 4.5, and faint text too where small words stand, a step quieter than dim all the
+    /// same; lines that mean something at 3, the terminal's colours at 4.5;
     /// added and removed, the agents' states and the accent never taken for one another, by the
     /// colour blind neither.
     #[test]
@@ -262,6 +263,13 @@ mod tests {
             m.reads(state, c.states[i], &marks, 3.0);
         }
 
+        // Where times, counts and captions stand: not on a chosen row, and on the ground from where a
+        // page begins, not right under the title bar.
+        let mut small: Places = vec![("bg", c.bg), ("a card", c.bg_elev), ("the ground", c.ground)];
+        small.extend(sidebar.iter().chain(&boxes).chain(&headers).copied());
+        small.extend(named("the side panel", &style.side_panel, c.bg));
+        const PAGE: f32 = 0.1;
+
         let mut words = marks;
         words.extend([("a card", c.bg_elev), ("the ground", c.ground), ("a terminal", terminal)]);
         words.push(("a card on a document", c.text.with_alpha(0.06).over(paper)));
@@ -271,11 +279,14 @@ mod tests {
         let ground = Ground::of(c, style);
         for i in 0..=80 * 50 {
             let (x, y) = ((i % 80) as f32 / 79.0, (i / 80) as f32 / 50.0);
-            words.push(("the ground's light", oklab::to_rgba(ground.at(x, y))));
+            let there = ("the ground's light", oklab::to_rgba(ground.at(x, y)));
+            words.push(there);
+            small.extend((y >= PAGE).then_some(there));
         }
         if let Some(pattern) = style.pattern {
             let printed = pattern.colour.with_alpha(PATTERN_UNDER_WORDS).over(c.ground);
             words.push(("the ground's pattern", printed));
+            small.push(("the ground's pattern", printed));
         }
         for (what, colour) in [("danger", c.danger), ("warning", c.warning), ("added", c.added)] {
             m.reads(what, colour, &words, 4.5);
@@ -289,6 +300,11 @@ mod tests {
         words.extend(boxes.iter().map(|(_, b)| ("a project's under the pointer", step.over(*b))));
         m.reads("dim text", c.text_dim, &words, 4.5);
         m.reads("faint text", c.text_faint, &words, 3.0);
+        m.reads("small faint words", c.text_faint, &small, 4.5);
+        let step = contrast(c.text_dim, c.bg) / contrast(c.text_faint, c.bg);
+        if step < 1.2 {
+            m.fell.push(format!("{}: faint text is as loud as dim, {step:.2}", m.theme));
+        }
         words.push(("a button", c.button().over(c.bg_elev)));
         words.push(("a button under the pointer", c.button_hover().over(c.bg_elev)));
         m.reads("text", c.text, &words, 7.0);

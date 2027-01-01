@@ -470,6 +470,17 @@ impl ChromeTheme {
         self.bg_elev.with_alpha(if self.is_light() { 0.55 } else { 0.45 })
     }
 
+    /// What a bar fills, a line that only divides, what is off: always a grey of the theme, never
+    /// its accent, and quieter than all that is drawn on it.
+    pub fn track(&self) -> Rgba {
+        self.text.with_alpha(0.3)
+    }
+
+    /// [`ChromeTheme::track`] where it is wider than a line: what a ring fills.
+    pub fn track_soft(&self) -> Rgba {
+        self.text.with_alpha(0.2)
+    }
+
     /// The line round it; that round the one the user is in is a little clearer.
     pub fn box_line(&self, here: bool) -> Rgba {
         self.text.with_alpha(if here { 0.16 } else { 0.06 })
@@ -485,19 +496,32 @@ impl ChromeTheme {
         self.text.mix(Rgba::hexa(0, 0.0), 0.06)
     }
 
-    /// A switch's track, knob and edge (`trunkr_ui::Switch`, #580): on, the text with a knob in the
-    /// ground's colour, as a checked box and its tick; off, a `text_faint` track with a knob in the
-    /// raised background. On a light ground those two are both dark pills, so off is an outline
-    /// there: a pale track with its edge and its knob in `text_faint`.
+    /// A switch's track, knob and edge (`trunkr_ui::Switch`, #580): filled while it is on, in the
+    /// theme's accent, and hollow while it is off: a pale track with its edge and its knob in
+    /// `text_faint`. Where the accent is a built-in theme's, which keep it for what matters now, or
+    /// its knob would not stand off from it, on is the text with a knob in the ground's colour, as a
+    /// checked box and its tick; off is a `text_faint` track there on a dark ground.
     pub fn switch_colors(&self, on: bool) -> (Rgba, Rgba, Rgba) {
-        if on {
+        let accent = self.fills_with_accent();
+        if on && accent {
+            (self.accent, self.accent_contrast, self.accent)
+        } else if on {
             (self.text, self.bg, self.text)
-        } else if self.is_light() {
+        } else if accent || self.is_light() {
             let track = self.text.with_alpha(0.06).over(self.bg_elev);
             (track, self.text_faint, self.text_faint)
         } else {
             (self.text_faint, self.bg_elev, self.text_faint)
         }
+    }
+
+    /// Whether what is on can be filled with the accent: the theme has one of its own, seen on every
+    /// ground a switch stands on, and what lies on it is seen too.
+    fn fills_with_accent(&self) -> bool {
+        let seen = |on: Rgba| self.accent.visible_on(on) == self.accent;
+        let own = || ThemeId::ALL.iter().all(|id| id.chrome().accent != self.accent);
+        let knob = self.accent_contrast.visible_on(self.accent) == self.accent_contrast;
+        knob && seen(self.bg) && seen(self.bg_elev) && own()
     }
 
     pub fn is_light(&self) -> bool {
@@ -768,20 +792,53 @@ mod tests {
         assert_eq!(solid.hover_on(G.bg_active), G.hover_on(G.bg_active));
     }
 
+    /// The ten built-in themes and every one the app ships beside them, by their ids.
+    fn all() -> Vec<(String, ChromeTheme)> {
+        let ten = crate::palette::ThemeId::ALL.map(|id| (id.id().to_owned(), *id.chrome()));
+        let shipped = crate::theme_file::bundled().iter();
+        let shipped = shipped.map(|(id, theme)| (id.clone(), theme.palette.chrome));
+        ten.into_iter().chain(shipped).collect()
+    }
+
+    /// A switch says by itself whether it is on, in every theme: on and off are told apart by more
+    /// than the knob's place, by the fill.
     #[test]
     fn a_switch_reads_in_every_theme() {
-        for id in crate::palette::ThemeId::ALL {
-            let t = id.chrome();
+        for (name, t) in all() {
             for on in [true, false] {
                 let (track, knob, edge) = t.switch_colors(on);
-                assert!(ratio(knob, track) >= 3.0, "{} knob, on {on}", id.id());
+                assert!(ratio(knob, track) >= 3.0, "{name} knob, on {on}");
                 for bg in [t.bg, t.bg_elev] {
-                    assert!(ratio(edge, bg) >= 3.0, "{} edge, on {on}", id.id());
+                    assert!(ratio(edge, bg) >= 3.0, "{name} edge, on {on}");
                 }
             }
-            // On and off are told apart by more than the knob's place.
             let [on, off] = [true, false].map(|on| t.switch_colors(on).0);
-            assert!(ratio(on, off) >= 2.0, "{} on and off look the same", id.id());
+            assert!(ratio(on, off) >= 2.0, "{name} on and off look the same");
+        }
+        // Graphite keeps its accent for what matters now; an accent of a theme's own fills it, unless
+        // the knob would be lost on it.
+        assert_eq!(G.switch_colors(true), (G.text, G.bg, G.text));
+        let own = ChromeTheme { accent: Rgba::hex(0x5fd0a0), ..G };
+        assert_eq!(own.switch_colors(true), (own.accent, own.accent_contrast, own.accent));
+        let lost = ChromeTheme { accent_contrast: Rgba::hex(0x9be8c8), ..own };
+        assert_eq!(lost.switch_colors(true), G.switch_colors(true));
+    }
+
+    /// What a bar or a ring has not used yet is seen, and never taken for what it has: in no theme is
+    /// it an accent, and what fills it stands off from it.
+    #[test]
+    fn a_track_is_quieter_than_what_fills_it_in_every_theme() {
+        for (name, t) in all() {
+            for on in [t.bg, t.bg_elev, t.ground] {
+                for (what, track) in [("track", t.track()), ("soft track", t.track_soft())] {
+                    let seen = ratio(track, on);
+                    assert!(seen >= 1.4, "{name}: the {what} at {seen:.2}");
+                    for (fill, colour) in [("text", t.text), ("dim", t.text_dim)] {
+                        let over = ratio(colour, track.over(on));
+                        assert!(over >= 2.0, "{name}: {fill} on the {what} at {over:.2}");
+                    }
+                }
+            }
         }
     }
 

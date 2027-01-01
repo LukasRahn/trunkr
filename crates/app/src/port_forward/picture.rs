@@ -91,7 +91,7 @@ impl Look {
     /// The pipe's colour, and the servers' lights.
     fn colour(self, t: &ChromeTheme) -> Rgba {
         match self {
-            Look::Off => t.border_active,
+            Look::Off => t.track(),
             Look::Connecting => t.warning,
             Look::On => t.text,
             Look::Failed => t.danger,
@@ -284,7 +284,7 @@ fn glow(t: &ChromeTheme) -> Vec<BoxShadow> {
 
 /// The line colour of a machine: the text's while one of its fields is typed in.
 fn edge(hot: bool, t: &ChromeTheme) -> Hsla {
-    hsla(if hot { t.text } else { t.border_active })
+    hsla(if hot { t.text } else { t.track() })
 }
 
 /// One machine, as wide as its icon, which sits on the tunnel's line; its name above and its port
@@ -306,7 +306,7 @@ fn machine(
         .text_color(hsla(t.text))
         .child(cut_text(id, name));
     let icon = div().mt(px(GAP)).h(px(ICON_H)).flex().items_center().justify_center().child(icon);
-    let wire = div().w(px(1.0)).h(px(WIRE_H)).bg(hsla(t.border_active));
+    let wire = div().w(px(1.0)).h(px(WIRE_H)).bg(hsla(t.track()));
     let labelled = div()
         .absolute()
         .top_0()
@@ -476,12 +476,7 @@ fn not_directly(t: &ChromeTheme) -> Div {
 /// SSH port the hole stands for, where it is named.
 fn wall(hole: Option<&str>, above: usize, below: usize, t: &ChromeTheme) -> Div {
     let brick = |w: f32| {
-        div()
-            .w(px(w))
-            .h(px(BRICK_H))
-            .bg(hsla(t.bg_active))
-            .border_1()
-            .border_color(hsla(t.border_active))
+        div().w(px(w)).h(px(BRICK_H)).bg(hsla(t.bg_active)).border_1().border_color(hsla(t.track()))
     };
     let row = |i: usize| {
         let row = div().flex();
@@ -599,7 +594,7 @@ fn packet(
 /// From the server to the machine past it: a line with its head, and packets while it is on.
 fn link(look: Look, t: &ChromeTheme, cx: &App) -> Div {
     let on = look == Look::On;
-    let colour = hsla(if on { t.text } else { t.border_active });
+    let colour = hsla(if on { t.text } else { t.track() });
     let line = div().absolute().left_0().right(px(4.0)).top(px(MID - 0.75)).h(px(1.5)).bg(colour);
     let head = div()
         .absolute()

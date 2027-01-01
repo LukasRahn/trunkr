@@ -353,6 +353,8 @@ struct Drawn {
     sign: Option<&'static [u8]>,
     title: SharedString,
     said: String,
+    /// Its buttons stood under the words.
+    tall: bool,
     /// Where it stood in the window, and how high it was.
     top: f32,
     high: f32,
@@ -465,11 +467,16 @@ fn leaving(l: &Leaving, top: f32, t: &ChromeTheme, cx: &App) -> AnyElement {
     let was = &l.was;
     let words = |d: Div| d.min_w(px(0.0)).overflow_hidden();
     let title = words(div()).whitespace_nowrap().text_ellipsis().text_size(px(tokens::UI_FONT_MD));
+    let title = title.debug_selector(|| "message-head-out".into());
     let title = title.font_weight(FontWeight::SEMIBOLD).child(was.title.clone());
     let dim = if was.title.is_empty() { t.text } else { t.text_dim };
     let line = words(div()).line_clamp(3).text_color(hsla(dim)).child(was.said.clone());
     let text = div().flex().flex_col().flex_1().min_w(px(0.0));
-    let text = text.when(!was.title.is_empty(), |d| d.child(title)).child(line);
+    let text = text.when(!was.title.is_empty(), |d| d.child(title));
+    let text = text.when(!was.said.is_empty(), |d| d.child(line));
+    // The words stay where they were: in the middle of the card, or over the buttons they had.
+    let text = text.when(was.tall, |d| d.self_start());
+    let row = beside_tile(tile(was.kind, was.sign, t)).h_full().pr(px(CLOSE + 10.0)).child(text);
     let el = sheet(t)
         .absolute()
         .left_0()
@@ -477,7 +484,7 @@ fn leaving(l: &Leaving, top: f32, t: &ChromeTheme, cx: &App) -> AnyElement {
         .h(px(was.high))
         .overflow_hidden()
         .text_color(hsla(t.text))
-        .child(beside_tile(tile(was.kind, was.sign, t)).pr(px(CLOSE + 10.0)).child(text));
+        .child(row);
     let name = if l.covered { "message-under" } else { "message-out" };
     let id = SharedString::from(format!("{name}-{}-{}", was.shown.0, l.since));
     if l.covered {
@@ -1027,9 +1034,10 @@ impl Workspace {
             }
             let more = if piled && nth == 0 { ids.len() - 1 } else { 0 };
             let (el, words) = self.message_card(at, shown[at], (way, more), t, cx);
-            let (title, said) = words;
+            let (title, said, tall) = words;
             let (kind, sign, id) = (shown[at].kind, shown[at].sign, (shown[at].id, shown[at].at));
-            let drawn = Drawn { shown: id, kind, sign, title, said, top: top + y, high: spot.high };
+            let (top, high) = (top + y, spot.high);
+            let drawn = Drawn { shown: id, kind, sign, title, said, tall, top, high };
             whole.push(drawn);
             let el = div().absolute().left_0().right_0().top(px(y)).child(el);
             cards.push(if nth == 0 { el } else { el.opacity(open) });
@@ -1401,7 +1409,7 @@ impl Workspace {
         (way, more): (Way, usize),
         t: &ChromeTheme,
         cx: &mut Context<Self>,
-    ) -> (AnyElement, (SharedString, String)) {
+    ) -> (AnyElement, (SharedString, String, bool)) {
         let id = card.id;
         let goes = card.target != Target::None;
         let pointed = hsla(t.active_frame());
@@ -1411,7 +1419,7 @@ impl Workspace {
         let said = [&*line, home.as_deref().unwrap_or_default()];
         let said = said.into_iter().filter(|part| !part.is_empty());
         let said = said.collect::<Vec<_>>().join(" \u{b7} ");
-        let words = (title.clone(), said.clone());
+        let (own_title, own_said) = (title.clone(), said.clone());
         let title = cut_text(("message-title", id), title)
             .h(px(18.0))
             .text_size(px(tokens::UI_FONT_MD))
@@ -1473,7 +1481,8 @@ impl Workspace {
             .min_w(px(0.0))
             .min_h(px(TILE))
             .when(!untitled, |d| {
-                let head = div().flex().items_center().gap(px(8.0)).min_w(px(0.0));
+                let head = div().debug_selector(move || format!("message-head-{index}"));
+                let head = head.flex().items_center().gap(px(8.0)).min_w(px(0.0));
                 d.child(head.child(title).children(named))
             })
             .when(!said.is_empty(), |d| {
@@ -1520,7 +1529,7 @@ impl Workspace {
             }
             _ => el.into_any_element(),
         };
-        (el, words)
+        (el, (own_title, own_said, tall))
     }
 
     /// How far from the window's right edge what lies over the window at the top right stands: beside
@@ -2564,6 +2573,31 @@ pub(super) mod tests {
         assert!(column.size.height >= front.size.height * 3.0, "only {column:?} counts");
         point_at(column.bottom_right() - point(px(20.0), px(20.0)), cx);
         assert!(cx.update(|_, cx| !view.read(cx).messages.stack.piled()), "it closed again");
+    }
+
+    /// WHEN a message goes THEN its words go with it from where they stood: in the middle of the
+    /// card, or over the buttons they had.
+    #[gpui::test]
+    fn the_words_of_a_message_that_goes_stay_where_they_are(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        let short = Message::news("Five agents kept running", "");
+        let one = Message::failed("One", "Something happened");
+        let wide = Message::failed("Two", "Something happened").action("Open", |_, _, _| {});
+        let wide = wide.or("Open beside it", |_, _, _| {});
+        for m in [short, one, wide] {
+            tell(&view, m, cx);
+            a_moment(cx);
+            let stood = at("message-head-0", cx).expect("its first line");
+            let close = at("message-close-0", cx).expect("its close button").center();
+            cx.simulate_mouse_move(close, None, gpui::Modifiers::none());
+            let slow = Motion { mode: Mode::On, speed: Speed::Slow };
+            cx.update(|_, cx| motion::set(cx, slow));
+            cx.simulate_click(close, gpui::Modifiers::none());
+            let goes = at("message-head-out", cx).expect("it goes at once");
+            assert!((stood.top() - goes.top()).abs() < px(0.6), "{stood:?} went to {goes:?}");
+            cx.update(|_, cx| motion::set(cx, Motion { mode: Mode::Off, ..Motion::default() }));
+            draw(cx);
+        }
     }
 
     /// WHEN news lies behind a message that does not go by itself THEN it goes after its time, and

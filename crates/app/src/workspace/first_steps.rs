@@ -263,7 +263,7 @@ impl FirstSteps {
         let bars = Step::ALL.map(|step| {
             let id = ("first-step", step.index());
             let past = step.index() <= self.step.index();
-            let colour = if past { t.accent } else { t.bg_active };
+            let colour = if past { t.accent } else { t.track_soft() };
             let bar = div()
                 .id(id)
                 .debug_selector(move || format!("first-step-{}", step.id()))

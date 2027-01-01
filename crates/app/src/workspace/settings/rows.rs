@@ -229,7 +229,9 @@ pub(super) fn label_block(
         .items_center()
         .text_size(px(tokens::UI_FONT_MD))
         .text_color(hsla(t.text))
-        .child(label.clone())
+        // Beside a wide control in a narrow window it is cut, and its ⓘ stays in reach.
+        .min_w(px(0.0))
+        .child(trunkr_ui::cut_text(SharedString::from(format!("label:{label}")), label.clone()))
         .children(tip);
     // Too narrow for it beside the control, the line ends in "…" and shows whole on hover (#960).
     let line = line.map(Into::into).map(|Line { text, wrong, why }| {

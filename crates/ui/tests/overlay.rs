@@ -539,6 +539,41 @@ impl Render for Content {
     }
 }
 
+/// Content of a height, with no margin at its end.
+struct Tall(f32);
+
+impl Render for Tall {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().h(px(self.0))
+    }
+}
+
+/// What is cut at the scroll area's edge keeps off the buttons under it; what fits ends where it
+/// did.
+#[gpui::test]
+fn what_scrolls_in_a_dialog_ends_above_its_buttons(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    for (height, gap) in [(5000.0, trunkr_core::chrome::tokens::SPACE_MD), (40.0, 0.0)] {
+        cx.update(|window, cx| {
+            let choices = vec![Choice::new("Close", ChoiceKind::Primary, ())];
+            let mut opts = DialogOptions::new("Title", choices);
+            opts.content = Some(cx.new(|_| Tall(height)).into());
+            open_dialog(window, cx, opts, |_, _, _| {});
+        });
+        for _ in 0..4 {
+            frame(cx);
+        }
+        let content = cx.debug_bounds("dialog-content").unwrap();
+        let button = cx.debug_bounds("button:dialog-choice-0").unwrap();
+        // Content that fits brings the room for a focus ring with it, over its margin.
+        let ring = if gap > 0.0 { 0.0 } else { content.size.height.as_f32() - height };
+        let between = button.top() - content.bottom() + px(ring / 2.0);
+        assert!((between - px(gap)).abs() < px(0.6), "{height}: {between:?} to the buttons");
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+    }
+}
+
 fn open_with_content(
     cx: &mut VisualTestContext,
     answer: Rc<RefCell<Vec<u8>>>,

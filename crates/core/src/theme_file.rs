@@ -279,6 +279,15 @@ pub fn is_bundled(id: &str) -> bool {
     id.starts_with(':')
 }
 
+/// Whether the theme `id`, drawn with `palette` and `style`, is one the app ships, as it ships it.
+/// The id alone proves nothing: what says so is that not one colour differs.
+pub fn is_shipped(id: &str, palette: &Palette, style: &crate::theme_style::Style) -> bool {
+    let same = |(have, theme): &(String, ThemeFile)| {
+        have == id && theme.palette == *palette && theme.style == *style
+    };
+    bundled().iter().any(same)
+}
+
 /// Reads the text of the theme file `<id>.json`.
 pub fn parse(id: &str, text: &str) -> Parsed {
     let mut warnings = Vec::new();
@@ -665,8 +674,8 @@ fn guide_with(gallery: bool) -> String {
         Call the `set_theme` tool with the file's id (Trunkr asks the user on a card), or ask \
         the user to pick it in Settings, Appearance, Theme. `set_theme` with an empty `theme` goes \
         back to the user's built-in theme. An id that starts with `:` is a theme Trunkr brings \
-        itself: it has no file here. Cards that ask the user something keep the colours of the \
-        theme's base.\n\n\
+        itself: it has no file here. Under a theme of this folder, cards that ask the user \
+        something keep the colours of its base.\n\n\
         ## Earlier versions\n\n\
         Trunkr keeps every earlier version of each theme in `../history/themes/<id>/`, and \
         the user goes back to one with a click in Settings, so make no backup copies here.\n\n\

@@ -435,7 +435,12 @@ impl Home {
             .flex_none()
             .items_center()
             .gap(px(tokens::SPACE_SM))
-            .w(px(day::name_width(width) - tokens::SPACE_SM))
+            // Where there is little room the name takes only its own: what the agent does is what is
+            // read here.
+            .map(|d| {
+                let wide = px(day::name_width(width) - tokens::SPACE_SM);
+                if narrow { d.max_w(wide) } else { d.w(wide) }
+            })
             .child(div().flex_none().child(row.icon.draw_own(tokens::ICON, t.text_dim, t)))
             .child(
                 line(("home-now-name", id), row.name.clone(), tokens::UI_FONT_SM, t.text)
@@ -499,7 +504,13 @@ impl Home {
                 }
             })
             .child(name)
-            .child(div().flex_1().min_w(px(0.0)).child(does))
+            .child(
+                div()
+                    .debug_selector(move || format!("home-now-line-{id}"))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(does),
+            )
             .children(place)
             .child(div().h(px(BUTTON)).flex().items_center().child(right))
             .children(go)
@@ -613,7 +624,10 @@ impl Home {
                 let _ = ws.update(cx, |ws, cx| ws.show_pane_of(&leaf_id(id), window, cx));
             },
         );
+        // Nothing is cut at a round corner: what lies there is round itself.
+        let (round, alone) = (trunkr_ui::inner_rpx(tokens::RADIUS_MD), screen.is_none());
         div()
+            .debug_selector(move || format!("home-now-screen-{id}"))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .border_1()
             .border_color(hsla(t.border))
@@ -621,6 +635,7 @@ impl Home {
             // A screen with nothing on it yet has only the way there.
             .children(screen.map(|screen| {
                 div()
+                    .rounded_t(round)
                     .px(px(tokens::SPACE_MD))
                     .py(px(tokens::SPACE_SM))
                     .bg(hsla(screen.ground()))
@@ -631,7 +646,8 @@ impl Home {
                     .flex()
                     .justify_end()
                     .p(px(tokens::SPACE_SM))
-                    .border_t_1()
+                    .rounded_b(round)
+                    .map(|d| if alone { d.rounded_t(round) } else { d.border_t_1() })
                     .border_color(hsla(t.border))
                     .bg(hsla(t.bg_elev))
                     .child(div().debug_selector(move || format!("home-now-there-{id}")).child(go)),

@@ -18,18 +18,28 @@ thread_local! {
     static RADIUS_SCALE: Cell<f32> = const { Cell::new(1.0) };
     static LINE: Cell<f32> = const { Cell::new(1.0) };
     static FONT: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// The font of a question ([`in_plain_font`]): `None` is the default one.
+    static ASKING: Cell<Option<&'static str>> = const { Cell::new(None) };
     static SHADOW: Cell<Rgba> = const { Cell::new(BLACK) };
 }
 
 const BLACK: Rgba = Rgba::hex(0);
 
 /// Takes `style`'s shapes and its shadows' colour; `font` is its font as this computer spells it
-/// (`installed_font`), `None` when it has none (the default font shows).
+/// (`installed_font`), `None` when it has none (the default font shows). Questions are in the default
+/// font until [`ask_in_own_font`] says otherwise.
 pub fn set_style(style: &Style, font: Option<&'static str>) {
+    ASKING.set(None);
     RADIUS_SCALE.set(style.radius_scale());
     LINE.set(style.border_width.unwrap_or(1.0));
     FONT.set(font);
     SHADOW.set(style.shadow.unwrap_or(BLACK));
+}
+
+/// Whether questions are in the font [`set_style`] took too: under a theme the app ships, whose font
+/// is known to read.
+pub fn ask_in_own_font(own: bool) {
+    ASKING.set(FONT.get().filter(|_| own));
 }
 
 /// The colour of every shadow (`style.shadow`, else black), opaque.
@@ -64,12 +74,13 @@ pub(crate) fn font_override() -> Option<&'static str> {
     FONT.get()
 }
 
-/// Runs `f` with the default UI font, whatever the theme sets (#997): what builds a question's
-/// card, so a theme cannot make the words of a yes unreadable (as `asking_chrome` keeps its
-/// colours). Building blocks inside the card pick their font later, while it is laid out: wrap
+/// Runs `f` with the default UI font, whatever a theme file sets (#997): what builds a question's
+/// card, so it cannot make the words of a yes unreadable (as `asking_chrome` keeps its colours). Only
+/// a theme the app ships keeps its own ([`ask_in_own_font`]).
+/// Building blocks inside the card pick their font later, while it is laid out: wrap
 /// the card in [`plain_font`] too.
 pub fn in_plain_font<R>(f: impl FnOnce() -> R) -> R {
-    let own = FONT.replace(None);
+    let own = FONT.replace(ASKING.get());
     let out = f();
     FONT.set(own);
     out
@@ -252,6 +263,9 @@ mod tests {
             themed: Clone::clone(&themed),
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        // Under a theme the app ships it is in that one's.
+        ask_in_own_font(true);
+        assert_eq!((in_plain_font(crate::ui_font), crate::ui_font()), ("Wingdings", "Wingdings"));
         set_style(&Style::default(), None);
         assert_eq!(plain.get(), Some(base));
         assert_eq!(themed.get(), Some("Wingdings"));

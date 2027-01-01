@@ -693,6 +693,9 @@ impl ChatView {
         let name = way(change, |path| self.short_now(path));
         let line = change.lines.iter().find_map(|l| l.new_line);
         let more = total > DIFF_SHOWN || refused;
+        // Nothing is cut at a round corner: what lies there is round itself.
+        let round = trunkr_ui::inner_rpx(tokens::RADIUS_SM);
+        let below = most > 0 || more || (open && change.cut);
         div()
             .debug_selector(|| "chat-change".into())
             .w_full()
@@ -707,6 +710,8 @@ impl ChatView {
                     .gap(px(tokens::SPACE_SM))
                     .px(px(10.0))
                     .h(px(32.0))
+                    .rounded_t(round)
+                    .when(!below, |d| d.rounded_b(round))
                     .bg(hsla(t.bg_elev))
                     .text_size(px(tokens::UI_FONT_SM))
                     .child(match tool.status {
@@ -768,6 +773,7 @@ impl ChatView {
                         .cursor_pointer()
                         .text_size(px(tokens::UI_FONT_XS))
                         .text_color(hsla(t.text_dim))
+                        .rounded_b(round)
                         .hover(|s| s.bg(hsla(t.hover)))
                         .child(words)
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx))),

@@ -1806,6 +1806,7 @@ impl BrowserPane {
         let (holes, page_at, way) = (self.holes.clone(), self.page_at.clone(), self.way.clone());
         let (ground, line) = (hsla(t.bg), hsla(t.border_soft()));
         let radius = trunkr_ui::inner_rpx(tokens::RADIUS_MD);
+        let (round, frame) = (trunkr_ui::rpx(tokens::RADIUS_MD), trunkr_ui::line());
         #[cfg(page)]
         let (page, behind) = (self.front_page().cloned(), self.page_behind().cloned());
         #[cfg(page)]
@@ -1937,6 +1938,28 @@ impl BrowserPane {
                 }
                 if device != Device::Fit {
                     window.paint_quad(outline(page_box, line, gpui::BorderStyle::Solid));
+                }
+                // The page is a rectangle, and lies under the window: past the card's round lower
+                // corners the ground goes on over it.
+                let past = hole.filter(|_| LIES_UNDER).map(|hole| {
+                    let card = bounds.dilate(frame);
+                    past_corners(hole, card, round).map(|corner| (corner, card))
+                });
+                for (corner, card) in past.into_iter().flatten().filter(|(c, _)| !c.is_empty()) {
+                    let Some(colour) = crate::ground::colour_at(corner.center(), window, cx) else {
+                        continue;
+                    };
+                    // The pane's own colour first, as far as under the frame's line: two soft edges
+                    // over each other, or one towards nothing, would be dark over the page.
+                    let under = (ground, frame + px(1.0));
+                    crate::ground::inside(corner, window, |window| {
+                        for (colour, more) in [under, (hsla(colour), px(0.0))] {
+                            let around = outline(card.dilate(round), colour, Default::default());
+                            let around = around.border_widths(round + more);
+                            let around = around.background(colour.opacity(0.0));
+                            window.paint_quad(around.corner_radii(round * 2.0));
+                        }
+                    });
                 }
                 #[cfg(page)]
                 if let Some(page) = &behind {
@@ -2181,6 +2204,14 @@ fn bounds_of(r: Rect) -> Bounds<Pixels> {
     Bounds { origin: point(px(r.x), px(r.y)), size: size(px(r.w), px(r.h)) }
 }
 
+/// Where a page's `hole` reaches into the lower corners of a `card` that is `round` there.
+fn past_corners(hole: Bounds<Pixels>, card: Bounds<Pixels>, round: Pixels) -> [Bounds<Pixels>; 2] {
+    let corner = size(round, round);
+    let (left, right) = (card.bottom_left(), card.bottom_right());
+    [point(left.x, left.y - round), point(right.x - round, right.y - round)]
+        .map(|origin| Bounds { origin, size: corner }.intersect(&hole))
+}
+
 /// The window's ground around `holes` (the pages shown), for the workspace's root: where it paints
 /// nothing, the pages under it show.
 pub fn ground(holes: Holes, colour: Hsla) -> impl IntoElement {
@@ -2245,6 +2276,22 @@ mod tests {
         assert_eq!(under_card(at(200.0, 100.0, 50.0, 50.0), page), at(203.0, 103.0, 44.0, 44.0));
         // The side panel: from over the page down to its corner, its border one pixel further.
         assert_eq!(under_card(at(300.0, 40.0, 201.0, 341.0), page), at(303.0, 40.0, 198.0, 341.0));
+    }
+
+    /// WHEN a page reaches the round lower corners of its card THEN each is covered up to there, and
+    /// one that ends before them is not.
+    #[test]
+    fn a_page_ends_at_its_cards_round_corners() {
+        let at = |x: f32, y: f32, w: f32, h: f32| Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        };
+        let card = at(99.0, 40.0, 402.0, 341.0);
+        let corners = past_corners(at(100.0, 80.0, 400.0, 300.0), card, px(8.0));
+        assert_eq!(corners, [at(100.0, 373.0, 7.0, 7.0), at(493.0, 373.0, 7.0, 7.0)]);
+        // A small device's page in the middle of it.
+        let small = past_corners(at(200.0, 80.0, 200.0, 200.0), card, px(8.0));
+        assert!(small.iter().all(|corner| corner.is_empty()), "{small:?}");
     }
 
     /// A folder `mockups` with `a.html` in it.

@@ -12,8 +12,9 @@ use crate::theme_style::{Fill, Light, Pattern, Print, Style};
 pub const PICTURE: (u32, u32) = (640, 400);
 /// How much of the pattern is left where words stand on the ground: Home, Settings and the like.
 pub const PATTERN_UNDER_WORDS: f32 = 0.4;
-/// The words that stand on the ground and what they keep there against a light: the contrast the
-/// shipped themes hold everywhere.
+/// The words that stand on the ground and what they keep against a light wherever it is brightest,
+/// also right under the title bar: the shipped themes hold that everywhere, and more for the faint
+/// ones where a page has words.
 const WORDS: [f64; 3] = [7.0, 4.5, 3.0];
 /// The dots start to get smaller under the title bar, not at the window's edge.
 const DOTS_FROM: f32 = 40.0;
