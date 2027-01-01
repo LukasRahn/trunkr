@@ -1266,6 +1266,8 @@ mod tests {
                 window.refresh();
                 window.draw(cx).clear(cx);
             });
+            // The cat in the bar finds her place in it, off the button.
+            cx.run_until_parked();
         };
         resize(1200.0, cx);
         if !state(cx).0 {

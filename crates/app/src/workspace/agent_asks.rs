@@ -7481,6 +7481,8 @@ pub(super) mod tests {
         // Room for a card, not for this one's text: twelve lines of a held command.
         cx.simulate_resize(gpui::size(px(1200.0), px(360.0)));
         draw(cx);
+        // The title bar's cat has found her place in it: no frame below is hers.
+        cx.run_until_parked();
         let command = (1..=12).map(|n| format!("echo {n}")).collect::<Vec<_>>().join("\n");
         // Whatever the frames so far asked for is done: what is counted below is the cut's.
         cx.update(|window, cx| window.simulate_next_frame(cx));

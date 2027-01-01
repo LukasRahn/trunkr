@@ -40,12 +40,13 @@ const BASE: f32 = TITLE_BAR_HEIGHT - 2.0;
 /// The last pet is saved at most this often (ms).
 const SAVE_PET_MS: u64 = 60_000;
 
-/// The cat's place in the workspace: her view while she is wanted, and where the title bar's
-/// free middle was drawn last.
+/// The cat's place in the workspace: her view while she is wanted, where the title bar's free
+/// middle was drawn last, and how wide the window was then.
 #[derive(Default)]
 pub(super) struct CatHome {
     view: Option<Entity<CatView>>,
     room: Rc<Cell<Bounds<Pixels>>>,
+    wide: Pixels,
 }
 
 /// Whether she is wanted: this build has her and her switch is on.
@@ -90,6 +91,7 @@ impl Workspace {
             self.cat.view = None;
             return None;
         }
+        self.cat.wide = window.viewport_size().width;
         let (room, workspace) = (self.cat.room.clone(), cx.weak_entity());
         let view = match &self.cat.view {
             Some(view) => view.clone(),
@@ -108,6 +110,16 @@ impl Workspace {
     pub(super) fn cat_follows_settings(&self, cx: &mut Context<Self>) {
         if wanted(cx) != self.cat.view.is_some() {
             cx.notify();
+        }
+    }
+
+    /// The window moved or has another size. In another width she finds the title bar's free middle at
+    /// once: at rest she would lie over its buttons until her next look, and take their clicks.
+    pub(super) fn cat_finds_room(&self, window: &Window, cx: &mut App) {
+        if let Some(view) = &self.cat.view
+            && self.cat.wide != window.viewport_size().width
+        {
+            view.update(cx, |view, cx| view.restart(cx));
         }
     }
 
@@ -589,6 +601,31 @@ mod tests {
         cx.run_until_parked();
         let after = the_cat(&ws, cx).mode();
         assert!(after != Mode::Petted || before == Mode::Petted, "petted from beside her");
+    }
+
+    /// WHEN the window gets narrower THEN she is in its free middle at once, and the button that
+    /// comes to lie where she sat takes its click.
+    #[gpui::test]
+    fn a_narrower_window_has_her_off_its_buttons(cx: &mut TestAppContext) {
+        let (ws, cx) = window(cx);
+        cx.simulate_resize(gpui::size(px(2000.0), px(700.0)));
+        draw(cx);
+        later(1.0, cx);
+        let at = |id: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(id).expect("drawn");
+        let moves = at("side-panel-btn", cx).center().x - at("title-bar-cat", cx).center().x;
+        assert!(moves > px(100.0), "she sits at the button");
+        cx.simulate_resize(gpui::size(px(2000.0) - moves, px(700.0)));
+        cx.run_until_parked();
+        draw(cx);
+        let (button, her) = (at("side-panel-btn", cx), at("title-bar-cat", cx));
+        assert!(!her.intersects(&button), "{her:?} {button:?}");
+        let shown = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ws.read(cx).side.shown_width().is_some())
+        };
+        let was = shown(cx);
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_ne!(shown(cx), was, "the click was hers");
     }
 
     #[gpui::test]

@@ -1694,6 +1694,7 @@ impl Workspace {
     /// Takes where the window stands. Not while another one is in front: a minimised window no
     /// longer says that it was maximised.
     fn note_window_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cat_finds_room(window, cx);
         if !window.is_window_active() {
             return;
         }
