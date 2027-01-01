@@ -1034,8 +1034,8 @@ pub static ACTIONS: [ActionDef; 87] = [
     act("sidebar", "Show or hide the sidebar", "toggle", Needs::Nothing, None),
     act(
         "side-panel",
-        "Show or hide the right panel",
-        "toggle side panel sidebar git files memory",
+        "Show or hide the right sidebar",
+        "toggle side panel git files memory",
         Needs::Nothing,
         None,
     ),
@@ -1067,8 +1067,8 @@ pub static ACTIONS: [ActionDef; 87] = [
     act("library", "Library", "installed mcp", Needs::Nothing, Some(Flag::Library)),
     act(
         "library-servers",
-        "Library: Servers",
-        "mcp install tools",
+        "Library: MCP servers",
+        "install tools",
         Needs::Nothing,
         Some(Flag::Library),
     ),
@@ -1163,7 +1163,7 @@ pub static ACTIONS: [ActionDef; 87] = [
     act("next-pane", "Next pane", "switch", Needs::Tab, None),
     act("prev-pane", "Previous pane", "switch", Needs::Tab, None),
     act("project-list", "Go to projects", "sidebar keyboard", Needs::Nothing, None),
-    act("panel-keys", "Go to the right panel", "sidebar keyboard", Needs::Nothing, None),
+    act("panel-keys", "Go to the right sidebar", "panel keyboard", Needs::Nothing, None),
     act("focus-left", "Focus left", "pane", Needs::Flip, None),
     act("focus-right", "Focus right", "pane", Needs::Flip, None),
     act("focus-up", "Focus up", "pane", Needs::Flip, None),
@@ -1768,7 +1768,8 @@ mod tests {
         finds("tidy panes", "Even out panes");
         finds("split top/bottom", "Split down");
         finds("split side by side", "Split right");
-        finds("toggle right sidebar", "Show or hide the right panel");
+        finds("toggle right sidebar", "Show or hide the right sidebar");
+        finds("right panel", "Go to the right sidebar");
         finds("git", "Git panel");
         finds("find in terminal", "Find");
         assert_eq!(shape(&rows(&entries, "trunkr", &[]))[0], "# Folders");
