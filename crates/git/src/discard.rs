@@ -474,39 +474,57 @@ impl Git {
 }
 
 impl Git {
-    /// Puts the file at `path` into the store while `write` puts another in its place, or none
-    /// (`goes`). When that fails it goes back. A conflict's file is kept this way: it may hold the
-    /// better part of an hour's work, and git has no copy of it.
-    pub(crate) fn keep_while(
+    /// Puts each of `files` into the store while `write` puts another in its place, or none (`true`).
+    /// When that fails they go back. A conflict's file is kept this way: it may hold the better part of
+    /// an hour's work, and git has no copy of it. With what is kept now: `None` where none was there.
+    pub(crate) fn keep_while<T>(
         &self,
         at: &RepoAt,
         branch: Option<String>,
-        path: &str,
-        goes: bool,
-        write: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
+        files: &[(&str, bool)],
+        write: impl FnOnce() -> Result<T, String>,
+    ) -> Result<(T, Option<Kept>), String> {
         self.gate(&at.root)?;
         only_here(at)?;
         let _one = lock(&IN_USE);
         let root = Path::new(&at.root);
-        if look(root, path)?.is_none() {
-            return write();
+        // Of one file the caller says which it is.
+        let named = |path: &str, why: String| match files.len() {
+            1 => why,
+            _ => say_left(&[Left::new(path, why.as_str())]).unwrap_or(why),
+        };
+        let mut items = Vec::new();
+        for &(path, goes) in files {
+            if look(root, path).map_err(|why| named(path, why.into()))?.is_some() {
+                items.push(Item::new(path, if goes { What::New } else { What::Changed }));
+            }
         }
-        let mut item = Item::new(path, if goes { What::New } else { What::Changed });
-        let mut shelf = Shelf::make(at, branch, vec![item.clone()], None)
+        let Some(first) = items.first().map(|item| item.path.clone()) else {
+            return Ok((write()?, None));
+        };
+        let mut shelf = Shelf::make(at, branch.clone(), items.clone(), None)
             .map_err(|_| "Could not keep a copy, so nothing was changed".to_owned())?;
-        let done = shelf.keep(root, &item).and_then(|()| {
-            write().inspect_err(|_| {
-                let _ = shelf.bring_back(root, &item);
-            })
+        let mut moved = 0;
+        let all = items.iter().try_for_each(|item| {
+            shelf.keep(root, item).map_err(|why| named(&item.path, why))?;
+            moved += 1;
+            Ok(())
         });
-        // Nothing to undo, unless it could not go back.
-        item.back = done.is_err() && fs::symlink_metadata(shelf.copy(path)).is_err();
-        item.wrote = fs::symlink_metadata(root.join(path)).ok().map(|meta| Written::of(&meta));
-        shelf.items = vec![item];
+        let done = all.and_then(|()| write());
+        for (at, item) in items.iter_mut().enumerate() {
+            if done.is_err() && at < moved {
+                let _ = shelf.bring_back(root, item);
+            }
+            let path = root.join(&item.path);
+            // Nothing to undo, unless it could not go back.
+            item.back = done.is_err() && fs::symlink_metadata(shelf.copy(&item.path)).is_err();
+            item.wrote = fs::symlink_metadata(path).ok().map(|meta| Written::of(&meta));
+        }
+        shelf.items = items;
         let _ = shelf.write();
         clean(&at.common_dir.join(STORE), epoch_now_ms());
-        done
+        let (at_ms, files) = (shelf.id.parse().unwrap_or(0), shelf.items.len());
+        done.map(|done| (done, Some(Kept { id: shelf.id, at_ms, branch, files, first })))
     }
 }
 

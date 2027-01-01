@@ -268,7 +268,7 @@ impl Git {
         let files: Vec<String> = conflicts.map(path_of).collect();
         if !stays || files.is_empty() {
             let open = self.operation(at)?;
-            open.map(|open| self.go(at, &open, Go::Back)).transpose()?;
+            open.map(|open| self.step(at, &open, Go::Back)).transpose()?;
         }
         match why {
             Some(why) if files.is_empty() => Err(why),

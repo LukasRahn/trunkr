@@ -164,7 +164,7 @@ fn a_commit_a_diff_and_a_merge_go_through_git_alone() {
     let resolve = |choice| git.resolve(&at, &row, choice, false);
     assert_eq!(resolve(Choice::Ours), Err("Does not work on a server yet".into()));
     assert_eq!(resolve(Choice::AsItIs), Ok(Resolved::MarksLeft));
-    assert_eq!(git.go(&at, &open, Go::Back), Ok(Ended::Done));
+    assert_eq!(git.go(&at, &open, Go::Back), Ok((Ended::Done, None)));
     assert_eq!(git.operation(&at), Ok(None));
     merge().unwrap();
     fs::write(dir.join("a.txt"), "mine\n").unwrap();
@@ -221,13 +221,13 @@ fn what_git_is_in_the_middle_of_is_read_from_its_own_words() {
     assert_eq!(rebase.step, Some((1, 2)));
     fs::write(dir.join("a.txt"), "both\n").unwrap();
     plain(&dir, &["add", "."]);
-    assert_eq!(git.go(&at, &rebase, Go::On), Ok(Ended::Done));
+    assert_eq!(git.go(&at, &rebase, Go::On), Ok((Ended::Done, None)));
     for (step, kind) in [("cherry-pick", Kind::CherryPick), ("revert", Kind::Revert)] {
         plain(&dir, &[step, "main~"]);
         let open = git.operation(&at).unwrap().unwrap();
         assert_eq!(open.kind, kind);
         assert!(plain(&dir, &["rev-parse", "main~"]).starts_with(&open.id) && !open.id.is_empty());
-        assert_eq!(git.go(&at, &open, Go::Back), Ok(Ended::Done));
+        assert_eq!(git.go(&at, &open, Go::Back), Ok((Ended::Done, None)));
     }
 }
 

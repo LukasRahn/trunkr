@@ -528,8 +528,88 @@ fn a_merge_is_taken_back() {
     let moved = Operation { id: "something else".into(), ..shown.clone() };
     let refused = here.git.go(&here.at, &moved, Go::Back).unwrap_err();
     assert_eq!(refused, "This moved on. Look again");
-    assert_eq!(here.git.go(&here.at, &shown, Go::Back), Ok(Ended::Done));
+    assert_eq!(here.git.go(&here.at, &shown, Go::Back), Ok((Ended::Done, None)));
     assert_eq!((open(here), head(here), here.read("a.txt").as_str()), (None, before, "x\n"));
+}
+
+/// What was staged beside a merge goes with it, and is kept: git would delete it for good.
+#[test]
+fn what_is_no_part_of_a_merge_can_be_brought_back_once_it_is_taken_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let here = &two_ways(tmp.path());
+    here.write("own.txt", "own\n");
+    here.write("moved.txt", "1\n2\n3\n4\n5\n6\n");
+    here.commit("own");
+    plain(&here.dir, &["checkout", "-q", "-b", "y"]);
+    here.write("moved.txt", "1\n2\n3\n4\n5\nsix\n");
+    here.commit("on y");
+    plain(&here.dir, &["checkout", "-q", "x"]);
+    plain(&here.dir, &["mv", "moved.txt", "to.txt"]);
+    here.write("a.txt", "x again\n");
+    here.commit("moved");
+    plain(&here.dir, &["checkout", "-q", "y"]);
+    here.write("a.txt", "y\n");
+    here.commit("a on y");
+    plain(&here.dir, &["checkout", "-q", "x"]);
+
+    here.write("own.txt", "mine\n");
+    here.write("new/notes.txt", "mine\n");
+    let merge = || here.git.merge(&here.at, "x", "refs/heads/y").unwrap();
+    merge();
+    // Only what is staged goes.
+    let shown = open(here).unwrap();
+    let beside = || -> Vec<String> {
+        let rows = here.git.beside(&here.at, &shown, Go::Back).unwrap();
+        rows.into_iter().map(|row| row.path).collect()
+    };
+    assert_eq!(beside(), Vec::<String>::new());
+    here.write("a.txt", "both\n");
+    plain(&here.dir, &["add", "-A"]);
+    // Not "to.txt", where the other side's change went.
+    assert_eq!(beside(), ["new/notes.txt", "own.txt"]);
+    let (ended, kept) = here.git.go(&here.at, &shown, Go::Back).unwrap();
+    let kept = kept.unwrap();
+    assert_eq!((ended, open(here)), (Ended::Done, None));
+    assert_eq!((kept.files, kept.first.as_str()), (2, "new/notes.txt"));
+    assert_eq!((here.read("own.txt").as_str(), here.has("new/notes.txt")), ("own\n", false));
+    assert_eq!(here.git.discarded(&here.at), std::slice::from_ref(&kept));
+    let back = here.git.undo_discard(&here.at, &kept.id).unwrap();
+    assert_eq!((back.files, back.left), (2, vec![]));
+    assert_eq!(here.states(), [".M own.txt", "?? new/notes.txt"]);
+    assert_eq!(
+        (here.read("own.txt"), here.read("new/notes.txt")),
+        ("mine\n".into(), "mine\n".into())
+    );
+
+    // git does not take it back: all is as it was.
+    merge();
+    let shown = open(here).unwrap();
+    here.write("a.txt", "both\n");
+    plain(&here.dir, &["add", "-A"]);
+    here.write("a.txt", "both and more\n");
+    assert!(here.git.go(&here.at, &shown, Go::Back).is_err());
+    assert_eq!(
+        (here.read("own.txt"), here.read("new/notes.txt")),
+        ("mine\n".into(), "mine\n".into())
+    );
+    assert_eq!(here.git.discarded(&here.at), []);
+}
+
+/// A rebase begins without open changes, so whatever else changed came while it was open.
+#[test]
+fn what_is_no_part_of_a_rebase_can_be_brought_back_once_it_is_taken_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let here = &two_ways(tmp.path());
+    here.write("own.txt", "own\n");
+    here.commit("own");
+    here.git.rebase(&here.at, "x", "refs/heads/main").unwrap();
+    let shown = open(here).unwrap();
+    plain(&here.dir, &["checkout", "-q", "x", "--", "own.txt"]);
+    here.write("own.txt", "mine\n");
+    let (ended, kept) = here.git.go(&here.at, &shown, Go::Back).unwrap();
+    assert_eq!((ended, here.read("own.txt").as_str()), (Ended::Done, "own\n"));
+    here.git.undo_discard(&here.at, &kept.unwrap().id).unwrap();
+    assert_eq!(here.read("own.txt"), "mine\n");
 }
 
 #[test]
@@ -547,7 +627,7 @@ fn in_a_rebase_the_commit_s_side_is_theirs() {
     assert_eq!(resolve(here, "a.txt", Choice::Theirs), Ok(Resolved::Done));
     assert_eq!(here.read("a.txt"), "x\n", "the commit's own side");
     assert_eq!(resolve(here, "gone.txt", Choice::AsItIs), Ok(Resolved::Done));
-    assert_eq!(here.git.go(&here.at, &first, Go::On), Ok(Ended::Done));
+    assert_eq!(here.git.go(&here.at, &first, Go::On), Ok((Ended::Done, None)));
     assert_eq!((open(here), here.read("a.txt").as_str()), (None, "x, second\n"));
     let subjects = plain(&here.dir, &["log", "--format=%s", "-3"]);
     assert_eq!(subjects.lines().collect::<Vec<_>>(), ["on x, second", "on x", "on main"]);
@@ -562,11 +642,11 @@ fn a_commit_is_left_out_of_a_rebase_or_all_of_it_taken_back() {
     let before = head(here);
     here.git.rebase(&here.at, "x", "refs/heads/main").unwrap();
     let shown = open(here).unwrap();
-    assert_eq!(here.git.go(&here.at, &shown, Go::Back), Ok(Ended::Done));
+    assert_eq!(here.git.go(&here.at, &shown, Go::Back), Ok((Ended::Done, None)));
     assert_eq!((head(here), open(here)), (before, None));
     here.git.rebase(&here.at, "x", "refs/heads/main").unwrap();
     let shown = open(here).unwrap();
-    assert_eq!(here.git.go(&here.at, &shown, Go::Over), Ok(Ended::Done));
+    assert_eq!(here.git.go(&here.at, &shown, Go::Over), Ok((Ended::Done, None)));
     assert_eq!((here.read("a.txt").as_str(), here.read("new.txt").as_str()), ("main\n", "n\n"));
 }
 
@@ -581,7 +661,7 @@ fn a_pick_nothing_is_left_of_says_so() {
     resolve(here, "gone.txt", Choice::AsItIs).unwrap();
     let empty = here.git.go(&here.at, &shown, Go::On).unwrap_err();
     assert_eq!(empty, "Nothing is left of this commit. Skip it");
-    assert_eq!(here.git.go(&here.at, &shown, Go::Over), Ok(Ended::Done));
+    assert_eq!(here.git.go(&here.at, &shown, Go::Over), Ok((Ended::Done, None)));
 }
 
 #[test]
