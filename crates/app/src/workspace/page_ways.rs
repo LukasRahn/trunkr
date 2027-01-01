@@ -11,7 +11,7 @@ use trunkr_ui::flash_refused;
 
 use super::Workspace;
 use super::all_pages::NO_PAGE;
-use crate::page_files_out::{self, Out};
+use crate::page_files_out::{self, Left, Out, SaveAs};
 use crate::page_store::{known, store};
 use crate::page_tiles;
 use crate::pane::PageWay;
@@ -64,7 +64,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let out = self.page_out(pane, file, own, cx);
+        let mut out = self.page_out(pane, file, own, cx);
+        if let Some(view) = self.browser_view_of(pane) {
+            out.left = view.read(cx).left_on(&out.file, way == PageWay::Save(SaveAs::Pdf));
+        }
         match way {
             PageWay::Save(kind) => page_files_out::save(out, kind, window, cx),
             _ => page_files_out::copy(out, window, cx),
@@ -82,7 +85,8 @@ impl Workspace {
             let (at, of) = (page.number_of(its).unwrap_or_default(), page.versions().len());
             let older = if at < of { format!(", version {at}") } else { String::new() };
             let (name, folder) = (format!("{}{older}", page.name()), PathBuf::from(&page.folder));
-            return Out { file, css: Some(page_tiles::css(cx)), name, folder };
+            let css = Some(page_tiles::css(cx));
+            return Out { file, css, name, folder, left: Left::Nothing };
         }
         // One of the user's own files, or a page that is in no list.
         let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -92,7 +96,7 @@ impl Workspace {
             true => here,
         };
         let css = own.then(|| page_tiles::css(cx));
-        Out { file, css, name, folder: folder.unwrap_or_default() }
+        Out { file, css, name, folder: folder.unwrap_or_default(), left: Left::Nothing }
     }
 }
 
@@ -107,7 +111,6 @@ mod tests {
     use super::super::failover::tests::Cx;
     use super::*;
     use crate::browser_pane::export::{Kind, tests::Fake};
-    use crate::page_files_out::SaveAs;
     use crate::page_store::FOLDER;
 
     fn go(view: &Entity<Workspace>, file: &Path, way: PageWay, cx: &mut Cx) {

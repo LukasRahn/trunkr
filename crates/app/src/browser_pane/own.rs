@@ -3,8 +3,9 @@
 //! the list's ([`crate::page_store`]); from which pane it comes says the workspace, as it draws.
 //!
 //! It follows its page: a new version comes by itself, with a short fade and where one had scrolled to,
-//! unless the user went back to an older one or left something on it. Another theme and another size
-//! of the text reach it as it stands. Its bar is `page_bar`, what the user says on it `says`.
+//! unless the user went back to an older one or left something on it, which a click on a control of the
+//! page does too. Another theme and another size of the text reach it as it stands. Its bar is
+//! `page_bar`, what the user says on it `says`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use super::compare::Compare;
 use super::notes::Notes;
 use super::start::Remedy;
 use super::*;
+use crate::page_files_out::Left;
 use crate::page_store::{self, FOLDER as PAGES, dress, store};
 use crate::page_tiles;
 
@@ -105,8 +107,11 @@ pub(super) struct Own {
     /// The file that was given a look, and which.
     dressed: Option<(String, Look)>,
     before: Option<Before>,
-    /// Where the page is to be scrolled to, once it is there.
-    place: Option<[f64; 2]>,
+    /// Something of the user's is on the page that it would not have once loaded anew: what they wrote
+    /// or chose there.
+    pub used: bool,
+    /// Where the user was, for the next version once it is there.
+    place: Option<Now>,
     /// The way to another version while it is on it, and which one the user asked for.
     way: Option<Task<()>>,
     heads_for: Option<String>,
@@ -233,10 +238,19 @@ impl BrowserPane {
         // Another version of the page it is on, before one with the same words.
         let same = own.page.as_ref().and_then(|page| list.page(&page.id));
         let same = same.filter(|page| page.number_of(&file).is_some());
-        let now = same.or_else(|| list.with_file(&file, own.talk.as_deref())).cloned();
+        // One the user took out of the list stays what it is here while it is open, and is not the one
+        // another conversation has with these words.
+        let was = own.page.as_ref().filter(|page| page.number_of(&file).is_some());
+        let talk = was.and_then(|page| page.conversation.as_ref());
+        let listed = || {
+            let page = list.with_file(&file, own.talk.as_deref())?;
+            (talk.is_none() || talk == page.conversation.as_ref()).then_some(page)
+        };
+        let now = same.or_else(listed).or(was).cloned();
         let other = now.as_ref().map(|page| &page.id) != own.page.as_ref().map(|page| &page.id);
         let compared = own.compare.take_if(|_| own.file != file);
         let known = own.page.is_some();
+        own.used &= own.file == file;
         (own.page, own.file) = (now, file);
         own.news &= own.is_older();
         // On the way to a version of the page before it goes no further.
@@ -285,6 +299,56 @@ impl BrowserPane {
         }
     }
 
+    /// No list has the page it shows, and the chat beside has it as `page`.
+    pub(crate) fn is_unlisted(&mut self, page: Page, cx: &App) {
+        let Some(own) = self.own.as_mut().filter(|own| own.page.is_none()) else { return };
+        own.page = Some(page);
+        self.find_notes(cx);
+    }
+
+    /// Whether something of the user's is on the page of an agent's it shows: what they wrote or chose
+    /// there, or notes they have not sent. No other page takes its place then.
+    pub(crate) fn is_in_use(&self) -> bool {
+        self.own.as_ref().is_some_and(|own| own.used || own.notes.any())
+    }
+
+    /// What the user left on the page in `file`, where this pane shows it: with `pdf` the page as it
+    /// stands here, as far as the engine prints one.
+    pub(crate) fn left_on(&self, file: &std::path::Path, pdf: bool) -> Left {
+        let its = file.file_name().and_then(|name| name.to_str());
+        if !self.own.as_ref().is_some_and(|own| own.used && Some(own.file.as_str()) == its) {
+            return Left::Nothing;
+        }
+        if !pdf || !shot::TAKES || !self.shows_a_page() {
+            return Left::Behind;
+        }
+        let (tx, live) = async_channel::bounded(1);
+        #[cfg(test)]
+        if let Some(pdf) =
+            self.own.as_ref().and_then(|own| own.fake.says.borrow_mut().remove("pdf"))
+        {
+            let _ = tx.try_send(Some(pdf.into_bytes()));
+        }
+        #[cfg(all(page, windows))]
+        self.with_page(|page| {
+            page.pdf(Box::new(move |pdf| {
+                let _ = tx.try_send(pdf);
+            }));
+        });
+        #[cfg(not(all(page, windows)))]
+        drop(tx);
+        Left::Comes(live)
+    }
+
+    /// The user is led to the newest version, and the one that shows stays: its bar says that there is
+    /// a newer one.
+    pub(crate) fn stays_on_version(&mut self, cx: &mut Context<Self>) {
+        if let Some(own) = &mut self.own {
+            own.news = own.is_older();
+            cx.notify();
+        }
+    }
+
     /// The page of an agent's it shows, with the version's file; the first may not be known.
     pub(crate) fn own_page(&self) -> Option<(&str, Option<&Page>)> {
         self.own.as_ref().map(|own| (own.file.as_str(), own.page.as_ref()))
@@ -325,17 +389,17 @@ impl BrowserPane {
 
     /// Nothing of the user's hangs on the version that shows.
     fn may_follow(&self) -> bool {
-        self.own.as_ref().is_some_and(|own| !own.notes.any() && own.compare.is_none())
+        !self.is_in_use() && self.own.as_ref().is_some_and(|own| own.compare.is_none())
     }
 
-    /// On to the newest version, unless the user wrote something on this one.
+    /// On to the newest version, unless the user wrote or chose something on this one.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.ask_own("now", Value::Null, cx);
         let way = cx.spawn_in(window, async move |this, cx| {
             let now = now.await.and_then(|now| self::now(&now));
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(own) = &mut this.own else { return };
-                if now.is_some_and(|now| now.wrote) {
+                if now.as_ref().is_some_and(|now| now.wrote) {
                     own.news = true;
                     return cx.notify();
                 }
@@ -386,7 +450,7 @@ impl BrowserPane {
     }
 
     /// Goes to the version in `file`: what shows stays over it until that is drawn, scrolled to where
-    /// this one is `now`.
+    /// this one is `now` and with the same tabs.
     fn go_to_version(
         &mut self,
         file: &str,
@@ -407,7 +471,7 @@ impl BrowserPane {
                 this.drop_before(cx);
                 this.end_compare(window, cx);
                 let Some(own) = &mut this.own else { return };
-                own.place = now.map(|now| now.place).filter(|place| *place != [0.0; 2]);
+                own.place = now.filter(|now| now.place != [0.0; 2] || !now.tabs.is_empty());
                 own.before = image.map(|image| Before { image, goes: false });
                 (own.fades, own.heads_for, own.news) = (None, None, false);
                 match this.sleeps() {
@@ -501,10 +565,14 @@ impl BrowserPane {
     pub(super) fn own_is_there(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(own) = &mut self.own else { return };
         let place = own.place.take();
+        // The page says it again where it is still the same one.
+        own.used = false;
         // Another theme may have come while it loaded.
         self.tell_own("look", page_css(cx).into(), cx);
         if self.own.as_ref().is_some_and(|own| own.before.is_some()) || place.is_some() {
-            let drawn = self.ask_own("place", serde_json::json!(place.unwrap_or_default()), cx);
+            let Now { place, tabs, .. } = place.unwrap_or_default();
+            let to = serde_json::json!({"place": place, "tabs": tabs});
+            let drawn = self.ask_own("place", to, cx);
             cx.spawn(async move |this, cx| {
                 let _ = drawn.await;
                 let _ = this.update(cx, |this, cx| this.next_is_drawn(cx));
@@ -633,6 +701,12 @@ impl BrowserPane {
     pub(crate) fn page_hears(&mut self, json: &str, window: &mut Window, cx: &mut Context<Self>) {
         let heard = trunkr_core::own_page::heard(json).expect("a word of the script's");
         self.own_said(heard, window, cx);
+    }
+
+    /// The page has loaded.
+    #[cfg(page)]
+    pub(crate) fn page_is_there(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.own_is_there(window, cx);
     }
 
     /// The page is there, and calls itself `name`.

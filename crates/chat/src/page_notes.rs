@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use trunkr_core::own_page::{one_line, without_mentions};
+use trunkr_core::own_page::{is_version, one_line, without_mentions};
 use trunkr_core::page_pick::{NOTE_MAX, Pick, label};
 
 /// The most notes of one page.
@@ -17,8 +17,8 @@ const ON_MAX: usize = 200;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageNotes {
     pub title: String,
-    /// The version they are on, from 1, where it is known.
-    pub version: Option<usize>,
+    /// The version they are on, where it is known, by [`trunkr_core::own_page::version_words`].
+    pub version: Option<String>,
     pub notes: Vec<PageNote>,
 }
 
@@ -40,7 +40,10 @@ pub fn element(pick: &Pick) -> String {
 
 /// The same for the user, who wrote no tag: the words that stand there, else what it is.
 pub fn shown(on: &str) -> String {
-    let (on, version) = on.rfind(" (in version ").map_or((on, ""), |at| on.split_at(at));
+    const IN: &str = " (in ";
+    let of_version = |at: &usize| on[at + IN.len()..].strip_suffix(')').is_some_and(is_version);
+    let at = on.rfind(IN).filter(of_version);
+    let (on, version) = at.map_or((on, ""), |at| on.split_at(at));
     if let Some((from, to)) = on.find('"').zip(on.rfind('"')).filter(|(from, to)| from + 1 < *to) {
         return format!("{}{version}", &on[from..=to]);
     }
@@ -67,8 +70,8 @@ impl PageNotes {
     pub fn text(&self) -> String {
         let title = one_line(&without_mentions(&self.title), TITLE_MAX);
         let mut out = format!("{HEAD}{title}\"");
-        if let Some(version) = self.version {
-            let _ = write!(out, ", version {version}");
+        if let Some(version) = &self.version {
+            let _ = write!(out, ", {version}");
         }
         out.push(':');
         for (i, note) in self.notes.iter().enumerate() {
@@ -82,10 +85,10 @@ impl PageNotes {
         let mut lines = text.trim_end().lines();
         let head = lines.next()?.strip_prefix(HEAD)?.strip_suffix(':')?;
         let (title, rest) = head.rsplit_once('"')?;
-        let version = match rest.strip_prefix(", version ") {
-            Some(number) => Some(number.parse().ok()?),
+        let version = match rest.strip_prefix(", ") {
+            Some(version) if is_version(version) => Some(version.to_owned()),
             None if rest.is_empty() => None,
-            None => return None,
+            _ => return None,
         };
         let note = |(i, line): (usize, &str)| {
             let (on, words) = line.strip_prefix(&format!("{}. ", i + 1))?.split_once(": ")?;
@@ -109,7 +112,7 @@ mod tests {
     fn notes_come_back_from_their_text() {
         let mut notes = PageNotes {
             title: "The \"plan\"".into(),
-            version: Some(2),
+            version: Some("version 2".into()),
             notes: vec![
                 note("button \"Pay now\" in div.card", "Make it louder"),
                 note("h1 \"Checkout\"", "Shorter: one word"),
@@ -120,14 +123,22 @@ mod tests {
             2. h1 \"Checkout\": Shorter: one word";
         assert_eq!(notes.text(), text);
         assert_eq!(PageNotes::read(text), Some(notes.clone()));
-        notes.version = None;
-        assert_eq!(PageNotes::read(&notes.text()), Some(notes));
+        for version in [
+            None,
+            Some("your last version"),
+            Some("the one before your last version"),
+            Some("the one 3 before your last version"),
+        ] {
+            notes.version = version.map(str::to_owned);
+            assert_eq!(PageNotes::read(&notes.text()).as_ref(), Some(&notes));
+        }
         for no in [
             "",
             "Notes on the page \"x\":",
             "Notes on the page \"x\":\n2. a: b",
             "Notes on the page \"x\":\n1. a: b\nand more",
             "Notes on the page \"x\", version y:\n1. a: b",
+            "Notes on the page \"x\", the one z before your last version:\n1. a: b",
             "See this\nNotes on the page \"x\":\n1. a: b",
         ] {
             assert_eq!(PageNotes::read(no), None, "{no}");
@@ -141,6 +152,11 @@ mod tests {
         assert_eq!(shown("h2 \"The \"plan\"\""), "\"The \"plan\"\"");
         assert_eq!(shown("svg.chart in div.card"), "Chart");
         assert_eq!(shown("p \"Sold\" in main (in version 2)"), "\"Sold\" (in version 2)");
+        let last = "(in the one before your last version)";
+        assert_eq!(
+            shown(&format!("p \"Sold (in all)\" {last}")),
+            format!("\"Sold (in all)\" {last}")
+        );
         assert_eq!(shown("div#total in main"), "Part of the page");
         assert_eq!(shown(""), "Part of the page");
     }

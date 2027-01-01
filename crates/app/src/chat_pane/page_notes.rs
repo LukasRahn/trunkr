@@ -319,7 +319,9 @@ impl ChatView {
         let wide = px(WIDE).min(body.size.width - px(2.0 * tokens::SPACE_LG));
         let mut at = pasted.at().get();
         at.origin.x = at.left().min(body.right() - px(tokens::SPACE_LG) - wide);
-        let version = sheet.notes.version.map(|n| {
+        // Any other word of it is for the agent alone.
+        let version = sheet.notes.version.as_deref().and_then(|it| it.strip_prefix("version "));
+        let version = version.map(|n| {
             div()
                 .flex_none()
                 .text_size(px(tokens::UI_FONT_XS))

@@ -58,7 +58,8 @@ impl BrowserPane {
             loop {
                 let next = this.update(cx, |this, _| {
                     let still = this.own.as_ref().is_some_and(|own| own.hears == hears);
-                    still.then(|| this.run_own("hear", Value::Null))
+                    let used = this.own.as_ref().is_some_and(|own| own.used);
+                    still.then(|| this.run_own("hear", used.into()))
                 });
                 let Ok(Some(next)) = next else { return };
                 let Some(said) = next.await else { return };
@@ -93,6 +94,7 @@ impl BrowserPane {
                 self.say(Words::Answer { text, button, by_mouse }, cx);
             }
             Heard::Pin(id) => self.open_note(id, false, window, cx),
+            Heard::Used(used) => self.own.iter_mut().for_each(|own| own.used = used),
         }
     }
 
@@ -104,14 +106,16 @@ impl BrowserPane {
     }
 
     pub(super) fn go_on_from_version(&mut self, number: usize, cx: &mut Context<Self>) {
-        if let Some(own) = &self.own {
-            self.say(Words::GoOn(go_on_from(&own.title(), number)), cx);
+        let Some(own) = &self.own else { return };
+        if let Some(version) = own.page.as_ref().and_then(|page| page.words_for(number)) {
+            self.say(Words::GoOn(go_on_from(&own.title(), &version)), cx);
         }
     }
 
+    /// `words` go to the page's conversation; where nobody knows that, the user hears it.
     pub(super) fn say(&self, words: Words, cx: &mut Context<Self>) {
-        if let Some(page) = self.own.as_ref().and_then(|own| own.page.as_ref()) {
-            cx.emit(BrowserEvent::Words { page: page.id.clone(), words });
+        if let Some(own) = &self.own {
+            cx.emit(BrowserEvent::Words { page: own.page.clone().map(Box::new), words });
         }
     }
 

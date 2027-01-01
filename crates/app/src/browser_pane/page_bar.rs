@@ -313,7 +313,7 @@ impl BrowserPane {
     /// To the answer the page stands in; one whose agent is closed opens that.
     fn go_to_answer(&self, cx: &mut Context<Self>) {
         let Some(own) = &self.own else { return };
-        let Some(page) = own.page.as_ref().map(|page| page.id.clone()) else { return };
+        let Some(page) = own.page.clone().map(Box::new) else { return };
         match own.back.is_some() {
             true => self.leaves(|keep| BrowserEvent::ToAnswer { page, keep }, cx),
             false => cx.emit(BrowserEvent::ToAnswer { page, keep: true }),

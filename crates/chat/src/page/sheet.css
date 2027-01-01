@@ -145,7 +145,8 @@ html:not([data-still]) .tabs[data-on]>[data-title]:not([data-shown]){display:non
 
 @media print{
 @page{margin:14mm}
-*{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+*{print-color-adjust:exact;-webkit-print-color-adjust:exact;caret-color:transparent}
+:focus-visible{outline:none}
 html,body{background:#fff}
 body{padding:0;font-size:10.5pt}
 :where(.card,tr,li,figure,svg,img,pre,.note,.own-chart){break-inside:avoid}

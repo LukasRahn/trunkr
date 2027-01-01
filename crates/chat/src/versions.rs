@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::model::{Kind, Thread};
 use crate::page;
-use crate::pages::{key_of, written_in};
+use crate::pages::{Told, key_of, written_in};
 
 /// The pages of a conversation whose answers have ended, in its order.
 #[derive(Default)]
@@ -19,7 +19,7 @@ pub struct Versions {
 struct Stand {
     entry: u64,
     block: usize,
-    file: String,
+    told: Told,
     /// What makes it the same page as another; `None`: it has no title, and is no other's version.
     of: Option<(String, usize)>,
 }
@@ -52,10 +52,10 @@ impl Versions {
                 if *open {
                     break;
                 }
-                self.all.extend(written_in(text, None).into_iter().map(|page| Stand {
+                self.all.extend(written_in(text, entry.at).into_iter().map(|page| Stand {
                     entry: entry.id,
                     block: page.block,
-                    file: page.file(),
+                    told: page.told(),
                     of: (page.title != page::UNTITLED).then(|| (key_of(&page.title), page.nth)),
                 }));
             }
@@ -87,6 +87,11 @@ impl Versions {
         before
     }
 
+    /// What was told of the page in `file` as it was written last; `None`: no answer has it.
+    pub fn told(&self, file: &str) -> Option<&Told> {
+        self.all.iter().rev().map(|one| &one.told).find(|told| told.file == file)
+    }
+
     /// Which version the page in block `block` of `entry` is; `None`: it was not looked at yet.
     pub fn at(&self, entry: u64, block: usize) -> Option<Version> {
         let its = self.all.iter().find(|one| (one.entry, one.block) == (entry, block))?;
@@ -94,14 +99,14 @@ impl Versions {
         // The same words once more are the same version, and it is the newest again.
         let mut last: HashMap<&str, usize> = HashMap::new();
         for (i, one) in self.all.iter().enumerate().filter(|(_, one)| same(one)) {
-            last.insert(&one.file, i);
+            last.insert(&one.told.file, i);
         }
-        let mine = last.get(its.file.as_str()).copied();
+        let mine = last.get(its.told.file.as_str()).copied();
         let newest = last.values().max().map(|i| &self.all[*i]);
         let number = mine.map_or(1, |mine| last.values().filter(|i| **i <= mine).count());
         let newest = newest.filter(|one| (one.entry, one.block) != (entry, block));
         Some(Version {
-            file: its.file.clone(),
+            file: its.told.file.clone(),
             number,
             all: last.len().max(1),
             newest: newest.map(|one| (one.entry, one.block)),
@@ -186,6 +191,9 @@ mod tests {
         let mut versions = Versions::default();
         versions.follow(&its);
         let last = Some(its.entries()[2].id);
+        let told = versions.told(&crate::page::file_name("Map", "1")).expect("it is in an answer");
+        assert_eq!((told.title.as_str(), told.nth, told.at), ("Map", 0, Some(1000)));
+        assert!(versions.told("map-0.html").is_none());
         // Going back to the first makes that the second of two.
         assert_eq!(all(&versions, &its), [(2, 2, last), (1, 2, last), (2, 2, None)].map(Some));
         assert_eq!(versions.at(99, 0), None);
