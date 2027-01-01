@@ -1111,7 +1111,8 @@ mod tests {
 
     /// WHEN the user uses a control of a page THEN the app hears that something of theirs is on it, but
     /// not where they only read, follow a link or choose a tab, nor of what the page does by itself. The
-    /// tabs they chose are chosen in another version by their names.
+    /// tabs they chose are chosen in another version by their names, and a page that prints has the same
+    /// on it as before.
     #[test]
     #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
     fn what_the_user_left_on_a_page_is_known() {
@@ -1166,6 +1167,21 @@ mod tests {
             assert_eq!((now().tabs, now().place), (vec![chosen.to_owned()], [0.0, 300.0]));
         }
         assert!(said.take().is_none() && !now().wrote);
+
+        real.run("document.querySelector('#name').focus({preventScroll: true}); ''");
+        real.call("Input.insertText", json!({"text": "Paper Birds"}));
+        let stands = || {
+            let all = "JSON.stringify([document.querySelector('#name').value, scrollY,
+                document.querySelector('details').open, document.documentElement.dataset.still])";
+            (real.run(all), now().tabs)
+        };
+        let before = stands();
+        let pdf = Real::answer(|done| real.page.pdf(done)).expect("a pdf");
+        assert!(pdf.starts_with(b"%PDF-"));
+        if let Some(to) = std::env::var_os("SHOT_TO") {
+            std::fs::write(std::path::Path::new(&to).join("left.pdf"), &pdf).unwrap();
+        }
+        assert_eq!(stands(), before);
     }
 
     const PINNED: &str = "<!doctype html><title>Plan</title><style>body { margin: 0; height: 3000px }\

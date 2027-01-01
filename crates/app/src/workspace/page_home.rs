@@ -318,7 +318,9 @@ mod tests {
     use super::super::pulse::tests::draw;
     use super::*;
     use crate::chat_pane::ChatView;
+    use crate::page_files_out::SaveAs;
     use crate::page_store::{FOLDER, store};
+    use crate::pane::PageWay;
 
     struct Beside<'a> {
         view: Entity<Workspace>,
@@ -806,6 +808,36 @@ mod tests {
         let notes = "Notes on the page \"Checkout\", your last version:\n\
             1. button \"Pay now\" in div.card: Louder";
         assert_eq!(pasted, [notes]);
+    }
+
+    /// WHEN a page the user wrote or chose something on is saved from its pane THEN a PDF has it as it
+    /// stands there, and of what has not that is said.
+    #[gpui::test]
+    fn a_pdf_has_what_the_user_left_on_the_page(cx: &mut TestAppContext) {
+        let mut t = beside(cx);
+        let (id, pane) = t.opens();
+        let checkout = page("Checkout", t.cx).unwrap();
+        let file = t._data.path().join(FOLDER).join(&checkout.newest().file);
+        let to = tempfile::tempdir().unwrap();
+        let save = |t: &mut Beside, kind: SaveAs, name: &str| {
+            let way = PageWay::Save(kind);
+            t.with(|ws, window, cx| ws.take_page(id, file.clone(), true, way, window, cx));
+            t.cx.simulate_new_path_selection(|_| Some(to.path().join(name)));
+            t.cx.run_until_parked();
+            (
+                String::from_utf8_lossy(&std::fs::read(to.path().join(name)).unwrap()).into(),
+                t.said(),
+            )
+        };
+        let as_written = |more: &str| Some(format!("Saved as the agent wrote it{more}"));
+        assert_eq!(save(&mut t, SaveAs::Pdf, "a.pdf"), (String::from("%PDF-1"), None));
+        t.hears(&pane, r#"{"used":true}"#);
+        t.cx.update(|_, cx| pane.read(cx).page_answers("pdf", "%PDF of the pane"));
+        assert_eq!(save(&mut t, SaveAs::Pdf, "b.pdf"), ("%PDF of the pane".into(), None));
+        let (_, said) = save(&mut t, SaveAs::Png, "b.png");
+        assert_eq!(said, as_written(", a PDF has it as you left it"));
+        // The engine could not print the one in the pane.
+        assert_eq!(save(&mut t, SaveAs::Pdf, "c.pdf"), ("%PDF-1".into(), as_written("")));
     }
 
     /// WHEN the chat of a page is closed and the user opens it from there THEN it goes on on the left of

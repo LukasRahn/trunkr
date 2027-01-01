@@ -22,6 +22,7 @@ use super::compare::Compare;
 use super::notes::Notes;
 use super::start::Remedy;
 use super::*;
+use crate::page_files_out::Left;
 use crate::page_store::{self, FOLDER as PAGES, dress, store};
 use crate::page_tiles;
 
@@ -309,6 +310,34 @@ impl BrowserPane {
     /// there, or notes they have not sent. No other page takes its place then.
     pub(crate) fn is_in_use(&self) -> bool {
         self.own.as_ref().is_some_and(|own| own.used || own.notes.any())
+    }
+
+    /// What the user left on the page in `file`, where this pane shows it: with `pdf` the page as it
+    /// stands here, as far as the engine prints one.
+    pub(crate) fn left_on(&self, file: &std::path::Path, pdf: bool) -> Left {
+        let its = file.file_name().and_then(|name| name.to_str());
+        if !self.own.as_ref().is_some_and(|own| own.used && Some(own.file.as_str()) == its) {
+            return Left::Nothing;
+        }
+        if !pdf || !shot::TAKES || !self.shows_a_page() {
+            return Left::Behind;
+        }
+        let (tx, live) = async_channel::bounded(1);
+        #[cfg(test)]
+        if let Some(pdf) =
+            self.own.as_ref().and_then(|own| own.fake.says.borrow_mut().remove("pdf"))
+        {
+            let _ = tx.try_send(Some(pdf.into_bytes()));
+        }
+        #[cfg(all(page, windows))]
+        self.with_page(|page| {
+            page.pdf(Box::new(move |pdf| {
+                let _ = tx.try_send(pdf);
+            }));
+        });
+        #[cfg(not(all(page, windows)))]
+        drop(tx);
+        Left::Comes(live)
     }
 
     /// The user is led to the newest version, and the one that shows stays: its bar says that there is
