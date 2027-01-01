@@ -463,7 +463,9 @@ document.fonts?.ready.then(() => {
 // In a picture and on paper nothing is folded away: what was hidden has no width until then.
 new MutationObserver(settle).observe(root, { attributes: true, attributeFilter: ["data-still"] });
 let folded = [];
+let at = 0;
 addEventListener("beforeprint", () => {
+  at = scrollY;
   owns.forEach((ground, el) => (el.dataset.ground = ground));
   (folded = all("details:not([open])")).forEach((one) => (one.open = true));
   root.dataset.still = "";
@@ -473,5 +475,6 @@ addEventListener("afterprint", () => {
   owns.forEach((_, el) => el.removeAttribute("data-ground"));
   folded.splice(0).forEach((one) => (one.open = false));
   root.removeAttribute("data-still");
+  scrollTo({ top: at, behavior: "instant" });
 });
 })();
